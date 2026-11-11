@@ -1,0 +1,15 @@
+target
+fuzz/target
+fuzz/corpus
+.git
+.*/
+!.cargo/
+!.config/
+!.github/
+!.semgrep/
+.env
+.env.*
+**/*.key
+**/*.pem
+deploy/tofu/**/.terraform
+deploy/tofu/**/*.tfstate*
