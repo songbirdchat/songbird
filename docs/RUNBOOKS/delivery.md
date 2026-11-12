@@ -34,10 +34,92 @@ aggregate counters only; nothing in them or in the logs identifies a device (inv
 - Impact: sends are rejected as retryable; clients keep their messages and retry with the same
   idempotency key; sockets stay open; delivery of already-stored envelopes resumes when the store
   returns (failed drains retry every second).
-- Immediate actions: restore the store (SurrealDB runbook). Nothing to do on the
-  delivery side.
+- Logs: `mailbox append failed; resending` and `mailbox read failed`, each with Iggy's numeric
+  error code. A writer resends the same batch (same producer sequence, so it is written once)
+  until Iggy confirms; sends wait up to `timeout_ms` (5 s) and are then rejected as retryable;
+  clients retry with the same idempotency key.
+- Immediate actions: check Iggy (`songbird-iggy` container logs, disk space on the data host,
+  `/var/lib/songbird/iggy`). A full disk stops Iggy's affected shards (they refuse to commit and
+  shut the server down rather than lose data): free space, restart the container; the mailbox
+  replays and continues.
+- Verification: `mailbox_errors_total` and `sends_rejected_total` flat again; the load-generator
+  checker passes.
 - Verification: `inv8_store_unavailable_rejects_retryably_and_keeps_sockets`; rejected sends stop
   and the load-generator checker passes afterwards.
+
+## Mailbox writer fenced (node not ready)
+
+- Detection: `/readyz` fails on a delivery node; log `mailbox writer fenced by another writer;
+  stopping` with code 93 (`ProducerEpochFenced`) or 92.
+- Cause: another delivery process started on the same Iggy topic and took the partitions over
+  (one writer per topic).
+- Immediate actions: make sure only one delivery node points at the topic; restart the node that
+  should own it (it replays and takes a new producer epoch). Nothing is lost: the fenced writer
+  wrote nothing after the takeover.
+
+## Mailbox key store (what it is, where it lives)
+
+- Every mailbox record is sealed under keys in a key store: one directory per partition
+  under `[delivery.mailbox.iggy] key_dir` (`p<partition>-<hash>`: `head`, pages `w*.p*.e*.g*`,
+  `lock`), sealed with `master_key` (64 hex characters, from the secrets store, mode 0600).
+- `key_dir` must be on the node's persistent disk, owned by the service user, mode 0700. Not
+  tmpfs (a reboot would lose every pending message), and **never in a backup or snapshot**: a
+  copy keeps keys that acknowledgements destroyed. The data volume must use full-disk
+  encryption.
+- The master key is the same on a replacement host; rotating it is not supported yet (stop,
+  re-seal: follow-up work).
+- `key_interval_ms` (default 1000): how soon an acknowledged message's key leaves the disk.
+  Shorter means more writes (the store writes only the pages that changed).
+
+## Mailbox key store unusable (delivery does not start, or stops)
+
+- Detection: delivery exits at start with `mailbox key store of partition P unusable`, or a
+  running node logs `mailbox key store write failed` (sends then fail as retryable when a new key
+  window cannot be written) or `mailbox key store owned by a newer writer; stopping` (node not
+  ready).
+- Causes and actions:
+  - **Wrong `master_key`** (a rotated or mistyped secret): restore the right secret.
+  - **A missing, altered or misplaced page** (disk fault, a file deleted by hand, a partial
+    copy): the store is refused because the pending messages under that page would otherwise look
+    acknowledged and vanish. Restore the directory from the same host if a copy exists (there
+    should be none: see above); otherwise the pending messages of that partition are lost:
+    move the partition's directory away, start on a new stream (`[delivery.mailbox.iggy] stream`)
+    and raise `store_generation` so clients reset their resume points (PROTOCOL §3.6). Never
+    edit the files.
+  - **Write failures**: disk full or read-only, permissions on `key_dir`. Fix and the next write
+    (every `key_interval_ms`) catches up; nothing acknowledged is lost (the log's ACK records are
+    the authority).
+  - **Owned by a newer writer**: another delivery process took the partition over, as in
+    "Mailbox writer fenced" below.
+- Verification: `/readyz` succeeds; the live test `start_up_refuses_a_lost_key_page` describes the
+  refusal.
+
+## Mailbox log unreadable (delivery does not start)
+
+- Detection: delivery exits at start with `mailbox log unreadable: partition P, offset O, record
+  version V`; `/readyz` never succeeds.
+- Cause: the Iggy topic holds a record this build cannot read: written by an incompatible
+  version (V differs from the build's record version) or corrupted. Replaying past it would lose
+  counters and reuse `seq`s, which clients would drop as duplicates, so delivery refuses to
+  start.
+- Immediate actions: run the build that wrote the log (roll back), or restore the topic from a
+  backup (next section). Never delete the record to get past it: that is the `seq` reuse the
+  check prevents.
+
+## Restoring the mailbox from a backup
+
+- Restore the Iggy data directory, then raise `[delivery.mailbox] store_generation` by one
+  before starting delivery: clients see the new generation in `Hello` and reset their resume
+  points (PROTOCOL §3.6).
+- Records are sealed: a backup of the Iggy data is readable only with the key store it
+  was written with, and key stores are never backed up (a copy would keep the keys of
+  acknowledged messages). So an Iggy backup does not bring pending messages back; it fails to
+  start ("Mailbox log unreadable"). After losing a node's disk, start on a new stream and raise
+  `store_generation`: pending messages of that node are lost. Protection against losing a disk
+  is replication with partition ownership, not backups.
+- Upgrading Iggy across a storage-format change (0.9 to 0.10 was one): stop delivery, let devices
+  drain if possible, follow Iggy's upgrade notes; a fresh data directory loses pending envelopes,
+  so treat it as a restore (raise `store_generation`).
 
 ## Authentication failures (close 4000) or timeouts (4102)
 
