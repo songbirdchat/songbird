@@ -1,0 +1,11 @@
+# State for beta-verify@hetzner, at Hetzner Object Storage in Helsinki, in a project that holds only
+# OpenTofu state: another location than the servers, and keys that reach nothing else.
+bucket                      = "songbird-tofu-state"
+key                         = "beta-verify/hetzner.tfstate"
+region                      = "hel1"
+endpoints                   = { s3 = "https://hel1.your-objectstorage.com" }
+skip_credentials_validation = true
+skip_region_validation      = true
+skip_requesting_account_id  = true
+skip_s3_checksum            = true
+use_lockfile                = true

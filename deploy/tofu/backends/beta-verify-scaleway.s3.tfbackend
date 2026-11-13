@@ -1,0 +1,10 @@
+# State for beta-verify@scaleway, stored at Hetzner Object Storage (Helsinki, the state project).
+bucket                      = "songbird-tofu-state"
+key                         = "beta-verify/scaleway.tfstate"
+region                      = "hel1"
+endpoints                   = { s3 = "https://hel1.your-objectstorage.com" }
+skip_credentials_validation = true
+skip_region_validation      = true
+skip_requesting_account_id  = true
+skip_s3_checksum            = true
+use_lockfile                = true

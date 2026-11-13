@@ -12,6 +12,7 @@ Every degraded mode is explicit, tested and has a runbook.
 | Provider loss, rebuild at the second provider | [provider-switch.md](provider-switch.md) | not yet |
 | Delivery: overload, slow consumers, store unavailable, auth failures, deploy drain | [delivery.md](delivery.md) | load-generator runs and e2e tests |
 | Jobs, push, attachments, account deletion | [jobs-push-api-worker.md](jobs-push-api-worker.md) | live tests and background job tests only |
+| Registry loss or corruption, mailbox loss, backups or verification failing, compromise | [backup-and-restore.md](backup-and-restore.md) | 2026-11-13: restore under load on compose ([drills.md](drills.md)); off-site path not yet (needs the Scaleway project) |
 
 ## Runbook template
 
@@ -28,4 +29,4 @@ Every degraded mode is explicit, tested and has a runbook.
 
 ## Drills
 
-Results of monthly restores and quarterly game days go in `drills.md`.
+Results of monthly restores and quarterly game days go in [drills.md](drills.md).
