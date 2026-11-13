@@ -1,6 +1,6 @@
 [package]
 name = "songbird-router"
-description = "Routes stored envelopes to the session that holds a device: one live connection per device, bounded inboxes, lag signalling. In-process and Valkey pub/sub routing."
+description = "In-process and cluster routing for connected devices"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 songbird-types.workspace = true
+songbird-valkey.workspace = true
 bytes.workspace = true
 papaya.workspace = true
 redis.workspace = true

@@ -1,13 +1,37 @@
-# Integration and chaos tests
+# Testing Songbird
 
-- `tests/e2e`: the real `songbird-client` against an in-process `songbird-delivery` on loopback,
-  one named test per invariant (`tests/e2e/tests/invariants.rs`: `inv1_…` to `inv9_…`) plus
-  drain, overload, ephemeral and TLS tests. It is the only crate that depends on both server and
-  client crates. Runs in `cargo xtask ci fast` (nextest).
-- Load, chaos and reconnect-storm runs use `tools/loadgen` and its checker
-  (`tools/loadgen/bench/single-core.sh` reproduces the single-core results).
-- WebSocket conformance: `cargo xtask autobahn`.
+Start with `cargo test --locked -p songbird-proto` for wire compatibility.
+Run `cargo test --locked -p songbird-e2e --test invariants` for the client and
+delivery service on loopback. The numbered tests in [invariants.rs](e2e/tests/invariants.rs)
+record the guarantees referenced by the services.
 
-Suites against the docker compose environment (`cargo xtask compose up`: SurrealDB, Valkey,
-Garage) arrive with the SurrealDB mailbox and Valkey routing.
-Unit, property and per-crate integration tests live next to the code they test.
+| Test | Guarantee |
+| --- | --- |
+| `inv1` | Store an envelope before acknowledging the send. |
+| `inv2` | Deliver in sequence order without gaps or duplicates. |
+| `inv3` | Delete acknowledged messages and expire undelivered messages within 30 days. |
+| `inv4` | Allow one live connection per device across the cluster. |
+| `inv5` | Isolate slow consumers from other sessions. |
+| `inv6` | Keep identifiers, IP addresses, secrets, and content out of telemetry. |
+| `inv7` | Bound and validate untrusted input before allocating. |
+| `inv8` | Make degraded behavior observable and recoverable. |
+| `inv9` | Enforce authorization on the server. |
+
+## Integration suites
+
+[End-to-end tests](e2e/tests/) cover identity, messaging, sessions, media,
+calls, presence, backups, abuse controls, and background jobs. Use `--test`
+to select a suite, for example `cargo test --locked -p songbird-e2e --test messaging`.
+
+Some suites need live stores. Start a disposable environment with
+`cargo xtask compose up` and apply the environment variables from the
+[CI integration job](../.github/workflows/ci.yml). Set `SONGBIRD_REQUIRE_STACK=1`
+for the stack suites and `SONGBIRD_REQUIRE_SURREALDB=1` for registry tests
+to fail on missing configuration. Stop the environment with `cargo xtask compose down`.
+
+## Additional checks
+
+- [Group interoperability](groups/) and [private group recovery](../bench/group-recovery/README.md)
+- [Decoder fuzzing](../fuzz/README.md) and WebSocket conformance with `cargo xtask autobahn`
+- [Load generation](../tools/loadgen/) and [benchmark harnesses](../bench/)
+- [Mobile test matrix](../docs/qa/README.md) and [release verification](../docs/VERIFY.md)

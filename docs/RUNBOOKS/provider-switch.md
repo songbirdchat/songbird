@@ -1,13 +1,14 @@
-# Provider loss: rebuild the environment at the second provider
+# Recovery after a provider outage
 
-Hetzner is primary, Scaleway secondary. The same OpenTofu topology and Ansible code build
-either; only `deploy/tofu/providers/<cloud>.tfvars` differs. State for each provider is kept at the
-other provider, so losing one never loses the state needed to rebuild at the other.
+Use this procedure when the primary environment is unavailable or a migration
+is planned. Confirm the outage against provider status and host reachability.
+The recovery environment uses the same OpenTofu and Ansible configuration with
+the destination provider's variables in `deploy/tofu/providers/<cloud>.tfvars`.
 
-- Detection: provider status page, all hosts unreachable, or a decision to leave the provider.
-- Impact: service down until the rebuild completes and data is restored. Data written since the
-  last backup is lost unless the database is reachable for a final export (backup defines
-  backups, restore and their verification; until then this runbook rebuilds infrastructure only).
+Before rebuilding, verify access to the remote state and the latest usable
+registry backup. Export the registry if the primary database is still reachable.
+Changes after the last recoverable export may be lost. Finish with the
+[registry restore procedure](backup-and-restore.md) before reopening traffic.
 
 ## Rebuild (one command, timed)
 
@@ -17,7 +18,7 @@ deploy/bin/env-up <env> scaleway [version]
 
 It decrypts the environment secrets, creates network, firewalls and servers, generates the
 inventory, waits for SSH, then runs `site.yml`: hardening, nftables, Docker, certificates,
-SurrealDB, Valkey, Garage, LiveKit and the Songbird services, ending with health checks. Timings
+SurrealDB, Valkey, RustFS, LiveKit and the Songbird services, ending with health checks. Timings
 are appended to `deploy/drill-timings.tsv`.
 
 Then: restore data (backup runbook), switch DNS to the new edge addresses, and set

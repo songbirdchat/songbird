@@ -11,6 +11,7 @@ Every degraded mode is explicit, tested and has a runbook.
 | Secret exposure, rotation, people changes | [secrets-rotation.md](secrets-rotation.md) | not yet |
 | Provider loss, rebuild at the second provider | [provider-switch.md](provider-switch.md) | not yet |
 | Delivery: overload, slow consumers, store unavailable, auth failures, deploy drain | [delivery.md](delivery.md) | load-generator runs and e2e tests |
+| Jobs, push, attachments, account deletion | [jobs-push-api-worker.md](jobs-push-api-worker.md) | live tests and background job tests only |
 
 ## Runbook template
 
