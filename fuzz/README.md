@@ -14,6 +14,7 @@ Every decoder that touches untrusted input has a libFuzzer target here. The crat
 | `username` | username proof verification and parser | `songbird-keys` |
 | `keypackages` | MLS KeyPackage checks; KeyPackage upload and fetch decoders | `songbird-keys`, `songbird-proto` |
 | `prekeys` | key directory upload and bundle decoders; XEdDSA, X25519 and ML-KEM-1024 checks | `songbird-proto`, `songbird-keys` |
+| `devices` | signed device list, link request and provisioning decoders; provisioning envelopes | `songbird-proto`, `songbird-keys` |
 
 ```bash
 cargo xtask fuzz --secs 60            # every target, 60 s each (CI fast checks do not fuzz)

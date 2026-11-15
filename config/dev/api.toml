@@ -73,3 +73,8 @@ filter = "info"
 # [api.keys]
 # secret = { file = "/path/to/keys-secret.hex" }                  # 64 hex; same on every api node
 # system_key = { file = "/path/to/system-key-seed.hex" }          # optional; "prekeys low" notices, with [api.send]
+# [api.keys.devices]                                             # device linking; defaults
+# max_devices = 6                                                 # primary + 5
+# link_token_ttl_secs = 600
+# channel_ttl_secs = 600
+# long_poll_secs = 25
