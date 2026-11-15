@@ -60,9 +60,11 @@ One subsection per component. Each threat names its mitigation and the test or p
 | Threat | STRIDE | Attacker | Mitigation | Test or proof |
 | --- | --- | --- | --- | --- |
 | Malicious or compromised crate | T, E | Supply chain | `Cargo.lock` + `--locked`; cargo-deny (advisories, licences, crates.io only, no OpenSSL), cargo-audit, cargo-vet (imported audits; exemptions listed) | `cargo xtask ci fast`;  |
-| Retagged action or image | T | Supply chain | Actions pinned by commit SHA; images by digest; tool downloads checksum-verified | `.github/workflows/*`, `deploy/bin/install-tools`,  |
+| Retagged action or image | T | Supply chain | Actions pinned by commit SHA; images by digest; tool downloads checksum-verified | `cargo xtask workflows` (fails on an unpinned action or an undigested docker action); `.github/workflows/*`, `deploy/bin/install-tools`,  |
 | Tampered release artifact | T, S | Supply chain, insider | Reproducible build checked twice; cosign keyless signature on `SHA256SUMS`; SLSA provenance and SBOM attestations; signed images; deploy verifies before rollout | `cargo xtask release --verify`; `deploy/bin/verify-release`;  |
-| Workflow token abuse | E | Malicious PR | Default `contents: read`; write scopes only on release/deploy jobs; `persist-credentials: false`; deploy needs environment approval | workflow files; CodeQL `actions` analysis |
+| Workflow token abuse | E | Malicious PR | Default `contents: read`; write scopes only on release/deploy jobs; `persist-credentials: false`; no `pull_request_target` or `workflow_run`; secrets only in `release.yml` and `deploy.yml`, which run only on a pushed tag or by hand; deploy needs environment approval | `cargo xtask workflows` (top-level permissions exactly `contents: read`; forbidden triggers; `secrets.` only in the two privileged workflows); CodeQL `actions` analysis |
+| Outside code from a pull request runs on our infrastructure (the repository is public; a fork's pull request runs its own copy of the workflows) | E, T, I | Anyone opening a PR | GitHub-hosted runners only: a fresh VM per job, nothing of ours on it; no self-hosted runner registered for the repository (superseded); fork PRs get a read-only token and no secrets; workflow approval for external contributors (repository setting, owner) | `cargo xtask workflows` (rejects self-hosted runners, label lists, expressions, `-latest` and larger runners);  |
+| CI stops or bills because minutes or storage ran out | D | Self-inflicted, PR spam | Standard hosted runners are free for a public repository; larger runners rejected; caches saved on `main` only, artifacts only on failure or 14 days; concurrency cancels superseded PR runs; `cargo xtask ci fast` runs the same checks locally; organization budget $0 with stop usage (owner) | `cargo xtask workflows`;  |
 | Secret committed to the repo | I | Insider (accident) | SOPS-only secrets; config files reject literal secrets; `.gitignore`; Semgrep `p/secrets` | `crates/types/src/secret.rs` tests; CI semgrep job |
 
 ### 3.2 Secrets and infrastructure
@@ -195,6 +197,11 @@ One subsection per component. Each threat names its mitigation and the test or p
 
 ## 6. Open risks
 
+- The nightly TSan run suppresses one report inside tokio's I/O driver: `ScheduledIo::set_readiness`
+  and `ScheduledIo::wake` from `dispatch_event`, touching state that `TcpStream::new` allocated on
+  another thread and handed over through epoll (`xtask/tsan-suppressions.txt`). No Songbird frame is involved, but if it is a
+  real tokio bug the suppression hides it. Re-check on every tokio upgrade and drop it once tokio
+  or the TSan runtime models the hand-off.
 - No certificate revocation for internal leaves yet; mitigated by 30-day lifetimes and intermediate
   rotation (runbook `mtls-rotation.md`).
 - SurrealDB and Iggy have server TLS and password authentication but no client-certificate

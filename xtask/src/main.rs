@@ -18,15 +18,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+mod workflows;
+
 type Result<T = ()> = std::result::Result<T, String>;
 
 const HELP: &str = "\
 cargo xtask <command>
 
   ci [fast|deep]        workspace checks (default: fast)
-                          fast: fmt, clippy -D warnings, nextest, doctests, rustdoc, deny,
-                                audit, vet, smoke
+                          fast: workflows, fmt, clippy -D warnings, nextest, doctests, rustdoc,
+                                deny, audit, vet, smoke
                           deep: fast + fuzz (10 min/target), ASan, TSan, Miri, benchmarks
+  workflows             CI policy for .github/workflows: standard GitHub-hosted
+                          runners only, release and deploy on tags or by hand only, secrets
+                          only there, pinned actions, read-only token, concurrency
   smoke                 start every service, check /readyz and /metrics, SIGTERM, expect exit 0
   sanitize              workspace tests under ASan and TSan (nightly, -Zbuild-std)
   miri                  Miri on the pure crates (nightly)
@@ -72,6 +77,7 @@ fn main() -> ExitCode {
         .map_or(("help", &[][..]), |(c, r)| (c.as_str(), r));
     let r = match cmd {
         "ci" => ci(rest.first().map_or("fast", String::as_str)),
+        "workflows" => workflows::check(Path::new(".github/workflows")),
         "smoke" => smoke(),
         "sanitize" => sanitizers(),
         "miri" => miri(),
@@ -169,6 +175,8 @@ fn ci(level: &str) -> Result {
         "deep" => true,
         other => return Err(format!("ci level must be fast or deep, not `{other}`")),
     };
+    step("workflow policy (hosted runners only, pins, read-only token)");
+    workflows::check(Path::new(".github/workflows"))?;
     step("rustfmt");
     run(cargo().args(["fmt", "--all", "--", "--check"]))?;
     step("clippy (pedantic + selected restriction lints, -D warnings)");
@@ -232,25 +240,59 @@ fn host_triple() -> Result<String> {
 
 fn sanitizers() -> Result {
     let target = host_triple()?;
+    // Narrow, reviewed suppressions only (see the file); an absolute path because each test
+    // binary runs in its own crate's directory.
+    let supp = std::env::current_dir()
+        .map_err(|e| e.to_string())?
+        .join("xtask/tsan-suppressions.txt");
+    if !supp.is_file() {
+        return Err(format!("{} missing", supp.display()));
+    }
+    let tsan_options = format!("halt_on_error=1 suppressions=\"{}\"", supp.display());
+    let mut failed = Vec::new();
     for san in ["address", "thread"] {
         eprintln!("--- -Zsanitizer={san}");
-        let flags = format!("-Zsanitizer={san}");
-        run(cargo_nightly()
+        // `songbird_sanitizer` swaps mimalloc for the system allocator: the sanitizer runtimes see
+        // only allocations they intercept, and mimalloc's uninstrumented free lists read as races.
+        let flags = format!("-Zsanitizer={san} --cfg songbird_sanitizer");
+        let dir = format!("target/san-{san}");
+        // Every sanitizer runs even when the one before it failed.
+        if let Err(e) = run(cargo_nightly()
             .args([
                 "test",
                 "--workspace",
                 "--lib",
                 "--tests",
+                // Report every failing test binary, not just the first one.
+                "--no-fail-fast",
                 "-Zbuild-std",
                 "--target",
                 &target,
             ])
             .env("RUSTFLAGS", &flags)
             .env("RUSTDOCFLAGS", &flags)
-            .env("CARGO_TARGET_DIR", format!("target/san-{san}"))
-            .env("TSAN_OPTIONS", "halt_on_error=1"))?;
+            .env("CARGO_TARGET_DIR", &dir)
+            .env("TSAN_OPTIONS", &tsan_options))
+        {
+            eprintln!("{e}");
+            failed.push(san);
+        }
+        // Each build-std tree is several gigabytes; two of them filled a hosted runner's disk
+        // (nightly run 43402308599). CI checkouts start clean, so nothing is lost there.
+        if std::env::var_os("CI").is_some() {
+            match std::fs::remove_dir_all(&dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("{dir}: {e}"));
+                }
+                _ => {}
+            }
+        }
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("sanitizers failed: {}", failed.join(", ")))
+    }
 }
 
 fn miri() -> Result {
@@ -401,21 +443,32 @@ fn fuzz(args: &[String]) -> Result {
     if !has_cargo_tool("fuzz") {
         return Err("cargo fuzz not installed: cargo install --locked cargo-fuzz".into());
     }
+    // cargo-fuzz defaults `--target` to the triple it was itself compiled for, not the host's. A
+    // prebuilt static binary (cargo-binstall fetches `x86_64-unknown-linux-musl`) would build for
+    // musl, which has no std installed and refuses ASan. Name the host triple explicitly.
+    let target = host_triple()?;
     for t in &targets {
         eprintln!("--- fuzz {t} ({secs} s)");
         let corpus = format!("fuzz/corpus/{t}");
         std::fs::create_dir_all(&corpus).map_err(|e| e.to_string())?;
-        run(cargo_nightly().args([
-            "fuzz",
-            "run",
-            "--fuzz-dir",
-            "fuzz",
-            t,
-            &corpus,
-            "--",
-            &format!("-max_total_time={secs}"),
-            "-rss_limit_mb=2048",
-        ]))?;
+        // ASan keeps every distinct allocation stack forever; the recursive decoders produce
+        // distinct stacks without end, so full-depth stacks grew a 10-minute run past 2 GiB
+        // (nightly run 43618568338, live heap 25 MB). Ten frames keep reports useful and RSS flat.
+        run(cargo_nightly()
+            .env("ASAN_OPTIONS", "malloc_context_size=10")
+            .args([
+                "fuzz",
+                "run",
+                "--fuzz-dir",
+                "fuzz",
+                "--target",
+                &target,
+                t,
+                &corpus,
+                "--",
+                &format!("-max_total_time={secs}"),
+                "-rss_limit_mb=2048",
+            ]))?;
     }
     Ok(())
 }
@@ -730,8 +783,13 @@ fn autobahn_pass(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    // The container reaches the echo server on the host's loopback: through the host network
+    // normally; under rootless Docker (the CI runner) through the gateway address the
+    // runner names in SONGBIRD_AUTOBAHN_HOST (slirp4netns: 10.0.2.2), on Docker's own network.
+    let via_gateway = std::env::var("SONGBIRD_AUTOBAHN_HOST").ok();
+    let target = via_gateway.as_deref().unwrap_or("127.0.0.1");
     let spec = format!(
-        "{{\"outdir\": \"/ab/{name}\", \"servers\": [{{\"agent\": \"{name}\", \"url\": \"ws://127.0.0.1:{port}\"}}], \"cases\": [{}], \"exclude-cases\": [{}], \"exclude-agent-cases\": {{}}}}",
+        "{{\"outdir\": \"/ab/{name}\", \"servers\": [{{\"agent\": \"{name}\", \"url\": \"ws://{target}:{port}\"}}], \"cases\": [{}], \"exclude-cases\": [{}], \"exclude-agent-cases\": {{}}}}",
         quote(cases),
         quote(exclude)
     );
@@ -747,11 +805,16 @@ fn autobahn_pass(
         .map_err(|e| format!("start echo server: {e}"))?;
     std::thread::sleep(Duration::from_millis(300));
     let abs = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+    let network = if via_gateway.is_some() {
+        "bridge"
+    } else {
+        "host"
+    };
     let r = run(Command::new(rt).args([
         "run",
         "--rm",
         "--network",
-        "host",
+        network,
         "-v",
         &format!("{}:/ab:Z", abs.display()),
         AUTOBAHN_IMAGE,

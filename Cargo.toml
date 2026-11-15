@@ -38,7 +38,7 @@ edition = "2024"
 rust-version = "1.95" # the Iggy SDK needs 1.95
 publish = false
 license = "LicenseRef-Proprietary"
-repository = "https://github.com/countradooku/songbird"
+repository = "https://github.com/songbirdchat/songbird"
 
 [workspace.dependencies]
 songbird-types = { path = "crates/types" }
@@ -120,6 +120,8 @@ unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 unused_qualifications = "warn"
+# Set by `cargo xtask sanitize`: binaries keep the system allocator under ASan and TSan.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(songbird_sanitizer)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
