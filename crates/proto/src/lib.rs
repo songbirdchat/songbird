@@ -12,9 +12,12 @@
 //! - [`auth`]: the domain-separated transcript a device signs to authenticate.
 //! - [`system`]: server-signed system frames (notices such as "your device list changed"),
 //!   delivered as mailbox envelopes in a reserved format no user envelope may take.
+//! - [`envelope`]: the prefix reserved for what the server writes into envelopes, and the
+//! franking stamp.
 //! - [`devices`]: the signed device list and the link request.
 //! - [`profile`]: encrypted profiles and sender certificates.
 //! - [`keys`]: the key directory's upload and fetch formats (PQXDH prekeys).
+//! - [`report`]: a report with message franking.
 //! - [`registration`]: the registration request, the transcripts its keys sign, and invite codes
 //!   (`POST /v1/registration`).
 //!
@@ -26,10 +29,12 @@ pub mod auth;
 pub mod close;
 pub mod control;
 pub mod devices;
+pub mod envelope;
 pub mod frame;
 pub mod keys;
 pub mod profile;
 pub mod registration;
+pub mod report;
 pub mod system;
 
 pub use close::CloseCode;
