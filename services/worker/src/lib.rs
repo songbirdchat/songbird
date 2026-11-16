@@ -120,6 +120,8 @@ pub struct WorkerMetrics {
     pub grants_expired: Counter,
     /// Removed devices deleted and verified gone (one per job).
     pub devices_deleted: Counter,
+    /// Accounts whose deletion started for inactivity.
+    pub inactive_deleted: Counter,
 }
 
 impl WorkerMetrics {
@@ -146,6 +148,11 @@ impl WorkerMetrics {
                 "worker_objects_deleted",
                 "Attachment objects deleted",
                 &self.objects_deleted,
+            ),
+            (
+                "worker_inactive_deleted",
+                "Account deletions started for inactivity",
+                &self.inactive_deleted,
             ),
             (
                 "worker_devices_deleted",
@@ -182,6 +189,8 @@ pub struct Worker {
     /// How long every delivery node takes to drop a disabled device (its directory poll
     /// interval with a margin).
     pub propagation: Duration,
+    /// The akd writer; `None` publishes nothing.
+    pub kt: Option<Arc<songbird_akd::Publisher>>,
     /// Metrics.
     pub metrics: WorkerMetrics,
 }
@@ -239,6 +248,14 @@ pub enum Left {
     Objects,
     /// Registry rows remain.
     Rows,
+}
+
+/// An avatar's object name (as `api` writes it, `songbird_api::profiles::avatar_name`).
+fn avatar_name(id: &[u8; 32]) -> String {
+    let mut name = String::with_capacity(66);
+    name.push_str("p/");
+    name.push_str(&ObjectKey(*id).to_hex_unredacted());
+    name
 }
 
 /// An attachment's object name (as `api` writes it).
@@ -320,16 +337,32 @@ impl Worker {
                 .map_err(|_| Left::Unavailable)?;
             self.registry.delete_grant(g).await.map_err(unavailable)?;
         }
+        // Encrypted avatars: every object the account uploaded.
+        let avatars = self
+            .registry
+            .avatars_of(account)
+            .await
+            .map_err(unavailable)?;
+        for a in &avatars {
+            self.s3
+                .delete_object(&avatar_name(a))
+                .await
+                .map_err(|_| Left::Unavailable)?;
+        }
         // Every delivery node has dropped the devices: forget again what a racing send stored.
         tokio::time::sleep(self.propagation).await;
         self.delivery.forget(&devices).await?;
         if self.delivery.any_known(&devices).await? {
             return Err(Left::Mailbox);
         }
-        for g in &grants {
+        for name in grants
+            .iter()
+            .map(object_name)
+            .chain(avatars.iter().map(avatar_name))
+        {
             if self
                 .s3
-                .head_object(&object_name(g))
+                .head_object(&name)
                 .await
                 .map_err(|_| Left::Unavailable)?
                 .is_some()
@@ -433,6 +466,50 @@ impl Worker {
         Ok(())
     }
 
+    /// Inactivity deletion: a wake-up push to every device of an
+    /// account a month and a week before its period ends (the app wakes, makes a request and
+    /// the account counts as used again), then the account's deletion through the outbox, as if
+    /// it had asked itself.
+    pub async fn inactivity(&self) {
+        let found = match self.registry.inactive(SWEEP_BATCH).await {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(error = %e, "inactivity pass failed");
+                return;
+            }
+        };
+        for (level, list) in [(1u8, &found.warn_month), (2u8, &found.warn_week)] {
+            for (account, devices) in list {
+                let jobs: Vec<Job> = devices
+                    .iter()
+                    .filter_map(|d| {
+                        Job::new(Work::Push {
+                            device: *d,
+                            call: false,
+                        })
+                        .ok()
+                    })
+                    .collect();
+                if self.queue.enqueue(&jobs).await.is_ok() {
+                    let _ = self.registry.mark_warned(account, level).await;
+                }
+            }
+        }
+        for account in &found.expired {
+            let Ok(job) = Job::new(Work::DeleteAccount { account: *account }) else {
+                continue;
+            };
+            if let Err(e) = self.registry.begin_account_deletion(account, &job).await {
+                tracing::warn!(error = %e, "inactive account deletion not started");
+            }
+        }
+        if !found.expired.is_empty() {
+            self.metrics
+                .inactive_deleted
+                .inc_by(u64::try_from(found.expired.len()).unwrap_or(u64::MAX));
+        }
+    }
+
     /// Deletes an attachment object, then its record (idempotent).
     ///
     /// # Errors
@@ -480,6 +557,24 @@ impl Worker {
         // Expired KeyPackages are never served; this only stops them taking space.
         if let Err(e) = self.registry.delete_expired_key_packages(SWEEP_BATCH).await {
             tracing::warn!(error = %e, "key package sweep failed");
+        }
+        // Replaced avatars: objects that are no account's current one.
+        match self.registry.stale_avatars(SWEEP_BATCH).await {
+            Ok(ids) => {
+                for id in ids {
+                    if self.s3.delete_object(&avatar_name(&id)).await.is_ok() {
+                        let _ = self.registry.delete_avatar(&id).await;
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "avatar sweep failed"),
+        }
+        self.inactivity().await;
+        // Key transparency: publish what changed as one akd epoch.
+        if let Some(kt) = &self.kt
+            && let Err(e) = kt.publish_pending(&self.registry, SWEEP_BATCH).await
+        {
+            tracing::warn!(error = %e, "transparency publish failed");
         }
         // Expired link tokens are refused already; this only stops them taking space.
         if let Err(e) = self.registry.delete_expired_link_tokens(SWEEP_BATCH).await {

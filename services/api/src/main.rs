@@ -154,6 +154,46 @@ async fn build_messages(
 ///
 /// # Errors
 /// A store is unreachable or a secret unreadable.
+/// `[api.kt]`, if configured: akd's read-only directory on its own connection.
+async fn transparency(s: &ApiSettings) -> Result<Option<songbird_api::kt::Transparency>, BoxError> {
+    let Some(k) = &s.kt else {
+        return Ok(None);
+    };
+    let store = songbird_akd::SurrealStore::connect(Arc::new(
+        songbird_accounts::Db::connect(s.surrealdb.config()?).await?,
+    ))
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(Some(songbird_api::kt::Transparency::new(
+        k.clone(),
+        &*k.secret.resolve_key32()?,
+        &*k.log_key.resolve_key32()?,
+        &*k.vrf_key.resolve_key32()?,
+        store,
+    )?))
+}
+
+/// `[api.profiles]`, if configured.
+fn profiles(
+    s: &ApiSettings,
+    metrics: &ApiMetrics,
+) -> Result<Option<songbird_api::profiles::Profiles>, BoxError> {
+    let Some(p) = &s.profiles else {
+        return Ok(None);
+    };
+    let cert = p
+        .certificate_key
+        .as_ref()
+        .map(songbird_types::SecretRef::resolve_key32)
+        .transpose()?;
+    Ok(Some(songbird_api::profiles::Profiles::new(
+        p.clone(),
+        &*p.secret.resolve_key32()?,
+        cert.as_deref(),
+        metrics.profiles.clone(),
+    )?))
+}
+
 async fn build(
     s: &ApiSettings,
     metrics: ApiMetrics,
@@ -216,7 +256,7 @@ async fn build(
                     metrics.keys.clone(),
                 )?),
                 Some(songbird_api::devices::Devices::new(
-                    k.devices,
+                    k.devices.clone(),
                     &k.throttle,
                     &secret,
                     seed.as_deref(),
@@ -226,6 +266,8 @@ async fn build(
         }
         None => (None, None),
     };
+    let profiles = profiles(s, &metrics)?;
+    let kt = transparency(s).await?;
     let app = Arc::new(App {
         server_name: s.server_name.clone(),
         registry,
@@ -241,6 +283,8 @@ async fn build(
         usernames,
         keys,
         devices,
+        profiles,
+        kt,
     });
     Ok((app, tasks))
 }
@@ -271,7 +315,7 @@ impl Service for Api {
             return songbird_service::idle_until_shutdown(ctx).await;
         };
         let (stop_tx, stop_rx) = watch::channel(false);
-        let (app, send_tasks) = build(&settings, self.metrics, &stop_rx).await?;
+        let (app, send_tasks) = Box::pin(build(&settings, self.metrics, &stop_rx)).await?;
         let listener = tokio::net::TcpListener::bind(settings.listen).await?;
         tracing::info!(tls = self.tls.is_some(), "api listening");
         let server = tokio::spawn(songbird_api::server::serve(

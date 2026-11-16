@@ -10,15 +10,15 @@
 //! [`ed25519_public_key_ok`] first.
 //!
 //! Signatures are verified with aws-lc-rs, which refuses
-//! non-canonical `S`. `curve25519-dalek` is used only for the point checks aws-lc-rs does not
-//! expose; it will carry `XEdDSA` and the username hash in a separate implementation (
-//! implement the protocols, do not link libsignal).
+//! non-canonical `S`. `curve25519-dalek` is used for point checks, XEdDSA, and username hashing.
 #![forbid(unsafe_code)]
 
 pub mod kem;
 pub mod mls;
 pub mod provisioning;
+pub mod sealed;
 pub mod username;
+pub mod webauthn;
 pub mod xeddsa;
 
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
