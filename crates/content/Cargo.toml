@@ -8,9 +8,13 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# The attachment format's sizes are the server's grant arithmetic.
+songbird-proto.workspace = true
 aws-lc-rs.workspace = true
 prost.workspace = true
 thiserror.workspace = true
+# Wipes attachment keys and plaintext buffers.
+zeroize.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
