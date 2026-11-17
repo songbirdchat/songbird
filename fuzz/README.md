@@ -19,6 +19,8 @@ Every decoder that touches untrusted input has a libFuzzer target here. The crat
 | `kt` | akd lookup, history and audit proof decoders and verification; signed heads | `songbird-akd` |
 | `content` | padded plaintext and encrypted content decoders and validation | `songbird-content` |
 | `franking` | franking stamps in front of envelopes; report bodies | `songbird-proto` |
+| `mls_wire` | `PrivateMessage` prefix, commit bundle, `GroupInfo` signer | `songbird-groups` |
+| `mls_commit` | commit bundles against a real post-quantum group; stored group records | `songbird-groups` |
 
 ```bash
 cargo xtask fuzz --secs 60            # every target, 60 s each (CI fast checks do not fuzz)

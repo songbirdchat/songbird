@@ -350,6 +350,16 @@ impl Service for Delivery {
         let (stop_tx, stop_rx) = watch::channel(false);
         let (directory, follow) = load_directory(self.registry, self.directory).await?;
         let franking = franker(self.settings.franking_key.as_ref())?;
+        // The channel rate class's per-node part, at the cluster's rates.
+        let channels = Arc::new(self.settings.requests.as_ref().map_or_else(
+            songbird_send::groups::ChannelBudget::default,
+            |r| {
+                songbird_send::groups::ChannelBudget::new(
+                    r.limits.channel_per_sec,
+                    r.limits.channel_burst,
+                )
+            },
+        ));
         let gate = match (&self.settings.requests, &follow) {
             (Some(r), Some((registry, ..))) => {
                 let secret = r.secret.resolve_key32()?;
@@ -389,6 +399,17 @@ impl Service for Delivery {
                 |(_, n)| *n,
             ),
             gate: gate.map(|(g, _)| g),
+            // Group rosters come from the registry; a static development directory
+            // has no groups, and group messages are refused as unavailable.
+            rosters: follow.as_ref().map(|(registry, ..)| {
+                let r: Arc<dyn songbird_send::Rosters> =
+                    Arc::new(songbird_send::RegistryRosters::new(
+                        Arc::clone(registry),
+                        songbird_send::groups::ROSTER_TTL,
+                    ));
+                r
+            }),
+            channels,
         });
         let mut pusher_task = None;
         if let Some(jobs) = self.jobs {

@@ -33,15 +33,14 @@ pub mod config;
 pub mod directory;
 pub mod franking;
 pub mod gate;
+pub mod groups;
 pub mod push;
 pub mod system;
 
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use songbird_mailbox::{
-    MailboxError, MlsCommit, NewEnvelope, Payload, StoreOutcome, StoreRequest, StoreSend,
-};
+use songbird_mailbox::{MailboxError, NewEnvelope, Payload, StoreOutcome, StoreRequest, StoreSend};
 use songbird_proto::control;
 use songbird_proto::frame::{RejectReason, SendFrame, SendPayload, SendStatus};
 use songbird_router::{Live, Routed, Router};
@@ -54,6 +53,7 @@ pub use config::LimitsConfig;
 pub use directory::{Directory, LiveDirectory, Mismatch};
 pub use franking::{Franker, Frankers};
 pub use gate::{Admit, Gate, GateKeys, MemoryGate, RegistryGate, RequestLimits};
+pub use groups::{MemoryRosters, RegistryRosters, Roster, Rosters};
 pub use push::{PushMetrics, Pusher};
 
 /// The device a sealed send (`PUT /v1/messages/sealed`) passes as its sender: no real
@@ -72,6 +72,10 @@ pub struct Policy {
     pub gate: Option<Arc<dyn Gate>>,
     /// Most other accounts one broadcast may address.
     pub max_broadcast_accounts: u32,
+    /// Group rosters. Without them a group message is refused as unavailable.
+    pub rosters: Option<Arc<dyn Rosters>>,
+    /// The channel rate class: posts per channel on this node.
+    pub channels: Arc<groups::ChannelBudget>,
 }
 
 impl Default for Policy {
@@ -80,6 +84,8 @@ impl Default for Policy {
             franking: None,
             gate: None,
             max_broadcast_accounts: RequestLimits::default().max_broadcast_accounts,
+            rosters: None,
+            channels: Arc::default(),
         }
     }
 }
@@ -90,6 +96,8 @@ impl std::fmt::Debug for Policy {
             .field("franking", &self.franking)
             .field("gate", &self.gate.is_some())
             .field("max_broadcast_accounts", &self.max_broadcast_accounts)
+            .field("rosters", &self.rosters.is_some())
+            .field("channels", &self.channels)
             .finish()
     }
 }
@@ -127,6 +135,10 @@ pub enum Lane {
 /// Retry hint (milliseconds) for a send refused because the store is unavailable.
 pub const RETRY_MS: u32 = 1_000;
 
+/// Longest a channel post waits for the cluster-wide rate class in `valkey-hot` before the
+/// per-node budget decides alone.
+pub const CHANNEL_GATE_WAIT: Duration = Duration::from_millis(250);
+
 /// Counters of the send path. Clones share their counts: `delivery` hands in its own counters
 /// (metric names unchanged), `api` registers a set under its own prefix.
 #[derive(Debug, Clone, Default)]
@@ -151,6 +163,9 @@ pub struct SendMetrics {
     pub requests_dropped: Counter,
     /// Broadcast sends stored.
     pub broadcasts: Counter,
+    /// Channel posts the per-node budget alone admitted, `valkey-hot` being unreachable or slow
+    /// (degraded mode).
+    pub channel_local_only: Counter,
     /// From the request read to the send durably stored, group commit included.
     pub store_seconds: ShardedHistogram,
 }
@@ -196,6 +211,11 @@ impl SendMetrics {
                 &self.requests_dropped,
             ),
             ("broadcasts", "Broadcast sends stored", &self.broadcasts),
+            (
+                "channel_rate_local_only",
+                "Channel posts admitted by the per-node budget alone (valkey-hot unreachable)",
+                &self.channel_local_only,
+            ),
         ] {
             m.register(&format!("{prefix}_{name}"), help, c.clone())?;
         }
@@ -266,15 +286,32 @@ impl<M: StoreSend, R: Router> SendPath<'_, M, R> {
         scratch: &mut Vec<DeviceId>,
     ) -> Result<StoreOutcome, SendStatus> {
         let m = self.metrics;
-        if let Err(status) = self.check(sender, &s.payload, scratch) {
-            m.sends_rejected.inc();
-            return Err(status);
-        }
-        let lane = match self.lane(sender, s) {
-            Ok(l) => l,
-            Err(status) => {
+        let lane = if let Some(group) = s.hints.group {
+            // A group message: membership is the authorization and the roster the
+            // recipients; the device-list and contact checks do not apply.
+            if let Err(status) = self.group_recipients(sender, &group, s).await {
                 m.sends_rejected.inc();
                 return Err(status);
+            }
+            if s.payload.is_empty() {
+                // The sender is the group's only device: nothing to store.
+                return Ok(StoreOutcome {
+                    seqs: Vec::new(),
+                    replayed: false,
+                });
+            }
+            Lane::Group
+        } else {
+            if let Err(status) = self.check(sender, &s.payload, scratch) {
+                m.sends_rejected.inc();
+                return Err(status);
+            }
+            match self.lane(sender, s) {
+                Ok(l) => l,
+                Err(status) => {
+                    m.sends_rejected.inc();
+                    return Err(status);
+                }
             }
         };
         match self.admit(sender, lane).await {
@@ -333,6 +370,95 @@ impl<M: StoreSend, R: Router> SendPath<'_, M, R> {
                 .inc_by(u64::try_from(recipients).unwrap_or(u64::MAX));
         }
         Ok(outcome)
+    }
+
+    /// A group message's recipients: the body is an application `PrivateMessage` of
+    /// the frame's group at the roster's epoch (or the one before), from a device in the roster;
+    /// the recipients become the roster minus the sender.
+    ///
+    /// # Errors
+    /// Invalid group message, not a member (also for a group that does not exist), stale epoch,
+    /// or unavailable when no roster store is configured or it is unreachable.
+    pub async fn group_recipients(
+        &self,
+        sender: &DeviceId,
+        group: &[u8; 16],
+        s: &mut SendFrame,
+    ) -> Result<(), SendStatus> {
+        let invalid = || reject(RejectReason::InvalidGroupMessage, 0);
+        let SendPayload::Shared { devices, body } = &mut s.payload else {
+            return Err(invalid());
+        };
+        let p = songbird_proto::mls::private_prefix(body).map_err(|_| invalid())?;
+        if p.group != *group || p.content_type != songbird_proto::mls::CONTENT_APPLICATION {
+            return Err(invalid());
+        }
+        let Some(rosters) = &self.policy.rosters else {
+            return Err(reject(RejectReason::Unavailable, RETRY_MS));
+        };
+        let roster = rosters
+            .roster(group, p.epoch)
+            .await
+            .map_err(|()| reject(RejectReason::Unavailable, RETRY_MS))?
+            .ok_or_else(|| reject(RejectReason::NotMember, 0))?;
+        let Some(role) = roster.role(sender) else {
+            return Err(reject(RejectReason::NotMember, 0));
+        };
+        // "Only admins can send", a channel's subscribers.
+        if role < roster.send_min {
+            return Err(reject(RejectReason::NotAllowed, 0));
+        }
+        if p.epoch != roster.epoch && p.epoch.checked_add(1) != Some(roster.epoch) {
+            return Err(reject(RejectReason::StaleEpoch, 0));
+        }
+        // The channel rate class: a post reaches every subscriber.
+        if roster.is_channel() {
+            self.channel_class(group).await?;
+        }
+        devices.clear();
+        // A deleted account's or removed device stays in the roster until a member commits its
+        // removal; it gets nothing meanwhile.
+        let dir = self.directory.load();
+        devices.extend(
+            roster
+                .devices()
+                .filter(|d| *d != sender && dir.contains(d))
+                .copied(),
+        );
+        Ok(())
+    }
+
+    /// The channel rate class: one budget per private channel, shared by every node and
+    /// both transports (a GCRA record in `valkey-hot`, through the gate), with this node's own
+    /// budget in front of it.
+    ///
+    /// - **The per-node budget first** (no round trip): a node already over the class refuses
+    ///   without asking `valkey-hot`.
+    /// - **Then the cluster's**, waiting at most [`CHANNEL_GATE_WAIT`].
+    /// - **If `valkey-hot` is unreachable or slow, the per-node budget's decision stands**
+    ///   (counted as `channel_rate_local_only`): channel posts keep flowing at the per-node
+    /// rate, as before, rather than stopping every channel. Admins are authorized
+    ///   posters, each also under their device's own budget; failing closed would turn a
+    ///   `valkey-hot` outage into a channel outage. The runbook covers it.
+    ///
+    /// # Errors
+    /// Rate limited, with the wait.
+    async fn channel_class(&self, group: &[u8; 16]) -> Result<(), SendStatus> {
+        if let Err(wait) = self.policy.channels.take(group, Instant::now()) {
+            let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1);
+            return Err(reject(RejectReason::RateLimited, ms));
+        }
+        let Some(gate) = &self.policy.gate else {
+            return Ok(());
+        };
+        match tokio::time::timeout(CHANNEL_GATE_WAIT, gate.channel(group)).await {
+            Ok(Admit::Allow | Admit::Drop) => Ok(()),
+            Ok(Admit::Limited(ms)) => Err(reject(RejectReason::RateLimited, ms.max(1))),
+            Ok(Admit::Unavailable) | Err(_) => {
+                self.metrics.channel_local_only.inc();
+                Ok(())
+            }
+        }
     }
 
     /// The checks that need no store: no envelope in the reserved system-frame format, no device
@@ -694,10 +820,9 @@ pub fn store_request(s: &SendFrame) -> StoreRequest {
             .expire_after_s
             .map(|t| Duration::from_secs(u64::from(t))),
         idempotency_key: Some(s.idempotency_key),
-        mls: s.mls.map(|c| MlsCommit {
-            group: c.group,
-            epoch: c.epoch,
-        }),
+        // Commits no longer come through the send path (PROTOCOL §6.3; the frame's MLS flag is
+        // retired), so nothing here asks the mailbox to order an epoch.
+        mls: None,
         payload,
     }
 }
