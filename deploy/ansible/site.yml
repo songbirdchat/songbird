@@ -33,3 +33,10 @@
   roles:
     - secrets
     - songbird
+
+- name: Monitoring (Prometheus and Alertmanager on the bastion)
+  hosts: bastion
+  become: true
+  roles:
+    - secrets
+    - monitoring

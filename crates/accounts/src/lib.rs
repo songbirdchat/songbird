@@ -36,6 +36,7 @@ macro_rules! mark_prune {
 }
 
 mod db;
+pub mod push_store;
 pub mod push_token;
 
 use std::time::Duration;
@@ -57,6 +58,7 @@ pub mod packs;
 pub mod profile;
 pub mod reports;
 pub use db::{Db, DbError, SurrealSettings};
+pub use push_store::PushStore;
 
 /// Ed25519 public key length.
 pub const AUTH_KEY_LEN: usize = 32;
@@ -67,6 +69,12 @@ pub const ATTACHMENT_MAX_AGE: Duration = Duration::from_hours(30 * 24);
 pub const GRANT_MAX_AGE: Duration = Duration::from_hours(24);
 
 const SCHEMA: &str = "
+-- Legacy: push registrations live in their own database now. The table stays
+-- defined (and empty once moved) so deletions can still clear and verify rows written before the
+-- move; dropped when every environment has moved.
+DEFINE TABLE IF NOT EXISTS push_token SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS sealed ON push_token TYPE bytes;
+DEFINE FIELD IF NOT EXISTS at ON push_token TYPE datetime;
 DEFINE TABLE IF NOT EXISTS account SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS at ON account TYPE datetime;
 DEFINE FIELD IF NOT EXISTS deleting ON account TYPE bool;
@@ -179,9 +187,6 @@ DEFINE FIELD IF NOT EXISTS expires ON report TYPE datetime;
 DEFINE INDEX IF NOT EXISTS report_expires ON report FIELDS expires;
 DEFINE TABLE IF NOT EXISTS directory SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS version ON directory TYPE int;
-DEFINE TABLE IF NOT EXISTS push_token SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS sealed ON push_token TYPE bytes;
-DEFINE FIELD IF NOT EXISTS at ON push_token TYPE datetime;
 DEFINE TABLE IF NOT EXISTS upload_grant SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS device ON upload_grant TYPE bytes;
 DEFINE FIELD IF NOT EXISTS size ON upload_grant TYPE int;
@@ -335,6 +340,11 @@ pub enum RegistryError {
     /// No such community.
     #[error("not found")]
     NotFound,
+    /// The transaction kept losing write conflicts to concurrent changes of the same rows for
+    /// longer than the retry budget. Nothing was written; the caller may retry later
+    /// (the API answers 503).
+    #[error("busy: concurrent changes, retry later")]
+    Busy,
 }
 
 /// One device's stored keys (opaque stored forms, `songbird_proto::keys`).
@@ -443,8 +453,86 @@ pub struct NewAccount {
     pub allowance: u32,
 }
 
-/// How many times a statement that conflicts with a concurrent transaction is retried.
-const CONFLICT_RETRIES: u32 = 8;
+/// How many times a transaction that lost a write conflict is retried, at most.
+const CONFLICT_RETRIES: u32 = 20;
+
+/// How long one call may spend retrying lost write conflicts before it answers
+/// [`RegistryError::Busy`].
+const CONFLICT_BUDGET: Duration = Duration::from_millis(1500);
+
+/// Lost write conflicts retried, process-wide: aggregates only, no labels (invariant 6).
+static CONFLICT_RETRIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Calls answered [`RegistryError::Busy`], process-wide.
+static CONFLICT_BUSY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A process-wide counter a service exports: (name, help, its value at scrape).
+pub type CounterSpec = (&'static str, &'static str, fn() -> u64);
+
+/// The registry's conflict counters, for a service to export (`songbird_registry_*`, runbook
+/// "Registry busy" in `docs/RUNBOOKS/jobs-push-api-worker.md`): (name, help, read at scrape).
+pub const METRICS: [CounterSpec; 2] = [
+    (
+        "registry_conflict_retries",
+        "Registry transactions retried after losing a write conflict",
+        || CONFLICT_RETRIED.load(std::sync::atomic::Ordering::Relaxed),
+    ),
+    (
+        "registry_busy",
+        "Registry calls answered busy: write conflicts outlasted the retry budget",
+        || CONFLICT_BUSY.load(std::sync::atomic::Ordering::Relaxed),
+    ),
+];
+
+/// Backoff between retries of a transaction that lost a write conflict: full jitter
+/// (a uniformly random wait up to an exponentially growing cap, 2 ms doubling to 128 ms), bounded
+/// by [`CONFLICT_RETRIES`] attempts and [`CONFLICT_BUDGET`] of time. Without the jitter, racing
+/// writers that lost to the same commit all wake at the same instant and collide again, round
+/// after round, until one of them runs out of attempts. How often a call loses is not bounded by
+/// the number of competing winners: `SurrealKV` counts commits still in flight or awaiting their
+/// fsync as conflicts, so the bound is a time budget.
+pub(crate) struct Backoff {
+    attempt: u32,
+    started: std::time::Instant,
+}
+
+impl Backoff {
+    pub(crate) fn new() -> Self {
+        Self {
+            attempt: 0,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// The upper bound of the wait before retry `attempt` (1-based).
+    fn cap(attempt: u32) -> Duration {
+        Duration::from_millis(1u64 << attempt.clamp(1, 7))
+    }
+
+    /// Waits before the next attempt after a lost conflict; [`RegistryError::Busy`] once the
+    /// attempts or the time budget are spent.
+    pub(crate) async fn conflicted(&mut self) -> Result<(), RegistryError> {
+        if self.attempt >= CONFLICT_RETRIES || self.started.elapsed() >= CONFLICT_BUDGET {
+            CONFLICT_BUSY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tracing::warn!(
+                attempts = self.attempt,
+                "registry busy: write conflicts outlasted the retry budget"
+            );
+            return Err(RegistryError::Busy);
+        }
+        CONFLICT_RETRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.attempt += 1;
+        let cap = u64::try_from(Self::cap(self.attempt).as_micros()).unwrap_or(u64::MAX);
+        let mut r = [0u8; 8];
+        // No randomness only loses the jitter, never the bound.
+        let wait = if getrandom::fill(&mut r).is_ok() {
+            u64::from_le_bytes(r) % (cap + 1)
+        } else {
+            cap
+        };
+        tokio::time::sleep(Duration::from_micros(wait)).await;
+        Ok(())
+    }
+}
 
 /// Whether a failure is SurrealDB's "transaction conflict, retry" (as a statement kind or an RPC
 /// error code; which one depends on where the conflict is detected).
@@ -529,8 +617,6 @@ pub struct Remnants {
     pub account: u64,
     /// Device rows.
     pub devices: u64,
-    /// Push tokens of the devices.
-    pub push_tokens: u64,
     /// Upload grants and unfinished packs of the devices.
     pub grants: u64,
     /// Usernames still naming the account.
@@ -696,7 +782,7 @@ impl Registry {
                 var("code", bytes(invite.map_or(&[0u8; 32][..], |c| &c[..]))),
             ]
         };
-        let mut attempt = 0;
+        let mut backoff = Backoff::new();
         loop {
             match self.db.query(&sql, vars()).await {
                 Ok(_) => return Ok(()),
@@ -706,10 +792,7 @@ impl Registry {
                 Err(DbError::Statement(kind)) if kind.contains("AlreadyExists") => {
                     return Err(RegistryError::Exists);
                 }
-                Err(e) if is_conflict(&e) && attempt < CONFLICT_RETRIES => {
-                    attempt += 1;
-                    tokio::time::sleep(Duration::from_millis(2u64 << attempt.min(6))).await;
-                }
+                Err(e) if is_conflict(&e) => backoff.conflicted().await?,
                 Err(e) => return Err(e.into()),
             }
         }
@@ -739,7 +822,7 @@ impl Registry {
                 var("ttl", int(expires_in.as_secs())),
             ]
         };
-        let mut attempt = 0;
+        let mut backoff = Backoff::new();
         loop {
             match self.db.query(sql, vars()).await {
                 Ok(_) => return Ok(()),
@@ -749,10 +832,7 @@ impl Registry {
                 Err(DbError::Statement(kind)) if kind.contains("AlreadyExists") => {
                     return Err(RegistryError::Exists);
                 }
-                Err(e) if is_conflict(&e) && attempt < CONFLICT_RETRIES => {
-                    attempt += 1;
-                    tokio::time::sleep(Duration::from_millis(2u64 << attempt.min(6))).await;
-                }
+                Err(e) if is_conflict(&e) => backoff.conflicted().await?,
                 Err(e) => return Err(e.into()),
             }
         }
@@ -1125,17 +1205,14 @@ impl Registry {
         sql: &str,
         vars: impl Fn() -> Vec<(String, Value)>,
     ) -> Result<(), RegistryError> {
-        let mut attempt = 0;
+        let mut backoff = Backoff::new();
         loop {
             match self.db.query(sql, vars()).await {
                 Ok(_) => return Ok(()),
                 Err(DbError::Statement(kind)) if kind == "Thrown" => {
                     return Err(RegistryError::Invite);
                 }
-                Err(e) if is_conflict(&e) && attempt < CONFLICT_RETRIES => {
-                    attempt += 1;
-                    tokio::time::sleep(Duration::from_millis(2u64 << attempt.min(6))).await;
-                }
+                Err(e) if is_conflict(&e) => backoff.conflicted().await?,
                 Err(e) => return Err(e.into()),
             }
         }
@@ -1218,7 +1295,7 @@ impl Registry {
              FOR $k IN $kem { CREATE otkem:[$d, $k[0]] SET device = $d, blob = $k[1] RETURN NONE; };
              COMMIT TRANSACTION;",
         );
-        let mut attempt = 0;
+        let mut backoff = Backoff::new();
         loop {
             match self.db.query(&sql, vars.clone()).await {
                 Ok(_) => return Ok(()),
@@ -1227,10 +1304,7 @@ impl Registry {
                     "Thrown:full" => return Err(RegistryError::Full),
                     "Thrown:incomplete" => return Err(RegistryError::Incomplete),
                     k if k.contains("AlreadyExists") => return Err(RegistryError::Duplicate),
-                    k if k == db::TRANSACTION_CONFLICT && attempt < CONFLICT_RETRIES => {
-                        attempt += 1;
-                        tokio::time::sleep(Duration::from_millis(2u64 << attempt.min(6))).await;
-                    }
+                    k if k == db::TRANSACTION_CONFLICT => backoff.conflicted().await?,
                     _ => return Err(DbError::Statement(kind).into()),
                 },
                 Err(e) => return Err(e.into()),
@@ -1456,17 +1530,14 @@ impl Registry {
              };
              COMMIT TRANSACTION;",
         );
-        let mut attempt = 0;
+        let mut backoff = Backoff::new();
         loop {
             match self.db.query(&sql, vars.clone()).await {
                 Ok(_) => return Ok(()),
                 Err(DbError::Statement(kind)) => match kind.as_str() {
                     "Thrown:full" => return Err(RegistryError::Full),
                     k if k.contains("AlreadyExists") => return Err(RegistryError::Duplicate),
-                    k if k == db::TRANSACTION_CONFLICT && attempt < CONFLICT_RETRIES => {
-                        attempt += 1;
-                        tokio::time::sleep(Duration::from_millis(2u64 << attempt.min(6))).await;
-                    }
+                    k if k == db::TRANSACTION_CONFLICT => backoff.conflicted().await?,
                     _ => return Err(DbError::Statement(kind).into()),
                 },
                 Err(e) => return Err(e.into()),
@@ -1899,16 +1970,13 @@ impl Registry {
         &self,
         account: &AccountId,
         devices: &[DeviceId],
-        push_index: &[[u8; 32]],
     ) -> Result<Remnants, RegistryError> {
         let ds: Vec<Value> = devices.iter().map(|d| bytes(d.as_bytes())).collect();
-        let ps: Vec<Value> = push_index.iter().map(|p| bytes(p)).collect();
         let v = self
             .db
             .query(
                 "RETURN count(SELECT id FROM account:[$a]);
                  RETURN count(SELECT id FROM device WHERE account = $a OR meta::id(id)[0] IN $ds);
-                 RETURN count(SELECT id FROM push_token WHERE meta::id(id)[0] IN $ps);
                  RETURN count(SELECT id FROM upload_grant WHERE device IN $ds)
                    + count(SELECT id FROM pack WHERE device IN $ds);
                  RETURN count(SELECT id FROM username WHERE account = $a);
@@ -1925,7 +1993,6 @@ impl Registry {
                 vec![
                     var("a", bytes(account.as_bytes())),
                     var("ds", Value::Array(ds)),
-                    var("ps", Value::Array(ps)),
                 ],
             )
             .await?;
@@ -1938,64 +2005,13 @@ impl Registry {
         Ok(Remnants {
             account: n(0)?,
             devices: n(1)?,
-            push_tokens: n(2)?,
-            grants: n(3)?,
-            usernames: n(4)?,
-            links: n(5)?,
-            prekeys: n(6)?,
-            group_requests: n(7)?,
-            group_marks: n(8)?,
+            grants: n(2)?,
+            usernames: n(3)?,
+            links: n(4)?,
+            prekeys: n(5)?,
+            group_requests: n(6)?,
+            group_marks: n(7)?,
         })
-    }
-
-    // ----- push tokens -----
-
-    /// Stores (or replaces) a device's sealed push token under its keyed hash.
-    ///
-    /// # Errors
-    /// [`RegistryError`].
-    pub async fn put_push_token(
-        &self,
-        index: &[u8; 32],
-        sealed: &[u8],
-    ) -> Result<(), RegistryError> {
-        self.db
-            .query(
-                "UPSERT push_token:[$p] SET sealed = $s, at = time::now() RETURN NONE;",
-                vec![var("p", bytes(index)), var("s", bytes(sealed))],
-            )
-            .await?;
-        Ok(())
-    }
-
-    /// A device's sealed push token.
-    ///
-    /// # Errors
-    /// [`RegistryError`].
-    pub async fn push_token(&self, index: &[u8; 32]) -> Result<Option<Bytes>, RegistryError> {
-        let v = self
-            .db
-            .query1(
-                "SELECT VALUE sealed FROM ONLY push_token:[$p];",
-                vec![var("p", bytes(index))],
-            )
-            .await?;
-        Ok(v.as_bytes().cloned())
-    }
-
-    /// Deletes push tokens (unregistered, or their device deleted).
-    ///
-    /// # Errors
-    /// [`RegistryError`].
-    pub async fn delete_push_tokens(&self, index: &[[u8; 32]]) -> Result<(), RegistryError> {
-        let ps: Vec<Value> = index.iter().map(|p| bytes(p)).collect();
-        self.db
-            .query(
-                "FOR $p IN $ps { DELETE push_token:[$p] RETURN NONE; };",
-                vec![var("ps", Value::Array(ps))],
-            )
-            .await?;
-        Ok(())
     }
 
     // ----- uploads and attachments -----
@@ -2424,4 +2440,52 @@ pub fn push_index(secret: &[u8; 32], device: &DeviceId) -> [u8; 32] {
         out.copy_from_slice(t);
     }
     out
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use std::time::{Duration, Instant};
+
+    use super::{Backoff, CONFLICT_BUDGET, CONFLICT_RETRIES, RegistryError};
+
+    #[test]
+    fn the_cap_doubles_from_2_ms_to_128_ms() {
+        let caps: Vec<u64> = (1..=9)
+            .map(|a| u64::try_from(Backoff::cap(a).as_millis()).unwrap())
+            .collect();
+        assert_eq!(caps, [2, 4, 8, 16, 32, 64, 128, 128, 128]);
+    }
+
+    #[tokio::test]
+    async fn retries_end_in_busy_within_the_budget_plus_one_wait() {
+        let start = Instant::now();
+        let mut b = Backoff::new();
+        let mut retries = 0;
+        while b.conflicted().await.is_ok() {
+            retries += 1;
+        }
+        assert!(retries <= CONFLICT_RETRIES);
+        // The budget is checked before each wait, and one wait is at most the largest cap.
+        assert!(start.elapsed() < CONFLICT_BUDGET + Backoff::cap(7) + Duration::from_millis(250));
+    }
+
+    #[tokio::test]
+    async fn the_attempt_limit_ends_retries_even_with_time_left() {
+        let mut b = Backoff::new();
+        b.attempt = CONFLICT_RETRIES;
+        assert!(matches!(b.conflicted().await, Err(RegistryError::Busy)));
+    }
+
+    #[tokio::test]
+    async fn the_time_budget_ends_retries_even_with_attempts_left() {
+        let busy = || (super::METRICS[1].2)();
+        let before = busy();
+        let mut b = Backoff::new();
+        b.started = Instant::now().checked_sub(CONFLICT_BUDGET).unwrap();
+        assert!(matches!(b.conflicted().await, Err(RegistryError::Busy)));
+        // Counted for the runbook's alert (process-wide; other tests may add to it too).
+        assert!(busy() > before);
+    }
 }
