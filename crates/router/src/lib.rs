@@ -12,7 +12,7 @@
 //!   then drains from the mailbox.
 //! - Ephemeral events go through a separate, smaller lane and are simply dropped when it is full.
 //!
-//! Milestone 1 ships [`LocalRouter`] (one process). Milestone 4 adds the Valkey pub/sub router
+//! [`LocalRouter`] is process-local. Multiple nodes use the Valkey pub/sub router
 //! (one channel per device) behind the same trait.
 #![forbid(unsafe_code)]
 
@@ -80,6 +80,36 @@ impl Signals {
     fn replace(&self) {
         self.replaced.store(true, Ordering::Release);
         self.notify.notify_one();
+    }
+}
+
+/// The class of an event in the ephemeral lane. The server writes it in front of each
+/// payload it routes, so the receiving session hands an attention event (a nudge, which passed
+/// the attention budgets and blocks) to the client in its own frame, and an event a client sent
+/// as an ordinary ephemeral can never pass for one. Clients never write it.
+pub mod class {
+    use bytes::{BufMut as _, Bytes, BytesMut};
+
+    /// An ordinary ephemeral event (typing, presence).
+    pub const EPHEMERAL: u8 = 0;
+    /// An attention event.
+    pub const ATTENTION: u8 = 1;
+
+    /// `payload` with its class in front, for the lane.
+    #[must_use]
+    pub fn tag(class: u8, payload: &[u8]) -> Bytes {
+        let mut b = BytesMut::with_capacity(1 + payload.len());
+        b.put_u8(class);
+        b.put_slice(payload);
+        b.freeze()
+    }
+
+    /// The class and the payload of what the lane carried (`None`: nothing after the class).
+    #[must_use]
+    pub fn untag(b: &Bytes) -> Option<(u8, Bytes)> {
+        let c = *b.first()?;
+        let payload = b.slice(1..);
+        (!payload.is_empty()).then_some((c, payload))
     }
 }
 
