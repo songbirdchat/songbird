@@ -240,6 +240,7 @@ async fn stack(limits: Limits, sends_per_sec: u32, send_burst: u32) -> Option<St
         // Devices, with the system key, so a link and a new list are announced.
         // Profiles and sealed sender, the flag on.
         storage: None,
+        vault: None,
         kt: None,
         profiles: Some(
             songbird_api::profiles::Profiles::new(
