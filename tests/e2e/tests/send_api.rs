@@ -182,8 +182,10 @@ async fn stack(limits: Limits, sends_per_sec: u32, send_burst: u32) -> Option<St
         groups: None,
     };
     let app = Arc::new(App {
+        plans: songbird_api::plans::Plans::default(),
         requests: None,
         reports: None,
+        support: None,
         calls: None,
         server_name: API.into(),
         push_store: Arc::new(
@@ -750,8 +752,8 @@ async fn a_system_notice_reaches_the_device_signed_and_a_forged_one_never_does()
     );
 }
 
-/// A device whose one-time prekeys run low is told once, with a notice signed by the system key
-///, and not again within the hour.
+/// A device whose one-time prekeys run low is told once, with a notice signed by the system key,
+/// and not again within the hour.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_low_on_prekeys_is_told_once() {
     use aws_lc_rs::kem::{DecapsulationKey, ML_KEM_1024};
