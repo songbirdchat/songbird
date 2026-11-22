@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds Songbird for the iOS simulator with its Notification Service Extension , without an Apple account: `nsh package --target ios-simulator`, then the extension
-# compiled for the simulator, placed in the app's PlugIns, both signed ad hoc.
+# Builds Songbird for the iOS simulator with its Notification Service Extension and its screen-sharing broadcast extension, without an Apple account:
+# `nsh package --target ios-simulator`, then the extensions compiled for the simulator, placed
+# in the app's PlugIns, all signed ad hoc.
 #   apps/ios/build-simulator.sh [out-dir]   →   <out-dir>/Songbird.app
 # Real APNs tokens and PushKit need the registered bundle IDs and a provisioning profile.
 set -euo pipefail
@@ -9,6 +10,8 @@ out=${1:-$here/build}
 mkdir -p "$out"
 (cd "$here/../ui" && SONGBIRD_PREVIEW_BUILD=1 nsh package --target ios-simulator -o "$out")
 app="$out/Songbird.app"
+# The alternate app icons, before signing.
+"$here/alternate-icons.sh" "$app" iphonesimulator
 appex="$app/PlugIns/SongbirdNotify.appex"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 mkdir -p "$appex"
@@ -21,5 +24,17 @@ xcrun --sdk iphonesimulator swiftc \
   -o "$appex/SongbirdNotify"
 cp "$here/NotificationService/Info.plist" "$appex/Info.plist"
 codesign --force --sign - --timestamp=none "$appex"
+# The screen-sharing extension, the same way.
+screen="$app/PlugIns/SongbirdScreen.appex"
+mkdir -p "$screen"
+xcrun --sdk iphonesimulator swiftc \
+  -target arm64-apple-ios17.0-simulator -sdk "$sdk" \
+  -module-name SongbirdScreen -parse-as-library -application-extension -O \
+  -Xlinker -e -Xlinker _NSExtensionMain -Xlinker -rpath -Xlinker @executable_path/../../Frameworks \
+  -framework ReplayKit -framework Accelerate \
+  "$here/ScreenShare/SampleHandler.swift" \
+  -o "$screen/SongbirdScreen"
+cp "$here/ScreenShare/Info.plist" "$screen/Info.plist"
+codesign --force --sign - --timestamp=none "$screen"
 codesign --force --sign - --timestamp=none --preserve-metadata=entitlements "$app"
 echo "$app"
