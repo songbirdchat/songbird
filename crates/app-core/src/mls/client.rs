@@ -19,6 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use openmls::prelude::tls_codec::Deserialize as _;
 use openmls::prelude::*;
+use prost::Message as _;
 use songbird_content::schema::{
     Content, DataMessage, Text, content::Body, data_message, group_update,
 };
@@ -539,44 +540,32 @@ impl<N: Net> Messenger<N> {
         files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
         text: &str,
     ) -> Result<[u8; 16]> {
-        let fetches = self.group_devices(gid)?.len().saturating_sub(1).max(1);
-        let mut pointers = Vec::with_capacity(files.len());
-        let mut preview = String::new();
-        for (bytes, meta) in &files {
-            let (mut p, ct) = crate::attachments::encrypt(bytes, meta)?;
-            let id = crate::attachments::upload(&self.net, &ct, fetches).await?;
-            p.object_id = id.to_vec();
-            p.uploaded_at_ms = now_ms();
-            if preview.is_empty() {
-                preview = crate::messenger::attachment_label(&p);
-            }
-            pointers.push(p);
-        }
-        let message = songbird_content::schema::Message {
-            text: (!text.is_empty()).then(|| Text {
-                body: text.into(),
-                spans: Vec::new(),
-            }),
-            attachments: pointers,
-            ..Default::default()
-        };
-        let data = DataMessage {
-            group_id: gid.to_vec(),
-            kind: Some(data_message::Kind::Message(message)),
-            ..Default::default()
-        };
-        let shown = if text.is_empty() {
-            preview
-        } else {
-            text.to_owned()
-        };
-        let id = self.send_group_data(gid, data, &shown).await?;
-        let me = self.local.account;
-        for (i, (bytes, _)) in files.iter().enumerate() {
-            self.store
-                .put_file(&me, &id, u32::try_from(i).unwrap_or(u32::MAX), bytes)?;
-        }
-        Ok(id)
+        self.send_group_files_in(gid, files, text, None).await
+    }
+
+    /// [`Self::send_group_files`], as one item of an album: written first, then
+    /// uploaded and sent with its id, waiting for a connection if there is none
+    /// (`Messenger::send_files_with`).
+    pub async fn send_group_files_in(
+        &mut self,
+        gid: &[u8; 16],
+        files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
+        text: &str,
+        album: Option<crate::attachments::AlbumRef>,
+    ) -> Result<[u8; 16]> {
+        self.send_files_with(gid, true, 0, files, text, album).await
+    }
+
+    /// [`Self::send_group_files_in`]'s first half, with no network: see
+    /// `Messenger::store_files_with`.
+    pub fn prepare_group_files_in(
+        &mut self,
+        gid: &[u8; 16],
+        files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
+        text: &str,
+        album: Option<crate::attachments::AlbumRef>,
+    ) -> Result<[u8; 16]> {
+        self.store_files_with(gid, true, 0, files, text, album)
     }
 
     /// The accounts' devices in a group, as this device sees them.
@@ -632,28 +621,57 @@ impl<N: Net> Messenger<N> {
         preview: &str,
     ) -> Result<[u8; 16]> {
         let id = *random::<16>()?;
-        let sent_at = now_ms();
         let content = Content {
             version: songbird_content::VERSION,
             required_version: 1,
             message_id: id.to_vec(),
-            sent_at_ms: sent_at,
+            sent_at_ms: now_ms(),
             body: Some(Body::Data(data)),
         };
+        self.send_group_content(gid, content, preview).await
+    }
+
+    /// `content` sealed for the group's current epoch: the MLS message, its franking
+    /// commitment, and the epoch.
+    fn seal_group(
+        &mut self,
+        gid: &[u8; 16],
+        content: &Content,
+    ) -> Result<(Vec<u8>, Option<[u8; 32]>, u64)> {
         let franking = *random::<32>()?;
         let (padded, commitment) =
-            songbird_content::seal(&content, Some(franking)).map_err(|_| Error::Malformed)?;
+            songbird_content::seal(content, Some(franking)).map_err(|_| Error::Malformed)?;
         let mut payload = Zeroizing::new(Vec::with_capacity(16 + padded.len()));
         payload.extend_from_slice(&self.local.account);
         payload.extend_from_slice(&padded);
         let mut group = MlsGroup::load(self.mls.storage(), &GroupId::from_slice(gid))
             .map_err(|_| Error::Storage)?
             .ok_or(Error::NoSession)?;
+        let epoch = group.epoch().as_u64();
         let msg = group
             .create_message(&self.mls, &self.mls_signer, &payload)
             .map_err(|_| Error::Malformed)?;
         self.save_mls()?;
-        let body = tls(&msg)?;
+        Ok((tls(&msg)?, commitment, epoch))
+    }
+
+    /// Sends `content` to a group with its own message id: one MLS message, sealed for the
+    /// group's current epoch, kept in the group outbox until the server takes it. With
+    /// no connection it waits as Sending and goes on the next [`Self::flush_outbox`] with the same
+    /// id and idempotency key, so a message the server did take (its answer lost) is never sent
+    /// twice; only a later epoch seals it again, and then members drop the repeat by its id.
+    pub(crate) async fn send_group_content(
+        &mut self,
+        gid: &[u8; 16],
+        content: Content,
+        preview: &str,
+    ) -> Result<[u8; 16]> {
+        let id: [u8; 16] = content
+            .message_id
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::Malformed)?;
+        let (body, commitment, epoch) = self.seal_group(gid, &content)?;
         if matches!(
             &content.body,
             Some(Body::Data(DataMessage {
@@ -661,30 +679,89 @@ impl<N: Net> Messenger<N> {
                 ..
             }))
         ) {
-            let row = data_row(
+            let mut row = data_row(
                 &content,
                 content_data(&content)?,
                 *gid,
                 self.local.account,
                 Status::Sending,
             )?;
-            let mut row = row;
             row.text = preview.into();
             self.store.insert_message(&row, false)?;
         }
+        let entry = crate::store::GroupOutboxEntry {
+            message: id,
+            gid: *gid,
+            idem: *random::<16>()?,
+            epoch,
+            body,
+            commitment: commitment.map(|c| c.to_vec()).unwrap_or_default(),
+            content: content.encode_to_vec(),
+        };
+        self.store.group_outbox_put(&entry, now_ms())?;
+        match self.deliver_group(&entry).await {
+            // Offline: it waits in the group outbox (Sending) and goes on the next flush.
+            Ok(()) | Err(Error::Network) => Ok(id),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Sends a waiting group message: as sealed while the group is in that epoch, else
+    /// sealed again for the current one (same message id, a new idempotency key). The server's
+    /// answer ends its wait: taken, it is Sent; refused, Failed. A network failure leaves it
+    /// waiting.
+    async fn deliver_group(&mut self, entry: &crate::store::GroupOutboxEntry) -> Result<()> {
+        let me = self.local.account;
+        let group = match self.load_group(&entry.gid) {
+            Ok(g) => g,
+            // No longer in the group: it can't be sent.
+            Err(Error::NoSession) => {
+                self.store.group_outbox_done(&entry.message)?;
+                self.store.advance(&me, &entry.message, Status::Failed)?;
+                return Err(Error::NoSession);
+            }
+            Err(e) => return Err(e),
+        };
+        let mut entry = entry.clone();
+        if group.epoch().as_u64() != entry.epoch {
+            let content =
+                Content::decode(entry.content.as_slice()).map_err(|_| Error::Malformed)?;
+            let (body, commitment, epoch) = self.seal_group(&entry.gid, &content)?;
+            entry.body = body;
+            entry.commitment = commitment.map(|c| c.to_vec()).unwrap_or_default();
+            entry.epoch = epoch;
+            entry.idem = *random::<16>()?;
+            self.store.group_outbox_put(&entry, now_ms())?;
+        }
         let hints = SendHints {
-            group: Some(*gid),
-            commitment,
+            group: Some(entry.gid),
+            commitment: entry.commitment.as_slice().try_into().ok(),
             ..SendHints::default()
         };
-        if self.net.send_group(*random::<16>()?, hints, body).await? == SendStatus::Accepted {
-            self.store.advance(&self.local.account, &id, Status::Sent)?;
-            Ok(id)
+        let status = self
+            .net
+            .send_group(entry.idem, hints, entry.body.clone())
+            .await?;
+        self.store.group_outbox_done(&entry.message)?;
+        if status == SendStatus::Accepted {
+            self.store.advance(&me, &entry.message, Status::Sent)?;
+            Ok(())
         } else {
-            self.store
-                .advance(&self.local.account, &id, Status::Failed)?;
+            self.store.advance(&me, &entry.message, Status::Failed)?;
             Err(Error::Server(0))
         }
+    }
+
+    /// Sends every group message waiting for the server, oldest first. Stops at the
+    /// first network failure: the rest wait too.
+    pub(crate) async fn flush_group_outbox(&mut self) -> Result<()> {
+        for entry in self.store.group_outbox()? {
+            // Refused or no longer possible: already marked, the rest go on.
+            if let Err(Error::Network) = self.deliver_group(&entry).await {
+                return Err(Error::Network);
+            }
+        }
+        Ok(())
     }
 
     /// Sends any content to a group (a call signal): one MLS message, not stored as a message.

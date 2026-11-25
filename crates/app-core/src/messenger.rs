@@ -206,6 +206,39 @@ pub enum Received {
     Nothing,
 }
 
+/// One file of a pending photo or file message, encrypted and ready to upload without the
+/// `Messenger`: from [`Messenger::next_upload`], recorded by [`Messenger::uploaded`].
+#[derive(Debug)]
+pub struct UploadJob {
+    id: [u8; 16],
+    index: usize,
+    pointer: schema::AttachmentPointer,
+    ciphertext: Vec<u8>,
+    fetches: usize,
+}
+
+impl UploadJob {
+    /// The message it belongs to.
+    #[must_use]
+    pub fn message(&self) -> [u8; 16] {
+        self.id
+    }
+
+    /// Uploads it through `net`: the stored object's id.
+    pub async fn upload<N: Net>(&self, net: &N) -> Result<[u8; 32]> {
+        crate::attachments::upload(net, &self.ciphertext, self.fetches).await
+    }
+}
+
+/// Where a message's file is ([`Messenger::file_here`]).
+#[derive(Debug)]
+pub enum FileAt {
+    /// On this device.
+    Here(Zeroizing<Vec<u8>>),
+    /// To download with this pointer.
+    Fetch(schema::AttachmentPointer),
+}
+
 /// The client core: identity, keys, sessions and the store, over a network.
 #[derive(Debug)]
 pub struct Messenger<N> {
@@ -252,6 +285,13 @@ pub(crate) fn unhex_vec(s: &str) -> Result<Vec<u8>> {
                 .ok_or(Error::Malformed)
         })
         .collect()
+}
+
+/// A failure that may pass if tried again: the network, rate limiting, a server error. An
+/// account that is gone (404, 410) or a list that doesn't verify will not change.
+fn passing(e: &Error) -> bool {
+    matches!(e, Error::Network)
+        || matches!(e, Error::Server(s) if *s == 408 || *s == 429 || *s >= 500)
 }
 
 pub(crate) fn unhex<const N: usize>(s: &str) -> Result<[u8; N]> {
@@ -831,16 +871,90 @@ impl<N: Net> Messenger<N> {
         files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
         text: &str,
     ) -> Result<[u8; 16]> {
-        let theirs = self.devices_of(to, false).await?.len();
+        self.send_files_in(to, files, text, None).await
+    }
+
+    /// [`Self::send_files_in`]'s first half, with no network: see
+    /// `store_files_with`.
+    pub fn prepare_files_in(
+        &mut self,
+        to: &[u8; 16],
+        files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
+        text: &str,
+        album: Option<crate::attachments::AlbumRef>,
+    ) -> Result<[u8; 16]> {
+        let timer = self.store.timer(to)?;
+        self.store_files_with(to, false, timer, files, text, album)
+    }
+
+    /// [`Self::send_files`], as one item of an album.
+    pub async fn send_files_in(
+        &mut self,
+        to: &[u8; 16],
+        files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
+        text: &str,
+        album: Option<crate::attachments::AlbumRef>,
+    ) -> Result<[u8; 16]> {
+        let timer = self.store.timer(to)?;
+        self.send_files_with(to, false, timer, files, text, album)
+            .await
+    }
+
+    /// Writes a photo or file message before any network: its id, its content with
+    /// the pointers still to upload, this device's copy of each file, and a pending record. Then
+    /// [`Self::finish_media`] uploads and sends it. Without a connection it waits, stored as
+    /// Sending, and goes on the next [`Self::flush_outbox`] with the same id: nothing is lost on
+    /// a restart and a retry never makes a second message.
+    pub(crate) async fn send_files_with(
+        &mut self,
+        chat: &[u8; 16],
+        is_group: bool,
+        timer: u32,
+        files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
+        text: &str,
+        album: Option<crate::attachments::AlbumRef>,
+    ) -> Result<[u8; 16]> {
+        let id = self.store_files_with(chat, is_group, timer, files, text, album)?;
+        match self.finish_media(&id).await {
+            // Offline: it waits (Sending) and goes on the next flush, with this id.
+            Ok(()) | Err(Error::Network) => Ok(id),
+            Err(e) => {
+                self.abandon_media(&id)?;
+                Err(e)
+            }
+        }
+    }
+
+    /// The first half of [`Self::send_files_with`], with no network: the message, its files and
+    /// its pending record are stored and its id answered. A host that must not hold this
+    /// `Messenger` while files upload (its other work would wait) then uploads them
+    /// itself ([`Self::next_upload`], [`UploadJob::upload`], [`Self::uploaded`]) and sends with
+    /// [`Self::finish_media`].
+    pub(crate) fn store_files_with(
+        &mut self,
+        chat: &[u8; 16],
+        is_group: bool,
+        timer: u32,
+        files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
+        text: &str,
+        album: Option<crate::attachments::AlbumRef>,
+    ) -> Result<[u8; 16]> {
         let me = self.local.account;
-        let mine = self.store.devices(&me)?.len().saturating_sub(1);
+        let id = *random::<16>()?;
+        let sent_at = now_ms();
+        // Where and when a photo was taken stays on this device: it is cleaned before
+        // it is stored or sent, so even this device's copy and every resend are clean.
+        let files: Vec<(Vec<u8>, crate::attachments::FileMeta)> = files
+            .into_iter()
+            .map(|(b, meta)| (crate::metadata::strip(&b), meta))
+            .collect();
         let mut pointers = Vec::with_capacity(files.len());
         let mut preview = String::new();
         for (bytes, meta) in &files {
-            let (mut p, ct) = crate::attachments::encrypt(bytes, meta)?;
-            let id = crate::attachments::upload(&self.net, &ct, theirs + mine).await?;
-            p.object_id = id.to_vec();
-            p.uploaded_at_ms = now_ms();
+            // What the file is (its key and object come at upload).
+            let (mut p, _) = crate::attachments::encrypt(bytes, meta)?;
+            p.key.clear();
+            p.digest.clear();
             if preview.is_empty() {
                 preview = attachment_label(&p);
             }
@@ -852,24 +966,166 @@ impl<N: Net> Messenger<N> {
                 spans: Vec::new(),
             }),
             attachments: pointers,
+            album: crate::attachments::album_field(album),
             ..Default::default()
         };
-        let data = DataMessage {
-            kind: Some(data_message::Kind::Message(message)),
-            ..Default::default()
+        let content = Content {
+            version: songbird_content::VERSION,
+            required_version: 1,
+            message_id: id.to_vec(),
+            sent_at_ms: sent_at,
+            body: Some(Body::Data(DataMessage {
+                group_id: if is_group { chat.to_vec() } else { Vec::new() },
+                expire_timer_s: timer,
+                kind: Some(data_message::Kind::Message(message)),
+            })),
         };
         let shown = if text.is_empty() {
             preview
         } else {
             text.to_owned()
         };
-        let id = self.send_data(to, data, &shown).await?;
-        // The sender keeps its own files (encrypted at rest, in the store).
-        for (i, (bytes, _)) in files.iter().enumerate() {
+        let bytes = content.encode_to_vec();
+        self.store.insert_message(
+            &MessageRow {
+                chat: *chat,
+                author: me,
+                id,
+                sent_ms: sent_at,
+                stored_ms: sent_at,
+                text: shown.clone(),
+                content: bytes.clone(),
+                status: Status::Sending,
+            },
+            false,
+        )?;
+        // The sender keeps its own files (encrypted at rest, in the store), from the start.
+        for (i, (b, _)) in files.iter().enumerate() {
             self.store
-                .put_file(&me, &id, u32::try_from(i).unwrap_or(u32::MAX), bytes)?;
+                .put_file(&me, &id, u32::try_from(i).unwrap_or(u32::MAX), b)?;
         }
+        self.store
+            .pending_media_put(&id, chat, is_group, &bytes, &shown, sent_at)?;
         Ok(id)
+    }
+
+    /// Gives up on a pending photo or file message (an error other than the network): it is
+    /// Failed and waits no more.
+    pub fn abandon_media(&mut self, id: &[u8; 16]) -> Result<()> {
+        self.store.pending_media_done(id)?;
+        self.store
+            .advance(&self.local.account, id, Status::Failed)
+            .map(|_| ())
+    }
+
+    /// The next file of pending message `id` still to upload, encrypted and ready to go
+    /// without this `Messenger`; `None` once every file is uploaded or nothing is
+    /// pending. The only network here is learning, once, how many devices will fetch it.
+    pub async fn next_upload(&mut self, id: &[u8; 16]) -> Result<Option<UploadJob>> {
+        let Some((chat, is_group, bytes, _)) = self.store.pending_media_get(id)? else {
+            return Ok(None);
+        };
+        let me = self.local.account;
+        let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
+        let Some(Body::Data(DataMessage {
+            kind: Some(data_message::Kind::Message(m)),
+            ..
+        })) = content.body.as_ref()
+        else {
+            return Err(Error::Malformed);
+        };
+        let Some((index, p)) = m
+            .attachments
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.object_id.is_empty())
+        else {
+            return Ok(None);
+        };
+        let fetches = if is_group {
+            self.group_devices(&chat)?.len().saturating_sub(1).max(1)
+        } else {
+            let theirs = self.devices_of(&chat, false).await?.len();
+            theirs + self.store.devices(&me)?.len().saturating_sub(1)
+        };
+        let idx = u32::try_from(index).map_err(|_| Error::Malformed)?;
+        let plain = self.store.file(&me, id, idx)?.ok_or(Error::Malformed)?;
+        let meta = crate::attachments::FileMeta {
+            content_type: p.content_type.clone(),
+            file_name: p.file_name.clone(),
+            width: p.width,
+            height: p.height,
+            duration_ms: p.duration_ms,
+            flags: p.flags,
+            waveform: p.waveform.clone(),
+            caption: p.caption.clone(),
+            blurhash: p.blurhash.clone(),
+        };
+        let (pointer, ciphertext) = crate::attachments::encrypt(&plain, &meta)?;
+        Ok(Some(UploadJob {
+            id: *id,
+            index,
+            pointer,
+            ciphertext,
+            fetches,
+        }))
+    }
+
+    /// Records an upload done by [`UploadJob::upload`]: the file's pointer, with its object, in
+    /// the pending message (kept, so it is never uploaded twice). Nothing happens if the message
+    /// was deleted or sent meanwhile.
+    pub fn uploaded(&mut self, job: UploadJob, object: [u8; 32]) -> Result<()> {
+        let Some((_, _, bytes, _)) = self.store.pending_media_get(&job.id)? else {
+            return Ok(());
+        };
+        let mut content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
+        let Some(Body::Data(DataMessage {
+            kind: Some(data_message::Kind::Message(m)),
+            ..
+        })) = content.body.as_mut()
+        else {
+            return Err(Error::Malformed);
+        };
+        let Some(p) = m.attachments.get_mut(job.index) else {
+            return Err(Error::Malformed);
+        };
+        let mut fresh = job.pointer;
+        fresh.object_id = object.to_vec();
+        fresh.uploaded_at_ms = now_ms();
+        *p = fresh;
+        self.store
+            .pending_media_update(&job.id, &content.encode_to_vec())
+    }
+
+    /// Uploads what a pending photo or file message still needs (each upload kept as it is done,
+    /// so none is done twice) and sends it with its own id: 1:1 through the outbox, to a group
+    /// as one MLS message. Ends the pending record once the message is on its way.
+    pub async fn finish_media(&mut self, id: &[u8; 16]) -> Result<()> {
+        while let Some(job) = self.next_upload(id).await? {
+            let object = job.upload(&self.net).await?;
+            self.uploaded(job, object)?;
+        }
+        let Some((chat, is_group, bytes, preview)) = self.store.pending_media_get(id)? else {
+            return Ok(());
+        };
+        let me = self.local.account;
+        let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
+        let bytes = content.encode_to_vec();
+        self.store.set_content(&me, id, &bytes)?;
+        if is_group {
+            self.send_group_content(&chat, content, &preview).await?;
+            self.store.pending_media_done(id)?;
+        } else {
+            let idem = *random::<16>()?;
+            self.store.outbox_put(&idem, &chat, id, &bytes, now_ms())?;
+            // From here the outbox keeps it, with its own key for any resend.
+            self.store.pending_media_done(id)?;
+            match self.deliver(idem, &chat, id, &content).await {
+                Ok(()) | Err(Error::Network) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// The `idx`-th file of a stored message: from the store, or downloaded, verified and kept.
@@ -879,21 +1135,44 @@ impl<N: Net> Messenger<N> {
         id: &[u8; 16],
         idx: u32,
     ) -> Result<Zeroizing<Vec<u8>>> {
+        match self.file_here(author, id, idx)? {
+            FileAt::Here(b) => Ok(b),
+            FileAt::Fetch(pointer) => {
+                let bytes = crate::attachments::download(&self.net, &pointer).await?;
+                self.keep_file(author, id, idx, &bytes)?;
+                Ok(bytes)
+            }
+        }
+    }
+
+    /// The first half of [`Self::file`], with no network: the file if this device has
+    /// it, else the pointer to download it with, without this `Messenger`
+    /// ([`crate::attachments::download`]), and keep with [`Self::keep_file`].
+    pub fn file_here(&mut self, author: &[u8; 16], id: &[u8; 16], idx: u32) -> Result<FileAt> {
         // A view-once file, once shown, is gone for good.
         if self.store.viewed(author, id)? {
             return Err(Error::Malformed);
         }
         if let Some(b) = self.store.file(author, id, idx)? {
-            return Ok(b);
+            return Ok(FileAt::Here(b));
         }
         let row = self.store.message(author, id)?.ok_or(Error::Malformed)?;
-        let pointer = attachments_of(&row.content)
+        attachments_of(&row.content)
             .into_iter()
             .nth(usize::try_from(idx).map_err(|_| Error::Malformed)?)
-            .ok_or(Error::Malformed)?;
-        let bytes = crate::attachments::download(&self.net, &pointer).await?;
-        self.store.put_file(author, id, idx, &bytes)?;
-        Ok(bytes)
+            .map(FileAt::Fetch)
+            .ok_or(Error::Malformed)
+    }
+
+    /// Keeps a downloaded file (verified and decrypted by [`crate::attachments::download`]).
+    pub fn keep_file(
+        &mut self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        idx: u32,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.store.put_file(author, id, idx, bytes)
     }
 
     /// Sends an event about an earlier message (a reaction, an edit, a delete): franked like any
@@ -1171,13 +1450,28 @@ impl<N: Net> Messenger<N> {
         }
     }
 
-    /// Retries everything in the outbox (after a reconnect).
+    /// Retries everything in the outbox (after a reconnect): photo and file messages still to
+    /// upload first, in the order they were written, then the messages waiting to be sent.
     pub async fn flush_outbox(&mut self) -> Result<()> {
+        for id in self.store.pending_media()? {
+            match self.finish_media(&id).await {
+                Ok(()) => {}
+                // Still no connection: the rest waits too.
+                Err(Error::Network) => return Err(Error::Network),
+                Err(_) => self.abandon_media(&id)?,
+            }
+        }
+        self.flush_queued().await
+    }
+
+    /// [`Self::flush_outbox`] without the photos still to upload (a host uploads those itself,
+    /// without holding this `Messenger`): the 1:1 outbox, then the group outbox.
+    pub async fn flush_queued(&mut self) -> Result<()> {
         for (idem, chat, id, bytes) in self.store.outbox()? {
             let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
             self.deliver(idem, &chat, &id, &content).await?;
         }
-        Ok(())
+        self.flush_group_outbox().await
     }
 
     async fn deliver(
@@ -1985,18 +2279,26 @@ impl<N: Net> Messenger<N> {
             .into_iter()
             .find(|(d, _)| *d == device)
             .map(|(_, k)| k);
+        // A first message from a device this one doesn't know yet needs its identity key from
+        // the sender's signed device list. When that list can't be fetched just now, the
+        // message isn't dropped: the error keeps it on the server, so it comes again (found on
+        // two iPhones: the first of five photos to a new contact was lost for good).
+        let mut unreachable = None;
         if identity.is_none() {
-            identity = self
-                .devices_of(&account, true)
-                .await
-                .ok()
-                .and_then(|v| v.into_iter().find(|(d, _)| *d == device).map(|(_, k)| k));
+            match self.devices_of(&account, true).await {
+                Ok(v) => identity = v.into_iter().find(|(d, _)| *d == device).map(|(_, k)| k),
+                Err(e) if passing(&e) => unreachable = Some(e),
+                Err(_) => {}
+            }
         }
         let Ok(dec) = self
             .sessions
             .decrypt(&self.local, &mut self.prekeys, inner, identity)
         else {
-            return Ok(Received::Nothing);
+            return match unreachable {
+                Some(e) => Err(e),
+                None => Ok(Received::Nothing),
+            };
         };
         self.store
             .save_sessions(&self.sessions, &(account, device))?;
@@ -2232,6 +2534,26 @@ pub fn attachments_of(content: &[u8]) -> Vec<schema::AttachmentPointer> {
             ..
         })) => m.attachments,
         _ => Vec::new(),
+    }
+}
+
+/// The album a stored message belongs to, when it is one of photos sent together.
+#[must_use]
+pub fn album_in(content: &[u8]) -> Option<crate::attachments::AlbumRef> {
+    let c = Content::decode(content).ok()?;
+    match c.body {
+        Some(Body::Data(DataMessage {
+            kind: Some(data_message::Kind::Message(m)),
+            ..
+        })) => {
+            let a = m.album?;
+            Some(crate::attachments::AlbumRef {
+                id: a.id.as_slice().try_into().ok()?,
+                index: a.index,
+                count: a.count,
+            })
+        }
+        _ => None,
     }
 }
 
