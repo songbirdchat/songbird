@@ -47,6 +47,8 @@ async-trait = "0.1"
 tokio = { version = "1.54.1", default-features = false, features = ["net", "sync"] }
 zeroize = "1.9.1"
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+# The profile's digest (what the server holds, `backend::profile`); `Content` in the backup tests.
+prost = { version = "0.14.5", default-features = false, features = ["std"] }
 # Call media (D-0151, D-0152): LiveKit over a pinned libwebrtc, end-to-end encrypted per
 # sender. Builds need `eval "$(scripts/fetch-libwebrtc.sh <platform>)"` first.
 songbird-calls-media = { path = "../calls-media" }
@@ -68,6 +70,10 @@ nsh-platform-linux = { version = "0.7.0", default-features = false, features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.7.0", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term"] }
 
+# The unified log, which the app's own logger passes each line on to (D-0184).
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+nsh-platform-apple = { version = "0.7.0", default-features = false }
+
 # The camera's native preview registers here (`#[native_components(ios)]`, D-0110).
 [target.'cfg(target_os = "ios")'.dependencies]
 nsh-platform-ios = { version = "0.7.0", default-features = false }
@@ -83,5 +89,3 @@ nsh-platform-windows = { version = "0.7.0", default-features = false, features =
 # The real engine, headless, for tests of the reactive wiring (NSH testing guide).
 nsh-engine = { version = "0.7.0", default-features = false }
 nsh-testing = { version = "0.7.0", default-features = false }
-# Building `Content` in the backup tests.
-prost = { version = "0.14.5", default-features = false, features = ["std"] }

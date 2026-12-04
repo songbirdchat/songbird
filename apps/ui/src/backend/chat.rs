@@ -67,6 +67,20 @@ thread_local! {
     static PROFILED: RefCell<std::collections::HashSet<[u8; 16]>> = RefCell::new(std::collections::HashSet::new());
 }
 
+/// Tells this account's contacts its profile changed (PROTOCOL §10.4), after an upload.
+pub async fn announce_profile(version: u64) {
+    let lock = core();
+    let mut guard = lock.lock().await;
+    if let Some(m) = guard.as_mut()
+        && let Err(e) = m.announce_profile(version).await
+    {
+        log::info!(
+            "contacts weren't told the profile changed ({})",
+            error_kind(&e)
+        );
+    }
+}
+
 /// Fetches a contact's encrypted profile (`POST /v1/profile/fetch`) and opens it with the
 /// profile key they shared: their real name, about, status and photo.
 pub async fn refresh_profile(account: [u8; 16], key: [u8; 32]) {
@@ -74,20 +88,31 @@ pub async fn refresh_profile(account: [u8; 16], key: [u8; 32]) {
     let body = serde_json::json!({ "account": wire::hex(&account) })
         .to_string()
         .into_bytes();
-    let Ok((200, answer)) = super::signed("POST", "/v1/profile/fetch", Some(body), true).await
-    else {
-        return;
+    let answer = match super::signed("POST", "/v1/profile/fetch", Some(body), true).await {
+        Ok((200, answer)) => answer,
+        Ok((status, _)) => {
+            log::info!("a contact's profile wasn't fetched: {status}");
+            return;
+        }
+        Err(e) => {
+            log::info!("a contact's profile wasn't fetched: {e}");
+            return;
+        }
     };
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&answer) else {
+        log::info!("a contact's profile answer isn't JSON");
         return;
     };
     let (Some(version), Some(blob)) = (
         v["version"].as_u64(),
         v["profile"].as_str().and_then(wire::unhex),
     ) else {
+        log::info!("a contact's profile answer has no profile");
         return;
     };
     let Ok(p) = songbird_content::profile::open(&key, version, &blob) else {
+        // Their profile key is older than the profile (rotated since it was shared).
+        log::info!("a contact's profile doesn't open with the key they shared");
         return;
     };
     let id = ui_id(&account);
@@ -433,7 +458,28 @@ fn load_group_admin(s: Store, m: &Core, chat: ChatId, gid: &[u8; 16]) {
     let mine = ui_role(roles.role(&songbird_types::AccountId::from_bytes(me)));
     let about = m.group_about(gid).unwrap_or_default();
     let limits = m.group_link_limits(gid).ok().flatten();
+    // Who is in it, from the group itself (only the creator's list was kept, so a member who
+    // joined saw "0 people"): this account, then the others as contacts. Kept as it was while
+    // a device isn't named yet.
+    let members: Option<Vec<crate::store::Member>> =
+        m.group_accounts(gid).ok().flatten().map(|accounts| {
+            std::iter::once(None)
+                .chain(
+                    accounts
+                        .into_iter()
+                        .filter(|a| *a != me)
+                        .map(|a| Some(ensure_contact(s, a, None))),
+                )
+                .map(|contact| crate::store::Member {
+                    contact,
+                    role: crate::store::Role::Member,
+                })
+                .collect()
+        });
     s.edit_chat(chat, |c| {
+        if let Some(members) = members {
+            c.members = members;
+        }
         c.permissions.members_send = p.send <= R::Member;
         c.permissions.members_add = p.add <= R::Member;
         c.permissions.members_edit_info = p.edit_info <= R::Member;
@@ -1086,11 +1132,13 @@ pub async fn start() -> Result<(), super::Problem> {
         {
             let _ = m.publish_device_list(&key, |_, _| false).await;
         }
-        if let Some(s) = crate::store::try_store() {
-            super::profile::publish(s);
-        }
     } else {
         let _ = m.refill_keys().await;
+    }
+    // The profile, at every connection: an upload lost before (a refused version, no network)
+    // goes now; one the server already holds sends nothing.
+    if let Some(s) = crate::store::try_store() {
+        super::profile::publish(s);
     }
     // Texts and group messages waiting go now; photos still to upload go after, without
     // holding app-core while they upload (D-0187).
@@ -1098,6 +1146,19 @@ pub async fn start() -> Result<(), super::Problem> {
     finish_pending();
     if let Some(s) = crate::store::try_store() {
         show_all(s, &m);
+        // Who is in each group, named where this device hadn't yet (one it created), then shown.
+        for c in m
+            .store
+            .chats()
+            .unwrap_or_default()
+            .iter()
+            .filter(|c| c.group)
+        {
+            if m.group_accounts(&c.id).ok().flatten().is_none() {
+                let _ = m.name_group_members(&c.id).await;
+                load_group_admin(s, &m, ui_id(&c.id), &c.id);
+            }
+        }
         // The account's groups, recorded for its other devices; ones it joined elsewhere,
         // joined here (D-0167).
         super::group_sync::publish(s, &m);
@@ -1107,9 +1168,8 @@ pub async fn start() -> Result<(), super::Problem> {
     if let Some(s) = crate::store::try_store() {
         // A crash report from last time, sent only if the user allows them (D-0170).
         super::crash::flush(s);
-        // This device's push token, registered (D-0175); calls through the system's call
-        // screen on iOS (D-0176).
-        super::callkit::install();
+        // This device's push token, registered (D-0175). The system's call screen (D-0176)
+        // started at launch already.
         super::push::install();
         // The app icon the person chose (D-0179).
         super::icon::on_start(s);
@@ -1234,6 +1294,18 @@ fn known_name(account: &[u8; 16]) -> (Option<String>, Option<String>) {
 }
 
 fn ensure_chat(s: Store, account: [u8; 16], name: Option<&str>) -> ChatId {
+    let id = ensure_contact(s, account, name);
+    if s.chat(id).is_none() {
+        let title = s.contact_name(Some(id));
+        s.chats.update(|cs| {
+            cs.push(crate::store::seed::chat(id, ChatKind::Direct(id), &title));
+        });
+    }
+    id
+}
+
+/// The UI contact for `account` (a group member, a sender), made with the best name known.
+fn ensure_contact(s: Store, account: [u8; 16], name: Option<&str>) -> ContactId {
     let id = ui_id(&account);
     ACCOUNTS.with_borrow_mut(|a| a.insert(id, account));
     if let Some(n) = name.filter(|n| !n.is_empty()) {
@@ -1263,12 +1335,6 @@ fn ensure_chat(s: Store, account: [u8; 16], name: Option<&str>) -> ChatId {
                     .iter()
                     .any(|(_, v)| v == "off"),
             });
-        });
-    }
-    if s.chat(id).is_none() {
-        let title = s.contact_name(Some(id));
-        s.chats.update(|cs| {
-            cs.push(crate::store::seed::chat(id, ChatKind::Direct(id), &title));
         });
     }
     id
@@ -2346,8 +2412,9 @@ pub async fn receive(envelope: &[u8]) -> bool {
     show_notices(m);
     match m.receive(envelope).await {
         Ok(Received::Message(row)) => {
-            let fresh = row.author != me && !PROFILED.with_borrow(|p| p.contains(&row.chat));
-            let key = m.store.profile_key(&row.chat).ok().flatten();
+            // The author's profile, in a group as in a direct chat (a group's chat is the group).
+            let fresh = row.author != me && !PROFILED.with_borrow(|p| p.contains(&row.author));
+            let key = m.store.profile_key(&row.author).ok().flatten();
             let save = row.author != me
                 && !songbird_app_core::messenger::view_once_in(&row.content)
                 && songbird_app_core::messenger::attachments_of(&row.content)
@@ -2371,8 +2438,12 @@ pub async fn receive(envelope: &[u8]) -> bool {
             {
                 save_to_library(msg, true);
             }
-            if let (true, Some(key)) = (fresh, key) {
-                refresh_profile(row.chat, *key).await;
+            match (fresh, key) {
+                (true, Some(key)) => refresh_profile(row.author, *key).await,
+                (true, None) => {
+                    log::info!("a message from someone whose profile key this device lacks")
+                }
+                _ => {}
             }
             true
         }
@@ -2430,6 +2501,14 @@ pub async fn receive(envelope: &[u8]) -> bool {
             }
             true
         }
+        Ok(Received::ProfileChanged { account, .. }) => {
+            let key = m.store.profile_key(&account).ok().flatten();
+            drop(guard);
+            if let Some(key) = key {
+                refresh_profile(account, *key).await;
+            }
+            true
+        }
         Ok(Received::Joined { group }) => {
             let title = m.group_title(&group).unwrap_or_default();
             let kind = m.group_kind(&group).ok();
@@ -2440,6 +2519,7 @@ pub async fn receive(envelope: &[u8]) -> bool {
             if let Some(s) = crate::store::try_store() {
                 let chat = ensure_group(s, group, &title);
                 apply_kind(s, chat, group, &title, kind, community.as_deref());
+                load_group_admin(s, m, chat, &group);
                 s.push_message(chat, None, Body::System("You were added".into()));
                 super::group_sync::mark(s, &group, true);
             }
@@ -2554,9 +2634,7 @@ pub async fn receive(envelope: &[u8]) -> bool {
         // A store failure: leave it on the server, it comes again. Development builds say which
         // kind of failure (no content, ids or keys: invariant 6), so a stuck envelope is found.
         Err(e) => {
-            if crate::PREVIEW_BUILD {
-                eprintln!("songbird: an envelope wasn't stored ({})", error_kind(&e));
-            }
+            log::warn!("an envelope wasn't stored ({})", error_kind(&e));
             false
         }
     }

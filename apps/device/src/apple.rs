@@ -317,7 +317,16 @@ pub(crate) mod callkit {
     thread_local! {
         static PROVIDER: RefCell<Option<Retained<CXProvider>>> = const { RefCell::new(None) };
         static KEEP: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
+        /// Calls the system shows that the app hasn't taken over yet ([`update`] names one
+        /// when its offer came): ended after [`UNCLAIMED`] if it never does.
+        static UNCLAIMED_CALLS: RefCell<std::collections::HashSet<[u8; 16]>> =
+            RefCell::new(std::collections::HashSet::new());
     }
+
+    /// How long a call the system shows may wait for the app to take it over: the offer's own
+    /// lifetime. Past it no offer can come (the app may not even run: iOS starts no window for
+    /// a VoIP push, and the app's engine starts with its window), so the call ends.
+    const UNCLAIMED: std::time::Duration = std::time::Duration::from_secs(60);
 
     /// WebRTC's `RTCAudioSession` (in libwebrtc's Objective-C SDK), when linked.
     fn rtc_session() -> Option<Retained<AnyObject>> {
@@ -395,6 +404,7 @@ pub(crate) mod callkit {
                 // SAFETY: as above.
                 let id = unsafe { action.callUUID() }.as_bytes();
                 unsafe { action.fulfill() };
+                UNCLAIMED_CALLS.with_borrow_mut(|u| u.remove(&id));
                 (self.ivars().on)(Event::End(id));
             }
 
@@ -466,6 +476,14 @@ pub(crate) mod callkit {
         });
         // PushKit's completion: the call is reported.
         completion.call(());
+        UNCLAIMED_CALLS.with_borrow_mut(|u| u.insert(id));
+        if let Ok(when) = dispatch2::DispatchTime::try_from(UNCLAIMED) {
+            let _ = dispatch2::DispatchQueue::main().after(when, move || {
+                if UNCLAIMED_CALLS.with_borrow_mut(|u| u.remove(&id)) {
+                    ended(id, Ended::Unanswered);
+                }
+            });
+        }
     }
 
     pub(crate) fn install(on: OnEvent) -> bool {
@@ -514,6 +532,7 @@ pub(crate) mod callkit {
     pub(crate) fn update(id: [u8; 16], caller: &str, video: bool) {
         let caller = caller.to_owned();
         super::on_main(move |_| {
+            UNCLAIMED_CALLS.with_borrow_mut(|u| u.remove(&id));
             let u = call_update(&caller, video);
             PROVIDER.with_borrow(|p| {
                 if let Some(p) = p {
@@ -534,6 +553,7 @@ pub(crate) mod callkit {
             Ended::DeclinedElsewhere => CXCallEndedReason::DeclinedElsewhere,
         };
         super::on_main(move |_| {
+            UNCLAIMED_CALLS.with_borrow_mut(|u| u.remove(&id));
             PROVIDER.with_borrow(|p| {
                 if let Some(p) = p {
                     // SAFETY: as above.
@@ -1097,16 +1117,36 @@ pub(crate) mod share {
             if let Some(window) = windows.firstObject() {
                 let _: () = msg_send![&*window, addSubview: &*picker];
             }
-            let subviews: Retained<NSArray<AnyObject>> = msg_send![&*picker, subviews];
-            let button = AnyClass::get(c"UIButton").expect("UIKit");
-            for view in &subviews {
-                let is_button: bool = msg_send![&*view, isKindOfClass: button];
-                if is_button {
+            // The picker makes its button when it lays out, and recent iOS nests it deeper than
+            // a direct subview (found on an iPhone: nothing was pressed and no sheet came).
+            let _: () = msg_send![&*picker, layoutIfNeeded];
+            let control = AnyClass::get(c"UIControl").expect("UIKit");
+            press_first_control(&picker, control);
+            PICKER.with_borrow_mut(|p| *p = Some(picker));
+        }
+    }
+
+    /// Presses the first control in `view`'s tree, as a tap would; `false` if it has none.
+    ///
+    /// # Safety
+    /// On the main thread, with `view` a `UIView`.
+    unsafe fn press_first_control(view: &AnyObject, control: &AnyClass) -> bool {
+        // SAFETY: UIView's own methods on a view, on the main thread (the caller's contract).
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            let subviews: Retained<NSArray<AnyObject>> = msg_send![view, subviews];
+            for sub in &subviews {
+                let is_control: bool = msg_send![&*sub, isKindOfClass: control];
+                if is_control {
                     // UIControlEventTouchUpInside.
-                    let _: () = msg_send![&*view, sendActionsForControlEvents: 1u64 << 6];
+                    let _: () = msg_send![&*sub, sendActionsForControlEvents: 1u64 << 6];
+                    return true;
+                }
+                if press_first_control(&sub, control) {
+                    return true;
                 }
             }
-            PICKER.with_borrow_mut(|p| *p = Some(picker));
+            false
         }
     }
 

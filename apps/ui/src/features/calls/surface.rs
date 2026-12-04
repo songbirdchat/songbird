@@ -1179,6 +1179,8 @@ fn controls(sheets: Sheets) -> View {
     let sharing = field(|c| c.sharing.is_some(), false);
     let ended = field(|c| c.ended(), false);
     let group = calls().with_untracked(|x| x.call.as_ref().is_some_and(|c| c.group));
+    // A group's audio call publishes the microphone only: no camera or screen to offer.
+    let visual = !calls().with_untracked(|x| x.call.as_ref().is_some_and(|c| c.audio_only));
     let desktop = is_desktop();
     let compact = !wide();
     // 64pt circles on phones (thumb targets, a caption under each), 56pt
@@ -1305,8 +1307,8 @@ fn controls(sheets: Sheets) -> View {
         };
         let row = if !compact {
             row.child(mute())
-                .child(camera())
-                .child(screen_share_here().then(share))
+                .child(visual.then(camera))
+                .child((visual && screen_share_here()).then(share))
                 .child(group.then(|| {
                     call_btn(
                         || Icon::Hand,
@@ -1338,8 +1340,8 @@ fn controls(sheets: Sheets) -> View {
                 .child(view().w(px(8.0)))
                 .child(end())
         } else if desktop {
-            row.child(screen_share_here().then(share))
-                .child(camera())
+            row.child((visual && screen_share_here()).then(share))
+                .child(visual.then(camera))
                 .child(mute())
                 .child(more())
                 .child(end())
@@ -1359,7 +1361,7 @@ fn controls(sheets: Sheets) -> View {
                     });
                 },
             ))
-            .child(camera())
+            .child(visual.then(camera))
             .child(mute())
             .child(more())
             .child(end())
@@ -1953,13 +1955,15 @@ fn people_sheet(s: Store, open: Signal<bool>) -> nsh_base::SheetElement {
     )
 }
 
-/// More: voice ↔ video, verify, and for groups hand, layout and
+/// More: voice ↔ video, verify, screen sharing on phones, and for groups hand, layout and
 /// participants. What the control bar already shows is not repeated.
 fn more_sheet(sheets: Sheets) -> nsh_base::SheetElement {
     let open = sheets.more;
     let group = calls().with_untracked(|x| x.call.as_ref().is_some_and(|c| c.group));
+    let visual = !calls().with_untracked(|x| x.call.as_ref().is_some_and(|c| c.audio_only));
     let video = field(|c| c.video, false);
     let hand = field(|c| c.hand, false);
+    let sharing = field(|c| c.sharing.is_some(), false);
     let layout = field(|c| c.layout, Layout::Grid);
     let then = move |f: fn(Sheets)| -> Box<dyn Fn()> {
         Box::new(move || {
@@ -1979,35 +1983,63 @@ fn more_sheet(sheets: Sheets) -> nsh_base::SheetElement {
         view()
             .pb_4()
             .gap_3()
-            .child(call_group([
-                dynamic(move || {
-                    let v = video.get();
+            .child(call_group(
+                visual
+                    .then(|| {
+                        dynamic(move || {
+                            let v = video.get();
+                            untracked(move || {
+                                call_row(
+                                    glyph(if v { Icon::Phone } else { Icon::Video }),
+                                    if v {
+                                        "Switch to voice call"
+                                    } else {
+                                        "Switch to video call"
+                                    },
+                                    None,
+                                    None,
+                                    Some(Box::new(move || {
+                                        open.set(false);
+                                        toggle_video();
+                                    })),
+                                )
+                            })
+                        })
+                        .into_element()
+                    })
+                    .into_iter()
+                    .chain([call_row(
+                        glyph(Icon::ShieldCheck),
+                        "Verify this call",
+                        None,
+                        None,
+                        Some(then(|s| s.verify.set(true))),
+                    )]),
+            ))
+            // Phones have no room for it in the bar: sharing starts here, after the system's
+            // own prompt (D-0180). Found on two iPhones: no control reached it at all.
+            .child((visual && songbird_device::share::supported()).then(|| {
+                call_group([dynamic(move || {
+                    let on = sharing.get();
                     untracked(move || {
                         call_row(
-                            glyph(if v { Icon::Phone } else { Icon::Video }),
-                            if v {
-                                "Switch to voice call"
-                            } else {
-                                "Switch to video call"
-                            },
+                            glyph(Icon::ScreenShare),
+                            if on { "Stop sharing" } else { "Share screen" },
                             None,
                             None,
                             Some(Box::new(move || {
                                 open.set(false);
-                                toggle_video();
+                                if on {
+                                    super::stop_sharing();
+                                } else {
+                                    super::start_sharing(Share::EntireScreen);
+                                }
                             })),
                         )
                     })
                 })
-                .into_element(),
-                call_row(
-                    glyph(Icon::ShieldCheck),
-                    "Verify this call",
-                    None,
-                    None,
-                    Some(then(|s| s.verify.set(true))),
-                ),
-            ]))
+                .into_element()])
+            }))
             .child(group.then(|| {
                 call_group([
                     dynamic(move || {

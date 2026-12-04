@@ -54,10 +54,12 @@ const HAND_TOPIC: &str = "songbird.v1/call-hand";
 const LINK_NAME_TOPIC: &str = "songbird.v1/call-link-name";
 /// Remote video frames shown per second at most (the tiles are small; the encoder sends more).
 const VIDEO_FPS: u32 = 15;
-/// Frames a second drawn natively on phones (no engine hop, so smoother than [`VIDEO_FPS`]).
-const NATIVE_VIDEO_FPS: u32 = 24;
-/// The camera's capture size asked of the encoder (it scales what the camera gives).
-const CAMERA: (u32, u32) = (640, 480);
+/// Frames a second drawn natively on phones (no engine hop): a camera's whole rate.
+const NATIVE_VIDEO_FPS: u32 = 30;
+/// The size the camera is published at: 720p, what phones capture for a call (iOS's 720p
+/// preset, Android's 1280x720 selector). LiveKit derives the bitrate and simulcast layers from
+/// it, and the sender fits bigger frames (a desktop's 1080p webcam) within it.
+const CAMERA: (u32, u32) = (1280, 720);
 
 /// The key schedule of the call going on.
 enum Keys {
@@ -150,6 +152,14 @@ struct Live {
     screen: Option<Arc<ScreenShare>>,
     /// Participant identities whose hello checked out, and the account behind each.
     known: HashMap<String, [u8; 16]>,
+    /// Participants this device sent its hello to, each once.
+    greeted: std::collections::HashSet<String>,
+    /// The account whose ring this group call is, while it rings here.
+    ringer: Option<[u8; 16]>,
+    /// This device rang the group (it started the call).
+    rang: bool,
+    /// Someone else joined the room while this device was in it.
+    others: bool,
     /// A call link's state.
     link: Option<LinkState>,
 }
@@ -236,6 +246,7 @@ pub fn start(ui_call: u64, chat: ChatId, video: bool) {
             Ok(x) => x,
             Err(e) => {
                 drop(guard);
+                log::info!("a call couldn't start: {e}");
                 failed(ui_call, start_failure(&e));
                 return Ok(());
             }
@@ -243,9 +254,12 @@ pub fn start(ui_call: u64, chat: ChatId, video: bool) {
         let hello = m.call_hello(&ticket.call, &ticket.identity).ok();
         drop(guard);
         if !ui::live::exists(ui_call) {
-            // Hung up while the ticket was on its way: tell the callee to stop ringing.
+            // Hung up while the ticket was on its way: tell the callee (or the group) to stop
+            // ringing.
             if let Some(peer) = peer {
                 hang_up_signal(peer, ticket.call);
+            } else if let Some(gid) = group {
+                cancel_group_ring(gid, ticket.call);
             }
             return Ok(());
         }
@@ -265,6 +279,10 @@ pub fn start(ui_call: u64, chat: ChatId, video: bool) {
                 frames: None,
                 screen: None,
                 known: HashMap::new(),
+                greeted: std::collections::HashSet::new(),
+                ringer: None,
+                rang: group.is_some(),
+                others: false,
                 link: None,
             });
         });
@@ -442,6 +460,10 @@ pub async fn signal(
                     frames: None,
                     screen: None,
                     known: HashMap::new(),
+                    greeted: std::collections::HashSet::new(),
+                    ringer: group.is_some().then_some(from),
+                    rang: false,
+                    others: false,
                     link: None,
                 });
             });
@@ -473,6 +495,15 @@ pub async fn signal(
                 return;
             }
             let incoming = ui::live::with(ui_call, |c| c.phase == Phase::Incoming).unwrap_or(false);
+            if group.is_some() {
+                // A group's hang-up is its ringer giving up before anyone joined: it stops the
+                // ring it started, and never a call this device is in.
+                let ringer = with_live(|l| l.ringer).flatten();
+                if incoming && ringer == Some(from) {
+                    ended_remotely(ui_call, EndReason::Missed);
+                }
+                return;
+            }
             let reason = match signal {
                 // Declined on another of this account's devices.
                 Signal::Decline if from == me => EndReason::Declined,
@@ -619,6 +650,9 @@ fn on_event(ui_call: u64, ev: Event) {
             }
         }),
         Event::Video { identity, video } => {
+            if crate::PREVIEW_BUILD {
+                eprintln!("songbird: a participant's video arrived");
+            }
             ui::live::update(ui_call, |c| {
                 if let Some(p) = c.participants.iter_mut().find(|p| p.identity == identity) {
                     p.video = true;
@@ -702,12 +736,22 @@ fn joined(ui_call: u64, identity: String) {
         }
         c.set_phase(Phase::Connected);
     });
-    // Tell the newcomer who this device is. Not in a link call: its data channel is not
-    // LiveKit-encrypted, and its sealed card says it there instead.
+    with_live(|l| l.others = true);
+    // Tell the newcomer who this device is.
+    greet(identity, false);
+}
+
+/// Sends this device's hello to `identity`: once per participant, or (`again`) whether or not
+/// it went before. Not in a link call: its data channel is not LiveKit-encrypted, and its
+/// sealed card says it there instead.
+fn greet(identity: String, again: bool) {
     if in_link() {
         return;
     }
-    let Some((call, media)) = with_live(|l| (l.call, l.media.clone())) else {
+    let Some((call, media)) = with_live(|l| {
+        (l.greeted.insert(identity.clone()) || again).then(|| (l.call, l.media.clone()))
+    })
+    .flatten() else {
         return;
     };
     let Some(media) = media else { return };
@@ -748,7 +792,17 @@ fn check_hello(ui_call: u64, identity: String, hello: Vec<u8>) {
         if peer.is_some_and(|p| p != account) {
             return Ok(());
         }
-        with_live(|l| l.known.insert(identity.clone(), account));
+        let first =
+            with_live(|l| l.known.insert(identity.clone(), account).is_none()).unwrap_or(false);
+        // The first hello verified from a participant is answered with this device's own, even
+        // if one went before: a newcomer sends theirs the moment they join, before the others'
+        // LiveKit has their key, so it is dropped undecrypted (found on two iPhones: the one
+        // already in the call kept the newcomer at "Joining…"). Whoever sent the hello that
+        // arrived here already saw this device join, so they hold its key and the answer gets
+        // through. Each side answers only its first, so the exchange ends.
+        if first {
+            greet(identity.clone(), true);
+        }
         let id = ui_id(&account);
         let me = super::chat::me_account() == account;
         let name = crate::store::try_store().map_or_else(String::new, |s| {
@@ -821,6 +875,9 @@ fn show_video_natively(ui_call: u64, identity: String, video: songbird_calls_med
             songbird_camera::video::show(feed, f.width, f.height, f.rotation, f.pixels);
             if !started {
                 started = true;
+                if crate::PREVIEW_BUILD {
+                    eprintln!("songbird: a participant's first video frame");
+                }
                 if tx.send(true).await.is_err() {
                     break;
                 }
@@ -873,9 +930,16 @@ pub fn set_video(ui_call: u64, on: bool) {
     if !on {
         return;
     }
-    spawn(async move {
+    call_task(async move {
         let published =
             background(async move { media.publish_camera(CAMERA.0, CAMERA.1).await }).await;
+        if crate::PREVIEW_BUILD {
+            match &published {
+                Ok(Ok(_)) => eprintln!("songbird: camera published"),
+                Ok(Err(e)) => eprintln!("songbird: camera not published: {e}"),
+                Err(_) => eprintln!("songbird: camera not published: the task stopped"),
+            }
+        }
         match published {
             Ok(Ok(sender)) => {
                 let on_now = ui::live::with(ui_call, |c| c.video).unwrap_or(false);
@@ -883,7 +947,11 @@ pub fn set_video(ui_call: u64, on: bool) {
                 with_live(|l| l.camera = Some(sender));
                 pump_camera();
             }
-            _ => toast("Your camera couldn't be shared."),
+            _ => {
+                // The camera goes off again: left on, its preview showed a picture nobody got.
+                ui::live::update(ui_call, |c| c.video = false);
+                toast("Your camera couldn't be shared.");
+            }
         }
     });
 }
@@ -966,7 +1034,7 @@ pub fn share_screen(ui_call: u64, window: bool) {
     if songbird_device::share::supported() {
         return share_phone_screen(ui_call, media);
     }
-    spawn(async move {
+    call_task(async move {
         match background(async move { media.share_screen(window).await }).await {
             Ok(Ok(share)) => {
                 with_live(|l| l.screen = Some(Arc::new(share)));
@@ -987,7 +1055,7 @@ fn share_phone_screen(ui_call: u64, media: Arc<Call>) {
         Started(bool),
         Ended,
     }
-    spawn(async move {
+    call_task(async move {
         let Ok(Ok((share, sender))) = background(async move { media.share_frames().await }).await
         else {
             ui::live::update(ui_call, |c| c.sharing = None);
@@ -1020,12 +1088,28 @@ fn share_phone_screen(ui_call: u64, media: Arc<Call>) {
                     ),
                 };
             }),
-            Box::new(move |ok| drop(started.send(Step::Started(ok)))),
+            Box::new(move |ok| {
+                if crate::PREVIEW_BUILD {
+                    eprintln!("songbird: screen capture started={ok} (capture thread)");
+                }
+                drop(started.send(Step::Started(ok)));
+            }),
             Box::new(move || drop(ended.send(Step::Ended))),
         );
         while let Some(step) = rx.recv().await {
+            if crate::PREVIEW_BUILD {
+                let what = match step {
+                    Step::Started(ok) => format!("started={ok}"),
+                    Step::Ended => "ended".into(),
+                };
+                let here = ui::live::exists(ui_call);
+                eprintln!("songbird: screen step {what} on the engine (call here: {here})");
+            }
             match step {
-                Step::Started(true) => {}
+                Step::Started(true) => {
+                    ui::live::update(ui_call, |c| c.sharing = Some(ui::Share::EntireScreen));
+                    announce_for_accessibility("You are sharing your screen");
+                }
                 Step::Started(false) | Step::Ended => {
                     if let Some(share) =
                         with_live(|l| (l.ui == ui_call).then(|| l.screen.take()).flatten())
@@ -1320,6 +1404,10 @@ async fn enter_link(
             frames: None,
             screen: None,
             known: HashMap::new(),
+            greeted: std::collections::HashSet::new(),
+            ringer: None,
+            rang: false,
+            others: false,
             link: Some(LinkState {
                 root,
                 admin,
@@ -1833,6 +1921,15 @@ pub fn closed(ui_call: u64, reason: EndReason, by_user: bool) {
             _ => {}
         }
     }
+    // The group's ringer leaving with nobody else there stops the group's ring (as Signal does);
+    // a call someone joined goes on ringing while it lasts.
+    if by_user
+        && live.rang
+        && !live.others
+        && let Some(gid) = live.group
+    {
+        cancel_group_ring(gid, live.call);
+    }
     // Nothing more leaves this device from the moment the call ends, whatever the network does
     // (D-0183): the microphone and camera go quiet before the room is left.
     if let Some(m) = &live.media {
@@ -1872,6 +1969,16 @@ pub fn closed(ui_call: u64, reason: EndReason, by_user: bool) {
     });
 }
 
+/// Runs a call's task on the engine for as long as it takes, not as long as the control that
+/// started it: a press in the More sheet runs under the sheet's owner, and the sheet closing
+/// would cancel the task (NSH's `spawn` ends with its owner). A share's steps or a camera's
+/// publish then never land, while the capture itself goes on.
+fn call_task(work: impl std::future::Future<Output = ()> + 'static) {
+    Owner::detached().run(|| {
+        spawn(work);
+    });
+}
+
 /// Runs `Send` work on the runtime's threads, fire and forget, from anywhere: a press or an
 /// event as well as a task. NSH's `background` is `tokio::spawn`, which needs the runtime's
 /// context, and the engine thread has it only while it polls a task (D-0183).
@@ -1880,6 +1987,17 @@ fn off_engine(work: impl std::future::Future<Output = ()> + Send + 'static) {
         spawn(async move {
             let _ = background(work).await;
         });
+    });
+}
+
+fn cancel_group_ring(gid: [u8; 16], call: [u8; 16]) {
+    super::run(async move {
+        let lock = core();
+        let mut guard = lock.lock().await;
+        if let Some(m) = guard.as_mut() {
+            let _ = m.cancel_group_ring(&gid, &call).await;
+        }
+        Ok(())
     });
 }
 

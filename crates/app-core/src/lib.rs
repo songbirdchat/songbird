@@ -16,6 +16,15 @@
 //! No service links this crate (the server never decrypts).
 #![forbid(unsafe_code)]
 
+/// Says why something received was dropped, in the app's support log (D-0184): a fixed reason,
+/// never an account, a device, a group, a key or content (invariant 6). A drop is otherwise
+/// silent by design (nothing reaches the sender), which left a lost group Welcome with no trace.
+macro_rules! dropped {
+    ($why:literal) => {
+        log::info!(target: "songbird::receive", concat!("dropped: ", $why))
+    };
+}
+
 pub mod attachments;
 pub mod backup;
 pub mod blob;

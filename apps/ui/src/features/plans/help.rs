@@ -359,14 +359,15 @@ fn logs_page() -> Screen {
                 .p_3()
                 .role(AccessibilityRole::Text)
                 .label("Redacted log")
+                // Wrapped: a line scrolled sideways inside the page's own scroll was cut off on
+                // a phone.
                 .child(
-                    scroll().horizontal().child(
-                        text(scrubbed)
-                            .text_size(px(font::CAPTION))
-                            .line_height(px(18.0))
-                            .font_family(move || nsh_base::theme().font_mono.clone().unwrap_or_else(|| "monospace".into()))
-                            .select_text(),
-                    ),
+                    text(scrubbed)
+                        .w_full()
+                        .text_size(px(font::CAPTION))
+                        .line_height(px(18.0))
+                        .font_family(move || nsh_base::theme().font_mono.clone().unwrap_or_else(|| "monospace".into()))
+                        .select_text(),
                 ),
         )
         .child(muted("Replaced items are shown in brackets, such as [email] or [ip]."));

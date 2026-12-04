@@ -150,6 +150,13 @@ pub enum Received {
         /// Started (else stopped).
         started: bool,
     },
+    /// A contact's profile changed (PROTOCOL §10.4): fetch it again.
+    ProfileChanged {
+        /// Whose.
+        account: [u8; 16],
+        /// Its new version (0: unknown, fetch anyway).
+        version: u64,
+    },
     /// This device joined a group (a Welcome).
     Joined {
         /// The group.
@@ -1287,14 +1294,22 @@ impl<N: Net> Messenger<N> {
         }
         self.store.set_blocked(account, true)?;
         self.store.put_secret("profile_key", new_key)?;
+        self.announce_profile(0).await
+    }
+
+    /// Tells every contact this account's profile changed (PROTOCOL §10.4): sealed, stored and
+    /// silent, with this account's profile key (a rotated one reaches them so), so they fetch
+    /// the profile again. Blocked accounts are not told. Best effort per contact.
+    pub async fn announce_profile(&mut self, version: u64) -> Result<()> {
+        // `contacts` leaves blocked accounts out.
         for contact in self.store.contacts()? {
-            if contact == *account || contact == self.local.account {
+            if contact == self.local.account {
                 continue;
             }
             let Ok(devices) = self.devices_of(&contact, false).await else {
                 continue;
             };
-            let changed = songbird_content::profile::ProfileChanged { version: 0 };
+            let changed = songbird_content::profile::ProfileChanged { version };
             let _ = self
                 .send_silent_with(&contact, &devices, Body::ProfileChanged(changed), true)
                 .await;
@@ -1735,6 +1750,7 @@ impl<N: Net> Messenger<N> {
     /// anything from a blocked account, is nothing.
     pub async fn receive_attention(&mut self, envelope: &[u8]) -> Result<Received> {
         let Ok(inner) = Sessions::open(&self.local, envelope) else {
+            dropped!("a sealed envelope that doesn't open");
             return Ok(Received::Nothing);
         };
         let (account, device) = (inner.account, inner.device);
@@ -2271,6 +2287,7 @@ impl<N: Net> Messenger<N> {
         let (account, device) = (inner.account, inner.device);
         // A blocked account's messages are dropped here too (sealed senders, old access keys).
         if account != self.local.account && self.store.is_blocked(&account)? {
+            dropped!("a message from a blocked account");
             return Ok(Received::Nothing);
         }
         let mut identity = self
@@ -2295,10 +2312,11 @@ impl<N: Net> Messenger<N> {
             .sessions
             .decrypt(&self.local, &mut self.prekeys, inner, identity)
         else {
-            return match unreachable {
-                Some(e) => Err(e),
-                None => Ok(Received::Nothing),
-            };
+            if let Some(e) = unreachable {
+                return Err(e);
+            }
+            dropped!("a message that doesn't decrypt");
+            return Ok(Received::Nothing);
         };
         self.store
             .save_sessions(&self.sessions, &(account, device))?;
@@ -2306,6 +2324,7 @@ impl<N: Net> Messenger<N> {
             self.store.save_prekeys(&self.prekeys)?;
         }
         let Ok(opened) = songbird_content::open(&dec.plaintext) else {
+            dropped!("a message whose content doesn't open");
             return Ok(Received::Nothing);
         };
         if let Some(pk) = opened.profile_key
@@ -2319,6 +2338,7 @@ impl<N: Net> Messenger<N> {
                 // Visible messages from another account must be franked and the stamp must open.
                 let franked_ok = stamp.is_some_and(|s| opened.franking_matches(&s.commitment));
                 if account != self.local.account && !franked_ok {
+                    dropped!("a message without a valid franking stamp");
                     return Ok(Received::Nothing);
                 }
                 if let Some(r) = self.apply_event(&account, &account, data)? {
@@ -2385,6 +2405,12 @@ impl<N: Net> Messenger<N> {
                 account,
                 started: t.started,
             }),
+            Some(Body::ProfileChanged(c)) if account != self.local.account => {
+                Ok(Received::ProfileChanged {
+                    account,
+                    version: c.version,
+                })
+            }
             Some(Body::Receipt(r)) => {
                 let status = match receipt_message::Kind::try_from(r.kind) {
                     Ok(receipt_message::Kind::Delivered) => Status::Delivered,

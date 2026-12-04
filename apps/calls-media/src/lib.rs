@@ -51,6 +51,9 @@ const FAILURE_TOLERANCE: i32 = 25;
 /// Key ring size: key indices are `epoch mod 16` (PROTOCOL §8.1).
 pub const KEY_RING: u32 = 16;
 
+/// The size a phone's shared screen is published at (its frames are fitted within it).
+const SHARE_SIZE: (u32, u32) = (1280, 720);
+
 /// For a participant identity, its (key index, sender key) at the current epoch, or `None` if it
 /// is not someone the call knows (its frames then never decrypt).
 pub type KeySource =
@@ -168,26 +171,30 @@ impl RemoteVideo {
         NativeVideoStream::new(self.0.rtc_track()).map(|f| to_rgba(&f))
     }
 
-    /// The newest decoded frame as RGBA, at most `max_fps` a second (D-0183): frames waiting
-    /// behind a newer one are skipped, so a slow screen shows the present rather than falling
-    /// further behind, and only frames that will be shown are converted.
+    /// The newest decoded frame as RGBA, at most `max_fps` a second on average (D-0183): frames
+    /// waiting behind a newer one are skipped, so a slow screen shows the present rather than
+    /// falling further behind, and only frames that will be shown are converted.
     pub fn latest_frames(&self, max_fps: u32) -> impl futures_util::Stream<Item = Rgba> {
         use futures_util::FutureExt as _;
-        let gap = std::time::Duration::from_millis(1000 / u64::from(max_fps.max(1)));
+        let gap = std::time::Duration::from_micros(1_000_000 / u64::from(max_fps.max(1)));
         let stream = Box::pin(NativeVideoStream::new(self.0.rtc_track()));
-        let start = std::time::Instant::now().checked_sub(gap);
-        futures_util::stream::unfold((stream, start), move |(mut stream, mut last)| async move {
+        let due = std::time::Instant::now();
+        futures_util::stream::unfold((stream, due), move |(mut stream, mut due)| async move {
             loop {
                 let mut frame = stream.next().await?;
                 // Whatever arrived meanwhile is newer: keep only the last of it.
                 while let Some(Some(newer)) = stream.next().now_or_never() {
                     frame = newer;
                 }
-                if last.is_some_and(|t| t.elapsed() < gap) {
+                let now = std::time::Instant::now();
+                if now < due {
                     continue;
                 }
-                last = Some(std::time::Instant::now());
-                return Some((to_rgba(&frame), (stream, last)));
+                // The next one is due a gap after this one was due, not after it came: a
+                // 30-a-second stream under a 24 cap shows 24, where timing from each shown
+                // frame would skip every other one (15, unevenly). A stall starts afresh.
+                due = if now.duration_since(due) < gap { due + gap } else { now + gap };
+                return Some((to_rgba(&frame), (stream, due)));
             }
         })
     }
@@ -241,6 +248,11 @@ pub struct VideoSender {
     track: LocalVideoTrack,
     /// The runtime the call runs on: muting tells the server from a task of it (D-0183).
     rt: tokio::runtime::Handle,
+    /// The size the track was published at, longest side first. LiveKit picks the bitrate and
+    /// simulcast layers from it, and the layers scale whatever frames arrive: a bigger frame
+    /// (a 1080p camera, a phone's whole screen) would be encoded at that size on this size's
+    /// bitrate, which the encoder answers by dropping frames. So bigger frames are fitted to it.
+    fit: (u32, u32),
 }
 
 impl std::fmt::Debug for VideoSender {
@@ -277,13 +289,7 @@ impl VideoSender {
         copy_plane(luma_out, size(luma_stride), luma, cols, rows);
         copy_plane(blue_out, size(blue_stride), blue, half_cols, half_rows);
         copy_plane(red_out, size(red_stride), red, half_cols, half_rows);
-        let buf = buffer;
-        self.source.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            timestamp_us,
-            frame_metadata: None,
-            buffer: buf,
-        })
+        self.capture(buffer, 0, timestamp_us)
     }
 
     /// Sends one NV12 frame (what cameras give): a luma plane of `luma_stride` bytes per row and
@@ -292,41 +298,17 @@ impl VideoSender {
     #[must_use]
     pub fn send_nv12(
         &self,
-        (width, height): (u32, u32),
+        size: (u32, u32),
         (luma, luma_stride): (&[u8], usize),
         (chroma, chroma_stride): (&[u8], usize),
         timestamp_us: i64,
     ) -> bool {
-        let size = |v: u32| usize::try_from(v).unwrap_or(usize::MAX);
-        let (cols, rows) = (size(width), size(height));
-        let (half_cols, half_rows) = (size(width.div_ceil(2)), size(height.div_ceil(2)));
-        if width == 0
-            || height == 0
-            || luma_stride < cols
-            || chroma_stride < half_cols.saturating_mul(2)
-            || luma.len() < luma_stride.saturating_mul(rows)
-            || chroma.len() < chroma_stride.saturating_mul(half_rows)
-        {
+        let (Ok(luma_stride), Ok(chroma_stride)) =
+            (u32::try_from(luma_stride), u32::try_from(chroma_stride))
+        else {
             return false;
-        }
-        let mut packed = Vec::with_capacity(cols * rows);
-        for row in luma.chunks(luma_stride).take(rows) {
-            packed.extend_from_slice(row.get(..cols).unwrap_or_default());
-        }
-        let mut blue = Vec::with_capacity(half_cols * half_rows);
-        let mut red = Vec::with_capacity(half_cols * half_rows);
-        for row in chroma.chunks(chroma_stride).take(half_rows) {
-            for [cb, cr] in row
-                .get(..half_cols * 2)
-                .unwrap_or_default()
-                .as_chunks::<2>()
-                .0
-            {
-                blue.push(*cb);
-                red.push(*cr);
-            }
-        }
-        self.send_i420((width, height), (&packed, &blue, &red), timestamp_us)
+        };
+        self.send_nv12_rotated(size, (luma, luma_stride), (chroma, chroma_stride), 0, timestamp_us)
     }
 
     /// Sends one 32-bit BGRA frame (what some cameras give), `stride` bytes per row. Returns
@@ -338,14 +320,8 @@ impl VideoSender {
         (data, stride): (&[u8], u32),
         timestamp_us: i64,
     ) -> bool {
-        bgra_to_i420(data, stride, width, height).is_some_and(|buffer| {
-            self.source.capture_frame(&VideoFrame {
-                rotation: VideoRotation::VideoRotation0,
-                timestamp_us,
-                frame_metadata: None,
-                buffer,
-            })
-        })
+        bgra_to_i420(data, stride, width, height)
+            .is_some_and(|buffer| self.capture(buffer, 0, timestamp_us))
     }
 
     /// Sends one NV12 frame as [`Self::send_nv12`] does, to be turned `rotation` degrees
@@ -391,6 +367,19 @@ impl VideoSender {
             cols,
             rows,
         );
+        self.capture(buffer, rotation, timestamp_us)
+    }
+
+    /// Hands a frame to the encoder, fitted within the published size ([`Self::fit`]) first,
+    /// turned `rotation` degrees clockwise for display.
+    fn capture(&self, mut buffer: I420Buffer, rotation: u16, timestamp_us: i64) -> bool {
+        use livekit::webrtc::video_frame::VideoBuffer as _;
+        let (width, height) = (buffer.width(), buffer.height());
+        if let Some((w, h)) = fitted((width, height), self.fit)
+            && let (Ok(w), Ok(h)) = (i32::try_from(w), i32::try_from(h))
+        {
+            buffer = buffer.scale(w, h);
+        }
         self.source.capture_frame(&VideoFrame {
             rotation: match rotation {
                 90 => VideoRotation::VideoRotation90,
@@ -413,14 +402,8 @@ impl VideoSender {
         (data, stride): (&[u8], u32),
         timestamp_us: i64,
     ) -> bool {
-        rgba_to_i420(data, stride, width, height).is_some_and(|buffer| {
-            self.source.capture_frame(&VideoFrame {
-                rotation: VideoRotation::VideoRotation0,
-                timestamp_us,
-                frame_metadata: None,
-                buffer,
-            })
-        })
+        rgba_to_i420(data, stride, width, height)
+            .is_some_and(|buffer| self.capture(buffer, 0, timestamp_us))
     }
 
     /// Stops sending frames (the others see the camera off) or starts again.
@@ -434,6 +417,20 @@ impl VideoSender {
             self.track.unmute();
         }
     }
+}
+
+/// The size to scale a `width` x `height` frame down to so it fits within `fit` (longest side,
+/// shortest side) in either orientation, keeping its shape, with even sides for the chroma
+/// planes; `None` when it already fits.
+fn fitted((width, height): (u32, u32), (long, short): (u32, u32)) -> Option<(u32, u32)> {
+    let (big, small) = (width.max(height), width.min(height));
+    if big <= long && small <= short || big == 0 || small == 0 {
+        return None;
+    }
+    let scale = f64::min(f64::from(long) / f64::from(big), f64::from(short) / f64::from(small));
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "scale < 1")]
+    let even = |v: u32| (((f64::from(v) * scale) as u32) & !1).max(2);
+    Some((even(width), even(height)))
 }
 
 /// Copies `rows` rows of `cols` bytes from a packed plane into a strided one.
@@ -744,6 +741,7 @@ impl Call {
             source,
             track,
             rt: self.rt.clone(),
+            fit: (width.max(height), width.min(height)),
         })
     }
 
@@ -810,8 +808,8 @@ impl Call {
     pub async fn share_frames(&self) -> Result<(ScreenShare, VideoSender)> {
         let source = NativeVideoSource::new(
             VideoResolution {
-                width: 1280,
-                height: 720,
+                width: SHARE_SIZE.0,
+                height: SHARE_SIZE.1,
             },
             true,
         );
@@ -831,6 +829,7 @@ impl Call {
                 source,
                 track,
                 rt: self.rt.clone(),
+                fit: (SHARE_SIZE.0, SHARE_SIZE.1),
             },
         ))
     }
@@ -1206,6 +1205,22 @@ mod tests {
         let _ = rustls::ClientConfig::builder()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
+    }
+
+    /// Frames bigger than the published size are fitted within it, either way up, keeping
+    /// their shape with even sides; frames that fit are left alone.
+    #[test]
+    fn frames_fit_the_published_size() {
+        let hd = (1280, 720);
+        assert_eq!(super::fitted((1920, 1080), hd), Some((1280, 720)));
+        assert_eq!(super::fitted((1080, 1920), hd), Some((720, 1280)));
+        assert_eq!(super::fitted((1280, 720), hd), None);
+        assert_eq!(super::fitted((640, 480), hd), None);
+        // A phone's whole screen, portrait: the long side binds.
+        assert_eq!(super::fitted((1320, 2868), hd), Some((588, 1280)));
+        // 4:3 at 1080 rows: the short side binds.
+        assert_eq!(super::fitted((1440, 1080), hd), Some((960, 720)));
+        assert_eq!(super::fitted((0, 0), hd), None);
     }
 }
 

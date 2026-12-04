@@ -58,6 +58,18 @@ mod preview_tests {
 /// The app's UI set (`nsh.json` `"rust"`).
 #[native_module("songbird/native")]
 fn native(registry: &mut Registry) {
+    // The app's log first (D-0184): the packaged runners collect this module before they
+    // install NSH's own logger, and the process keeps the first logger installed. Installed
+    // later (in `App`), it lost to NSH's on every phone, and the support log stayed empty.
+    backend::applog::init();
+    // PushKit and CallKit at launch (D-0176): iOS launches the app for a VoIP push in the
+    // background, where no window, and so no engine, comes; the push must find its registry.
+    #[cfg(target_os = "ios")]
+    nsh_platform_ios::on_application_event(|e| {
+        if let nsh_platform_ios::ApplicationEvent::Launched { .. } = e {
+            backend::callkit::start();
+        }
+    });
     registry.register::<App>();
 }
 
@@ -99,7 +111,7 @@ fn camera_components_linux(components: &nsh_platform_linux::Components) {
 /// or the app, and the layers over everything (calls, toasts).
 #[component]
 pub fn App() -> impl IntoElement {
-    // The app's log for support requests (phones have no `main` to install it; D-0184).
+    // The app's log for support requests (D-0184), if nothing installed it yet (tests).
     backend::applog::init();
     // A panic leaves a scrubbed report on this device (sent only if allowed; D-0170).
     backend::crash::install();
@@ -120,6 +132,9 @@ pub fn App() -> impl IntoElement {
     s.schedule_status_expiry();
     camera::install_for_app();
     backend::restore();
+    // PushKit and CallKit at launch, before any connection (iOS): a VoIP push that launched the
+    // app is handed over only once its registry exists, and must show a call at once.
+    backend::callkit::install();
     backend::avatar::restore(
         crate::store::try_store().map_or(42, |s| s.me.with_untracked(|m| m.seed)),
     );

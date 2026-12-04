@@ -136,6 +136,10 @@ pub struct ActiveCall {
     /// Ticks spent connected.
     pub connected: u32,
     pub video: bool,
+    /// A group's audio call: its tickets let it publish the microphone only (PROTOCOL §8.1), so
+    /// no camera or screen is offered (found on two iPhones: the camera "turned on" and nobody
+    /// saw it).
+    pub audio_only: bool,
     pub muted: bool,
     pub speaker: bool,
     pub front_camera: bool,
@@ -180,6 +184,7 @@ impl ActiveCall {
             ticks: 0,
             connected: 0,
             video: false,
+            audio_only: false,
             muted: false,
             speaker: false,
             front_camera: true,

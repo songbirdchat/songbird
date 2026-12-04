@@ -151,6 +151,7 @@ fn start_call_in(s: &Store, chat: ChatId, video: bool) {
     call.chat = Some(chat);
     call.group = group;
     call.video = video;
+    call.audio_only = group && !video;
     if crate::backend::chat::owns(chat) {
         // Real: the room fills the tiles as people join.
         call.real = true;
@@ -195,6 +196,7 @@ fn simulate_in(s: &Store, chat: ChatId, video: bool, elsewhere: bool) {
     call.chat = Some(chat);
     call.group = group;
     call.video = video;
+    call.audio_only = group && !video;
     call.participants = people;
     call.answered_elsewhere = elsewhere;
     let name = call.title.clone();
@@ -478,16 +480,24 @@ fn toggle_hand() {
     });
 }
 
-/// Starts sharing the screen, or a window.
+/// Starts sharing the screen, or a window. A real call on a phone shows it shared only once the
+/// system's capture began (its prompt answered): before, "You are sharing your screen" showed
+/// while nothing was sent.
 fn start_sharing(what: Share) {
+    let real = real_id();
+    let later = real.is_some() && songbird_device::share::supported();
     with_call(|c| {
-        c.sharing = Some(what);
+        if !later {
+            c.sharing = Some(what);
+        }
         c.minimised = false;
     });
-    if let Some(id) = real_id() {
+    if let Some(id) = real {
         crate::backend::calls::share_screen(id, what == Share::Window);
     }
-    announce_for_accessibility("You are sharing your screen");
+    if !later {
+        announce_for_accessibility("You are sharing your screen");
+    }
 }
 
 /// Stops sharing the screen.
@@ -547,6 +557,16 @@ pub mod live {
     /// Whether call `id` still goes on.
     pub fn exists(id: u64) -> bool {
         with(id, |c| !c.ended()).unwrap_or(false)
+    }
+
+    /// The real incoming call ringing here, if one is.
+    pub fn ringing() -> Option<u64> {
+        calls().with_untracked(|s| {
+            s.call
+                .as_ref()
+                .filter(|c| c.real && c.phase == Phase::Incoming && !c.ended())
+                .map(|c| c.id)
+        })
     }
 
     /// Whether any call goes on (or rings) here.
@@ -615,6 +635,7 @@ pub mod live {
         call.chat = Some(chat);
         call.group = group;
         call.video = video;
+        call.audio_only = group && !video;
         call.real = true;
         call.ring_left = super::ring_ticks(ring_ms);
         let (id, name) = (call.id, call.title.clone());

@@ -63,16 +63,19 @@ fn keep(level: log::Level, target: &str, message: String) {
     });
 }
 
-/// The logger: the developer's `env_logger` (as configured by `RUST_LOG`), plus the in-memory
-/// log of info and above.
+/// The logger: the in-memory log of info and above, plus where the platform's lines go: the
+/// developer's `env_logger` (as configured by `RUST_LOG`), and on Apple platforms NSH's unified
+/// log logger, which the app's logger replaces (it would otherwise be the process's logger).
 struct AppLog {
     console: Option<env_logger::Logger>,
+    platform: Option<&'static dyn log::Log>,
 }
 
 impl log::Log for AppLog {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         metadata.level() <= log::Level::Info
             || self.console.as_ref().is_some_and(|c| c.enabled(metadata))
+            || self.platform.is_some_and(|p| p.enabled(metadata))
     }
 
     fn log(&self, record: &log::Record<'_>) {
@@ -84,21 +87,47 @@ impl log::Log for AppLog {
         {
             c.log(record);
         }
+        // It applies its own rule (warnings and errors; everything under `nsh run`).
+        if let Some(p) = self.platform {
+            p.log(record);
+        }
     }
 
     fn flush(&self) {
         if let Some(c) = &self.console {
             c.flush();
         }
+        if let Some(p) = self.platform {
+            p.flush();
+        }
     }
 }
 
-/// Installs the logger once (desktop `main` and the app's root both call it; the first wins).
+/// The platform's own log, as NSH's runners would have installed it: the unified log on Apple
+/// platforms (Console, `log stream`, Xcode), with every line from info up under `nsh run`.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+fn platform() -> Option<&'static dyn log::Log> {
+    let mut options = nsh_platform_apple::unified_log::Options::default();
+    options.development = std::env::var_os("NSH_DEVELOPMENT").is_some();
+    Some(nsh_platform_apple::unified_log::logger(options))
+}
+
+/// Elsewhere the developer's console is the platform's place (Android keeps NSH's logcat
+/// logger: its library installs it as it loads, before any of the app's code runs).
+#[cfg(not(any(target_os = "ios", target_os = "macos")))]
+fn platform() -> Option<&'static dyn log::Log> {
+    None
+}
+
+/// Installs the logger once (the app's native module, desktop `main` and the app's root all
+/// call it; the first wins).
 pub fn init() {
     let console = env_logger::Builder::from_default_env().build();
+    let platform = platform();
     let max = console.filter().max(log::LevelFilter::Info);
     if log::set_boxed_logger(Box::new(AppLog {
         console: Some(console),
+        platform,
     }))
     .is_ok()
     {

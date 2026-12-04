@@ -20,9 +20,13 @@ Two iPhones, plus the Android emulator or an Android phone.
 - [ ] Videos: playback and saving on a device (D-0185: "not done until videos are checked on a
       device").
 - [ ] Voice notes recorded inside the packaged app on iOS and Android (D-0161).
-- [ ] Calls on phones: mobile call media and the speaker route (`A2-no-mocks.md`).
-- [ ] Screen sharing from iOS (ReplayKit broadcast extension); the app and the extension need the
-      App Group in their provisioning profiles (D-0180).
+- [ ] Calls on phones: mobile call media and the speaker route (`A2-no-mocks.md`). Call media
+      verified on two iPhones, 1:1 and group: ringing from a quit app, verify codes, group naming,
+      audio-only controls, the group ring cancelled (D-0189). Still open: the speaker route; a
+      remote video tile left black after the track ends (D-0189).
+- [x] Screen sharing from iOS (ReplayKit broadcast extension); the app and the extension need the
+      App Group in their provisioning profiles (D-0180). Verified on two iPhones: started from
+      More, received live, stopped from the app and from the system (D-0189).
 - [ ] Face ID unlock; device secrets in the Keychain and the Android Keystore (D-0172).
 - [ ] The iOS camera on a physical iPhone (`CAM-gate.md`).
 - [ ] The Android code scan through JNI on a device (`CAM-gate.md`).
@@ -35,7 +39,12 @@ Two iPhones, plus the Android emulator or an Android phone.
 
 **Push** (deferred by the owner until the whole app is built)
 
-- [ ] An APNs sandbox wake-up; VoIP and CallKit on a physical iPhone; FCM (`P08-gate.md`).
+- [ ] An APNs sandbox wake-up; VoIP and CallKit on a physical iPhone; FCM (`P08-gate.md`). VoIP
+      and CallKit verified on a physical iPhone: a quit app rings and connects when answered from
+      the banner (D-0189). Still open: FCM.
+- [ ] Answering a call from the lock screen on iOS: with no window NSH starts no engine, so
+      CallKit's answer can't join the call. Needs native code that runs the call without the
+      engine (D-0189).
 
 **Known bugs to retest**
 

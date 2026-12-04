@@ -40,7 +40,8 @@ use objc2_av_foundation::{
     AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureMetadataOutput,
     AVCaptureMetadataOutputObjectsDelegate, AVCaptureOutput, AVCapturePhoto,
     AVCapturePhotoCaptureDelegate, AVCapturePhotoOutput, AVCapturePhotoSettings, AVCaptureSession,
-    AVCaptureSessionPresetHigh, AVCaptureSessionPresetPhoto, AVCaptureTorchMode,
+    AVCaptureSessionPreset1280x720, AVCaptureSessionPresetHigh, AVCaptureSessionPresetPhoto,
+    AVCaptureTorchMode,
     AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVCaptureVideoPreviewLayer, AVLayerVideoGravityResizeAspectFill, AVMediaTypeVideo,
     AVMetadataMachineReadableCodeObject, AVMetadataObject, AVMetadataObjectTypeQRCode,
@@ -251,10 +252,12 @@ impl AppleCapture {
         unsafe {
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             session.beginConfiguration();
-            let preset = if config.purpose == Purpose::Photo {
-                AVCaptureSessionPresetPhoto
-            } else {
-                AVCaptureSessionPresetHigh
+            // A call sends 720p (what the call's track is declared at and Android captures):
+            // the High preset's 1080p would only be scaled down again, frame by frame.
+            let preset = match config.purpose {
+                Purpose::Photo => AVCaptureSessionPresetPhoto,
+                Purpose::Call => AVCaptureSessionPreset1280x720,
+                Purpose::ScanCode | Purpose::Video => AVCaptureSessionPresetHigh,
             };
             if session.canSetSessionPreset(preset) {
                 session.setSessionPreset(preset);

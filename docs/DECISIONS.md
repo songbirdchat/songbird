@@ -199,6 +199,76 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0189 — What two iPhones found: calls, screen sharing, profiles, the router's keepalive
+
+- Date: 2026-12-04
+- Status: accepted
+- Decided by: agent, on the owner's request ("continue testing the rest of the checklist")
+- Context: `docs/VERIFY.md` §1 run on two physical iPhones (an iPhone 18 Pro Max and an iPhone 16
+  Pro Max) against the LAN test server. Each failure found was fixed in the app, never in NSH
+  and never by changing the protocol.
+- Evidence: the phones' screens and console logs. The test relay now uses socat instead of
+  busybox `nc`. `nc` didn't pass on the server's close of an idle connection (the API closes
+  them after 10 s), so a reused pooled connection hung until its 20 s deadline: the
+  "server didn't answer in time" and stuck "Connecting…" failures came from the tooling, not
+  the app. A Python keep-alive check confirmed closes now pass through. `cargo test --lib calls`
+  in `apps/ui` passes (14 tests). The new `valkey_live` test
+  (`a_subscribed_connection_survives_its_keepalive`) wasn't run in this pass; it runs in CI
+  against Valkey.
+- Decision:
+  1. **The router's keepalive accepts any reply.** Valkey answers PING on a subscribed connection
+     with `["pong", ""]`, which `ping::<String>()` refused, so every healthy connection was
+     taken for dead each ping interval, reconnected, and every session drained its mailbox.
+  2. **PushKit and CallKit start at launch** (D-0176), from the native module's
+     `ApplicationEvent::Launched`. iOS launches the app for a VoIP push with no window, and the
+     engine starts only with a window. The system's call events wait until the engine takes
+     them (`callkit::install`). A call the system shows but the app never claims ends after the
+     offer's lifetime (60 s).
+  3. **The app's logger is installed in the native module**, before NSH installs its own;
+     installed later it lost on every phone and the support log stayed empty. Lines also go to
+     the unified log. app-core logs fixed reasons for silent drops (`dropped!`): never an
+     account, device, group, key or content (invariant 6).
+  4. **Profiles reach contacts.** A digest of what the server holds is checked at every
+     connection, and an upload that was lost goes again. Uploads run one at a time, and a
+     refused version is read and retried once. Contacts are told about a change by a sealed,
+     silent `profile_changed`. Group messages carry the sender's profile key (PROTOCOL §5.10),
+     except while the group holds a blocked account or a device not yet named. Group members
+     are named from the group itself, not the creator's list.
+  5. **Group calls:**
+     - **Hello replies:** the first time a participant's hello verifies, the reply is sent
+       again, even if one went before. One sent before the peer had the key was dropped, and
+       the peer stayed "Joining…".
+     - **Ring cancelled:** a caller who leaves before anyone joins cancels the ring with a
+       hangup sent as a group MLS body. Before, it rang on for 120 s.
+     - **Audio-only controls:** a group audio call's ticket grants the microphone only
+       (PROTOCOL §8.1, the 128-person audio cap). The call screen hides the camera, the switch
+       to video and screen sharing instead of offering what can't be published.
+  6. **The camera failing to publish turns the camera off again** and says so ("Your camera
+     couldn't be shared."). Before, the preview showed a picture nobody received.
+  7. **Phone screen sharing** (D-0180):
+     - **Entry:** phones get a "Share screen" / "Stop sharing" row in More.
+     - **Picker:** the hidden broadcast picker's button is found at any depth and pressed;
+       recent iOS nests it below a direct subview.
+     - **Sharing state:** "sharing" shows only once capture has started.
+     - **Task ownership:** share and camera tasks run detached (`call_task`). NSH's `spawn`
+       ends with its owner, and a press in the More sheet runs under the sheet. When the sheet
+       closed, the share's task was cancelled, so the app never learned the share had started
+       or ended, while frames kept flowing.
+     - **Frame size:** frames are fitted within the published size, so a phone's whole screen
+       or a 1080p camera isn't encoded at the declared size's bitrate.
+  8. The support log page wraps its lines; sideways scrolling inside the page cut them off.
+- Consequences:
+  - **Locked-phone answer:** answering from the lock screen on iOS is still open. With no
+    window the engine never starts, so CallKit's answer can't join the call. This needs native
+    code that runs the call without the engine; see `VERIFY.md`.
+  - **Remote video tile:** when a participant's screen share or camera track ends, the other
+    side keeps a black tile. `songbird-calls-media` has no event for an unsubscribed track,
+    and the frame loop holds the track. The fix is planned: a `VideoGone` event and a stop
+    handle per track.
+  - **Foreground ring:** a phone in the foreground shows the CallKit banner, an in-app
+    notification and the ring screen at once.
+  - The `PREVIEW_BUILD` diagnostics added for calls stay in preview builds only.
+
 ## D-0188 — NSH 0.7 throughout, and what it replaces
 
 - Date: 2026-11-25

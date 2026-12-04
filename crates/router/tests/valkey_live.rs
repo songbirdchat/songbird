@@ -170,6 +170,22 @@ async fn subscriptions_heal_after_the_connection_drops() {
     assert!(b.stats().reconnects.load(Ordering::Relaxed) >= 1);
 }
 
+/// A healthy connection holding subscriptions stays up: Valkey answers a subscribed
+/// connection's PING with `["pong", ""]` (not `+PONG`), and a keepalive that took that for a
+/// dead connection reconnected every ping interval, making every session drain its mailbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscribed_connection_survives_its_keepalive() {
+    let Some(url) = url() else { return };
+    let _one = SERIAL.lock().await;
+    let b = node(&url, secret(), 41).await;
+    let dev = DeviceId::random().unwrap();
+    let inbox = b.attach(dev, SIZES).await;
+    let pings = songbird_router::valkey::PING_INTERVAL * 2 + Duration::from_secs(1);
+    tokio::time::sleep(pings).await;
+    assert_eq!(b.stats().reconnects.load(Ordering::Relaxed), 0);
+    assert!(!inbox.signals.take_lagged(), "a healthy connection marked sessions lagged");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn valkey_sees_neither_device_ids_nor_content() {
     let Some(url) = url() else { return };

@@ -214,6 +214,17 @@ impl<N: Net> Messenger<N> {
         self.signal(peer, call, call_message::Kind::Hangup(h)).await
     }
 
+    /// Stops a group's ring: its ringer left before anyone else joined (Signal cancels a group
+    /// ring the same way). Members still ringing for `call` because of this account stop; a call
+    /// someone joined never sends it, so it rings on while it goes on.
+    pub async fn cancel_group_ring(&mut self, gid: &[u8; 16], call: &[u8; 16]) -> Result<()> {
+        let h = CallHangup {
+            reason: call_hangup::Reason::Normal.into(),
+        };
+        let content = call_content(call, call_message::Kind::Hangup(h))?;
+        self.send_group_body(gid, content).await
+    }
+
     /// A group call's epoch secret at the group's current epoch, and the epoch: the media layer
     /// derives every participant's sender key from it ([`EpochSecret::group`]) without coming
     /// back here for each newcomer. Asked again after every commit (a new epoch).

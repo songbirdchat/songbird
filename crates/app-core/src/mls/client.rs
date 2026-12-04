@@ -631,6 +631,24 @@ impl<N: Net> Messenger<N> {
         self.send_group_content(gid, content, preview).await
     }
 
+    /// This account's profile key, for a message to group `gid`: groups share their members'
+    /// profile keys (PROTOCOL §5.10), as Signal's group messages carry the sender's, so members
+    /// who never wrote one-to-one see each other's names. Left out while the group holds an
+    /// account this one blocked, or a device this one can't name yet (the account cache is
+    /// warmed on join and on send): a block rotates the key so the blocked account reads
+    /// nothing new, and a group message must not hand it back.
+    fn group_profile_key(&self, gid: &[u8; 16]) -> Option<[u8; 32]> {
+        let devices = self.group_devices(gid).ok()?;
+        let accounts = self.account_cache(gid).ok()?;
+        for d in devices.iter().filter(|d| **d != self.local.device) {
+            let a = accounts.get(d)?;
+            if *a != self.local.account && self.store.is_blocked(a).ok()? {
+                return None;
+            }
+        }
+        self.profile_key().ok().map(|k| *k)
+    }
+
     /// `content` sealed for the group's current epoch: the MLS message, its franking
     /// commitment, and the epoch.
     fn seal_group(
@@ -639,8 +657,10 @@ impl<N: Net> Messenger<N> {
         content: &Content,
     ) -> Result<(Vec<u8>, Option<[u8; 32]>, u64)> {
         let franking = *random::<32>()?;
+        let profile_key = self.group_profile_key(gid);
         let (padded, commitment) =
-            songbird_content::seal(content, Some(franking)).map_err(|_| Error::Malformed)?;
+            songbird_content::seal_with_profile_key(content, Some(franking), profile_key)
+                .map_err(|_| Error::Malformed)?;
         let mut payload = Zeroizing::new(Vec::with_capacity(16 + padded.len()));
         payload.extend_from_slice(&self.local.account);
         payload.extend_from_slice(&padded);
@@ -671,6 +691,9 @@ impl<N: Net> Messenger<N> {
             .as_slice()
             .try_into()
             .map_err(|_| Error::Malformed)?;
+        // Who is in the group, named (best effort): whether the profile key may go with it.
+        let devices: BTreeSet<[u8; 16]> = self.group_devices(gid)?.into_iter().collect();
+        let _ = self.member_accounts(gid, &devices).await;
         let (body, commitment, epoch) = self.seal_group(gid, &content)?;
         if matches!(
             &content.body,
@@ -798,20 +821,29 @@ impl<N: Net> Messenger<N> {
         stamp: Option<Stamp>,
     ) -> Result<Received> {
         let Ok(msg) = MlsMessageIn::tls_deserialize_exact(bytes) else {
+            dropped!("an MLS message that doesn't parse");
             return Ok(Received::Nothing);
         };
         match msg.extract() {
             MlsMessageBodyIn::Welcome(w) => self.join(w).await,
             MlsMessageBodyIn::PublicMessage(m) => self.process(m.into(), None).await,
             MlsMessageBodyIn::PrivateMessage(m) => self.process(m.into(), stamp).await,
-            _ => Ok(Received::Nothing),
+            _ => {
+                dropped!("an MLS message of a kind no device receives");
+                Ok(Received::Nothing)
+            }
         }
     }
 
     async fn join(&mut self, welcome: Welcome) -> Result<Received> {
-        let Ok(processed) = ProcessedWelcome::new_from_welcome(&self.mls, &join_config(), welcome)
-        else {
-            return Ok(Received::Nothing);
+        let processed = match ProcessedWelcome::new_from_welcome(&self.mls, &join_config(), welcome)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                // No key package of this device's opens it (one used up, or from another install).
+                log::info!(target: "songbird::receive", "dropped: a Welcome this device can't open ({e})");
+                return Ok(Received::Nothing);
+            }
         };
         let gid: [u8; 16] = processed
             .unverified_group_info()
@@ -823,6 +855,7 @@ impl<N: Net> Messenger<N> {
         body.extend_from_slice(&gid);
         let (status, state) = self.net.api("POST", "/v1/groups/state", body).await?;
         if status != 200 {
+            log::info!(target: "songbird::receive", "dropped: a Welcome whose group state answered {status}");
             return Ok(Received::Nothing);
         }
         let mut r = crate::crypto::Reader::new(&state);
@@ -830,19 +863,69 @@ impl<N: Net> Messenger<N> {
         let _info = r.bytes32(4 << 20)?;
         let tree = RatchetTreeIn::tls_deserialize_exact(r.bytes32(4 << 20)?)
             .map_err(|_| Error::Malformed)?;
-        let Ok(staged) = processed.into_staged_welcome(&self.mls, Some(tree)) else {
-            return Ok(Received::Nothing);
+        let staged = match processed.into_staged_welcome(&self.mls, Some(tree)) {
+            Ok(s) => s,
+            Err(e) => {
+                log::info!(target: "songbird::receive", "dropped: a Welcome that doesn't match its group's tree ({e})");
+                return Ok(Received::Nothing);
+            }
         };
         // The group must name exactly the delivery service this device pins.
         let ds = self.ds_key().await?;
         if !songbird_groups::ds::extensions_allowed(staged.group_context(), Some(&ds)) {
+            dropped!("a Welcome to a group naming another delivery service");
             return Ok(Received::Nothing);
         }
         let joined = staged.into_group(&self.mls).map_err(|_| Error::Storage)?;
+        log::info!(target: "songbird::receive", "joined a group from its Welcome");
         self.save_mls()?;
         self.store.ensure_group_chat(&gid)?;
         self.warm_accounts(&gid, &joined).await;
         Ok(Received::Joined { group: gid })
+    }
+
+    /// The group's device → account pairs this device verified and keeps (D-0155).
+    fn account_cache(&self, gid: &[u8; 16]) -> Result<HashMap<[u8; 16], [u8; 16]>> {
+        Ok(self
+            .store
+            .secret(&format!("group_accounts.{}", hex(gid)))?
+            .map(|b| {
+                b.as_chunks::<32>()
+                    .0
+                    .iter()
+                    .filter_map(|c| {
+                        let (d, a) = c.split_first_chunk::<16>()?;
+                        Some((*d, <[u8; 16]>::try_from(a).ok()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// The group's member accounts, sorted, each once: every device in the group's tree named
+    /// by the verified cache (warmed on joining, on commits and on sending). `None` while a
+    /// device isn't named yet (this account's own device needs no naming).
+    pub fn group_accounts(&self, gid: &[u8; 16]) -> Result<Option<Vec<[u8; 16]>>> {
+        let cache = self.account_cache(gid)?;
+        let mut accounts = Vec::new();
+        for d in self.group_devices(gid)? {
+            match cache.get(&d) {
+                Some(a) => accounts.push(*a),
+                None if d == self.local.device => accounts.push(self.local.account),
+                None => return Ok(None),
+            }
+        }
+        accounts.sort_unstable();
+        accounts.dedup();
+        Ok(Some(accounts))
+    }
+
+    /// Names every device in group `gid` (the server's group state, each pair checked against
+    /// its account's device list), so [`Self::group_accounts`] has them all: a group created
+    /// here never asked.
+    pub async fn name_group_members(&mut self, gid: &[u8; 16]) -> Result<()> {
+        let devices: BTreeSet<[u8; 16]> = self.group_devices(gid)?.into_iter().collect();
+        self.member_accounts(gid, &devices).await.map(|_| ())
     }
 
     /// The accounts of `devices` in group `gid` (D-0155): from this device's cache, else from
@@ -855,20 +938,7 @@ impl<N: Net> Messenger<N> {
         devices: &BTreeSet<[u8; 16]>,
     ) -> Result<HashMap<[u8; 16], [u8; 16]>> {
         let key = format!("group_accounts.{}", hex(gid));
-        let mut cache: HashMap<[u8; 16], [u8; 16]> = self
-            .store
-            .secret(&key)?
-            .map(|b| {
-                b.as_chunks::<32>()
-                    .0
-                    .iter()
-                    .filter_map(|c| {
-                        let (d, a) = c.split_first_chunk::<16>()?;
-                        Some((*d, <[u8; 16]>::try_from(a).ok()?))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut cache = self.account_cache(gid)?;
         if devices.iter().any(|d| !cache.contains_key(d)) {
             let mut body = vec![1];
             body.extend_from_slice(gid);
@@ -1188,11 +1258,16 @@ impl<N: Net> Messenger<N> {
         let Some(mut group) = MlsGroup::load(self.mls.storage(), &GroupId::from_slice(&gid))
             .map_err(|_| Error::Storage)?
         else {
+            dropped!("a group message for a group this device isn't in");
             return Ok(Received::Nothing);
         };
         let from_epoch = group.epoch().as_u64();
-        let Ok(processed) = group.process_message(&self.mls, msg) else {
-            return Ok(Received::Nothing);
+        let processed = match group.process_message(&self.mls, msg) {
+            Ok(p) => p,
+            Err(e) => {
+                log::info!(target: "songbird::receive", "dropped: a group message that doesn't process ({e})");
+                return Ok(Received::Nothing);
+            }
         };
         let sender_device = Some(processed.credential().serialized_content().to_vec());
         let join = matches!(processed.sender(), Sender::NewMemberCommit);
@@ -1209,6 +1284,7 @@ impl<N: Net> Messenger<N> {
                     None
                 };
                 if join && !by_link && own_device.is_none() {
+                    dropped!("a join the group's rules don't allow");
                     return Ok(Received::Nothing);
                 }
                 let ds = self
@@ -1216,6 +1292,7 @@ impl<N: Net> Messenger<N> {
                     .secret("ds_key")?
                     .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok());
                 if !songbird_groups::ds::extensions_allowed(staged.group_context(), ds.as_ref()) {
+                    dropped!("a commit naming another delivery service");
                     return Ok(Received::Nothing);
                 }
                 // A member's commit must be one its committer's role allows (§6.6): checked
@@ -1324,8 +1401,15 @@ impl<N: Net> Messenger<N> {
                     return Ok(Received::Nothing);
                 }
                 let Ok(opened) = songbird_content::open(padded) else {
+                    dropped!("a group message whose content doesn't open");
                     return Ok(Received::Nothing);
                 };
+                // The sender's profile key, shared with the group (§5.10): their name here too.
+                if let Some(pk) = opened.profile_key
+                    && *account != self.local.account
+                {
+                    self.store.set_profile_key(account, &pk)?;
+                }
                 let content = opened.content.clone();
                 // Call signals are not visible messages: not franked (§5.3).
                 if let Some(Body::Call(c)) = &content.body {

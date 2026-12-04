@@ -13,11 +13,9 @@
 //!   contact holding the old key reads nothing new.
 //! - **A status** carries its real expiry (`expires_ms`): every reader
 //!   stops showing it then, with no further message.
-//!
-//! mock: telling contacts "profile changed" (`Content.profile_changed`,
-//! sealed and silent) and handing them the new key need app-core's
-//! sessions (A2); the photo needs the avatar upload, so the blob carries
-//! no avatar yet.
+//! - **After an upload** contacts are told (`Content.profile_changed`, sealed, silent, with the
+//!   profile key), and fetch it again. What the server holds is checked at every connection
+//!   (`K_UPLOADED`), so an upload that was lost goes again.
 
 use std::cell::RefCell;
 
@@ -166,41 +164,116 @@ pub fn upload(key: &[u8; 32], version: u64, p: &ProfilePlain) -> Option<ProfileU
     })
 }
 
-/// Seals the profile and, when the account is live, uploads it
-/// (`PUT /v1/profile`, signed).
+/// What the server holds for this account, as this device last uploaded it: a digest of the
+/// profile key and the plaintext. Compared at every connection, so a profile whose upload was
+/// lost (a version collision at sign-up left a contact reading an account with no name) goes up
+/// again, as Signal re-uploads a profile it still marks as changed.
+const K_UPLOADED: &str = "sb.profile_uploaded";
+
+thread_local! {
+    /// An upload on its way, and whether the profile changed meanwhile: uploads run one at a
+    /// time, so two never claim the same version (the server keeps the first, refuses the other).
+    static UPLOADING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The profile as it would be uploaded now: the plaintext, with the photo when its audience
+/// allows.
+fn current(store: Store) -> ProfilePlain {
+    let s = store.settings.get_untracked();
+    let x = store.ext().get_untracked();
+    let mut p = store.me.with_untracked(|me| plain(me, &s, &x));
+    if s.photo != Audience::Nobody {
+        p.avatar = super::avatar::mine().map(|(id, key)| content::Avatar {
+            id: id.to_vec(),
+            key: key.to_vec(),
+        });
+    }
+    p
+}
+
+/// The digest `K_UPLOADED` keeps: the key and the plaintext, never either in the clear.
+fn digest(key: &[u8; 32], p: &ProfilePlain) -> String {
+    use prost::Message as _;
+    let mut ctx = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    ctx.update(b"songbird profile uploaded v1");
+    ctx.update(key);
+    ctx.update(&p.encode_to_vec());
+    wire::hex(ctx.finish().as_ref())
+}
+
+/// Seals the profile and, when the account is live, uploads it (`PUT /v1/profile`, signed),
+/// unless the server already holds exactly this profile under this key.
 pub fn publish(store: Store) {
-    let p = {
-        let s = store.settings.get_untracked();
-        let x = store.ext().get_untracked();
-        let mut p = store.me.with_untracked(|me| plain(me, &s, &x));
-        // The encrypted avatar object and its key, when the audience allows.
-        if s.photo != Audience::Nobody {
-            p.avatar = super::avatar::mine().map(|(id, key)| content::Avatar {
-                id: id.to_vec(),
-                key: key.to_vec(),
-            });
-        }
-        p
-    };
     if !(super::is_live() && super::registered()) {
         return;
     }
-    let version = version() + 1;
-    let Some(up) = upload(&profile_key(), version, &p) else {
-        super::live().update(|l| l.problem = Some("Your profile couldn't be saved.".into()));
+    if UPLOADING.with(|u| u.replace(true)) {
+        AGAIN.with(|a| a.set(true));
         return;
-    };
+    }
     super::run(async move {
+        let done = upload_current(store).await;
+        UPLOADING.with(|u| u.set(false));
+        if AGAIN.with(|a| a.replace(false)) {
+            publish(store);
+        }
+        done
+    });
+}
+
+async fn upload_current(store: Store) -> Result<(), super::Problem> {
+    // A refused version means another of this account's devices uploaded since: once, the
+    // server's version is read and the upload goes again above it.
+    for retry in [false, true] {
+        let p = current(store);
+        let key = profile_key();
+        let digest = digest(&key, &p);
+        if version() > 0 && Storage::get_item(K_UPLOADED).as_deref() == Some(digest.as_str()) {
+            return Ok(());
+        }
+        let version = version() + 1;
+        let Some(up) = upload(&key, version, &p) else {
+            return Err(super::problem("Your profile couldn't be saved."));
+        };
         let (status, body) = super::signed("PUT", "/v1/profile", Some(up.encode()), false).await?;
         if (200..300).contains(&status) {
-            if let Err(e) = Storage::set_item(K_VERSION, version.to_string()) {
-                log::warn!("profile storage: {e}");
+            for (k, v) in [(K_VERSION, version.to_string()), (K_UPLOADED, digest)] {
+                if let Err(e) = Storage::set_item(k, v) {
+                    log::warn!("profile storage: {e}");
+                }
             }
-            Ok(())
-        } else {
-            Err(super::explain(status, &body))
+            // Contacts fetch it again now, not at their next start.
+            super::chat::announce_profile(version).await;
+            return Ok(());
         }
-    });
+        if status == 409 && !retry {
+            log::info!("the profile's version was taken; reading the server's");
+            if let Some(v) = server_version().await {
+                if let Err(e) = Storage::set_item(K_VERSION, v.to_string()) {
+                    log::warn!("profile storage: {e}");
+                }
+                continue;
+            }
+        }
+        log::warn!("the profile wasn't uploaded: {status}");
+        return Err(super::explain(status, &body));
+    }
+    Ok(())
+}
+
+/// The version the server holds for this account's profile.
+async fn server_version() -> Option<u64> {
+    let account = super::live().with_untracked(|l| l.account.clone())?;
+    let body = serde_json::json!({ "account": account })
+        .to_string()
+        .into_bytes();
+    match super::signed("POST", "/v1/profile/fetch", Some(body), true).await {
+        Ok((200, answer)) => {
+            serde_json::from_slice::<serde_json::Value>(&answer).ok()?["version"].as_u64()
+        }
+        _ => None,
+    }
 }
 
 thread_local! {
