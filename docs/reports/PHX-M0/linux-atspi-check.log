@@ -1,0 +1,29 @@
+# apps/desktop/tools/atspi_check.py against `cargo run --example a11y_gate`, with Orca running.
+# VMPal VM "songbird-gnome": Ubuntu 26.04.1 LTS, Linux 7.0.0-44-generic aarch64, GNOME on Wayland.
+# Orca version 50.2, AT-SPI2 version: 2.60.4, Session: wayland. 2026-12-05.
+== tree (8 elements)
+application name='a11y_gate'
+  frame name='Songbird accessibility gate'
+    panel name='Songbird' focusable
+      list name='Chats'
+        list item name='Ana Popescu, 2 unread messages, See you at six, 18:02' focusable actions=click
+        list item name='Climbing group, Mihai: the wall opens at 10, 17:40' focusable actions=click
+        list item name='Elena, Thanks for the photos!, Yesterday' focusable actions=click
+      label
+== pressed 'Climbing group, Mihai: the wall opens at 10, 17:40' through AT-SPI (click): True
+== after the press (13 elements)
+application name='a11y_gate'
+  frame name='Songbird accessibility gate'
+    panel name='Songbird' focusable
+      list name='Chats'
+        list item name='Ana Popescu, 2 unread messages, See you at six, 18:02' focusable actions=click
+        list item name='Climbing group, Mihai: the wall opens at 10, 17:40' selected focusable actions=click
+        list item name='Elena, Thanks for the photos!, Yesterday' focusable actions=click
+      heading name='Climbing group'
+      list name='Messages'
+        list item name='Mihai, 17:35: Saturday morning?'
+        list item name='Mihai, 17:40: the wall opens at 10'
+      entry name='Message' focusable
+      button name='Send' focusable actions=click
+== AT-SPI CHECK PASSED
+exit=0

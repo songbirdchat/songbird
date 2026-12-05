@@ -200,6 +200,36 @@ criteria = "safe-to-deploy"
 version = "0.12.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.boltffi]]
+version = "0.32.1"
+criteria = "safe-to-deploy"
+notes = "D-0190, D-0191: BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, its generated ABI read in M0; never in a service"
+
+[[exemptions.boltffi_ast]]
+version = "0.32.1"
+criteria = "safe-to-deploy"
+notes = "D-0190, D-0191: BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, its generated ABI read in M0; never in a service"
+
+[[exemptions.boltffi_binding]]
+version = "0.32.1"
+criteria = "safe-to-deploy"
+notes = "D-0190, D-0191: BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, its generated ABI read in M0; never in a service"
+
+[[exemptions.boltffi_core]]
+version = "0.32.1"
+criteria = "safe-to-deploy"
+notes = "D-0190, D-0191: BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, its generated ABI read in M0; never in a service"
+
+[[exemptions.boltffi_macros]]
+version = "0.32.1"
+criteria = "safe-to-deploy"
+notes = "D-0190, D-0191: BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, its generated ABI read in M0; never in a service"
+
+[[exemptions.boltffi_scan]]
+version = "0.32.1"
+criteria = "safe-to-deploy"
+notes = "D-0190, D-0191: BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, its generated ABI read in M0; never in a service"
+
 [[exemptions.bon]]
 version = "3.10.3"
 criteria = "safe-to-deploy"

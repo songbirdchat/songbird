@@ -1,0 +1,35 @@
+[package]
+name = "songbird-desktop"
+description = "Songbird for macOS, Windows and Linux: GPUI over the Rust core (D-0190)"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "LicenseRef-Proprietary"
+
+# Its own workspace, as apps/ui is: GPUI's tree stays out of the server's lockfile and its
+# cargo-deny run (D-0192 records the licences).
+[workspace]
+
+[dependencies]
+# GPUI Kit (longbridge, formerly gpui-component): GPUI, GPUI Base and GPUI Component in one.
+gpui-kit = "=0.12.0"
+songbird-design-tokens = { path = "../../crates/design-tokens" }
+
+# The gate's own check on macOS: it walks the NSAccessibility tree VoiceOver reads
+# (`SONGBIRD_AX_CHECK=1 cargo run --example a11y_gate`).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+
+# The gate's check on Windows reads UI Automation from another process, as NVDA does
+# (`cargo run --example uia_check`).
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Variant", "Win32_UI_Accessibility"] }
+
+# AccessKit's adapters hide headings from screen readers: macOS reports a role VoiceOver does
+# not know, Windows no heading level for NVDA. The copies in vendor/ carry the small fixes
+# (vendor/*/SONGBIRD.md, D-0192).
+[patch.crates-io]
+accesskit_macos = { path = "vendor/accesskit_macos" }
+accesskit_windows = { path = "vendor/accesskit_windows" }

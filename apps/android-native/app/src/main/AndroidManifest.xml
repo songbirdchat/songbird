@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Songbird for Android (D-0190). M0 holds the shell: the core starts with the process, in
+  SongbirdApplication, and the activity shows its state in today's colours. Permissions,
+  services and the icon aliases (D-0179) come with the features that need them (M4).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:name=".SongbirdApplication"
+        android:label="Songbird"
+        android:icon="@mipmap/icon_songbird"
+        android:roundIcon="@mipmap/icon_songbird"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

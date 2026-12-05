@@ -30,6 +30,9 @@ members = [
     "crates/tokens",
     "crates/app-core",
     "crates/aws-lc-ext",
+    "crates/design-tokens",
+    "crates/session",
+    "crates/songbird-ffi",
     "services/delivery",
     "services/api",
     "services/push",
@@ -40,6 +43,7 @@ members = [
     "tools/loadgen",
     "tools/admin",
     "tools/maps-import",
+    "tools/gen-tokens",
     "tests/e2e",
     "tests/groups",
     "xtask",
@@ -58,6 +62,8 @@ repository = "https://github.com/songbirdchat/songbird"
 # Every dependency here has a recorded reason in docs/DECISIONS.md (D-0004).
 [workspace.dependencies]
 songbird-types = { path = "crates/types" }
+songbird-design-tokens = { path = "crates/design-tokens" }
+songbird-session = { path = "crates/session" }
 songbird-telemetry = { path = "crates/telemetry" }
 songbird-service = { path = "crates/service" }
 songbird-proto = { path = "crates/proto" }
@@ -110,6 +116,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
+# The FFI to SwiftUI and Compose, chosen by benchmark (D-0191).
+boltffi = "=0.32.1"
 # Apache Iggy client SDK (owner decision D-0030); pinned with the server image (0.10.0).
 iggy = "=0.12.0"
 secrecy = "0.10"

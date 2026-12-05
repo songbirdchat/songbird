@@ -1,0 +1,19 @@
+[package]
+name = "songbird-session"
+description = "The client core every app runs on (D-0190): its runtime, its state as snapshots and streams, and what it asks of the platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+[lints]
+workspace = true

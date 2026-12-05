@@ -199,6 +199,178 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0193 — CI builds the native apps; one macOS job
+
+- Date: 2026-12-05
+- Status: accepted (M0 of `PHX-plan.md`: "CI building Swift, Kotlin and GPUI")
+- Decided by: agent, under D-0190's approved plan
+- Context: D-0045 allowed only Ubuntu images. The iOS app builds only with Xcode, which runs only
+  on macOS. Standard GitHub-hosted macOS runners are free for a public repository (D-0046), as
+  Ubuntu's are. The larger macOS runners are billed even there.
+- Decision:
+  - `cargo xtask workflows` also accepts **`macos-NN`**, a standard image pinned by its major
+    version. It still refuses `macos-latest`, `-large`, `-xlarge`, minor versions, self-hosted
+    runners and label lists. Tests cover each.
+  - Three new jobs in `ci.yml`:
+    - `ios` (`macos-26`): builds the core for device and simulator with
+      `scripts/build-core.sh ios dev` and BoltFFI 0.32.1 (`cargo install --locked`). It
+      generates the project with XcodeGen 2.49.0 (the release zip, checked against its
+      SHA-256) and runs `xcodebuild` for the simulator with `CODE_SIGNING_ALLOWED=NO`. It then
+      builds `apps/desktop` on macOS (GPUI on Metal).
+    - `android` (`ubuntu-24.04`): Temurin 21, BoltFFI, then `scripts/build-core.sh android`
+      using the image's NDK. Then `gradle assembleDebug` with Gradle 9.9.1 and strict
+      dependency verification.
+    - `desktop` (`ubuntu-24.04`): GPUI's system libraries, then fmt, clippy `-D warnings`,
+      `cargo test` and `cargo deny check` in `apps/desktop`, on its own Rust 1.100.0.
+  - The new crates (`songbird-session`, `songbird-ffi`, `songbird-design-tokens`) and the
+    generator's drift and icon tests run in the existing quality bar (`cargo xtask ci fast`).
+  - Actions are pinned to commit SHAs: `actions/setup-java` v6.3.0 (`d1374f8…`) and
+    `gradle/actions/setup-gradle` v6.4.1 (`8da46b5…`).
+- Consequences:
+  - Until the first push runs them, these jobs have only been checked locally. On this Mac:
+    the same scripts, `xcodebuild` for the simulator, `gradle assembleDebug`, and the
+    desktop's fmt, clippy, test and deny all pass. GitHub's runners have not run them yet:
+    which Xcode `macos-26` ships, and whether its NDK and compileSdk 37.1 platform are
+    present, show up on the first run.
+  - macOS minutes are the slowest queue on GitHub. Keep one macOS job.
+
+## D-0192 — GPUI passes the screen-reader gate (macOS and Linux checked; Windows patched, not run)
+
+- Date: 2026-12-05
+- Status: accepted for macOS and Linux. Windows is accepted conditionally: its UI Automation
+  check is written but has not run (see Consequences).
+- Decided by: agent, under D-0190's gate ("GPUI must work with screen readers before desktop
+  screens are built")
+- Context:
+  - The desktop is GPUI through `gpui-kit` 0.12.0 (gpui-pre 0.3.15, Apache-2.0). GPUI exposes
+    roles, labels, states and actions through AccessKit 0.24/0.25 (MIT OR Apache-2.0) to
+    NSAccessibility, UI Automation and AT-SPI. AccessKit starts lazily, on a screen reader's
+    first request.
+  - `apps/desktop/src/chats.rs` is the gate: a chat list and a conversation.
+    - The list is a `List` "Chats". Each row is a `ListItem` whose name reads title, unread
+      count, last message and time, with position, size of set, selected state, focus and
+      click.
+    - The open chat's title is a level-1 heading.
+    - The messages are a `List` "Messages"; each reads author, time and text, so the side of
+      the bubble never carries meaning (CO-10).
+    - The composer is a text field "Message" with a "Send" button. Tab and Shift-Tab move in
+      reading order.
+- Measured:
+  - **macOS 27.2.1:** `SONGBIRD_AX_CHECK=1 cargo run --example a11y_gate` reads the tree as
+    VoiceOver does (NSAccessibility, in process) and presses "Climbing group" through
+    `accessibilityPerformPress`. It finds AXList "Chats", the selected row, AXHeading
+    "Climbing group", AXList "Messages", the message "Mihai, 17:40: the wall opens at 10",
+    AXTextField "Message" and AXButton "Send". Passed: `docs/reports/PHX-M0/macos-ax-check.log`.
+  - **Linux:** Ubuntu 26.04.1 VM in VMPal, GNOME on Wayland, Orca 50.2 running, AT-SPI
+    2.60.4. `tools/atspi_check.py` reads the tree through AT-SPI as Orca does and clicks the
+    row through the action interface. It finds the same elements and states. Passed:
+    `docs/reports/PHX-M0/linux-atspi-check.log`.
+- Found and fixed inside our tree (vendored, `[patch.crates-io]` in `apps/desktop`; each
+  vendor folder has `SONGBIRD.md` with the diff, licences kept):
+  - `accesskit_macos` 0.27.2: `Role::Heading` mapped to the string "Heading", not
+    "AXHeading", so VoiceOver didn't announce the heading. It now maps to `AXHeading`, and
+    the role description reads "heading". This is still wrong upstream on main.
+  - `accesskit_windows` 0.35.2: there was no `UIA_HeadingLevelPropertyId`, so NVDA couldn't
+    tell heading levels. It is now added for the Heading role (level clamped 1–9, default 2).
+    Also missing upstream.
+  - Both go upstream as pull requests. The vendored copies leave once upstream releases
+    include them.
+- Desktop workspace audit (`apps/desktop` is its own workspace, as `apps/ui` is):
+  - `cargo audit`: no vulnerabilities, 8 unmaintained warnings: chrono RUSTSEC-2026-0543,
+    instant, paste, rustls-pemfile, ttf-parser, zbus_names, zvariant, zvariant_derive.
+  - `cargo deny check` passes with `apps/desktop/deny.toml`. That is the root policy plus
+    per-crate licence exceptions:
+    - permissive: arrayref (BSD-2-Clause), enum-iterator and enum-iterator-derive (0BSD),
+      notify and tiny-keccak (CC0-1.0), slotmap (Zlib);
+    - MPL-2.0, file-level copyleft, used unmodified: cbindgen (build time only), dwrote
+      (Windows fonts) and option-ext. Their notices go on the licences page in M5.
+  - No OpenSSL in the tree.
+- Decision:
+  - **GPUI stays** for macOS, Windows and Linux, with the vendored AccessKit fixes.
+  - `apps/desktop` pins **Rust 1.100.0**: gpui-pre's macros use `str::trim_prefix`. The rest
+    of the repository stays on 1.99.1 until it is bumped deliberately.
+- Consequences:
+  - Not verified, and why:
+    - VoiceOver's speech: the check reads what VoiceOver reads, but turning VoiceOver on is a
+      system setting, which the M0 brief rules out.
+    - Orca's speech: the VM's screen was locked, so key-driven speech couldn't run.
+    - **Windows:** the gate built on the Windows 11 ARM64 VM before the `accesskit_windows`
+      patch. Neither the patched crate nor `examples/uia_check.rs` (a UI Automation client
+      with the same checks plus heading level 1) has been compiled or run there yet: the VM
+      paused at its 120 GB disk limit, and raising the limit is the owner's call. NVDA isn't
+      installed.
+  - Revisit if the Windows UI Automation check fails.
+  - M5 must run all three checks (`a11y_gate`, `atspi_check.py`, `uia_check`) on every screen
+    it adds.
+  - The phone shells use `chat.songbird.phx` while the NSH app (`chat.songbird.app`) is the
+    reference. M6 switches them.
+
+## D-0191 — BoltFFI, not UniFFI, between the core and SwiftUI and Compose, by benchmark
+
+- Date: 2026-12-05
+- Status: accepted
+- Decided by: benchmark on the owner's iPhone (agent), under D-0190's gate
+- Context:
+  - `trials/ffi-bench` binds one shared implementation of the core's API shapes with BoltFFI
+    0.32.1 and with UniFFI 0.33.0, so the binding is the only difference measured.
+  - The SwiftUI bench app ran on an iPhone 18 Pro Max (iPhone19,7) on iOS 27.2.1, through
+    VMPal.
+  - Release profile as shipped: `lto = "fat"`, `codegen-units = 1`, stripped. Each figure is
+    the median of 7 runs. Each binding ran twice:
+    `docs/reports/PHX-M0/iphone18-{boltffi,uniffi}.log`.
+- Measured (run 1 / run 2):
+
+  | Shape | BoltFFI | UniFFI |
+  | --- | --- | --- |
+  | no-op call | 1.42 / 1.47 ns | 5.85 / 3.72 ns |
+  | 64-byte string echo | 170.8 / 173.1 ns | 78.4 / 77.9 ns |
+  | chat list, 1,000 records | 122.4 / 123.3 µs | 862 / 870 µs |
+  | async call on the core's runtime | 10.8 / 9.53 µs | 4.97 / 5.35 µs |
+  | state stream, 100k states | 1.238M / 1.279M per s | 566k / 574k per s |
+  | platform callback | 6.45 / 7.14 ns | 31.4 / 30.9 ns |
+  | vault-key callback, 32 bytes | 112 / 109 ns | 141.5 / 143.5 ns |
+  | video frame out, 1280×720 RGBA | 11,720 / 11,569 MB/s | 2,194 / 2,203 MB/s |
+  | video frame in, 1280×720 RGBA | 29,755 / 29,365 MB/s | 1,342 / 1,344 MB/s |
+  | executable | 1,066,240 B | 1,142,432 B (BoltFFI −6.7%) |
+
+  - BoltFFI wins the shapes that dominate a messenger: lists (7×), streams (2.2×), callbacks
+    (5×) and frames (5–22×).
+  - It loses two:
+    - string arguments: they are wire-encoded, 2.2× slower, about 95 ns per 64 bytes;
+    - async calls: about 2× slower, around 5 µs more.
+  - Neither matters at UI rates: one keystroke, one call per screen.
+- Licences, audits, supply chain:
+  - BoltFFI is MIT. UniFFI is MPL-2.0.
+  - BoltFFI has no audit in our cargo-vet imports. `supply-chain/config.toml` exempts boltffi,
+    boltffi_ast, boltffi_binding, boltffi_core, boltffi_macros and boltffi_scan 0.32.1
+    (safe-to-deploy), with notes. `cargo vet` passes (166 fully audited, 27 partially, 400
+    exempted).
+  - `cargo deny`: bans, licences and sources pass with BoltFFI. Advisories fail only on what
+    the branch base already has: curve25519-dalek 4.1.3 and 5.0.0 (RUSTSEC-2026-0620, fixed
+    in ≥5.1.0) and the yanked pin-project-lite 0.2.17. `cargo audit` reports the same two.
+- Decision:
+  - **BoltFFI 0.32.1**, pinned exactly (`boltffi = "=0.32.1"`), in `crates/songbird-ffi`
+    over `crates/session`.
+  - Bindings are generated at build time by `scripts/build-core.sh` and never committed.
+  - `songbird-ffi` is the one crate that allows `unsafe_code` (`deny`, not `forbid`), only for
+    the `extern "C"` that BoltFFI's macros expand to. It has no hand-written unsafe code.
+- Consequences (M1 must know):
+  - `EventSubscription` (the `#[ffi_stream]` behind `states()`) is single-producer,
+    single-consumer:
+    - `push_event` refuses when the buffer (64) is full, and the feeder retries every 5 ms;
+    - `unsubscribe` drops unread events.
+    The core keeps state in `Observable`s, so a reader catches up from `state()`.
+  - One core per process (`RUNNING`). A second `start` gets `AlreadyRunning`.
+  - Hot paths take `Vec<u8>` or records, not many small strings. Async calls go to the core's
+    own runtime only where waiting is real.
+  - The generated Swift doesn't pass Swift 6 strict concurrency (a global mutable vtable), so
+    it compiles as a Swift 5 static framework (`SongbirdCore`) under the Swift 6 app. Report
+    this upstream.
+  - Android: the generated Kotlin goes in `kotlin.directories` (AGP 9 built-in Kotlin) and
+    needs kotlinx-coroutines.
+  - Android benchmark: VMPal has no Android device, so the numbers are iPhone-only. The
+    BoltFFI core ran on the Android 16 emulator: `docs/reports/PHX-M0/android-emulator-core.png`.
+
 ## D-0190 — Leaving NSH: native phone apps and a GPUI desktop on one Rust core
 
 - Date: 2026-12-05

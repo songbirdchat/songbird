@@ -1,0 +1,52 @@
+[package]
+name = "songbird-ffi"
+description = "The core for SwiftUI and Compose: songbird-session through BoltFFI (D-0190, D-0191)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "songbird_ffi"
+# staticlib for the iOS app, cdylib for Android's jniLibs, lib for the tests.
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[dependencies]
+boltffi.workspace = true
+songbird-session.workspace = true
+tokio = { workspace = true, features = ["time"] }
+
+# The workspace's lints, but for unsafe code: the workspace forbids it, which a crate can't
+# relax, and BoltFFI's generated ABI needs it.
+[lints.rust]
+# BoltFFI's macros expand to the C ABI, which is unsafe code; this crate holds nothing else
+# (lib.rs says so where it allows it). Every other crate keeps the workspace's `forbid`.
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+# Set by `cargo xtask sanitize`: binaries keep the system allocator under ASan and TSan.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(songbird_sanitizer)"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Selected restriction lints (constitution: pedantic plus selected restriction lints).
+allow_attributes_without_reason = "warn"
+as_conversions = "warn"
+dbg_macro = "warn"
+exit = "warn"
+expect_used = "warn"
+get_unwrap = "warn"
+indexing_slicing = "warn"
+mem_forget = "warn"
+panic = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+# Pedantic lints we do not want.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"

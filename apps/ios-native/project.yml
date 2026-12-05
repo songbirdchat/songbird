@@ -1,0 +1,69 @@
+# Songbird for iPhone and iPad (D-0190): SwiftUI over the Rust core. xcodegen writes the Xcode
+# project from this file (the project itself is never committed):
+#   scripts/build-core.sh ios && (cd apps/ios-native && xcodegen) && open apps/ios-native/Songbird.xcodeproj
+# The NotificationService, ScreenShare and NotifyRules targets join from apps/ios in M3.
+name: Songbird
+options:
+  bundleIdPrefix: chat.songbird
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEVELOPMENT_TEAM: 69QGT49729
+    CODE_SIGN_STYLE: Automatic
+    # arm64 only: every supported iPhone, and the simulator on Apple silicon (the core is built
+    # for these two; scripts/build-core.sh).
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+targets:
+  # The core's Swift face: BoltFFI's bindings (scripts/build-core.sh) over the static library.
+  # Swift 5 mode: BoltFFI 0.32.1's generated Swift keeps a global mutable vtable, which Swift
+  # 6's strict concurrency refuses (reported upstream as an M1 follow-up); the app is Swift 6.
+  SongbirdCore:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ../../target/boltffi/apple/swift
+        group: Generated
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.phx.core
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+  Songbird:
+    type: application
+    platform: iOS
+    sources:
+      - path: Songbird
+    dependencies:
+      - target: SongbirdCore
+    settings:
+      base:
+        # Its own id while the NSH app (chat.songbird.app) is the reference on the same phones;
+        # it becomes chat.songbird.app when it replaces it (M6, PHX-plan.md).
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.phx
+        PRODUCT_NAME: Songbird
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Songbird
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        # Today's icon and its three alternates (D-0179), byte for byte from apps/ui.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Night Paper Lavender
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
+        # The core: the C module and the static library for the SDK being built.
+        SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+        "OTHER_LDFLAGS[sdk=iphoneos*]": $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphoneos/libsongbird_ffi.a
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphonesimulator/libsongbird_ffi.a

@@ -1,0 +1,22 @@
+PHXBENCH {"appBytes":1159917,"binding":"UniFFI 0.33.0","executableBytes":1142432,"machine":"iPhone19,7","system":"Version 27.2.1 (Build 24B156)"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":7.776083,"median":5.85325,"min":2.4256249999999997,"name":"noop","opsPerRun":1000000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":99.13583,"median":78.365,"min":76.51458,"name":"echo_string_64B","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":866.75667,"median":862.06958,"min":860.01458,"name":"chat_list_1000_records","opsPerRun":100,"runs":7,"unit":"µs\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":5.175637500000001,"median":4.9732458,"min":4.8899334,"name":"async_call_on_core_runtime","opsPerRun":10000,"runs":7,"unit":"µs\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":582687.3394423245,"median":565900.9319680973,"min":552410.5228636308,"name":"state_stream_100k","opsPerRun":100000,"runs":7,"unit":"states\/s"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":33.0425,"median":31.36958,"min":30.37083,"name":"callback_platform_event","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":149.66416,"median":141.525,"min":139.81875,"name":"callback_vault_key_32B","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":2203.2189803872634,"median":2193.8323005127327,"min":2184.78868927752,"name":"frame_out_1280x720_rgba","opsPerRun":60,"runs":7,"unit":"MB\/s"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":1358.52012012496,"median":1342.175967713794,"min":1327.9618633637328,"name":"frame_in_1280x720_rgba","opsPerRun":60,"runs":7,"unit":"MB\/s"}
+PHXBENCH_DONE UniFFI 0.33.0
+# run 2
+PHXBENCH {"binding":"UniFFI 0.33.0","max":8.085917,"median":3.718375,"min":2.70925,"name":"noop","opsPerRun":1000000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":102.21458,"median":77.89874999999999,"min":77.45917,"name":"echo_string_64B","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":875.11,"median":869.8275,"min":864.24542,"name":"chat_list_1000_records","opsPerRun":100,"runs":7,"unit":"µs\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":5.4041125,"median":5.348825000000001,"min":5.2213542,"name":"async_call_on_core_runtime","opsPerRun":10000,"runs":7,"unit":"µs\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":585771.319422483,"median":573888.5035068174,"min":563126.215004641,"name":"state_stream_100k","opsPerRun":100000,"runs":7,"unit":"states\/s"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":32.137499999999996,"median":30.865,"min":30.434160000000006,"name":"callback_platform_event","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":146.98375000000001,"median":143.53708,"min":139.13791,"name":"callback_vault_key_32B","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":2210.938114124486,"median":2203.20436423802,"min":2187.687925304637,"name":"frame_out_1280x720_rgba","opsPerRun":60,"runs":7,"unit":"MB\/s"}
+PHXBENCH {"binding":"UniFFI 0.33.0","max":1347.5062498625816,"median":1343.856850081906,"min":1336.0471710957106,"name":"frame_in_1280x720_rgba","opsPerRun":60,"runs":7,"unit":"MB\/s"}
+PHXBENCH_DONE UniFFI 0.33.0
