@@ -87,6 +87,8 @@ def show(heading, nodes):
 
 # AT-SPI's role names vary a little between versions and toolkits.
 ROLES = {
+    # The chat list is a single-choice list box (D-0192); its options are list items.
+    "list": ("list", "list box"),
     "button": ("button", "push button"),
     "entry": ("entry", "text", "password text"),
 }

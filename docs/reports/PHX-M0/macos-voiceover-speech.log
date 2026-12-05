@@ -20,4 +20,28 @@ right  | Send button
 right  | Climbing group, Mihai: the wall opens at 10, 17:40 group (2 of 3)
 # Finding: the opened row is selected in the accessibility tree (AXSelected, macos-ax-check.log),
 # but VoiceOver doesn't say "selected": AccessKit exposes ListItem as AXGroup, and VoiceOver
-# announces no selection on a group. Rows are also announced as "group". M5 fixes both (D-0192).
+# announces no selection on a group. Rows are also announced as "group". Fixed below (D-0192).
+
+# After the fix (2026-12-06): the chat list is a single-choice ListBox of ListBoxOptions
+# (AccessKit: AXList of AXStaticText, with AXSelectedChildren), the same run again.
+start  | VoiceOver on Songbird A11y Gate Songbird accessibility gate window Chats list has keyboard focus
+into   | In Chats list Ana Popescu, 2 unread messages, See you at six, 18:02 (1 of 3)
+right  | Climbing group, Mihai: the wall opens at 10, 17:40 (2 of 3)
+right  | Elena, Thanks for the photos!, Yesterday (3 of 3)
+left   | Climbing group, Mihai: the wall opens at 10, 17:40 (2 of 3)
+press  | (VO-Space on the row: the conversation opens)
+out    | Out of Chats list 1 item selected. Climbing group, Mihai: the wall opens at 10, 17:40 (2 of 3)
+right  | heading Climbing group
+right  | Messages list
+into   | In Messages list Mihai, 17:35: Saturday morning? group (1 of 2)
+right  | Mihai, 17:40: the wall opens at 10 group (2 of 2)
+out    | Out of Messages list
+right  | Message edit text
+right  | Send button
+# Back to the list from the composer:
+left   | Messages list
+left   | heading Climbing group
+left   | Chats list 1 item selected. Climbing group, Mihai: the wall opens at 10, 17:40 (2 of 3)
+into   | In Chats list 1 item selected. Climbing group, Mihai: the wall opens at 10, 17:40 (2 of 3)
+# Fixed: the open chat is said ("1 item selected. Climbing group…"), VoiceOver enters the list
+# on it, and rows are no longer called "group".

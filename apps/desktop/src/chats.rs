@@ -1,9 +1,12 @@
 //! The chat list and a conversation, accessible.
 //!
 //! What a screen reader gets (GPUI → AccessKit → NSAccessibility, UI Automation, AT-SPI):
-//! - the chat list is a `List` named "Chats"; each chat is a `ListItem` whose name reads the
-//!   title, the unread count, the last message and its time, with its place in the list, its
-//!   selected state, and Focus and Click actions (Click opens it);
+//! - the chat list is a single-choice `ListBox` named "Chats" (the chosen chat is the open
+//!   one); each chat is a `ListBoxOption` whose name reads the title, the unread count, the
+//!   last message and its time, with its place in the list, its selected state, and Focus and
+//!   Click actions (Click opens it). Not `List`/`ListItem`: AccessKit exposes a list item to
+//!   macOS as a group, and VoiceOver announces no selection on a group, so the open chat went
+//!   unsaid (D-0192). An option is announced "selected" on every platform;
 //! - the open chat's title is a level-1 `Heading`;
 //! - the messages are a `List` named "Messages"; each reads its author, time and text, so the
 //!   author is never told by the bubble's side or colour alone (CO-10);
@@ -168,7 +171,7 @@ impl ChatsView {
         let count = self.chats.len();
         div()
             .id("chat-list")
-            .role(Role::List)
+            .role(Role::ListBox)
             .aria_label("Chats")
             .flex()
             .flex_col()
@@ -183,7 +186,7 @@ impl ChatsView {
                 let selected = self.selected == Some(i);
                 div()
                     .id(("chat", chat.id))
-                    .role(Role::ListItem)
+                    .role(Role::ListBoxOption)
                     .aria_label(SharedString::from(chat.spoken()))
                     .aria_selected(selected)
                     .aria_position_in_set(i + 1)

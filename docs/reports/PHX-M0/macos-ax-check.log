@@ -1,3 +1,5 @@
+# SONGBIRD_AX_CHECK=1 cargo run --example a11y_gate on macOS 27.2.1, 2026-12-06: the NSAccessibility tree
+# as VoiceOver reads it, after the chat list became a single-choice list box (D-0192).
 == first read (activates the adapter) (3 elements)
 AXUnknown roleDescription="unknown" actions=press
   AXGroup roleDescription="group" actions=focus
@@ -7,9 +9,9 @@ AXUnknown roleDescription="unknown" actions=press
   AXGroup roleDescription="group"
     AXGroup roleDescription="group" title="Songbird" actions=focus
       AXList roleDescription="list" title="Chats"
-        AXGroup roleDescription="group" title="Ana Popescu, 2 unread messages, See you at six, 18:02" actions=press,focus,select
-        AXGroup roleDescription="group" title="Climbing group, Mihai: the wall opens at 10, 17:40" actions=press,focus,select
-        AXGroup roleDescription="group" title="Elena, Thanks for the photos!, Yesterday" actions=press,focus,select
+        AXStaticText roleDescription="text" value="Ana Popescu, 2 unread messages, See you at six, 18:02" actions=press,focus,select
+        AXStaticText roleDescription="text" value="Climbing group, Mihai: the wall opens at 10, 17:40" actions=press,focus,select
+        AXStaticText roleDescription="text" value="Elena, Thanks for the photos!, Yesterday" actions=press,focus,select
       AXStaticText roleDescription="text" value="Choose a chat"
 AXUnknown roleDescription="unknown" actions=press
 == pressed "Climbing group, Mihai: the wall opens at 10, 17:40" through accessibility: true
@@ -18,9 +20,9 @@ AXUnknown roleDescription="unknown" actions=press
   AXGroup roleDescription="group"
     AXGroup roleDescription="group" title="Songbird" actions=focus
       AXList roleDescription="list" title="Chats"
-        AXGroup roleDescription="group" title="Ana Popescu, 2 unread messages, See you at six, 18:02" actions=press,focus,select
-        AXGroup roleDescription="group" title="Climbing group, Mihai: the wall opens at 10, 17:40" selected actions=press,focus,select
-        AXGroup roleDescription="group" title="Elena, Thanks for the photos!, Yesterday" actions=press,focus,select
+        AXStaticText roleDescription="text" value="Ana Popescu, 2 unread messages, See you at six, 18:02" actions=press,focus,select
+        AXStaticText roleDescription="text" value="Climbing group, Mihai: the wall opens at 10, 17:40" selected actions=press,focus,select
+        AXStaticText roleDescription="text" value="Elena, Thanks for the photos!, Yesterday" actions=press,focus,select
       AXHeading roleDescription="heading" title="Climbing group"
       AXList roleDescription="list" title="Messages"
         AXGroup roleDescription="group" title="Mihai, 17:35: Saturday morning?"

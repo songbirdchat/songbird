@@ -247,8 +247,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     NSAccessibility, UI Automation and AT-SPI. AccessKit starts lazily, on a screen reader's
     first request.
   - `apps/desktop/src/chats.rs` is the gate: a chat list and a conversation.
-    - The list is a `List` "Chats". Each row is a `ListItem` whose name reads title, unread
-      count, last message and time, with position, size of set, selected state, focus and
+    - The list is a single-choice `ListBox` "Chats" (the chosen chat is the open one). Each
+      row is a `ListBoxOption` whose name reads title, unread count, last message and time,
+      with position, size of set, selected state, focus and
       click.
     - The open chat's title is a level-1 heading.
     - The messages are a `List` "Messages"; each reads author, time and text, so the side of
@@ -258,7 +259,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Measured:
   - **macOS 27.2.1:** `SONGBIRD_AX_CHECK=1 cargo run --example a11y_gate` reads the tree as
     VoiceOver does (NSAccessibility, in process) and presses "Climbing group" through
-    `accessibilityPerformPress`. It finds AXList "Chats", the selected row, AXHeading
+    `accessibilityPerformPress`. It finds AXList "Chats", the selected option (AXStaticText),
+    AXHeading
     "Climbing group", AXList "Messages", the message "Mihai, 17:40: the wall opens at 10",
     AXTextField "Message" and AXButton "Send". Passed: `docs/reports/PHX-M0/macos-ax-check.log`.
   - **VoiceOver itself, macOS 27.2.1, 2026-12-06:** the gate was brought to the front with
@@ -270,15 +272,23 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     - After VO-Space opened the chat, it said "heading Climbing group" and "Messages list".
       It read each message with its author, e.g. "Mihai, 17:40: the wall opens at 10 group
       (2 of 2)", then "Message edit text" and "Send button".
-    - **Finding:** VoiceOver doesn't say "selected" on the open chat, and it calls rows
-      "group". AccessKit exposes `ListItem` as AXGroup; the selection is in the tree
-      (AXSelected), but VoiceOver announces none on a group. M5 must make the open chat
-      audible: a role VoiceOver announces selection for, or "open" in the row's name. M5
-      checks it with this same VoiceOver run.
+    - **Found and fixed the same day:** VoiceOver didn't say which chat was open, and called
+      rows "group". The list was `List`/`ListItem`, which AccessKit exposes as AXList of
+      AXGroup. The selection was in the tree (AXSelected), but VoiceOver announces none on a
+      group.
+      - The chat list is now a single-choice `ListBox` of `ListBoxOption`s, which is what it
+        is: one chat chosen, and that chat open. AccessKit exposes that as AXList of
+        AXStaticText with AXSelectedChildren, as browsers do for an ARIA listbox.
+      - On the same run, VoiceOver now says "Chats list 1 item selected. Climbing group,
+        Mihai: the wall opens at 10, 17:40 (2 of 3)", enters the list on the open chat, and
+        reads rows without "group".
+      - AT-SPI reads it as "list box" with "list item"s, and the Linux check passes again.
+        UIA keeps the same List and ListItem control types with SelectionItem, so the
+        Windows check is unaffected; it wasn't re-run, because that VM is paused.
   - **Linux:** Ubuntu 26.04.1 VM in VMPal, GNOME on Wayland, Orca 50.2 running, AT-SPI
     2.60.4. `tools/atspi_check.py` reads the tree through AT-SPI as Orca does and clicks the
-    row through the action interface. It finds the same elements and states. Passed:
-    `docs/reports/PHX-M0/linux-atspi-check.log`.
+    row through the action interface. It finds the same elements and states, the chat list as
+    "list box". Passed again after the fix: `docs/reports/PHX-M0/linux-atspi-check.log`.
   - **Windows 11 Pro 25H2:** build 26200.9974, ARM64, VMPal VM, Rust 1.100.0, with the
     patched `accesskit_windows`. `examples/uia_check.rs` reads the tree from another process
     through UI Automation, as NVDA and Narrator do, and opens "Climbing group" with
@@ -319,7 +329,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     - NVDA was not installed: the Windows VM keeps filling its disk limit while idle, and the
       owner chose to test only on the Mac for now.
   - M5 must run all three checks (`a11y_gate`, `atspi_check.py`, `uia_check`) on every screen
-    it adds, plus the VoiceOver run, and fix the open chat's missing "selected".
+    it adds, plus the VoiceOver run. A list where choosing an item opens it is a
+    single-choice `ListBox`; `List`/`ListItem` are for lists nothing is chosen in, like the
+    messages.
   - The phone shells use `chat.songbird.phx` while the NSH app (`chat.songbird.app`) is the
     reference. M6 switches them.
 

@@ -59,7 +59,8 @@ Raw lines: `PHX-M0/iphone18-boltffi.log`, `PHX-M0/iphone18-uniffi.log`.
 `apps/desktop` is its own workspace on Rust 1.100.0, using gpui-kit 0.12.0 and gpui-pre
 0.3.15. `src/chats.rs` is a chat list and a conversation wired to AccessKit:
 
-- the list and each row (name, place in the list, selected state, focus, click);
+- the chat list as a single-choice list box, and each row (name, place in the list, selected
+  state, focus, click);
 - a level-1 heading for the open chat;
 - a "Messages" list whose items read author, time and text;
 - a "Message" field and a "Send" button;
@@ -70,7 +71,7 @@ How each platform was checked:
 | Platform | How | Result |
 | --- | --- | --- |
 | macOS 27.2.1 | `SONGBIRD_AX_CHECK=1 cargo run --example a11y_gate`: reads the NSAccessibility tree in process, as VoiceOver does, presses a chat, checks every element | **Passed** (`PHX-M0/macos-ax-check.log`) |
-| macOS, VoiceOver itself | VoiceOver on, its cursor moved through the gate by AppleScript (on for the run, then set back), and its last spoken phrase read after each move | **Read correctly, one finding:** VoiceOver never says the open chat is "selected", and calls rows "group" (`PHX-M0/macos-voiceover-speech.log`) |
+| macOS, VoiceOver itself | VoiceOver on, its cursor moved through the gate by AppleScript (on for the run, then set back), and its last spoken phrase read after each move | **Read correctly after one fix:** at first VoiceOver didn't say which chat was open and called rows "group"; with the chat list as a single-choice list box it says "Chats list 1 item selected. Climbing group…" (`PHX-M0/macos-voiceover-speech.log`) |
 | Linux: Ubuntu 26.04.1, GNOME on Wayland, Orca 50.2, AT-SPI 2.60.4 (VMPal VM) | `tools/atspi_check.py`: reads the AT-SPI tree, as Orca does, clicks a chat through the action interface, checks every element | **Passed** (`PHX-M0/linux-atspi-check.log`) |
 | Windows 11 Pro 25H2, build 26200.9974, ARM64 (VMPal VM) | `examples/uia_check.rs`: reads the UI Automation tree from another process, as NVDA does, opens a chat with `SelectionItem.Select`, checks every element and the heading's level | **Passed** (`PHX-M0/windows-uia-check.log`) |
 
@@ -214,5 +215,6 @@ generator's tests run in the existing quality bar.
   - `apps/desktop/deny.toml` carries the GPUI tree's licence exceptions;
   - M5 runs `a11y_gate`, `atspi_check.py` and `uia_check` on every screen it adds, plus the
     VoiceOver run.
-  - VoiceOver doesn't announce the open chat as selected (rows are AXGroup). M5 fixes this,
-    with a role VoiceOver announces selection for, or "open" in the row's name.
+  - A list where choosing an item opens it (the chat list) is a single-choice `ListBox` of
+    `ListBoxOption`s. As `List`/`ListItem`, macOS shows rows as groups, and VoiceOver never
+    says which one is open.

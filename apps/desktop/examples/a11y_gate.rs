@@ -237,13 +237,13 @@ mod ax {
     }
 
     impl Node {
-        /// What VoiceOver speaks as the name: AccessKit puts it in the title, or the label.
+        /// What VoiceOver speaks as the name: AccessKit puts it in the title, the label, or,
+        /// for a list box option, the value.
         fn name(&self) -> &str {
-            if self.title.is_empty() {
-                &self.label
-            } else {
-                &self.title
-            }
+            [&self.title, &self.label, &self.value]
+                .into_iter()
+                .find(|s| !s.is_empty())
+                .map_or("", String::as_str)
         }
     }
 

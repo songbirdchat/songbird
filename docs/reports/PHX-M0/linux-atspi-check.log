@@ -1,11 +1,12 @@
 # apps/desktop/tools/atspi_check.py against `cargo run --example a11y_gate`, with Orca running.
 # VMPal VM "songbird-gnome": Ubuntu 26.04.1 LTS, Linux 7.0.0-44-generic aarch64, GNOME on Wayland.
-# Orca version 50.2, AT-SPI2 version: 2.60.4, Session: wayland. 2026-12-05.
+# Orca version 50.2, AT-SPI2 version: 2.60.4, Session: wayland. First run 2026-12-05; this run
+# 2026-12-06, after the chat list became a single-choice list box (D-0192).
 == tree (8 elements)
 application name='a11y_gate'
   frame name='Songbird accessibility gate'
     panel name='Songbird' focusable
-      list name='Chats'
+      list box name='Chats'
         list item name='Ana Popescu, 2 unread messages, See you at six, 18:02' focusable actions=click
         list item name='Climbing group, Mihai: the wall opens at 10, 17:40' focusable actions=click
         list item name='Elena, Thanks for the photos!, Yesterday' focusable actions=click
@@ -15,7 +16,7 @@ application name='a11y_gate'
 application name='a11y_gate'
   frame name='Songbird accessibility gate'
     panel name='Songbird' focusable
-      list name='Chats'
+      list box name='Chats'
         list item name='Ana Popescu, 2 unread messages, See you at six, 18:02' focusable actions=click
         list item name='Climbing group, Mihai: the wall opens at 10, 17:40' selected focusable actions=click
         list item name='Elena, Thanks for the photos!, Yesterday' focusable actions=click
