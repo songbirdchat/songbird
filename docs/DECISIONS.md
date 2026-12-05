@@ -261,6 +261,20 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     `accessibilityPerformPress`. It finds AXList "Chats", the selected row, AXHeading
     "Climbing group", AXList "Messages", the message "Mihai, 17:40: the wall opens at 10",
     AXTextField "Message" and AXButton "Send". Passed: `docs/reports/PHX-M0/macos-ax-check.log`.
+  - **VoiceOver itself, macOS 27.2.1, 2026-12-06:** the gate was brought to the front with
+    VoiceOver on, and VoiceOver's cursor was moved through it with VoiceOver's AppleScript.
+    That setting was on for this run only, then set back. After each move, the check read
+    VoiceOver's last spoken phrase. Transcript: `docs/reports/PHX-M0/macos-voiceover-speech.log`.
+    - VoiceOver said "Chats list has keyboard focus", then each row with its place, e.g.
+      "Climbing group, Mihai: the wall opens at 10, 17:40 group (2 of 3)".
+    - After VO-Space opened the chat, it said "heading Climbing group" and "Messages list".
+      It read each message with its author, e.g. "Mihai, 17:40: the wall opens at 10 group
+      (2 of 2)", then "Message edit text" and "Send button".
+    - **Finding:** VoiceOver doesn't say "selected" on the open chat, and it calls rows
+      "group". AccessKit exposes `ListItem` as AXGroup; the selection is in the tree
+      (AXSelected), but VoiceOver announces none on a group. M5 must make the open chat
+      audible: a role VoiceOver announces selection for, or "open" in the row's name. M5
+      checks it with this same VoiceOver run.
   - **Linux:** Ubuntu 26.04.1 VM in VMPal, GNOME on Wayland, Orca 50.2 running, AT-SPI
     2.60.4. `tools/atspi_check.py` reads the tree through AT-SPI as Orca does and clicks the
     row through the action interface. It finds the same elements and states. Passed:
@@ -299,13 +313,13 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     of the repository stays on 1.99.1 until it is bumped deliberately.
 - Consequences:
   - Not verified, and why:
-    - VoiceOver's speech: the check reads what VoiceOver reads, but turning VoiceOver on is a
-      system setting, which the M0 brief rules out.
     - Orca's speech: the VM's screen was locked, so key-driven speech couldn't run.
     - NVDA's and Narrator's speech: NVDA isn't installed in the VM. The UIA check reads what
       they read.
+    - NVDA was not installed: the Windows VM keeps filling its disk limit while idle, and the
+      owner chose to test only on the Mac for now.
   - M5 must run all three checks (`a11y_gate`, `atspi_check.py`, `uia_check`) on every screen
-    it adds.
+    it adds, plus the VoiceOver run, and fix the open chat's missing "selected".
   - The phone shells use `chat.songbird.phx` while the NSH app (`chat.songbird.app`) is the
     reference. M6 switches them.
 

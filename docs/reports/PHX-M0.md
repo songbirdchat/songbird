@@ -70,6 +70,7 @@ How each platform was checked:
 | Platform | How | Result |
 | --- | --- | --- |
 | macOS 27.2.1 | `SONGBIRD_AX_CHECK=1 cargo run --example a11y_gate`: reads the NSAccessibility tree in process, as VoiceOver does, presses a chat, checks every element | **Passed** (`PHX-M0/macos-ax-check.log`) |
+| macOS, VoiceOver itself | VoiceOver on, its cursor moved through the gate by AppleScript (on for the run, then set back), and its last spoken phrase read after each move | **Read correctly, one finding:** VoiceOver never says the open chat is "selected", and calls rows "group" (`PHX-M0/macos-voiceover-speech.log`) |
 | Linux: Ubuntu 26.04.1, GNOME on Wayland, Orca 50.2, AT-SPI 2.60.4 (VMPal VM) | `tools/atspi_check.py`: reads the AT-SPI tree, as Orca does, clicks a chat through the action interface, checks every element | **Passed** (`PHX-M0/linux-atspi-check.log`) |
 | Windows 11 Pro 25H2, build 26200.9974, ARM64 (VMPal VM) | `examples/uia_check.rs`: reads the UI Automation tree from another process, as NVDA does, opens a chat with `SelectionItem.Select`, checks every element and the heading's level | **Passed** (`PHX-M0/windows-uia-check.log`) |
 
@@ -165,12 +166,13 @@ generator's tests run in the existing quality bar.
 ## Not verified, and why
 
 - **Spoken output.**
-  - VoiceOver: turning it on is a system setting, which the brief rules out.
   - Orca: the VM's screen was locked.
-  - NVDA: it isn't installed in the Windows VM, and wasn't downloaded without asking.
+  - NVDA: not installed. The Windows VM keeps filling its disk limit while idle, so the owner
+    chose to test only on the Mac for now.
 
-  The three checks read exactly what the screen readers read (the platform accessibility trees)
-  and drive the same actions, but no speech was heard.
+  VoiceOver's speech was captured as text, not heard as audio. The Orca and NVDA checks read
+  exactly what those screen readers read (the platform accessibility trees) and drive the same
+  actions, but their speech wasn't captured.
 - **An Android benchmark.** VMPal has no Android phone or emulator, so the numbers are
   iPhone-only. The BoltFFI core itself ran on the Android 16 emulator.
 - **CI on GitHub.** The branch isn't pushed, per the brief. The jobs have been checked locally
@@ -210,4 +212,7 @@ generator's tests run in the existing quality bar.
   - Rust 1.100.0 for `apps/desktop` only;
   - the vendored AccessKit patches stay until upstream releases them;
   - `apps/desktop/deny.toml` carries the GPUI tree's licence exceptions;
-  - M5 runs `a11y_gate`, `atspi_check.py` and `uia_check` on every screen it adds.
+  - M5 runs `a11y_gate`, `atspi_check.py` and `uia_check` on every screen it adds, plus the
+    VoiceOver run.
+  - VoiceOver doesn't announce the open chat as selected (rows are AXGroup). M5 fixes this,
+    with a role VoiceOver announces selection for, or "open" in the row's name.
