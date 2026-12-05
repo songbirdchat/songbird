@@ -3,9 +3,11 @@
 //!
 //!   cargo run --example uia_check
 //!
-//! It prints the gate window's UIA tree, invokes the "Climbing group" chat as NVDA does
-//! (Invoke pattern), prints the tree again and exits non-zero if anything the gate needs is
-//! missing, headings' levels included. The macOS counterpart is `SONGBIRD_AX_CHECK=1` on the
+//! It prints the gate window's UIA tree, opens the "Climbing group" chat as a screen reader
+//! does, prints the tree again and exits non-zero if anything the gate needs is missing,
+//! headings' levels included. A selectable list item offers UIA's SelectionItem pattern, not
+//! Invoke (AccessKit follows the UIA mapping of `aria-selected`), so the row is opened with
+//! `Select`, which AccessKit turns into the row's click. The macOS counterpart is `SONGBIRD_AX_CHECK=1` on the
 //! gate itself; the Linux one is `tools/atspi_check.py`.
 
 #[cfg(not(windows))]
@@ -26,13 +28,13 @@ mod uia {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
     };
+    use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-        IUIAutomationTreeWalker, TreeScope_Children, UIA_HeadingLevelPropertyId,
-        UIA_InvokePatternId, UIA_IsInvokePatternAvailablePropertyId, UIA_NamePropertyId,
-        UIA_SelectionItemIsSelectedPropertyId,
+        IUIAutomationSelectionItemPattern, IUIAutomationTreeWalker, TreeScope_Children,
+        UIA_HeadingLevelPropertyId, UIA_InvokePatternId, UIA_IsInvokePatternAvailablePropertyId,
+        UIA_NamePropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
     };
-    use windows::core::{BSTR, VARIANT};
 
     const WINDOW: &str = "Songbird accessibility gate";
     /// UIA's `HeadingLevel_None`; `HeadingLevel1` is one more.
@@ -151,7 +153,7 @@ mod uia {
                 return 1;
             };
             let Ok(by_name) =
-                uia.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(WINDOW)))
+                uia.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(WINDOW))
             else {
                 println!("== UIA CHECK FAILED: condition");
                 return 1;
@@ -180,23 +182,41 @@ mod uia {
             }
             match find(&nodes, "list item", "Climbing group") {
                 Some(row) => {
-                    let pressed = row
-                        .element
-                        .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                        .and_then(|p| p.Invoke());
-                    println!("== invoked {:?} through UIA: {}", row.name, pressed.is_ok());
+                    let (how, pressed) = if row.invoke {
+                        let done = row
+                            .element
+                            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                            .and_then(|p| p.Invoke());
+                        ("Invoke", done)
+                    } else {
+                        let done = row
+                            .element
+                            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                                UIA_SelectionItemPatternId,
+                            )
+                            .and_then(|p| p.Select());
+                        ("SelectionItem.Select", done)
+                    };
+                    println!(
+                        "== opened {:?} through UIA {how}: {}",
+                        row.name,
+                        pressed.is_ok()
+                    );
+                    if pressed.is_err() {
+                        failures.push(format!("{how} on the chat row failed: {pressed:?}"));
+                    }
                 }
                 None => failures.push("no list item named \"Climbing group…\"".to_owned()),
             }
             std::thread::sleep(Duration::from_millis(1500));
             let mut nodes = Vec::new();
             tree(&mut nodes);
-            show("after the invoke", &nodes);
+            show("after opening the chat", &nodes);
             if !nodes
                 .iter()
                 .any(|n| n.name.starts_with("Climbing group") && n.selected)
             {
-                failures.push("the invoked chat is not selected".to_owned());
+                failures.push("the opened chat is not selected".to_owned());
             }
             if !nodes
                 .iter()

@@ -234,11 +234,11 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     present, show up on the first run.
   - macOS minutes are the slowest queue on GitHub. Keep one macOS job.
 
-## D-0192 — GPUI passes the screen-reader gate (macOS and Linux checked; Windows patched, not run)
+## D-0192 — GPUI passes the screen-reader gate on macOS, Windows and Linux
 
 - Date: 2026-12-05
-- Status: accepted for macOS and Linux. Windows is accepted conditionally: its UI Automation
-  check is written but has not run (see Consequences).
+- Status: accepted. macOS and Linux were checked 2026-12-05; Windows on 2026-12-06, after the
+  owner raised the Windows VM's disk limit ("Yes, raise it").
 - Decided by: agent, under D-0190's gate ("GPUI must work with screen readers before desktop
   screens are built")
 - Context:
@@ -265,6 +265,14 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     2.60.4. `tools/atspi_check.py` reads the tree through AT-SPI as Orca does and clicks the
     row through the action interface. It finds the same elements and states. Passed:
     `docs/reports/PHX-M0/linux-atspi-check.log`.
+  - **Windows 11 Pro 25H2:** build 26200.9974, ARM64, VMPal VM, Rust 1.100.0, with the
+    patched `accesskit_windows`. `examples/uia_check.rs` reads the tree from another process
+    through UI Automation, as NVDA and Narrator do, and opens "Climbing group" with
+    `SelectionItem.Select`. It finds the same elements and states, with the heading's
+    `HeadingLevel` 1. Passed: `docs/reports/PHX-M0/windows-uia-check.log`.
+    - A selectable list item offers SelectionItem, not Invoke: AccessKit follows the UIA
+      mapping of `aria-selected`, and turns `Select` into the row's click. The check uses
+      Invoke where a control offers it, and Select otherwise.
 - Found and fixed inside our tree (vendored, `[patch.crates-io]` in `apps/desktop`; each
   vendor folder has `SONGBIRD.md` with the diff, licences kept):
   - `accesskit_macos` 0.27.2: `Role::Heading` mapped to the string "Heading", not
@@ -294,12 +302,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     - VoiceOver's speech: the check reads what VoiceOver reads, but turning VoiceOver on is a
       system setting, which the M0 brief rules out.
     - Orca's speech: the VM's screen was locked, so key-driven speech couldn't run.
-    - **Windows:** the gate built on the Windows 11 ARM64 VM before the `accesskit_windows`
-      patch. Neither the patched crate nor `examples/uia_check.rs` (a UI Automation client
-      with the same checks plus heading level 1) has been compiled or run there yet: the VM
-      paused at its 120 GB disk limit, and raising the limit is the owner's call. NVDA isn't
-      installed.
-  - Revisit if the Windows UI Automation check fails.
+    - NVDA's and Narrator's speech: NVDA isn't installed in the VM. The UIA check reads what
+      they read.
   - M5 must run all three checks (`a11y_gate`, `atspi_check.py`, `uia_check`) on every screen
     it adds.
   - The phone shells use `chat.songbird.phx` while the NSH app (`chat.songbird.app`) is the

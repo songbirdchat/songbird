@@ -25,7 +25,7 @@ objc2-foundation = "0.3"
 # The gate's check on Windows reads UI Automation from another process, as NVDA does
 # (`cargo run --example uia_check`).
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Variant", "Win32_UI_Accessibility"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
 
 # AccessKit's adapters hide headings from screen readers: macOS reports a role VoiceOver does
 # not know, Windows no heading level for NVDA. The copies in vendor/ carry the small fixes

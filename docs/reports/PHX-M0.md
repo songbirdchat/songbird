@@ -5,8 +5,7 @@ Milestone M0 of `PHX-plan.md` (D-0190).
 **Result: both gates passed and are recorded.**
 
 - **D-0191**: BoltFFI, by benchmark on the owner's iPhone.
-- **D-0192**: GPUI's screen-reader gate, checked on macOS and Linux. Windows is patched but
-  not yet run.
+- **D-0192**: GPUI's screen-reader gate, passed on macOS, Windows and Linux.
 - **D-0193**: CI builds Swift, Kotlin and GPUI.
 
 The token generator, the repository layout, the icons and CI are in place. Evidence is in
@@ -72,7 +71,7 @@ How each platform was checked:
 | --- | --- | --- |
 | macOS 27.2.1 | `SONGBIRD_AX_CHECK=1 cargo run --example a11y_gate`: reads the NSAccessibility tree in process, as VoiceOver does, presses a chat, checks every element | **Passed** (`PHX-M0/macos-ax-check.log`) |
 | Linux: Ubuntu 26.04.1, GNOME on Wayland, Orca 50.2, AT-SPI 2.60.4 (VMPal VM) | `tools/atspi_check.py`: reads the AT-SPI tree, as Orca does, clicks a chat through the action interface, checks every element | **Passed** (`PHX-M0/linux-atspi-check.log`) |
-| Windows 11 25H2 ARM64 (VMPal VM) | `examples/uia_check.rs`: a UI Automation client with the same checks plus heading level | **Not run** (see below) |
+| Windows 11 Pro 25H2, build 26200.9974, ARM64 (VMPal VM) | `examples/uia_check.rs`: reads the UI Automation tree from another process, as NVDA does, opens a chat with `SelectionItem.Select`, checks every element and the heading's level | **Passed** (`PHX-M0/windows-uia-check.log`) |
 
 **Two AccessKit bugs were found and fixed inside our tree.** Both crates are vendored under
 `apps/desktop/vendor` with `[patch.crates-io]`, their licences, and a `SONGBIRD.md` each.
@@ -80,7 +79,7 @@ How each platform was checked:
 - `accesskit_macos` gave headings the role string "Heading" instead of `AXHeading`, so
   VoiceOver didn't announce them.
 - `accesskit_windows` had no `UIA_HeadingLevelPropertyId`, so NVDA couldn't tell heading
-  levels.
+  levels. With the patch, the Windows check reads `HeadingLevel` 1.
 
 Both bugs are still on upstream main. Send the fixes upstream as pull requests, then drop the
 vendored copies.
@@ -165,15 +164,12 @@ generator's tests run in the existing quality bar.
 
 ## Not verified, and why
 
-- **Windows (UI Automation and NVDA).** The gate built on the Windows VM before the
-  `accesskit_windows` patch. Then the VM paused at its 120 GB disk limit. Neither the patched
-  build nor `uia_check` has run. Raising the limit uses host disk and can't be undone, so it
-  is the owner's call. NVDA isn't installed, and wasn't downloaded without asking.
 - **Spoken output.**
   - VoiceOver: turning it on is a system setting, which the brief rules out.
   - Orca: the VM's screen was locked.
+  - NVDA: it isn't installed in the Windows VM, and wasn't downloaded without asking.
 
-  Both checks read exactly what the screen readers read (the platform accessibility trees)
+  The three checks read exactly what the screen readers read (the platform accessibility trees)
   and drive the same actions, but no speech was heard.
 - **An Android benchmark.** VMPal has no Android phone or emulator, so the numbers are
   iPhone-only. The BoltFFI core itself ran on the Android 16 emulator.
