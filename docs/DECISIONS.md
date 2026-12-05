@@ -199,6 +199,49 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0190 — Leaving NSH: native phone apps and a GPUI desktop on one Rust core
+
+- Date: 2026-12-05
+- Status: accepted; `PHX-plan.md` approved by the owner on 2026-12-05 ("aprove all", every
+  recommendation), with three conditions: "keep the same color scheme", "keep the same icon",
+  and "dont miss any feature we implemented to this day" (`PHX-features.md` is the parity
+  checklist)
+- Decided by: owner ("phoenix path it is. i am sick of mixing native code with nsh and missing
+  things from nsh and their immature ecosystem")
+- Context:
+  - D-0189's phone tests found that a call can't be answered on a locked iPhone. NSH starts
+    its engine only with a window, and the app's logic runs on that engine
+    (`LOCK-plan.md`).
+  - The owner first approved an engine-free core under NSH (`LOCK-plan.md`, "Approve all"),
+    then weighed leaving NSH: 35 wrapper sites in `backend/`, the native code written around
+    NSH's gaps, and its young ecosystem.
+- Options considered:
+  - Stay on NSH with an engine-free core: the fastest, with the screens kept.
+  - Native phone UIs with Compose Multiplatform on desktop: two UI codebases.
+  - Native phone UIs with a GPUI desktop, Discord's Phoenix path: three UI codebases, a Rust
+    desktop.
+  - Flutter: a full rewrite, and the same windowless-engine problem on iOS.
+- Decision:
+  1. **The Phoenix path.** iOS in SwiftUI and Android in Jetpack Compose, both over the Rust
+     core through BoltFFI. macOS, Windows and Linux in GPUI, calling the core directly.
+  2. **One engine-free Rust core** (`crates/session`) owns the runtime, the store, the one
+     `Messenger`, the HTTP client (rustls on aws-lc-rs), delivery and the call controller,
+     and starts at launch with or without a screen.
+  3. **Carried over from the approved `LOCK-plan.md`:** caller names on the lock screen with a
+     setting to hide them; answering while the app is locked, with the app staying locked;
+     Android answering from a `CallStyle` notification, with no app screen over the lock.
+  4. **Two gates in M0:** BoltFFI is chosen by benchmark against UniFFI on the core's real API
+     shapes, and GPUI must work with screen readers (VoiceOver, NVDA, Orca) before desktop
+     screens are built.
+- Consequences:
+  - `apps/ui` (NSH) is retired once the native apps reach parity (M6).
+  - The phones' platform code moves from Rust (objc2, JNI) to Swift and Kotlin.
+  - Three UI codebases replace one, and the shared logic moves into the core to keep them
+    thin.
+  - Prompt 8's deferred push host work (CallKit, PushKit, the Gradle host, the APNs and FCM
+    steps) becomes part of the native apps' milestones.
+  - Revisit GPUI if its accessibility gate fails (`PHX-plan.md` question 3).
+
 ## D-0189 — What two iPhones found: calls, screen sharing, profiles, the router's keepalive
 
 - Date: 2026-12-04
