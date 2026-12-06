@@ -646,9 +646,14 @@ struct ContactPicker: View {
     let chatId: Data
     let done: () -> Void
     @State private var query = ""
+    /// The usernames of blocked accounts: never offered (MSG-54).
+    @State private var blocked: Set<String> = []
 
     var body: some View {
-        let contacts = AppModel.shared.contacts.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.username.localizedCaseInsensitiveContains(query) }
+        let contacts = AppModel.shared.contacts.filter {
+            !blocked.contains($0.username.lowercased())
+                && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.username.localizedCaseInsensitiveContains(query))
+        }
         List {
             if contacts.isEmpty {
                 EmptyState(icon: .contact, title: "No contacts", message: "People you save show here.")
@@ -676,6 +681,14 @@ struct ContactPicker: View {
         }
         .searchable(text: $query)
         .navigationTitle("Contact")
+        .task {
+            guard let core = AppModel.shared.core, let accounts = try? await core.blocked() else { return }
+            var names: Set<String> = []
+            for a in accounts {
+                if let p = try? await core.person(account: a), !p.username.isEmpty { names.insert(p.username.lowercased()) }
+            }
+            blocked = names
+        }
     }
 }
 
