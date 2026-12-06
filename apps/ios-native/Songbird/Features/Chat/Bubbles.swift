@@ -225,6 +225,7 @@ struct MessageContent: View {
             LocationCard(label: label, lat: lat, lon: lon, ink: ink).padding(12)
         case .sticker(let emoji, _):
             Text(emoji).font(.system(size: 96)).padding(4).accessibilityLabel("Sticker \(emoji)")
+                .popIn(Times.nowMs &- m.storedMs < 8_000)
         case .viewOnce(let photo, let opened):
             ViewOnceCard(m: m, photo: photo, opened: opened, ink: ink).padding(.horizontal, 12).padding(.vertical, 10)
         case .deleted:
@@ -446,6 +447,8 @@ struct FileCard: View {
 /// The reactions under a bubble: each emoji with how many, the user's own marked.
 struct ReactionChips: View {
     let m: MessageEntry
+    /// The reactions there when the bubble first showed: any other is new, and pops in.
+    @State private var seen: Set<String>?
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -465,8 +468,11 @@ struct ReactionChips: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(r.mine ? "Remove \(r.emoji)" : "\(r.emoji), \(r.by.count)")
+                .popIn(seen.map { !$0.contains(r.emoji) } ?? false)
+                .bounce(on: r.by.count)
             }
         }
+        .onAppear { if seen == nil { seen = Set(m.reactions.map(\.emoji)) } }
     }
 }
 

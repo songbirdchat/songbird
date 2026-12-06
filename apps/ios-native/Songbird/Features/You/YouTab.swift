@@ -22,7 +22,7 @@ enum SettingsIndex {
 
     /// The rows in WhatsApp's order, each group in turn (SET-3); only pages Songbird has.
     static let groups: [[String]] = [
-        ["Account", "Privacy"],
+        ["Account", "Privacy", "Chats"],
         ["Lists", "Starred messages"],
     ]
 
@@ -37,6 +37,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Default message timer", keywords: "privacy disappearing messages timer", icon: .timer) { push(.defaultTimer) },
         SettingsEntry(title: "What Songbird can see", keywords: "privacy centre center servers data encryption threat model gdpr trackers", icon: .shieldCheck) { push(.privacyCentre) },
         SettingsEntry(title: "App lock", keywords: "passcode face id touch id lock privacy", icon: .lock) { push(.appLock) },
+        SettingsEntry(title: "Chats", keywords: "wallpaper animations reactions enter send archive save photos export clear history", icon: .chats) { push(.chats) },
         SettingsEntry(title: "Lists", keywords: "custom chat lists family work filters", icon: .filter) { Nav.shared.push(.lists, on: .you) },
         SettingsEntry(title: "Starred messages", keywords: "saved favourite star", icon: .star) { Nav.shared.push(.starred, on: .you) },
         SettingsEntry(title: "Profile", keywords: "name photo about username link qr status", icon: .user) { push(.profile) },

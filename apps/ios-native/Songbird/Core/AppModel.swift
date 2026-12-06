@@ -188,6 +188,8 @@ final class AppModel {
             Notices.show(notice)
         case .security(let alert):
             securityAlert = alert
+        case .saveToPhotos(let author, let id, let idx, let video):
+            Task { await PhotoLibrary.save(author: author, id: id, idx: idx, video: video) }
         case .changed, .lagged, .chatChanged, .status, .published:
             break
         }

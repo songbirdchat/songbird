@@ -8,6 +8,7 @@ enum SettingsPage: Hashable {
     case appLock, setPasscode, turnOffAppLock
     case privacy, lastSeen, audience(ProfilePart), groupsAdd, messageRequests, defaultTimer, blocked
     case privacyCentre, helpArticle(String)
+    case chats
 }
 
 /// Where a settings route leads.
@@ -33,6 +34,7 @@ struct SettingsDestination: View {
         case .blocked: BlockedPage()
         case .privacyCentre: PrivacyCentrePage()
         case .helpArticle(let id): HelpArticlePage(id: id)
+        case .chats: ChatsSettingsPage()
         }
     }
 }

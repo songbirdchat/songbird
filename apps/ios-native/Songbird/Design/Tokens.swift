@@ -1450,17 +1450,18 @@ enum Tokens {
     static let bubbleQuiet: Double = 0.8
     static let bubbleWash: Double = 0.14
 
-    /// The wallpapers, in the picker's order.
+    /// The wallpapers, in the picker's order. Named for the hue each one shows (the NSH app's
+    /// names, Coral and Amber for a blue and a purple, told VoiceOver the wrong colour).
     static let wallpapers: [Wallpaper] = [
         Wallpaper(name: "Default", avatar: nil),
-        Wallpaper(name: "Coral", avatar: 1),
-        Wallpaper(name: "Amber", avatar: 2),
-        Wallpaper(name: "Meadow", avatar: 3),
-        Wallpaper(name: "Lagoon", avatar: 4),
-        Wallpaper(name: "Sky", avatar: 5),
-        Wallpaper(name: "Iris", avatar: 6),
-        Wallpaper(name: "Orchid", avatar: 7),
-        Wallpaper(name: "Rose", avatar: 8)
+        Wallpaper(name: "Sky", avatar: 1),
+        Wallpaper(name: "Iris", avatar: 2),
+        Wallpaper(name: "Rose", avatar: 3),
+        Wallpaper(name: "Meadow", avatar: 4),
+        Wallpaper(name: "Orchid", avatar: 5),
+        Wallpaper(name: "Indigo", avatar: 6),
+        Wallpaper(name: "Heather", avatar: 7),
+        Wallpaper(name: "Lagoon", avatar: 8)
     ]
 
     static let wallpaperOpacity: Double = 0.22
