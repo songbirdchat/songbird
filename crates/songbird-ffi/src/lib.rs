@@ -952,6 +952,12 @@ impl SongbirdCore {
         }
         // The in-memory log a support request may attach, scrubbed and with consent (PL-11).
         songbird_session::install_app_log();
+        log::info!(
+            "core {} starting on {} {}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
         let livekit = config
             .media
             .then(|| Arc::new(LiveKitMedia::new(AudioInput::Microphone)));
