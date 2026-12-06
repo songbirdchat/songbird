@@ -18,7 +18,7 @@
 mod common;
 
 use common::phone::{Phone, text};
-use common::{random_key, servers};
+use common::{listed, random_key, servers};
 use songbird_session::{
     Audience, CoreError, CoreEvent, Found, MessageBody, MessageItem, NoticeKind, OutgoingFile,
     Received, Rsvp, SavedContact,
@@ -307,11 +307,7 @@ async fn the_services_work_end_to_end_with_no_ui() {
     // --- Groups: created, a place, a contact and an event reach every member (GAP-16).
     cy.core.find(ana_name.clone()).await.unwrap();
     ana.core.find(cy_name.clone()).await.unwrap();
-    let gid = ana
-        .core
-        .create_group("Weekend".into(), vec![b.id, c.id])
-        .await
-        .unwrap();
+    let gid = listed(|| ana.core.create_group("Weekend".into(), vec![b.id, c.id])).await;
     ben.event(30, |e| {
         matches!(e, CoreEvent::Received(Received::Joined { group }) if *group == gid).then_some(())
     })
@@ -470,11 +466,72 @@ async fn the_services_work_end_to_end_with_no_ui() {
         _ => None,
     })
     .await;
+    // A document on Wi-Fi downloads by itself (the default setting, GAP-3): no tap needed.
+    timeout(Duration::from_secs(30), async {
+        loop {
+            if ben
+                .core
+                .message(a.id, got)
+                .await
+                .unwrap()
+                .unwrap()
+                .downloaded
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the document didn't download by itself");
     let file = ben.core.file(a.id, got, 0).await.unwrap();
     assert_eq!(file, photo);
     let shown = ben.core.message(a.id, got).await.unwrap().unwrap();
     assert!(
         matches!(&shown.body, MessageBody::File { name, size, .. } if name == "notes.bin" && *size == 40_000)
+    );
+
+    // On a metered link, documents wait for a tap (the default): fetched only when asked.
+    ben.core.set_metered(true);
+    let second = ana
+        .core
+        .send_files(
+            b.id,
+            vec![OutgoingFile {
+                bytes: vec![9u8; 2_000],
+                mime: "application/pdf".into(),
+                name: "plan.pdf".into(),
+                ..OutgoingFile::default()
+            }],
+            String::new(),
+        )
+        .await
+        .unwrap()[0];
+    ben.event(30, |e| match e {
+        CoreEvent::Received(Received::Message(m)) if m.id == second => Some(()),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !ben.core
+            .message(a.id, second)
+            .await
+            .unwrap()
+            .unwrap()
+            .downloaded
+    );
+    assert_eq!(
+        ben.core.file(a.id, second, 0).await.unwrap(),
+        vec![9u8; 2_000]
+    );
+    assert!(
+        ben.core
+            .message(a.id, second)
+            .await
+            .unwrap()
+            .unwrap()
+            .downloaded
     );
 
     // --- Call links: made, listed, described, revoked.

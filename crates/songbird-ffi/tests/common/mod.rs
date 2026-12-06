@@ -436,3 +436,23 @@ impl songbird_session::Platform for Keychain {
 pub fn random_key() -> [u8; 32] {
     std::array::from_fn(|_| rand_byte())
 }
+
+// ---------------------------------------------------------------------- group changes
+
+/// `f`'s answer, once the api lists the people it adds. The api checks a commit's added devices
+/// against its own copy of the directory, which follows the registry every second or so: a
+/// device registered moments ago is refused (400, "credential") until it shows there. People
+/// are rarely added to a group seconds after registering; the tests add them at once.
+pub async fn listed<T, Fut: Future<Output = Result<T, songbird_session::CoreError>>>(
+    mut f: impl FnMut() -> Fut,
+) -> T {
+    for _ in 0..10 {
+        match f().await {
+            Err(e) if format!("{e:?}").contains("Server(400)") => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            other => return other.unwrap(),
+        }
+    }
+    panic!("the api never listed the devices this group change adds");
+}

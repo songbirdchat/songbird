@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use songbird_app_core::messenger::Received;
+use songbird_app_core::store::MessageRow;
 
 use crate::actor::Actor;
 use crate::core::CoreEvent;
@@ -211,6 +212,37 @@ impl Hooks {
         });
     }
 
+    /// Fetches the files of `row` the auto-download settings allow on this link (GAP-3), off
+    /// the actor; the views show them once they are here.
+    fn auto_download(&self, row: &MessageRow) {
+        let (actor, net, views, row) = (
+            self.actor.clone(),
+            self.net.clone(),
+            Arc::clone(&self.views),
+            row.clone(),
+        );
+        tokio::spawn(async move {
+            let Ok(me) = actor.with(|m| m.local().account).await else {
+                return;
+            };
+            let settings = views.settings.get();
+            let wanted = crate::autoload::to_fetch(&row, &me, &settings, views.metered.get());
+            if wanted.is_empty() {
+                return;
+            }
+            let handle = tokio::runtime::Handle::current();
+            for idx in wanted {
+                if let Err(e) =
+                    crate::media::fetch(&handle, &actor, &net, row.author, row.id, idx).await
+                {
+                    log::info!("a file didn't download by itself: {e}");
+                    return;
+                }
+            }
+            views.touch();
+        });
+    }
+
     /// After something arrived and was stored.
     pub(crate) fn received(&self, r: &Received) {
         match r {
@@ -220,6 +252,7 @@ impl Hooks {
                 if first_sight(row.author) {
                     self.refresh_profile(row.author);
                 }
+                self.auto_download(row);
             }
             Received::ProfileChanged { account, .. } => self.refresh_profile(*account),
             Received::Joined { group } => groups::mark(&self.records, group, true),

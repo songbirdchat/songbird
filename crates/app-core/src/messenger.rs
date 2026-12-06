@@ -1177,6 +1177,11 @@ impl<N: Net> Messenger<N> {
             .ok_or(Error::Malformed)
     }
 
+    /// How many of a message's files this device has.
+    pub fn files_kept(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<u32> {
+        self.store.files_kept(author, id)
+    }
+
     /// Keeps a downloaded file (verified and decrypted by [`crate::attachments::download`]).
     pub fn keep_file(
         &mut self,

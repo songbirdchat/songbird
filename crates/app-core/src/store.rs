@@ -1205,6 +1205,15 @@ impl Store {
         .map(|v| v.map(Zeroizing::new))
     }
 
+    /// How many of a message's files this device has.
+    pub fn files_kept(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<u32> {
+        db(self.db.query_row(
+            "SELECT COUNT(*) FROM files WHERE author = ?1 AND id = ?2",
+            params![&author[..], &id[..]],
+            |r| r.get::<_, u32>(0),
+        ))
+    }
+
     /// The connection (for `crate::backup`).
     pub(crate) fn db_ref(&self) -> &Connection {
         &self.db

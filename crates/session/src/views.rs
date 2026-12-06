@@ -41,6 +41,8 @@ pub(crate) struct Views {
     pub(crate) calls: Observable<Vec<crate::calls_log::CallRecord>>,
     /// Whether the app is in front (a chat open in front isn't notified).
     pub(crate) focus: crate::notify::Focus,
+    /// Whether the link in use is mobile or metered (auto-download).
+    pub(crate) metered: crate::autoload::Metered,
     dirty: Notify,
 }
 
@@ -55,6 +57,7 @@ impl Views {
             conversation: Observable::new(Conversation::default()),
             calls: Observable::new(Vec::new()),
             focus: crate::notify::Focus::default(),
+            metered: crate::autoload::Metered::default(),
             dirty: Notify::new(),
         })
     }

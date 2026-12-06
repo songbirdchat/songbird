@@ -14,6 +14,7 @@
 mod account;
 mod actor;
 mod answers;
+mod autoload;
 mod calls;
 mod calls_log;
 mod chats;

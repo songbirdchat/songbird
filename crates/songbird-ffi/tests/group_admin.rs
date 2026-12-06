@@ -21,7 +21,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use common::phone::{Phone, text};
-use common::{random_key, servers};
+use common::{listed, random_key, servers};
 use songbird_session::{CoreError, CoreEvent, Found, GroupPolicy, Received, Role};
 use tokio::time::timeout;
 
@@ -41,22 +41,6 @@ async fn eventually<T, Fut: Future<Output = Option<T>>>(
     })
     .await
     .unwrap_or_else(|_| panic!("waited {secs} s for {what}"))
-}
-
-/// `f`'s answer, once the api lists the people it adds. The api checks a commit's added devices
-/// against its own copy of the directory, which follows the registry every second or so: a
-/// device registered moments ago is refused (400, "credential") until it shows there. People
-/// are rarely added to a group seconds after registering; this test adds them at once.
-async fn listed<T, Fut: Future<Output = Result<T, CoreError>>>(mut f: impl FnMut() -> Fut) -> T {
-    for _ in 0..10 {
-        match f().await {
-            Err(e) if format!("{e:?}").contains("Server(400)") => {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            other => return other.unwrap(),
-        }
-    }
-    panic!("the api never listed the devices this group change adds");
 }
 
 fn joined(gid: [u8; 16]) -> impl FnMut(&CoreEvent) -> Option<()> {

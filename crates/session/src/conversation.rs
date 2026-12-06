@@ -244,6 +244,8 @@ pub struct MessageItem {
     pub pinned: bool,
     /// Forwarded.
     pub forwarded: bool,
+    /// Its files are on this device (downloaded, or sent from here); true without files.
+    pub downloaded: bool,
     /// The author changed the text after sending it.
     pub edited: bool,
     /// Its place in an album.
@@ -562,6 +564,7 @@ pub(crate) fn items(
         let edited = first
             .and_then(|m| m.text)
             .is_some_and(|t| t.body != row.text && !row.content.is_empty());
+        let files = u32::try_from(attachments_of(&row.content).len()).unwrap_or(u32::MAX);
         out.push(MessageItem {
             chat: row.chat,
             author: row.author,
@@ -570,7 +573,8 @@ pub(crate) fn items(
             sent_ms: row.sent_ms,
             stored_ms: row.stored_ms,
             status: row.status,
-            files: u32::try_from(attachments_of(&row.content).len()).unwrap_or(u32::MAX),
+            files,
+            downloaded: m.files_kept(&row.author, &row.id)? >= files,
             album: album_in(&row.content).map(|a| AlbumPlace {
                 id: a.id,
                 index: a.index,

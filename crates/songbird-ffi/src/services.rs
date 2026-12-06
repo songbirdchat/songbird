@@ -391,6 +391,8 @@ pub struct MessageEntry {
     pub pinned: bool,
     /// Forwarded.
     pub forwarded: bool,
+    /// Its files are on this device (downloaded, or sent from here); true without files.
+    pub downloaded: bool,
     pub edited: bool,
     /// Its album (16 bytes), place and size, when it is one of several sent together.
     pub album: Option<Vec<u8>>,
@@ -428,6 +430,7 @@ impl From<core::MessageItem> for MessageEntry {
             starred: m.starred,
             pinned: m.pinned,
             forwarded: m.forwarded,
+            downloaded: m.downloaded,
             edited: m.edited,
             album: m.album.map(|a| a.id.to_vec()),
             album_index: m.album.map_or(0, |a| a.index),
@@ -2481,6 +2484,13 @@ impl SongbirdCore {
     /// The app came to the front or went away (a chat open in front isn't notified).
     pub fn set_app_focused(&self, focused: bool) -> Result<(), CoreFailure> {
         self.core()?.set_app_focused(focused);
+        Ok(())
+    }
+
+    /// The link in use is mobile or metered (`false`: Wi-Fi or unmetered), for the
+    /// auto-download settings. Call it at start and as the link changes.
+    pub fn set_metered(&self, metered: bool) -> Result<(), CoreFailure> {
+        self.core()?.set_metered(metered);
         Ok(())
     }
 
