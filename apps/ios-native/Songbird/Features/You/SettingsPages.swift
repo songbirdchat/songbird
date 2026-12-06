@@ -18,6 +18,8 @@ enum SettingsPage: Hashable {
     /// Parental controls (DEV-5..8): the page, the parent's link, rules and approvals, the
     /// child's link, the rules that apply to them, and "Ask your parent".
     case parental, linkChild, childRules, approveContact, childPreview, linkParent, myRules, askParent
+    /// WhatsApp chats: not available yet, and why (MSG-99).
+    case whatsapp
     /// The proxy, its link field filled from a link that opened the app (`""`: empty).
     case proxy(String)
     /// Linked devices, with a link code the shell's camera read to confirm (`nil`: none).
@@ -73,6 +75,7 @@ struct SettingsDestination: View {
         case .linkParent: LinkParentPage()
         case .myRules: ChildRulesViewPage(preview: false)
         case .askParent: AskParentPage()
+        case .whatsapp: WhatsAppPage()
         case .proxy(let link): ProxyPage(prefill: link)
         case .linkedDevices(let code): LinkedDevicesPage(scanned: code)
         case .backups: BackupsPage()
