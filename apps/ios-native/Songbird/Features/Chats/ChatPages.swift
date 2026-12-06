@@ -57,7 +57,7 @@ struct ChatListPage: View {
                         .buttonStyle(RowPress())
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(sb.bg)
-                        .alignmentGuide(.listRowSeparatorLeading) { _ in 80 }
+                        .listRowSeparator(.hidden)
                         .swipeActions(edge: .trailing) {
                             Button { ChatActions.toggleArchive(chat) } label: { Label("Unarchive", image: Icon.archive.rawValue) }.tint(sb.primary)
                         }
@@ -187,6 +187,7 @@ struct LockedChatsPage: View {
                             .buttonStyle(RowPress())
                             .listRowInsets(EdgeInsets())
                             .listRowBackground(sb.bg)
+                            .listRowSeparator(.hidden)
                             .contextMenu { ChatMenuItems(chat: chat, deleting: $deleting) }
                     }
                 }

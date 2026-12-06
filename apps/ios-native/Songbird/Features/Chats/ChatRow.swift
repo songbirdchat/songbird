@@ -72,11 +72,17 @@ final class GroupPhotos {
     }
 }
 
-/// One chat in the list (MSG-73): the avatar, the title and the time, the preview line with its
-/// status mark, the timer, mute and pin marks, and the unread dot or count. Who's typing replaces the preview; a draft leads it.
+/// One chat in the list (MSG-73), as NSH draws it: the avatar, the title and the time with the
+/// unread dot before it; the one-line preview with the timer, mute and pin marks, the mention and
+/// the count. No delivery ticks (the conversation says it once, under the latest message), only a
+/// warning for a send that failed. Who's typing replaces the preview; a draft leads it. No
+/// separators: rows breathe on their height (76pt).
 struct ChatRow: View {
     let chat: ChatEntry
     @Environment(\.sb) private var sb
+
+    /// Unread and not muted: one weight step on the title, the dot in the accent.
+    private var loud: Bool { chat.hasUnread && !chat.muted }
 
     var body: some View {
         let model = AppModel.shared
@@ -90,45 +96,50 @@ struct ChatRow: View {
                 online: !chat.isGroup && model.contactPresence[chat.id]?.online == true,
                 group: chat.isGroup
             )
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if chat.locked { Glyph(.lock, size: 13).foregroundStyle(sb.mutedFg) }
-                    if chat.kind == .channel || chat.kind == .announcement { Glyph(.megaphone, size: 13).foregroundStyle(sb.mutedFg) }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    if chat.kind == .channel || chat.kind == .announcement { Glyph(.megaphone, size: 15).foregroundStyle(sb.mutedFg) }
                     Text(chat.displayTitle)
-                        .sbFont(.body, chat.hasUnread ? .semibold : .medium)
+                        .sbFont(.body, loud ? .semibold : .regular)
                         .foregroundStyle(sb.fg)
                         .lineLimit(1)
-                    if chat.verified { Glyph(.shieldCheck, size: 13).foregroundStyle(sb.primary) }
-                    Spacer(minLength: 4)
-                    Text(Times.when(chat.lastMs))
-                        .sbFont(.caption, chat.hasUnread && !chat.muted ? .semibold : .regular)
-                        .foregroundStyle(chat.hasUnread && !chat.muted ? sb.primary : sb.mutedFg)
-                        .monospacedDigit()
+                    if chat.verified { Glyph(.shieldCheck, size: 15).foregroundStyle(sb.primary) }
+                    if chat.locked { Glyph(.lock, size: 15).foregroundStyle(sb.mutedFg) }
+                    Spacer(minLength: 8)
+                    // The dot says unread in shape, not weight alone; the time stays the quietest.
+                    HStack(alignment: .center, spacing: 4) {
+                        if chat.hasUnread {
+                            Circle().fill(loud ? sb.primary : sb.mutedFg).frame(width: 8, height: 8).offset(y: 1)
+                        }
+                        Text(Times.when(chat.lastMs))
+                            .sbFont(.caption)
+                            .foregroundStyle(sb.mutedFg)
+                            .monospacedDigit()
+                    }
                 }
                 HStack(alignment: .center, spacing: 4) {
                     preview(typing: typing)
                     Spacer(minLength: 4)
-                    if chat.timerSecs > 0 { Glyph(.timer, size: 14).foregroundStyle(sb.mutedFg) }
-                    if chat.muted { Glyph(.bellOff, size: 14).foregroundStyle(sb.mutedFg) }
-                    if chat.pinned && !chat.hasUnread { Glyph(.pin, size: 14).foregroundStyle(sb.mutedFg) }
-                    // You were mentioned (MSG-73), loud even when the chat is muted.
+                    if chat.timerSecs > 0 { Glyph(.timer, size: 16).foregroundStyle(sb.mutedFg) }
+                    if chat.muted { Glyph(.bellOff, size: 16).foregroundStyle(sb.mutedFg) }
+                    if chat.pinned { Glyph(.pin, size: 16).foregroundStyle(sb.mutedFg) }
+                    // You were mentioned (MSG-73).
                     if chat.mentions > 0 {
-                        Glyph(.atSign, size: 12)
-                            .foregroundStyle(sb.onPrimary)
+                        Text("@")
+                            .sbFont(.caption, .bold)
+                            .foregroundStyle(loud ? sb.onPrimary : sb.bg)
                             .frame(width: 20, height: 20)
-                            .background(sb.primary, in: Circle())
+                            .background(loud ? sb.primary : sb.mutedFg, in: Circle())
                     }
                     // The count only when it says more than the dot does (MSG-73).
                     if chat.unread > 1 {
                         CountBadge(count: Int(chat.unread), muted: chat.muted)
-                    } else if chat.hasUnread {
-                        Circle().fill(chat.muted ? sb.mutedFg : sb.primary).frame(width: 10, height: 10)
                     }
                 }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .frame(minHeight: 76)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibility(typing: typing))
@@ -136,26 +147,24 @@ struct ChatRow: View {
 
     @ViewBuilder private func preview(typing: Bool) -> some View {
         if typing {
-            Text("typing…").sbFont(.small, .medium).foregroundStyle(sb.primary).lineLimit(1)
+            Text("typing…").sbFont(.preview).foregroundStyle(sb.primary).lineLimit(1)
         } else if !chat.draft.isEmpty {
-            (Text("Draft: ").foregroundColor(sb.primary) + Text(chat.draft).foregroundColor(sb.mutedFg))
-                .sbFont(.small)
-                .lineLimit(2)
+            (Text("Draft: ").fontWeight(.medium).foregroundColor(sb.primary) + Text(chat.draft).foregroundColor(sb.mutedFg))
+                .sbFont(.preview)
+                .lineLimit(1)
         } else {
-            HStack(spacing: 3) {
-                if chat.lastMine, let status = chat.lastStatus {
-                    TickMark(tick: Tick(status), size: 15, meta: sb.mutedFg)
-                }
-                // A group's last sender, by first name (MSG-73), from the core.
-                if !chat.lastAuthor.isEmpty, !chat.preview.isEmpty {
-                    Text("\(chat.lastAuthor):").sbFont(.small, .medium).foregroundStyle(sb.fg).lineLimit(1).layoutPriority(1)
+            HStack(spacing: 4) {
+                if chat.lastMine, chat.lastStatus == .failed {
+                    TickMark(tick: .failed, size: 16).accessibilityHidden(true)
                 }
                 // A voice note's length follows a microphone (MSG-73).
-                if chat.lastVoice { Glyph(.mic, size: 14).foregroundStyle(sb.mutedFg) }
-                Text(chat.preview.isEmpty ? (chat.request ? "Wants to message you" : " ") : chat.preview)
-                    .sbFont(.small)
+                if chat.lastVoice { Glyph(.mic, size: 16).foregroundStyle(sb.mutedFg) }
+                // A group's last sender, by first name (MSG-73), from the core.
+                let author = !chat.lastAuthor.isEmpty && !chat.preview.isEmpty ? Text("\(chat.lastAuthor): ").fontWeight(.medium) : Text("")
+                (author + Text(chat.preview.isEmpty ? (chat.request ? "Wants to message you" : " ") : chat.preview))
+                    .sbFont(.preview)
                     .foregroundStyle(sb.mutedFg)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
         }
     }
@@ -169,6 +178,7 @@ struct ChatRow: View {
         if chat.unread > 0 { parts.append(chat.unread == 1 ? "1 unread message" : "\(chat.unread) unread messages") }
         if chat.markedUnread { parts.append("marked as unread") }
         if chat.timerSecs > 0 { parts.append("disappearing messages on") }
+        if chat.lastMine, chat.lastStatus == .failed { parts.append("not sent") }
         if typing {
             parts.append("typing")
         } else if !chat.draft.isEmpty {

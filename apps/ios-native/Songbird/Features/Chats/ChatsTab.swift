@@ -166,8 +166,7 @@ struct ChatsTab: View {
         Button { Nav.shared.push(.chat(chat.id)) } label: { ChatRow(chat: chat) }
             .buttonStyle(RowPress())
             .listRowInsets(EdgeInsets())
-            .listRowSeparatorTint(sb.border)
-            .alignmentGuide(.listRowSeparatorLeading) { _ in 80 }
+            .listRowSeparator(.hidden)
             .listRowBackground(sb.bg)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button { ChatActions.toggleRead(chat) } label: {
@@ -447,6 +446,7 @@ struct SearchResults: View {
                         .buttonStyle(RowPress())
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(sb.bg)
+                        .listRowSeparator(.hidden)
                 }
             } header: { SectionTitle("Chats").padding(.horizontal, -16) }
         }

@@ -119,12 +119,14 @@ extension Theme {
 
 /// The type scale (CO-6), on phones, scaled with the device's text size (CO-10).
 enum SBText {
-    case caption, small, body, title, heading, display, largeTitle
+    /// `preview`: the chat list's preview line, a step under body (NSH's 14pt on phones).
+    case caption, small, preview, body, title, heading, display, largeTitle
 
     var size: CGFloat {
         switch self {
         case .caption: Tokens.FontSize.caption
         case .small: Tokens.FontSize.small
+        case .preview: Tokens.FontSize.bodyDesktop
         case .body: Tokens.FontSize.bodyMobile
         case .title: Tokens.FontSize.title
         case .heading: Tokens.FontSize.heading
@@ -137,6 +139,7 @@ enum SBText {
         switch self {
         case .caption: .caption
         case .small: .footnote
+        case .preview: .subheadline
         case .body: .body
         case .title: .headline
         case .heading: .title3
