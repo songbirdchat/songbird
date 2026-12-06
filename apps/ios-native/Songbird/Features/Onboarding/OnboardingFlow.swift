@@ -125,6 +125,14 @@ struct OnboardingView: View {
         .frame(maxWidth: .infinity)
         .background(sb.bg.ignoresSafeArea())
         .animation(reduce ? .easeOut(duration: 0.12) : SBMotion.settle(Tokens.Motion.base, reduce: false), value: flow.path)
+        .onChange(of: flow.path) { _, _ in
+            // A new step is a new screen to VoiceOver (SH-12): once it has slid in, it reads
+            // from the top (Back, the step count, the step's title).
+            Task {
+                try? await Task.sleep(for: .milliseconds(Int(Tokens.Motion.base) + 50))
+                UIAccessibility.post(notification: .screenChanged, argument: nil)
+            }
+        }
     }
 
     private var transition: AnyTransition {
