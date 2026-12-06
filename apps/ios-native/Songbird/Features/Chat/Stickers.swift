@@ -269,7 +269,10 @@ struct PacksPage: View {
     @State private var link = ""
     @State private var problem: String?
     @State private var adding = false
+    @State private var progress = PackProgress(done: 0, total: 0)
+    @State private var cancelled = false
     @State private var removing: PackInfo?
+    @State private var art = PackArt()
     @Environment(\.sb) private var sb
 
     private static let kinds: [(PackKind, String)] = [(.stickers, "Stickers"), (.scene, "Chat scenes"), (.sounds, "Sound stickers"), (.emoticons, "Emoticons")]
@@ -287,6 +290,9 @@ struct PacksPage: View {
                 .padding(.horizontal, 16)
             }
             .padding(.top, 12)
+
+            SectionTitle("Preview")
+            preview.padding(.horizontal, 16)
 
             SectionTitle("Installed \(label.lowercased())")
             if ofKind.isEmpty {
@@ -311,6 +317,7 @@ struct PacksPage: View {
                         .fixedSize()
                         .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || adding)
                 }
+                if adding { installing }
                 FieldNote(text: problem ?? "Someone shared a pack with you? Paste its link.", problem: problem != nil)
             }
             .padding(.horizontal, 16)
@@ -323,6 +330,13 @@ struct PacksPage: View {
         .navigationTitle("Stickers and packs")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        .task(id: adding) {
+            // The core counts the pack's objects as they arrive and are checked.
+            while adding, !Task.isCancelled {
+                if let p = AppModel.shared.core?.packInstallProgress() { progress = p }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
         .confirmationDialog("Remove “\(removing?.title ?? "")”?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button("Remove", role: .destructive) { if let p = removing { remove(p) } }
         } message: {
@@ -346,6 +360,80 @@ struct PacksPage: View {
         }
     }
 
+    private var percent: Int {
+        progress.total == 0 ? 0 : Int((Double(progress.done) / Double(progress.total) * 100).rounded())
+    }
+
+    /// The pack on its way (MSG-94): a ring with its percentage, and Cancel, which keeps nothing.
+    private var installing: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().stroke(sb.border, lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: CGFloat(percent) / 100)
+                    .stroke(sb.primary, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.2), value: percent)
+            }
+            .frame(width: 28, height: 28)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Adding pack").sbFont(.body, .medium).foregroundStyle(sb.fg)
+                Text("\(percent)%").sbFont(.small).foregroundStyle(sb.mutedFg).monospacedDigit()
+            }
+            Spacer()
+            Button("Cancel") {
+                cancelled = true
+                AppModel.shared.core?.cancelPackInstall()
+            }
+                .buttonStyle(.sb(.ghost, .small))
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Adding pack, \(percent)%")
+    }
+
+    /// The picker as the composer shows it (MSG-94): this kind's packs as tabs, and the first
+    /// pack's items in a grid.
+    @ViewBuilder private var preview: some View {
+        SBCard(padding: 12) {
+            if let first = ofKind.first {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(ofKind, id: \.id) { p in
+                            item(p, p.items.first, size: 32, font: 18)
+                                .background(p.id == first.id ? sb.accent : .clear, in: RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
+                                .accessibilityLabel(p.title)
+                        }
+                    }
+                    Divider()
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 4)], alignment: .leading, spacing: 4) {
+                        ForEach(first.items, id: \.object) { i in
+                            item(first, i, size: 52, font: 28)
+                                .background(sb.secondary, in: RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
+                                .accessibilityLabel("Sticker \(i.emoji)")
+                        }
+                    }
+                }
+            } else {
+                Text("Nothing to preview yet.").sbFont(.small).foregroundStyle(sb.mutedFg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    /// One pack item: its artwork once fetched, else its emoji.
+    private func item(_ p: PackInfo, _ i: PackItem?, size: CGFloat, font: CGFloat) -> some View {
+        Group {
+            if let i, p.kind != .sounds, let image = art.image(p.id, i.object) {
+                Image(uiImage: image).resizable().scaledToFit().padding(4)
+            } else {
+                Text(i?.emoji ?? "🧩").font(.system(size: font))
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
     private func load() async {
         packs = (try? await AppModel.shared.core?.packs()) ?? []
     }
@@ -354,6 +442,8 @@ struct PacksPage: View {
         let l = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !l.isEmpty, !adding, let core = AppModel.shared.core else { return }
         adding = true
+        progress = PackProgress(done: 0, total: 0)
+        cancelled = false
         problem = nil
         Task {
             defer { adding = false }
@@ -364,7 +454,8 @@ struct PacksPage: View {
                 await load()
                 toast("Added \(p.title)")
             } catch {
-                problem = explain(error)
+                // Cancelled: nothing was kept, and nothing went wrong.
+                if !cancelled { problem = explain(error) }
             }
         }
     }
