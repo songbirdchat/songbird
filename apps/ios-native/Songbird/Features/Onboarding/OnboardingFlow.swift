@@ -715,6 +715,8 @@ private struct ConnectStep: View {
     @State private var groupName = ""
     @State private var creating = false
     @State private var scanning = false
+    /// The group just made and its invite link (ON-11).
+    @State private var made: (title: String, link: String)?
     @Environment(\.sb) private var sb
 
     enum Option { case link, scan, group }
@@ -740,6 +742,15 @@ private struct ConnectStep: View {
                     Button("Open the camera") { scanning = true }.buttonStyle(.sb(.secondary, .small))
                 }
                 option(.group, .users, "Create a group and share its link", "Bring your group") {
+                    if let made {
+                        Text("Anyone with this link can ask to join “\(made.title)”. You approve who gets in. It works for 7 days.")
+                            .sbFont(.small).foregroundStyle(sb.mutedFg)
+                        Text(made.link).font(.system(.footnote, design: .monospaced)).foregroundStyle(sb.fg).textSelection(.enabled).lineLimit(2)
+                        HStack(spacing: 10) {
+                            Button("Copy link") { copyText(made.link, done: "Link copied") }.buttonStyle(.sb(.secondary, .small))
+                            ShareLink(item: made.link) { Text("Share") }.buttonStyle(.sb(.secondary, .small))
+                        }
+                    }
                     SBField(placeholder: "e.g. Family, Book club", text: $groupName, autocap: .words, limit: 60, submit: createGroup)
                     Text("You'll get a link to share with your group.").sbFont(.small).foregroundStyle(sb.mutedFg)
                     Button(creating ? "Creating…" : "Create group", action: createGroup)
@@ -803,10 +814,13 @@ private struct ConnectStep: View {
         creating = true
         Task {
             defer { creating = false }
-            if await AppModel.shared.ask({ try await $0.createGroup(title: title, members: []) }) != nil {
+            guard let id = await AppModel.shared.ask({ try await $0.createGroup(title: title, members: []) }) else { return }
+            groupName = ""
+            // Its link to share (ON-11): joins wait for the creator's approval, for 7 days.
+            if let link = await AppModel.shared.ask({ try await $0.createGroupLink(group: id, approval: true, ttlS: GroupLinkShare.ttl, maxUses: 0) }) {
+                made = (title, link)
+            } else {
                 toast("\"\(title)\" is ready. Share its invite link from the group's info.")
-                groupName = ""
-                open = nil
             }
         }
     }
