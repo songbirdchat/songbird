@@ -52,6 +52,7 @@ struct TransferPage: View {
     @State private var stage: Stage = .start
     @State private var scanning = false
     @State private var pasted = ""
+    @State private var progress = TransferProgress(done: 0, total: 0)
     @State private var model = AppModel.shared
     @Environment(\.sb) private var sb
 
@@ -64,7 +65,7 @@ struct TransferPage: View {
                 case .start: start
                 case .connecting: busy("Connecting your phones…", "Setting up an encrypted connection only these two phones can use.")
                 case .compare(let d): compare(d)
-                case .moving: busy("Transferring your chats", "Keep both phones open and close together.")
+                case .moving: moving
                 case .done: done
                 case .failed(let reason): failed(reason)
                 }
@@ -74,6 +75,13 @@ struct TransferPage: View {
         .navigationTitle("Transfer to a new phone")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(stage == .moving)
+        .task(id: stage == .moving) {
+            // The core counts what's written; the bar follows it, as NSH's does.
+            while stage == .moving, !Task.isCancelled {
+                if let p = model.core?.transferProgress() { progress = p }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
         .sheet(isPresented: $scanning) {
             ScannerSheet(title: "Scan your new phone's code") { text in
                 scanning = false
@@ -120,6 +128,27 @@ struct TransferPage: View {
         }
     }
 
+    /// Sending (BK-7): a bar and "x of y items", or "Checking everything arrived…" until the
+    /// count is known.
+    private var moving: some View {
+        Group {
+            Text("Transferring your chats").sbFont(.title, .semibold).foregroundStyle(sb.fg)
+            Text("Keep both phones open and close together.").sbFont(.body).foregroundStyle(sb.mutedFg)
+            if progress.total > 0 {
+                ProgressView(value: Double(min(progress.done, progress.total)), total: Double(progress.total))
+                    .tint(sb.primary)
+                    .padding(.top, 16)
+                    .accessibilityLabel("Transferring")
+                Text("\(progress.done.formatted()) of \(progress.total.formatted()) items")
+                    .sbFont(.small).foregroundStyle(sb.mutedFg)
+                    .monospacedDigit()
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
+                Text("Checking everything arrived…").sbFont(.small).foregroundStyle(sb.mutedFg).frame(maxWidth: .infinity)
+            }
+        }
+    }
+
     private func busy(_ title: String, _ line: String) -> some View {
         Group {
             Text(title).sbFont(.title, .semibold).foregroundStyle(sb.fg)
@@ -163,6 +192,7 @@ struct TransferPage: View {
 
     private func send() {
         guard let core = model.core else { return }
+        progress = TransferProgress(done: 0, total: 0)
         stage = .moving
         Task {
             do {
