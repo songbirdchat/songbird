@@ -34,6 +34,8 @@ struct RootView: View {
                 if new == .active {
                     model.updateBadge()
                     model.sendUtcOffset()
+                } else if new == .background {
+                    BackgroundBackup.schedule()
                 }
             }
             .onOpenURL { model.pendingLink = $0.absoluteString }
@@ -132,6 +134,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             TempFiles.sweep()
             Shield.shared.start()
             AppModel.shared.start()
+            BackgroundBackup.register()
             CrashReports.shared.start()
             UNUserNotificationCenter.current().delegate = NotificationRouter.shared
             Task {

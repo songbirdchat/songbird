@@ -60,8 +60,10 @@ targets:
       path: Songbird/Info.plist
       properties:
         # Calls ring and go on with the phone locked (PushKit, CallKit), voice notes keep
-        # playing, and a push wakes the app to fetch what waits (NT-2, CL-1).
-        UIBackgroundModes: [voip, audio, remote-notification]
+        # playing, a push wakes the app to fetch what waits (NT-2, CL-1), and a due backup
+        # runs while the phone charges on Wi-Fi (BackgroundBackup).
+        UIBackgroundModes: [voip, audio, remote-notification, processing]
+        BGTaskSchedulerPermittedIdentifiers: [chat.songbird.app.backup]
         # Backups written to a folder land in Files under On My iPhone › Songbird (D-0229).
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

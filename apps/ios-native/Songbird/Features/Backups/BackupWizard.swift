@@ -142,7 +142,7 @@ struct BackupSetupStep: View {
     }
 
     private var options: some View {
-        StepPage(title: "How often?", message: "Backups run in the background while your phone charges on Wi‑Fi.") {
+        StepPage(title: "How often?", message: "A backup runs when one is due: while Songbird is open, or in the background while your phone charges on Wi‑Fi.") {
             SBGroup(inset: 16) {
                 ForEach(BackupEvery.allCases, id: \.self) { every in
                     RadioRow(title: every.label, selected: settings.every == every) { settings.every = every }

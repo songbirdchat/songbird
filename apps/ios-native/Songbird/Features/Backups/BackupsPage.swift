@@ -203,7 +203,7 @@ struct BackupsPage: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
             .padding(.top, 12)
-            Footnote("Backups run in the background while your phone charges on Wi-Fi.")
+            Footnote("A backup runs when one is due: while Songbird is open, or in the background while your phone charges on Wi-Fi.")
 
             SectionTitle("More")
             more(on: true)
