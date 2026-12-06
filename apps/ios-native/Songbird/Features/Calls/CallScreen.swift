@@ -87,6 +87,7 @@ extension CallInfo {
 @MainActor
 func callStatus(_ call: CallInfo, connectedAt: Date?, now: Date) -> String {
     switch call.stage {
+    case .calling: return "Calling…"
     case .ringing: return "Ringing…"
     case .incoming: return call.video ? "Songbird video call" : "Songbird audio call"
     case .lobby: return "Waiting for an admin to let you in"
@@ -343,7 +344,7 @@ struct CallScreen: View {
         return VStack(spacing: 12) {
             Avatar(name: title, id: call.group ?? call.peer ?? call.id, size: 120, photo: photo, group: call.isGroup)
                 .overlay {
-                    if call.stage == .incoming || call.stage == .ringing {
+                    if call.stage == .incoming || call.stage == .ringing || call.stage == .calling {
                         Circle().stroke(ink.opacity(0.25), lineWidth: 2).scaleEffect(1.12)
                     }
                 }

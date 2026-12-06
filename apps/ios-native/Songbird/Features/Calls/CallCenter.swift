@@ -198,7 +198,7 @@ final class CallCenter: NSObject {
         switch call.stage {
         case .incoming:
             ringing(call)
-        case .ringing, .lobby, .connecting:
+        case .calling, .ringing, .lobby, .connecting:
             reportOutgoing(call)
         case .connected:
             if connectedAt == nil || call.id != lastId { connectedAt = Date() }
@@ -221,7 +221,7 @@ final class CallCenter: NSObject {
     private func reportOutgoing(_ call: CallInfo) {
         guard let b = bound, b.call == call.id, b.started else { return }
         switch call.stage {
-        case .ringing, .lobby, .connecting:
+        case .calling, .ringing, .lobby, .connecting:
             provider?.reportOutgoingCall(with: b.uuid, startedConnectingAt: nil)
         case .connected:
             provider?.reportOutgoingCall(with: b.uuid, startedConnectingAt: nil)
