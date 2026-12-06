@@ -13,6 +13,7 @@ struct Composer: View {
     let chatId: Data
     @State private var text = ""
     @State private var attaching = false
+    @State private var choosingEmoji = false
     @State private var typingSent = false
     @State private var typingStop: Task<Void, Never>?
     @State private var draftSave: Task<Void, Never>?
@@ -53,12 +54,19 @@ struct Composer: View {
                 HStack(alignment: .bottom, spacing: 8) {
                     IconButton(.plus, "Attach", size: 24) { attaching = true }
                         .disabled(state.editing != nil)
-                    TextField(model.settings?.enterSends == true ? "Message" : "Message", text: $text, axis: .vertical)
-                        .sbFont(.body)
-                        .lineLimit(1...6)
-                        .focused($focused)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
+                    HStack(alignment: .bottom, spacing: 4) {
+                        TextField("Message", text: $text, axis: .vertical)
+                            .sbFont(.body)
+                            .lineLimit(1...6)
+                            .focused($focused)
+                            .padding(.vertical, 9)
+                        Button { choosingEmoji = true } label: {
+                            Glyph(.smile, size: 20).foregroundStyle(sb.mutedFg).frame(width: 32, height: 38)
+                        }
+                        .accessibilityLabel("Emoji")
+                    }
+                        .padding(.leading, 14)
+                        .padding(.trailing, 6)
                         .background(sb.control, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(sb.border, lineWidth: 1))
                         .submitLabel(model.settings?.enterSends == true ? .send : .return)
@@ -91,6 +99,13 @@ struct Composer: View {
             let draft = state.editing == nil ? text : ""
             let id = chatId
             Task { try? await AppModel.shared.core?.setDraft(chat: id, draft: draft) }
+        }
+        .onChange(of: recorder.capped) { _, capped in
+            if capped, let (url, ms) = recorder.stop(send: true) { sendVoice(url, ms) }
+        }
+        .sheet(isPresented: $choosingEmoji) {
+            EmojiSheet { text += $0 }
+                .presentationDetents([.height(300)])
         }
         .sheet(isPresented: $attaching) {
             AttachSheet(chatId: chatId) { attaching = false }
@@ -200,6 +215,10 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
     @ObservationIgnored private(set) var waveform = Data()
     @ObservationIgnored private var levels: [Float] = []
     var cancelling = false
+    /// The longest note (the NSH app's recorder's): it sends itself when reached (MSG-46).
+    static let maxSeconds: Double = 600
+    /// Set when a note reaches [`maxSeconds`]; the composer sends it.
+    private(set) var capped = false
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var meter: Timer?
 
@@ -224,6 +243,7 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
             recording = true
             locked = false
             cancelling = false
+            capped = false
             levels = []
             waveform = Data()
             started = Date()
@@ -235,6 +255,7 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
                     r.updateMeters()
                     self.level = max(0, min(1, (r.averagePower(forChannel: 0) + 50) / 50))
                     self.levels.append(self.level)
+                    if !self.capped, Date().timeIntervalSince(self.started) >= Self.maxSeconds { self.capped = true }
                 }
             }
         } catch {
@@ -285,6 +306,7 @@ private struct MicButton: View {
     let recorder: VoiceRecorder
     let send: (URL, UInt32) -> Void
     @State private var holding = false
+    @State private var pressed = Date()
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -299,20 +321,26 @@ private struct MicButton: View {
                     .onChanged { v in
                         if !holding {
                             holding = true
+                            pressed = Date()
                             Task { await recorder.start() }
                         }
                         guard recorder.recording, !recorder.locked else { return }
-                        recorder.cancelling = v.translation.width < -80
+                        recorder.cancelling = v.translation.width < -110
                         if v.translation.height < -70 { recorder.lock() }
                     }
-                    .onEnded { _ in
+                    .onEnded { v in
                         holding = false
+                        // A tap starts a locked recording, with Delete and Send (MSG-46).
+                        if Date().timeIntervalSince(pressed) < 0.3, abs(v.translation.width) < 10, abs(v.translation.height) < 10 {
+                            if recorder.recording { recorder.lock() } else { Task { await recorder.start(); recorder.lock() } }
+                            return
+                        }
                         guard recorder.recording, !recorder.locked else { return }
                         if let (url, ms) = recorder.stop(send: !recorder.cancelling) { send(url, ms) }
                     }
             )
             .accessibilityLabel("Record voice message")
-            .accessibilityHint("Hold to record, release to send")
+            .accessibilityHint("Hold to record, release to send. Tap to record hands-free.")
             .accessibilityAction {
                 if recorder.recording {
                     if let (url, ms) = recorder.stop(send: true) { send(url, ms) }
@@ -367,6 +395,8 @@ struct AttachSheet: View {
     @State private var pickingPhotos = false
     @State private var camera = false
     @State private var files = false
+    @State private var viewOnce: PhotosPickerItem?
+    @State private var pickingViewOnce = false
     @State private var page: Page?
     @State private var sending = false
     @Environment(\.sb) private var sb
@@ -389,9 +419,14 @@ struct AttachSheet: View {
                         tile(.poll, "Poll") { page = .poll }
                         tile(.calendar, "Event") { page = .event }
                         tile(.sticker, "Sticker") { page = .sticker }
+                        tile(.eye, "View once") { pickingViewOnce = true }
                     }
                     .padding(20)
                     Spacer()
+                    Text("Files and photos are end-to-end encrypted too.")
+                        .sbFont(.caption)
+                        .foregroundStyle(sb.mutedFg)
+                        .padding(.bottom, 16)
                 }
             }
             .navigationTitle("Attach")
@@ -408,6 +443,11 @@ struct AttachSheet: View {
             }
         }
         .photosPicker(isPresented: $pickingPhotos, selection: $photos, maxSelectionCount: 30, matching: .any(of: [.images, .videos]))
+        .photosPicker(isPresented: $pickingViewOnce, selection: $viewOnce, matching: .any(of: [.images, .videos]))
+        .onChange(of: viewOnce) { _, item in
+            guard let item else { return }
+            Task { await sendViewOnce(item) }
+        }
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             Task { await sendPicked(items) }
@@ -421,7 +461,9 @@ struct AttachSheet: View {
             .ignoresSafeArea()
         }
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
+            guard case .success(let all) = result else { return }
+            if all.count > 10 { toast("Send up to 10 files at once.") }
+            let urls = Array(all.prefix(10))
             let picked = urls.compactMap { Outgoing.document(at: $0) }
             if picked.count < urls.count { toast("Some files couldn't be read.") }
             if !picked.isEmpty { send(picked) }
@@ -457,6 +499,26 @@ struct AttachSheet: View {
         }
         if out.count < items.count { toast("Some items couldn't be read.") }
         if !out.isEmpty { send(out) }
+    }
+
+    /// One photo or video to be viewed once (MSG-51).
+    private func sendViewOnce(_ item: PhotosPickerItem) async {
+        sending = true
+        defer { sending = false; viewOnce = nil }
+        var file: FileToSend?
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+            if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
+                file = await Outgoing.video(at: movie.url)
+                try? FileManager.default.removeItem(at: movie.url)
+            }
+        } else if let data = try? await item.loadTransferable(type: Data.self) {
+            file = Outgoing.photo(data, hd: AppModel.shared.settings?.hdUploads ?? false)
+        }
+        guard var f = file else { toast("That couldn't be read."); return }
+        f.gif = false
+        let (id, ready) = (chatId, f)
+        done()
+        Task { await AppModel.shared.run { _ = try await $0.sendViewOnce(chat: id, file: ready) } }
     }
 
     private func send(_ files: [FileToSend]) {
@@ -661,5 +723,34 @@ struct LocationShare: View {
         .padding(.top, 24)
         .navigationTitle("Location")
         .onAppear { finder.find() }
+    }
+}
+
+/// The 48 emoji the NSH app offers (MSG-45, MSG-20): into the draft, or as a reaction.
+struct EmojiSheet: View {
+    static let emoji = [
+        "😀", "😂", "🥲", "😊", "😍", "🥰", "😘", "😉", "😎", "🤔", "😴", "😅", "😭", "😡", "😮", "🙄",
+        "👍", "👎", "👏", "🙏", "🙌", "👋", "💪", "🤝", "❤️", "🧡", "💛", "💚", "💙", "💜", "🔥", "✨",
+        "🎉", "🎂", "☕", "🍷", "🍕", "🌻", "🏡", "🚴", "⚽", "📚", "📞", "📷", "✅", "❌", "⏰", "🐦",
+    ]
+    let pick: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 4) {
+                ForEach(Self.emoji, id: \.self) { e in
+                    Button {
+                        pick(e)
+                        dismiss()
+                    } label: {
+                        Text(e).font(.system(size: 30)).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(PressDim())
+                    .accessibilityLabel(e)
+                }
+            }
+            .padding(16)
+        }
     }
 }

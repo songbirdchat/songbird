@@ -105,6 +105,7 @@ struct ConversationScreen: View {
     @State private var shaking = false
     @State private var verified = false
     @State private var askNudge = false
+    @State private var reacting: MessageEntry?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sb) private var sb
     @Environment(\.scenePhase) private var phase
@@ -176,6 +177,10 @@ struct ConversationScreen: View {
         }
         .sheet(item: Binding(get: { info.map { IdentifiedMessage(m: $0) } }, set: { info = $0?.m })) { item in
             MessageInfoSheet(m: item.m, group: chat?.isGroup ?? false)
+        }
+        .sheet(item: Binding(get: { reacting.map { IdentifiedMessage(m: $0) } }, set: { reacting = $0?.m })) { item in
+            EmojiSheet { e in act(.react(e), item.m) }
+                .presentationDetents([.height(300)])
         }
         .confirmationDialog("Send a nudge?", isPresented: $askNudge, titleVisibility: .visible) {
             Button("Send nudge") { sendNudge() }
@@ -359,6 +364,7 @@ struct ConversationScreen: View {
         case .delete: deleting = [m]
         case .react(let emoji):
             Task { await model.run { try await $0.react(chat: m.chat, author: m.author, id: m.id, emoji: emoji) } }
+        case .reactMore: reacting = m
         }
     }
 
@@ -413,6 +419,8 @@ extension MessageEntry {
 enum MessageAction {
     case reply, copy, forward, star, pin(UInt32), edit, info, select, delete
     case react(String)
+    /// The 48-emoji sheet, to react with one of them (MSG-20).
+    case reactMore
 }
 
 // MARK: - The list
@@ -584,6 +592,7 @@ struct MessageMenu: View {
             }
         }
         .controlGroupStyle(.compactMenu)
+        Button { onAction(.reactMore, m) } label: { Label("More reactions", image: Icon.smile.rawValue) }
         Button { onAction(.reply, m) } label: { Label("Reply", image: Icon.reply.rawValue) }
         if !m.copyText.isEmpty {
             Button { onAction(.copy, m) } label: { Label("Copy", image: Icon.copy.rawValue) }

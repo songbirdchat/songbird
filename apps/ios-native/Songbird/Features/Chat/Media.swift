@@ -160,7 +160,8 @@ enum Outgoing {
             return FileToSend(bytes: data, mime: "image/gif", name: "animation.gif", width: UInt32(image.size.width), height: UInt32(image.size.height), durationMs: 0, voice: false, gif: true, waveform: Data(), blurhash: Blur.hash(of: image))
         }
         guard let image = UIImage(data: data) else { return nil }
-        let fitted = image.fitted(maxSide: hd ? 4096 : 2048)
+        // Standard scales to 1600px; HD keeps the full size (MSG-49, SET-15).
+        let fitted = hd ? image.fitted(maxSide: .greatestFiniteMagnitude) : image.fitted(maxSide: 1600)
         guard let jpeg = fitted.jpegData(compressionQuality: hd ? 0.9 : 0.8) else { return nil }
         let px = CGSize(width: fitted.size.width * fitted.scale, height: fitted.size.height * fitted.scale)
         return FileToSend(bytes: jpeg, mime: "image/jpeg", name: "photo.jpg", width: UInt32(px.width), height: UInt32(px.height), durationMs: 0, voice: false, gif: false, waveform: Data(), blurhash: Blur.hash(of: fitted))
