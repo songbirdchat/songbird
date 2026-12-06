@@ -56,8 +56,11 @@ final class AppModel {
     /// The contacts' presence as their apps last said.
     private(set) var contactPresence: [Data: ContactPresence] = [:]
 
-    /// Who is typing, by chat (the account, for direct chats), with when it started.
+    /// Who is typing, by chat (the account, for direct chats; the group's id), with when it
+    /// started.
     private(set) var typing: [Data: Date] = [:]
+    /// The account typing in each chat in `typing`, so their message clears it.
+    private var typists: [Data: Data] = [:]
     /// A security alert to show at once (SH-2 layer), cleared once seen.
     var securityAlert: SecurityAlert?
     /// The latest nudge: who, and when (the open chat with them shakes; MSG-8).
@@ -232,17 +235,21 @@ final class AppModel {
 
     private func handle(_ event: CoreEvent) {
         switch event {
-        case .typing(let account, let started):
-            if started { typing[account] = Date() } else { typing[account] = nil }
+        case .typing(let chat, let account, let started):
             if started {
+                typing[chat] = Date()
+                typists[chat] = account
+                // PROTOCOL §5.7: "typing" ends 15 seconds after the last "started".
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(15))
-                    guard let self, let at = self.typing[account], Date().timeIntervalSince(at) >= 14.9 else { return }
-                    self.typing[account] = nil
+                    guard let self, let at = self.typing[chat], Date().timeIntervalSince(at) >= 14.9 else { return }
+                    self.typing[chat] = nil
                 }
+            } else if typists[chat] == account {
+                typing[chat] = nil
             }
         case .message(let message):
-            typing[message.author] = nil
+            if typists[message.chat] == message.author { typing[message.chat] = nil }
         case .notice(let notice):
             Notices.show(notice)
         case .security(let alert):
