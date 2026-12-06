@@ -199,6 +199,25 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0246 — Location cards and the picker draw Songbird's own map tiles
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-18, BE-23; closes GAP-19 for iOS; supersedes D-0228)
+- Decided by: agent
+- Context: D-0228 left the card without a map because any map service would learn where
+  someone is. D-0142 already gives Songbird its own OpenStreetMap vector tiles, which the NSH app
+  draws, so a map no longer has to ask anyone else.
+- Decision:
+  - The core asks `/v1/maps/v1/<z>/<x>/<y>` unsigned (no account named) and decodes the tile.
+    The app paints the shapes on a canvas with NSH's colours, line widths and label rules.
+  - A location card shows a still map at zoom 15 with the pin. Tapping it opens a map that can
+    be panned and zoomed. "Send a location" uses a fixed pin over a map the person moves.
+  - "Open in Maps" still hands the place to the system maps app, and only on a tap.
+- Consequences:
+  - Only Songbird's server sees which tiles are fetched. It's the same server that carries the
+    messages, and it can't tie a request to an account.
+  - Outside the hosted region the server answers 204, and the map is just background.
+
 ## D-0245 — Touch targets follow each platform: 44pt on iOS, 48dp on Android
 
 - Date: 2026-12-06
@@ -517,7 +536,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 ## D-0228 — A location card fetches no map
 
 - Date: 2026-12-06
-- Status: accepted (M3 of `PHX-plan.md`, MSG-18; closes GAP-19 for iOS)
+- Status: superseded by D-0246 (M3 of `PHX-plan.md`, MSG-18)
 - Decided by: agent
 - Context: Drawing a map tile in the chat would tell a map service where someone is, every time
   the chat is opened.
