@@ -93,7 +93,14 @@ final class AppModel {
             state = core.state()
             account = core.account()
             link = core.link()
-            read(core.states()) { $0.state = $1 }
+            read(core.states()) { m, state in
+                m.state = state
+                switch state {
+                case .ready: Shield.shared.coreReady()
+                case .failed, .stopped: Shield.shared.noCore()
+                case .starting: break
+                }
+            }
             read(core.accounts()) { m, a in
                 m.account = a.account
                 if a.account != nil { Push.send() }

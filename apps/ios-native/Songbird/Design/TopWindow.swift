@@ -5,13 +5,20 @@ import UIKit
 /// draws an overlay inside the window it belongs to, under any sheet; a toast raised while a
 /// sheet is up would be lost there. So they live in their own window above the app's, which
 /// takes a touch only where a toast is showing and lets every other one through.
+///
+/// Above it, the shield's window (`Shield`): the lock screen and the privacy cover, over the
+/// toasts too. It takes touches only while something of the shield's shows, and while it does,
+/// VoiceOver doesn't read the app beneath.
 @MainActor
 enum TopWindow {
     private static var window: PassThroughWindow?
+    private static var shield: ShieldWindow?
+    private static weak var app: UIWindow?
 
-    /// Puts the window over the scene once it has one.
+    /// Puts the windows over the scene once it has one.
     static func install(in scene: UIWindowScene) {
         guard window == nil else { return }
+        app = scene.windows.first { !($0 is PassThroughWindow) && !($0 is ShieldWindow) }
         let w = PassThroughWindow(windowScene: scene)
         let host = UIHostingController(rootView: TopLayers())
         host.view.backgroundColor = .clear
@@ -19,6 +26,59 @@ enum TopWindow {
         w.windowLevel = .alert + 1
         w.isHidden = false
         window = w
+
+        let s = ShieldWindow(windowScene: scene)
+        let shieldHost = UIHostingController(rootView: ShieldLayers())
+        shieldHost.view.backgroundColor = .clear
+        s.rootViewController = shieldHost
+        s.windowLevel = .alert + 2
+        s.isHidden = false
+        shield = s
+        Shield.shared.captured = s.traitCollection.sceneCaptureState == .active
+        shieldChanged()
+    }
+
+    /// The lock opened or closed: the app beneath is read by VoiceOver only while it's open.
+    static func shieldChanged() {
+        app?.accessibilityElementsHidden = Shield.shared.locked
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
+    }
+}
+
+/// The shield's window: answers touches only while the lock or the cover shows, and follows
+/// the screen being recorded or shared.
+final class ShieldWindow: UIWindow {
+    override init(windowScene: UIWindowScene) {
+        super.init(windowScene: windowScene)
+        registerForTraitChanges([UITraitSceneCaptureState.self]) { (window: ShieldWindow, _) in
+            Shield.shared.captured = window.traitCollection.sceneCaptureState == .active
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard Shield.shared.showing else { return nil }
+        return super.hitTest(point, with: event)
+    }
+}
+
+/// What the shield's window draws: nothing, the lock screen, or the cover. No motion on the
+/// cover: it must be whole in the frame the system snapshots.
+private struct ShieldLayers: View {
+    @State private var model = AppModel.shared
+    @State private var shield = Shield.shared
+
+    var body: some View {
+        Group {
+            if shield.locked {
+                LockScreen()
+            } else if shield.covered {
+                PrivacyCover(recorded: shield.captured && model.settings?.blockScreenshots == true)
+            }
+        }
+        .modifier(ThemeRoot(choice: model.settings?.theme ?? .system))
+        .preferredColorScheme((model.settings?.theme ?? .system).scheme)
     }
 }
 

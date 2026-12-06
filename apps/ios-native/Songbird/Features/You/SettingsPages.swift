@@ -5,6 +5,7 @@ import SwiftUI
 enum SettingsPage: Hashable {
     case profile
     case account, accountSecurity, accountInfo, inactivity
+    case appLock, setPasscode, turnOffAppLock
 }
 
 /// Where a settings route leads.
@@ -18,6 +19,9 @@ struct SettingsDestination: View {
         case .accountSecurity: AccountSecurityPage()
         case .accountInfo: AccountInfoPage()
         case .inactivity: InactivityPage()
+        case .appLock: AppLockPage()
+        case .setPasscode: SetPasscodePage()
+        case .turnOffAppLock: TurnOffAppLockPage()
         }
     }
 }

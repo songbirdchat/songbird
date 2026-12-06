@@ -38,7 +38,8 @@ struct RootView: View {
             StartFailure(reason: failure)
         } else if case .failed(let reason) = model.state {
             StartFailure(reason: reason)
-        } else if model.state == .starting {
+        } else if model.state == .starting || (model.onboarded && Shield.shared.checking) {
+            // Until the core said whether the app lock is on, nothing of the account shows.
             Color.clear
         } else if model.onboarded {
             MainShell()
@@ -69,6 +70,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         MainActor.assumeIsolated {
             // PushKit first: a ring's push that launched the app is lost without it.
             CallCenter.shared.start()
+            Shield.shared.start()
             AppModel.shared.start()
             UNUserNotificationCenter.current().delegate = NotificationRouter.shared
             Task {
