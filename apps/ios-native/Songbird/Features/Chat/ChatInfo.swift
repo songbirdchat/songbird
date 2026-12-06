@@ -77,7 +77,9 @@ struct PersonScreen: View {
             SBGroup {
                 SBRow("Encryption", icon: .lock, subtitle: "Messages and calls are end-to-end encrypted. Tap to verify.", end: .chevron) { verifying = true }
                 if saved != nil {
-                    SBRow("In your contacts", icon: .contact, subtitle: saved?.notes.isEmpty == false ? saved?.notes : nil)
+                    SBRow("In your contacts", icon: .contact, subtitle: saved?.notes.isEmpty == false ? saved?.notes : nil, end: .chevron) {
+                        if let id = saved?.id { Nav.shared.push(.settings(.contact(id))) }
+                    }
                 } else if let p = person, !p.username.isEmpty {
                     SBRow("Save to contacts", icon: .userPlus, subtitle: "Add notes and groups. Encrypted, and synced to your devices.") {
                         model.now { _ = try $0.saveContact(contact: Contact(id: "", name: p.name.isEmpty ? p.username : p.name, username: p.username, notes: "", groups: [])) }

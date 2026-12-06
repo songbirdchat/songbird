@@ -35,6 +35,7 @@ struct NewChatSheet: View {
                         action(.megaphone, "New channel") { page = .channel }
                         action(.send, "New broadcast list") { page = .broadcast }
                         action(.qrCode, "Scan QR code") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(350)); Nav.shared.sheet = .scan } }
+                        action(.contact, "Saved contacts") { dismiss(); Nav.shared.push(.settings(.contacts)) }
                     }
                 }
                 let contacts = AppModel.shared.contacts.filter { typed.isEmpty || $0.name.localizedCaseInsensitiveContains(typed) || $0.username.localizedCaseInsensitiveContains(typed) }

@@ -11,6 +11,8 @@ enum SettingsPage: Hashable {
     case chats, appearance
     case notifications, ringtone, messageTone
     case storageData, manageStorage, networkUsage, chatStorage(Data)
+    /// Contacts, and one contact to edit (`""`: a new one).
+    case contacts, contact(String)
 }
 
 /// Where a settings route leads.
@@ -45,6 +47,8 @@ struct SettingsDestination: View {
         case .manageStorage: ManageStoragePage()
         case .networkUsage: NetworkUsagePage()
         case .chatStorage(let chat): ChatStoragePage(chat: chat)
+        case .contacts: ContactsPage()
+        case .contact(let id): ContactEditPage(id: id)
         }
     }
 }
