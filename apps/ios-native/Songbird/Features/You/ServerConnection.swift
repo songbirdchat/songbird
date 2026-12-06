@@ -9,6 +9,8 @@ struct ServerConnectionPage: View {
     @State private var model = AppModel.shared
     @State private var advanced = false
     @State private var reconnecting = false
+    @State private var main = true
+    @State private var confirmForget = false
     @Environment(\.sb) private var sb
 
     private var ep: ServerSetting.Endpoints { AppModel.endpoints }
@@ -76,11 +78,23 @@ struct ServerConnectionPage: View {
                 SBRow("This device", icon: .smartphone, end: .value(Self.short(model.account?.device)))
                 SBRow("Username", icon: .atSign, end: .value(model.profile.username.map { "@\($0)" } ?? "Not chosen yet"))
                 SBRow("Linked devices", icon: .laptop, end: .chevron) { SettingsIndex.push(.linkedDevices(nil)) }
+                // The main phone keeps the account: it can only delete it (Account).
+                if !main {
+                    SBRow("Forget on this device", icon: .logOut, danger: true) { confirmForget = true }
+                }
             }
             Footnote("Your account and devices are random numbers, not your phone number or email. This device signs in with a key that never leaves it.")
         }
         .navigationTitle("Server connection")
         .navigationBarTitleDisplayMode(.inline)
+        .task { main = (try? model.core?.isMainDevice()) ?? true }
+        .confirmationDialog("Forget this account here?", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("Forget", role: .destructive) {
+                model.now { try $0.forgetThisDevice() }
+            }
+        } message: {
+            Text("The account stays on the server. This device loses its keys and can't sign in again.")
+        }
     }
 
     private var linkBanner: Banner {
