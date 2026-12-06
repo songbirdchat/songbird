@@ -261,7 +261,7 @@ impl LiveKitMedia {
     }
 }
 
-/// A phone's screen from the system's capture (D-0180): ReplayKit's broadcast extension
+/// A phone's screen from the system's capture (D-0180): `ReplayKit`'s broadcast extension
 /// connects to a socket in the app group's container and sends each frame as NV12: `"SBS1"`,
 /// width, height, rotation (u32, little-endian), then the luma rows and the `CbCr` rows, packed.
 #[cfg(unix)]
@@ -387,8 +387,12 @@ mod share {
             if s.read_exact(&mut header).is_err() || &header[..4] != b"SBS1" {
                 return;
             }
+            // A word the header doesn't hold reads as 0, which the checks below refuse.
             let word = |i: usize| {
-                u32::from_le_bytes([header[i], header[i + 1], header[i + 2], header[i + 3]])
+                header
+                    .get(i..i + 4)
+                    .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                    .map_or(0, u32::from_le_bytes)
             };
             let (width, height, rotation) = (word(4), word(8), word(12));
             if width == 0
@@ -552,6 +556,7 @@ fn media_event(ev: &Event, own: &str, media: &UnboundedSender<MediaEvent>) {
         Event::Speaking(speakers) => MediaEvent::Speaking {
             identities: speakers.iter().map(|(i, _)| i.clone()).collect(),
             #[allow(
+                clippy::as_conversions,
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
                 reason = "0 to 100"

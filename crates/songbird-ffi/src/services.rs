@@ -1991,7 +1991,7 @@ impl SongbirdCore {
 
     // ---------------------------------------------------------------- push
 
-    /// Registers this device's APNs tokens (the alert token, and PushKit's VoIP token).
+    /// Registers this device's APNs tokens (the alert token, and `PushKit`'s `VoIP` token).
     pub async fn set_apns_tokens(
         &self,
         alert: Vec<u8>,

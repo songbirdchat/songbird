@@ -467,6 +467,7 @@ fn fitted((width, height): (u32, u32), (long, short): (u32, u32)) -> Option<(u32
         f64::from(short) / f64::from(small),
     );
     #[allow(
+        clippy::as_conversions,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "scale < 1"

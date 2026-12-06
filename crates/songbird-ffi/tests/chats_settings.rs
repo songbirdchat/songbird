@@ -164,7 +164,7 @@ async fn the_chats_settings_act_on_the_real_chats() {
 
     // --- Clear all: no messages left, the chat still listed.
     ben.core.clear_all().await.unwrap();
-    assert!(ben.core.messages(a.id, None, 50).await.unwrap().is_empty());
+    assert_eq!(ben.core.messages(a.id, None, 50).await.unwrap(), Vec::new());
     assert!(ben.core.chats().get().iter().any(|c| c.id == a.id));
     let empty = ben.core.export_chat(a.id, 0).await.unwrap();
     assert_eq!(empty.lines().count(), 3, "{empty}");

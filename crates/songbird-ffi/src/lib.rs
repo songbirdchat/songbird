@@ -943,6 +943,10 @@ impl SongbirdCore {
     ///
     /// # Errors
     /// [`StartFailure`].
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one start sequence, read top to bottom; its steps share the config"
+    )]
     pub fn start(
         platform: Arc<dyn PlatformHost>,
         config: CoreConfig,
