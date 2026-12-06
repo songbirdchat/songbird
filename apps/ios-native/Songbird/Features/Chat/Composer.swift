@@ -19,7 +19,15 @@ struct Composer: View {
     @State private var draftSave: Task<Void, Never>?
     @State private var preview: LinkPreview?
     @State private var recorder = VoiceRecorder()
-    @FocusState private var focused: Bool
+    @State private var focused = false
+    /// Where the caret stands in the text (UTF-16), for the mention being typed.
+    @State private var caret = 0
+    /// A caret the composer asks for after changing the text itself (a picked mention).
+    @State private var cursor: Int?
+    /// Group members' usernames, by account: the people who can be mentioned (GAP-17).
+    @State private var handles: [Data: String] = [:]
+    /// Messages sent from here still sending: "Sent" is said once each leaves that state (SH-12).
+    @State private var awaiting: Set<Data> = []
     @Environment(\.sb) private var sb
 
     private var model: AppModel { AppModel.shared }
@@ -48,6 +56,9 @@ struct Composer: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 6)
             }
+            if !suggestions.isEmpty, !recorder.recording {
+                MentionList(people: suggestions, pick: mention)
+            }
             if recorder.recording {
                 RecordingBar(recorder: recorder, send: sendVoice)
             } else {
@@ -55,11 +66,18 @@ struct Composer: View {
                     IconButton(.plus, "Attach", size: 24) { attaching = true }
                         .disabled(state.editing != nil)
                     HStack(alignment: .bottom, spacing: 4) {
-                        TextField("Message", text: $text, axis: .vertical)
-                            .sbFont(.body)
-                            .lineLimit(1...6)
-                            .focused($focused)
-                            .padding(.vertical, 9)
+                        ComposerField(
+                            text: $text,
+                            caret: $caret,
+                            cursor: $cursor,
+                            focused: $focused,
+                            placeholder: "Message",
+                            returnSends: model.settings?.enterSends == true,
+                            ink: UIColor(sb.fg),
+                            muted: UIColor(sb.mutedFg),
+                            tint: UIColor(sb.primary),
+                            submit: send
+                        )
                         Button { choosingEmoji = true } label: {
                             Glyph(.smile, size: 20).foregroundStyle(sb.mutedFg).frame(width: 32, height: 38)
                         }
@@ -69,8 +87,6 @@ struct Composer: View {
                         .padding(.trailing, 6)
                         .background(sb.control, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(sb.border, lineWidth: 1))
-                        .submitLabel(model.settings?.enterSends == true ? .send : .return)
-                        .onSubmit { if model.settings?.enterSends == true { send() } }
                     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && state.editing == nil {
                         MicButton(recorder: recorder, send: sendVoice)
                     } else {
@@ -99,6 +115,13 @@ struct Composer: View {
             let draft = state.editing == nil ? text : ""
             let id = chatId
             Task { try? await AppModel.shared.core?.setDraft(chat: id, draft: draft) }
+        }
+        .task(id: mentionable.map(\.account)) { await loadHandles() }
+        .onChange(of: settled) { _, done in
+            guard !done.isEmpty else { return }
+            let sent = done.values.contains { $0 != .failed }
+            awaiting.subtract(done.keys)
+            if sent { UIAccessibility.post(notification: .announcement, argument: "Sent") }
         }
         .onChange(of: recorder.capped) { _, capped in
             if capped, let (url, ms) = recorder.stop(send: true) { sendVoice(url, ms) }
@@ -187,7 +210,9 @@ struct Composer: View {
         state.replyTo = nil
         let id = chatId
         Task {
-            await model.run { _ = try await $0.sendText(chat: id, text: body, replyAuthor: reply?.author, replyId: reply?.id) }
+            if let sent = await model.ask({ try await $0.sendText(chat: id, text: body, replyAuthor: reply?.author, replyId: reply?.id) }) {
+                watch([sent])
+            }
             try? await model.core?.setDraft(chat: id, draft: "")
         }
     }
@@ -196,7 +221,296 @@ struct Composer: View {
         guard let file = Outgoing.voice(at: url, ms: ms, waveform: recorder.waveform) else { toast("Couldn't send the voice message."); return }
         try? FileManager.default.removeItem(at: url)
         let id = chatId
-        Task { await model.run { _ = try await $0.sendFiles(chat: id, files: [file], caption: "") } }
+        Task {
+            if let sent = await model.ask({ try await $0.sendFiles(chat: id, files: [file], caption: "") }) { watch(sent) }
+        }
+    }
+
+    // MARK: Sent (SH-12)
+
+    /// Messages the core has sent: "Sent" is said now for any already past sending, and later
+    /// for the rest, once each.
+    private func watch(_ ids: [Data]) {
+        let live = model.conversation.chat == chatId ? model.conversation.messages : []
+        var pending: Set<Data> = []
+        var sent = false
+        for id in ids {
+            switch live.first(where: { $0.id == id })?.status {
+            case .sending?, nil: pending.insert(id)
+            case .failed?: break
+            default: sent = true
+            }
+        }
+        if sent { UIAccessibility.post(notification: .announcement, argument: "Sent") }
+        awaiting.formUnion(pending)
+    }
+
+    /// The awaited messages that have left sending, with where they went.
+    private var settled: [Data: MessageStatus] {
+        guard !awaiting.isEmpty, model.conversation.chat == chatId else { return [:] }
+        var out: [Data: MessageStatus] = [:]
+        for m in model.conversation.messages where awaiting.contains(m.id) && m.status != .sending { out[m.id] = m.status }
+        return out
+    }
+
+    // MARK: Mentions (GAP-17)
+
+    /// The group's other members who have a username: only they can be mentioned by name.
+    private var mentionable: [GroupMember] {
+        guard let d = state.details, !d.channel, state.editing == nil else { return [] }
+        return d.members.filter { !$0.me }
+    }
+
+    /// The "@name" being typed where the caret stands: its range and what follows the "@".
+    private var typedMention: (NSRange, String)? {
+        let ns = text as NSString
+        let end = min(caret, ns.length)
+        var start = end
+        while start > 0 {
+            let c = ns.character(at: start - 1)
+            if let u = UnicodeScalar(c), CharacterSet.whitespacesAndNewlines.contains(u) { break }
+            start -= 1
+        }
+        guard start < end, ns.character(at: start) == 0x40 else { return nil }
+        let query = ns.substring(with: NSRange(location: start + 1, length: end - start - 1))
+        guard query.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }) else { return nil }
+        return (NSRange(location: start, length: end - start), query)
+    }
+
+    /// Who matches the "@name" being typed, by username or name, at most five.
+    private var suggestions: [MentionPerson] {
+        guard focused, let (_, query) = typedMention else { return [] }
+        let people = mentionable.compactMap { m -> MentionPerson? in
+            guard let handle = handles[m.account], !handle.isEmpty else { return nil }
+            return MentionPerson(account: m.account, name: m.name.isEmpty ? handle : m.name, username: handle)
+        }
+        let q = query.lowercased()
+        let hits = q.isEmpty ? people : people.filter {
+            $0.username.lowercased().hasPrefix(q) || $0.name.lowercased().split(separator: " ").contains { $0.hasPrefix(q) }
+        }
+        // The exact handle already typed needs no suggestion.
+        if hits.count == 1, hits[0].username.lowercased() == q { return [] }
+        return Array(hits.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.prefix(5))
+    }
+
+    /// Puts "@username " where the "@name" being typed stands.
+    private func mention(_ person: MentionPerson) {
+        guard let (range, _) = typedMention else { return }
+        let insert = "@\(person.username) "
+        let ns = text as NSString
+        cursor = range.location + (insert as NSString).length
+        text = ns.replacingCharacters(in: range, with: insert)
+    }
+
+    private func loadHandles() async {
+        guard let core = model.core else { return }
+        var found = handles
+        for m in mentionable where found[m.account] == nil {
+            found[m.account] = (try? await core.person(account: m.account))?.username ?? ""
+        }
+        handles = found
+    }
+}
+
+/// Someone who can be mentioned: their name, and the username the mention is written with.
+private struct MentionPerson: Identifiable, Equatable {
+    let account: Data
+    let name: String
+    let username: String
+    var id: Data { account }
+}
+
+/// The members matching the "@name" being typed, above the field: tap one to mention them.
+private struct MentionList: View {
+    let people: [MentionPerson]
+    let pick: (MentionPerson) -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(people) { p in
+                Button { pick(p) } label: {
+                    HStack(spacing: 10) {
+                        Avatar(name: p.name, id: p.account, size: 30)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(p.name).sbFont(.small, .semibold).foregroundStyle(sb.fg).lineLimit(1)
+                            Text(handle(p.username)).sbFont(.caption).foregroundStyle(sb.mutedFg).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressDim())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Mention \(p.name), \(handle(p.username))")
+            }
+        }
+        .padding(.top, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("People to mention")
+    }
+}
+
+// MARK: - The field
+
+/// The message field: a text view that grows to six lines, with Bold and Italic in its edit
+/// menu while text is selected (GAP-26), which wrap the selection in `*` or `_` as the bubbles
+/// read them. It reports where the caret stands, for mentions.
+struct ComposerField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var caret: Int
+    @Binding var cursor: Int?
+    @Binding var focused: Bool
+    let placeholder: String
+    let returnSends: Bool
+    let ink: UIColor
+    let muted: UIColor
+    let tint: UIColor
+    let submit: () -> Void
+
+    static let maxLines: CGFloat = 6
+    static let inset: CGFloat = 9
+
+    static var font: UIFont {
+        UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: SBText.body.size))
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let v = UITextView()
+        v.delegate = context.coordinator
+        v.font = Self.font
+        v.adjustsFontForContentSizeCategory = true
+        v.backgroundColor = .clear
+        v.textContainerInset = UIEdgeInsets(top: Self.inset, left: 0, bottom: Self.inset, right: 0)
+        v.textContainer.lineFragmentPadding = 0
+        v.isScrollEnabled = false
+        v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        v.accessibilityLabel = placeholder
+        let label = UILabel()
+        label.text = placeholder
+        label.font = Self.font
+        label.adjustsFontForContentSizeCategory = true
+        label.isAccessibilityElement = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        v.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: v.frameLayoutGuide.leadingAnchor),
+            label.topAnchor.constraint(equalTo: v.frameLayoutGuide.topAnchor, constant: Self.inset),
+        ])
+        context.coordinator.placeholder = label
+        v.text = text
+        return v
+    }
+
+    func updateUIView(_ v: UITextView, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+        v.textColor = ink
+        v.tintColor = tint
+        c.placeholder?.textColor = muted
+        v.returnKeyType = returnSends ? .send : .default
+        if v.text != text {
+            c.updating = true
+            v.text = text
+            let length = (text as NSString).length
+            v.selectedRange = NSRange(location: min(cursor ?? length, length), length: 0)
+            c.updating = false
+            let at = v.selectedRange.location
+            Task { @MainActor in
+                if caret != at { caret = at }
+                if cursor != nil { cursor = nil }
+            }
+        }
+        c.placeholder?.isHidden = !text.isEmpty
+        if focused, !v.isFirstResponder {
+            Task { @MainActor in v.becomeFirstResponder() }
+        } else if !focused, v.isFirstResponder {
+            Task { @MainActor in v.resignFirstResponder() }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView v: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        let fit = v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let line = (v.font ?? Self.font).lineHeight
+        let most = ceil(line * Self.maxLines + Self.inset * 2)
+        let scroll = fit.height > most
+        if v.isScrollEnabled != scroll { Task { @MainActor in v.isScrollEnabled = scroll } }
+        return CGSize(width: width, height: min(ceil(fit.height), most))
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ComposerField
+        weak var placeholder: UILabel?
+        var updating = false
+
+        init(parent: ComposerField) { self.parent = parent }
+
+        func textViewDidChange(_ v: UITextView) {
+            guard !updating else { return }
+            placeholder?.isHidden = !v.text.isEmpty
+            if parent.text != v.text { parent.text = v.text }
+            if parent.caret != v.selectedRange.location { parent.caret = v.selectedRange.location }
+        }
+
+        func textViewDidChangeSelection(_ v: UITextView) {
+            guard !updating else { return }
+            let at = v.selectedRange.location + v.selectedRange.length
+            if parent.caret != at { parent.caret = at }
+        }
+
+        func textViewDidBeginEditing(_ v: UITextView) { if !parent.focused { parent.focused = true } }
+        func textViewDidEndEditing(_ v: UITextView) { if parent.focused { parent.focused = false } }
+
+        func textView(_ v: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard parent.returnSends, text == "\n" else { return true }
+            parent.submit()
+            return false
+        }
+
+        func textView(_ v: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard range.length > 0 else { return nil }
+            let bold = UIAction(title: "Bold", image: UIImage(systemName: "bold")) { [weak self, weak v] _ in
+                guard let self, let v else { return }
+                self.wrap(v, range, in: "*")
+            }
+            let italic = UIAction(title: "Italic", image: UIImage(systemName: "italic")) { [weak self, weak v] _ in
+                guard let self, let v else { return }
+                self.wrap(v, range, in: "_")
+            }
+            let format = UIMenu(title: "", options: .displayInline, children: [bold, italic])
+            return UIMenu(children: [format] + suggestedActions)
+        }
+
+        /// Wraps the selection, less any spaces at its ends, in `marker`; or unwraps it when
+        /// it's already wrapped. The text stays selected.
+        private func wrap(_ v: UITextView, _ range: NSRange, in marker: String) {
+            let ns = v.text as NSString
+            var r = range
+            let space = CharacterSet.whitespacesAndNewlines
+            func isSpace(_ i: Int) -> Bool { UnicodeScalar(ns.character(at: i)).map { space.contains($0) } ?? false }
+            while r.length > 0, isSpace(r.location) { r.location += 1; r.length -= 1 }
+            while r.length > 0, isSpace(r.location + r.length - 1) { r.length -= 1 }
+            guard r.length > 0 else { return }
+            let m = (marker as NSString).length
+            let inner = ns.substring(with: r)
+            let wrapped = r.location >= m && r.location + r.length + m <= ns.length
+                && ns.substring(with: NSRange(location: r.location - m, length: m)) == marker
+                && ns.substring(with: NSRange(location: r.location + r.length, length: m)) == marker
+            let target = wrapped ? NSRange(location: r.location - m, length: r.length + 2 * m) : r
+            guard let start = v.position(from: v.beginningOfDocument, offset: target.location),
+                  let end = v.position(from: start, offset: target.length),
+                  let span = v.textRange(from: start, to: end) else { return }
+            v.replace(span, withText: wrapped ? inner : marker + inner + marker)
+            v.selectedRange = NSRange(location: wrapped ? r.location - m : r.location + m, length: r.length)
+            textViewDidChange(v)
+            UIAccessibility.post(notification: .announcement, argument: wrapped ? "Formatting removed" : (marker == "*" ? "Bold" : "Italic"))
+        }
     }
 }
 
@@ -453,10 +767,17 @@ struct AttachSheet: View {
             Task { await sendPicked(items) }
         }
         .fullScreenCover(isPresented: $camera) {
-            CameraPicker { data in
+            CameraPicker { shot in
                 camera = false
-                guard let data, let file = Outgoing.photo(data, hd: AppModel.shared.settings?.hdUploads ?? false) else { return }
-                send([file])
+                switch shot {
+                case .photo(let data)?:
+                    guard let file = Outgoing.photo(data, hd: AppModel.shared.settings?.hdUploads ?? false) else { toast("That couldn't be read."); return }
+                    send([file])
+                case .movie(let url)?:
+                    Task { await sendRecorded(url) }
+                case nil:
+                    break
+                }
             }
             .ignoresSafeArea()
         }
@@ -501,6 +822,20 @@ struct AttachSheet: View {
         if !out.isEmpty { send(out) }
     }
 
+    /// A video just recorded with the camera: re-exported without its metadata (where and
+    /// when, the device), then sent like a picked one. Neither copy is kept.
+    private func sendRecorded(_ url: URL) async {
+        sending = true
+        defer { sending = false }
+        let clean = await CameraPicker.stripped(url, hd: AppModel.shared.settings?.hdUploads ?? false)
+        try? FileManager.default.removeItem(at: url)
+        guard let clean else { toast("That video couldn't be prepared."); return }
+        let file = await Outgoing.video(at: clean)
+        try? FileManager.default.removeItem(at: clean)
+        guard let file else { toast("That video couldn't be prepared."); return }
+        send([file])
+    }
+
     /// One photo or video to be viewed once (MSG-51).
     private func sendViewOnce(_ item: PhotosPickerItem) async {
         sending = true
@@ -528,13 +863,28 @@ struct AttachSheet: View {
     }
 }
 
-/// The camera, for one photo.
+/// The camera, for one photo or one video (BE-26). Nothing it takes is saved to the photo
+/// library: a photo comes back as JPEG bytes without its metadata, a video as a file the
+/// caller strips with [`stripped`] and deletes.
 struct CameraPicker: UIViewControllerRepresentable {
-    let done: (Data?) -> Void
+    enum Shot { case photo(Data), movie(URL) }
+
+    /// The longest video the camera records.
+    static let maxVideoSeconds: TimeInterval = 300
+
+    let done: (Shot?) -> Void
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let c = UIImagePickerController()
-        c.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        let source: UIImagePickerController.SourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        c.sourceType = source
+        let offered = UIImagePickerController.availableMediaTypes(for: source) ?? []
+        let wanted = [UTType.image.identifier, UTType.movie.identifier].filter { offered.contains($0) }
+        if !wanted.isEmpty { c.mediaTypes = wanted }
+        if wanted.contains(UTType.movie.identifier) {
+            c.videoMaximumDuration = Self.maxVideoSeconds
+            c.videoQuality = .typeHigh
+        }
         c.delegate = context.coordinator
         return c
     }
@@ -543,15 +893,55 @@ struct CameraPicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(done: done) }
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let done: (Data?) -> Void
-        init(done: @escaping (Data?) -> Void) { self.done = done }
+        let done: (Shot?) -> Void
+        init(done: @escaping (Shot?) -> Void) { self.done = done }
 
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let movie = info[.mediaURL] as? URL {
+                // The picker's file can go once this returns: moved somewhere of our own first.
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("outgoing", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let kept = dir.appendingPathComponent(UUID().uuidString + "." + (movie.pathExtension.isEmpty ? "mov" : movie.pathExtension))
+                do {
+                    try FileManager.default.moveItem(at: movie, to: kept)
+                    done(.movie(kept))
+                } catch {
+                    try? FileManager.default.removeItem(at: movie)
+                    done(nil)
+                    toast("That video couldn't be read.")
+                }
+                return
+            }
             let image = info[.originalImage] as? UIImage
-            done(image?.jpegData(compressionQuality: 0.9))
+            done(image?.jpegData(compressionQuality: 0.9).map(Shot.photo))
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { done(nil) }
+    }
+
+    /// A copy of the video at `url` with no metadata: no place, no date, no device (the
+    /// container's items cleared and the sharing filter on). HD uploads (SET-15) keep the
+    /// tracks as recorded; otherwise it's re-encoded at up to 720p, as photos are scaled down.
+    /// Nil when it can't be exported.
+    nonisolated static func stripped(_ url: URL, hd: Bool) async -> URL? {
+        let asset = AVURLAsset(url: url)
+        let preset = hd ? AVAssetExportPresetPassthrough : AVAssetExportPreset1280x720
+        guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { return nil }
+        let type: AVFileType = session.supportedFileTypes.contains(.mp4) ? .mp4 : .mov
+        let out = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + (type == .mp4 ? ".mp4" : ".mov"))
+        session.outputURL = out
+        session.outputFileType = type
+        session.metadata = []
+        session.metadataItemFilter = .forSharing()
+        session.shouldOptimizeForNetworkUse = true
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            session.exportAsynchronously { c.resume() }
+        }
+        guard session.status == .completed else {
+            try? FileManager.default.removeItem(at: out)
+            return nil
+        }
+        return out
     }
 }
 
