@@ -20,7 +20,6 @@ struct PersonScreen: View {
     let account: Data
     @State private var safety: SafetyNumber?
     @State private var verifying = false
-    @State private var searching = false
     @State private var exported: URL?
     @State private var common: [GroupDetails] = []
     @State private var commonLoaded = false
@@ -55,7 +54,7 @@ struct PersonScreen: View {
                     InfoTile(icon: .phone, title: "Audio") { Task { await CallCenter.shared.place(chat: account, group: false, name: name, video: false) } }
                     InfoTile(icon: .video, title: "Video") { Task { await CallCenter.shared.place(chat: account, group: false, name: name, video: true) } }
                     if chat != nil {
-                        InfoTile(icon: .search, title: "Search") { searching = true }
+                        InfoTile(icon: .search, title: "Search") { Nav.shared.search(chat: account) }
                     } else {
                         InfoTile(icon: .chats, title: "Message") { Nav.shared.open(chat: account) }
                     }
@@ -139,7 +138,6 @@ struct PersonScreen: View {
         }
         .navigationTitle("Contact info")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: $searching) { ChatSearchPage(chatId: account) }
         .task {
             model.refreshPerson(account)
             safety = try? await model.core?.safetyNumber(account: account)

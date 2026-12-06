@@ -66,6 +66,24 @@ final class Nav {
         push(.chat(chat))
     }
 
+    /// A chat whose own search opens when it shows next (MSG-61).
+    @ObservationIgnored private var searchFor: Data?
+
+    /// Opens `chat` with its search started (MSG-61, contact and group info's Search): back to
+    /// the chat when it's just below the info, else the chat anew.
+    func search(chat: Data) {
+        searchFor = chat
+        let p = paths[tab] ?? []
+        if p.count >= 2, p[p.count - 2] == .chat(chat) { pop() } else { push(.chat(chat)) }
+    }
+
+    /// Whether `chat` opens with its search started, once.
+    func takeSearch(for chat: Data) -> Bool {
+        guard searchFor == chat else { return false }
+        searchFor = nil
+        return true
+    }
+
     /// The message `chat` was opened at, once.
     func takeJump(for chat: Data) -> Data? {
         guard let j = jump, j.chat == chat else { return nil }

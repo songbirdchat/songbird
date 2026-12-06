@@ -156,6 +156,8 @@ struct ConversationScreen: View {
             try? await model.core?.markRead(chat: chatId)
             await state.refreshDetails(group: chat?.isGroup ?? false)
             // Opened at a message (Starred messages): scroll to it once the window is in.
+            // Opened from its info's Search (MSG-61).
+            if Nav.shared.takeSearch(for: chatId) { state.searching = true }
             if let target = Nav.shared.takeJump(for: chatId) {
                 try? await Task.sleep(for: .milliseconds(350))
                 await state.reveal(target)

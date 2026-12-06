@@ -36,7 +36,6 @@ struct GroupInfoScreen: View {
     @State private var requests: [JoinRequest] = []
     @State private var editing = false
     @State private var adding = false
-    @State private var searching = false
     @State private var encryption = false
     @State private var member: GroupMember?
     @State private var query = ""
@@ -65,7 +64,7 @@ struct GroupInfoScreen: View {
                     } else if let link = details?.link {
                         InfoTile(icon: .share, title: "Share link") { Nav.shared.sheet = .share(link) }
                     }
-                    InfoTile(icon: .search, title: "Search") { searching = true }
+                    InfoTile(icon: .search, title: "Search") { Nav.shared.search(chat: chatId) }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -154,7 +153,6 @@ struct GroupInfoScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Edit") { editing = true } }
             }
         }
-        .navigationDestination(isPresented: $searching) { ChatSearchPage(chatId: chatId) }
         .task { await load() }
         .sheet(isPresented: $editing) {
             if let d = details { GroupEditSheet(details: d, photo: photo) { Task { await load() } } }
