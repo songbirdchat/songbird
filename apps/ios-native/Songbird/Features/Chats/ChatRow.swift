@@ -1,0 +1,212 @@
+import SongbirdCore
+import SwiftUI
+
+extension ChatEntry {
+    var isGroup: Bool { kind != .direct }
+    var hasUnread: Bool { unread > 0 || markedUnread }
+    var displayTitle: String { title.isEmpty ? (isGroup ? "Group" : "Someone") : title }
+}
+
+/// One chat in the list (MSG-1): the avatar, the title and the time, the preview line with its
+/// status mark, and the unread count. Who's typing replaces the preview; a draft leads it.
+struct ChatRow: View {
+    let chat: ChatEntry
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        let model = AppModel.shared
+        let typing = model.isTyping(chat.id)
+        HStack(spacing: 12) {
+            PresenceAvatar(
+                name: chat.displayTitle,
+                id: chat.id,
+                size: 52,
+                photo: chat.isGroup ? nil : model.photo(of: chat.id),
+                group: chat.isGroup
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if chat.locked { Glyph(.lock, size: 13).foregroundStyle(sb.mutedFg) }
+                    if chat.kind == .channel || chat.kind == .announcement { Glyph(.megaphone, size: 13).foregroundStyle(sb.mutedFg) }
+                    Text(chat.displayTitle)
+                        .sbFont(.body, chat.hasUnread ? .semibold : .medium)
+                        .foregroundStyle(sb.fg)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(Times.when(chat.lastMs))
+                        .sbFont(.caption, chat.hasUnread && !chat.muted ? .semibold : .regular)
+                        .foregroundStyle(chat.hasUnread && !chat.muted ? sb.primary : sb.mutedFg)
+                        .monospacedDigit()
+                }
+                HStack(alignment: .center, spacing: 4) {
+                    preview(typing: typing)
+                    Spacer(minLength: 4)
+                    if chat.muted { Glyph(.bellOff, size: 14).foregroundStyle(sb.mutedFg) }
+                    if chat.pinned && !chat.hasUnread { Glyph(.pin, size: 14).foregroundStyle(sb.mutedFg) }
+                    if chat.unread > 0 {
+                        CountBadge(count: Int(chat.unread), muted: chat.muted)
+                    } else if chat.markedUnread {
+                        Circle().fill(chat.muted ? sb.mutedFg : sb.primary).frame(width: 10, height: 10)
+                            .accessibilityLabel("Marked as unread")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibility(typing: typing))
+    }
+
+    @ViewBuilder private func preview(typing: Bool) -> some View {
+        if typing {
+            Text("typing…").sbFont(.small, .medium).foregroundStyle(sb.primary).lineLimit(1)
+        } else if !chat.draft.isEmpty {
+            (Text("Draft: ").foregroundColor(sb.destructive) + Text(chat.draft).foregroundColor(sb.mutedFg))
+                .sbFont(.small)
+                .lineLimit(2)
+        } else {
+            HStack(spacing: 3) {
+                if chat.lastMine, let status = chat.lastStatus {
+                    TickMark(tick: Tick(status), size: 15, meta: sb.mutedFg)
+                }
+                Text(chat.preview.isEmpty ? (chat.request ? "Wants to message you" : " ") : chat.preview)
+                    .sbFont(.small)
+                    .foregroundStyle(sb.mutedFg)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private func accessibility(typing: Bool) -> String {
+        var parts = [chat.displayTitle]
+        if chat.pinned { parts.append("pinned") }
+        if chat.muted { parts.append("muted") }
+        if chat.unread > 0 { parts.append(chat.unread == 1 ? "1 unread message" : "\(chat.unread) unread messages") }
+        if chat.markedUnread { parts.append("marked as unread") }
+        if chat.timerSecs > 0 { parts.append("disappearing messages on") }
+        if typing {
+            parts.append("typing")
+        } else if !chat.draft.isEmpty {
+            parts.append("draft: \(chat.draft)")
+        } else if !chat.preview.isEmpty {
+            parts.append(chat.preview)
+        }
+        parts.append(Times.when(chat.lastMs))
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// What a chat's menu and swipes do (MSG-3): pin, mute, archive, read state, favourites,
+/// lists, lock, delete. Shared by the list's context menu and the chat's info page.
+@MainActor
+enum ChatActions {
+    static func togglePin(_ chat: ChatEntry) {
+        AppModel.shared.now { try $0.setPinned(chat: chat.id, pinned: !chat.pinned) }
+    }
+
+    static func setMuted(_ chat: ChatEntry, for seconds: UInt64?) {
+        // nil: unmute; UInt64.max: always.
+        let until: UInt64 = switch seconds {
+        case nil: 0
+        case .some(UInt64.max): UInt64.max
+        case .some(let s): Times.nowMs + s * 1000
+        }
+        AppModel.shared.now { try $0.setMutedUntil(chat: chat.id, untilMs: until) }
+        toast(seconds == nil ? "Notifications on" : "Notifications muted")
+    }
+
+    static func toggleArchive(_ chat: ChatEntry) {
+        AppModel.shared.now { try $0.setArchived(chat: chat.id, archived: !chat.archived) }
+        let now = !chat.archived
+        toast(now ? "Chat archived" : "Chat unarchived", action: "Undo") {
+            AppModel.shared.now { try $0.setArchived(chat: chat.id, archived: !now) }
+        }
+    }
+
+    static func toggleRead(_ chat: ChatEntry) {
+        if chat.hasUnread {
+            Task { await AppModel.shared.run { try await $0.markRead(chat: chat.id) } }
+            AppModel.shared.now { try $0.setMarkedUnread(chat: chat.id, unread: false) }
+        } else {
+            AppModel.shared.now { try $0.setMarkedUnread(chat: chat.id, unread: true) }
+        }
+    }
+
+    static func toggleFavourite(_ chat: ChatEntry) {
+        AppModel.shared.now { try $0.setFavourite(chat: chat.id, favourite: !chat.favourite) }
+        toast(chat.favourite ? "Removed from favourites" : "Added to favourites")
+    }
+
+    static func toggleList(_ chat: ChatEntry, _ list: String) {
+        var lists = chat.lists
+        if let i = lists.firstIndex(of: list) { lists.remove(at: i) } else { lists.append(list) }
+        AppModel.shared.now { try $0.setChatLists(chat: chat.id, lists: lists) }
+    }
+
+    static func toggleLock(_ chat: ChatEntry) {
+        Task {
+            guard await DeviceAuth.confirm(chat.locked ? "Unlock this chat" : "Lock this chat") else { return }
+            if await AppModel.shared.run({ try await $0.setLocked(chat: chat.id, locked: !chat.locked) }) {
+                toast(chat.locked ? "Chat unlocked" : "Chat locked. Find it in Locked chats.")
+            }
+        }
+    }
+
+    static func delete(_ chat: ChatEntry) {
+        Task {
+            if await AppModel.shared.run({ try await $0.deleteChat(chat: chat.id) }) { toast("Chat deleted") }
+        }
+    }
+}
+
+/// The chat's menu: the same items in the list's long-press menu and elsewhere.
+struct ChatMenuItems: View {
+    let chat: ChatEntry
+    @Binding var deleting: ChatEntry?
+
+    var body: some View {
+        let lists = AppModel.shared.settings?.lists ?? []
+        Button { ChatActions.togglePin(chat) } label: { Label(chat.pinned ? "Unpin chat" : "Pin chat", image: Icon.pin.rawValue) }
+        if chat.muted {
+            Button { ChatActions.setMuted(chat, for: nil) } label: { Label("Unmute notifications", image: Icon.bell.rawValue) }
+        } else {
+            Menu {
+                Button("For 8 hours") { ChatActions.setMuted(chat, for: 8 * 3600) }
+                Button("For 1 week") { ChatActions.setMuted(chat, for: 7 * 86400) }
+                Button("Always") { ChatActions.setMuted(chat, for: UInt64.max) }
+            } label: { Label("Mute notifications", image: Icon.bellOff.rawValue) }
+        }
+        Button { ChatActions.toggleArchive(chat) } label: { Label(chat.archived ? "Unarchive chat" : "Archive chat", image: Icon.archive.rawValue) }
+        Button { ChatActions.toggleRead(chat) } label: { Label(chat.hasUnread ? "Mark as read" : "Mark as unread", image: Icon.check.rawValue) }
+        Button { ChatActions.toggleFavourite(chat) } label: { Label(chat.favourite ? "Remove from favourites" : "Add to favourites", image: Icon.heart.rawValue) }
+        Menu {
+            ForEach(lists, id: \.self) { list in
+                Button { ChatActions.toggleList(chat, list) } label: {
+                    if chat.lists.contains(list) { Label(list, systemImage: "checkmark") } else { Text(list) }
+                }
+            }
+            Button { Nav.shared.push(.lists) } label: { Label("New list…", image: Icon.plus.rawValue) }
+        } label: { Label("Add to list", image: Icon.layers.rawValue) }
+        Button { ChatActions.toggleLock(chat) } label: { Label(chat.locked ? "Unlock chat" : "Lock chat", image: Icon.lock.rawValue) }
+        Divider()
+        Button(role: .destructive) { deleting = chat } label: { Label("Delete chat", image: Icon.trash.rawValue) }
+    }
+}
+
+extension View {
+    /// The confirmation before a chat is deleted.
+    func confirmDeleteChat(_ deleting: Binding<ChatEntry?>) -> some View {
+        confirmationDialog(
+            "Delete chat with \(deleting.wrappedValue?.displayTitle ?? "")?",
+            isPresented: Binding(get: { deleting.wrappedValue != nil }, set: { if !$0 { deleting.wrappedValue = nil } }),
+            titleVisibility: .visible,
+            presenting: deleting.wrappedValue
+        ) { chat in
+            Button("Delete chat", role: .destructive) { ChatActions.delete(chat) }
+        } message: { _ in
+            Text("Its messages are deleted from this device. Others in the chat keep their copy.")
+        }
+    }
+}
