@@ -49,6 +49,8 @@ struct RestoreStep: View {
     let finish: () -> Void
     /// Leave the restore.
     let back: () -> Void
+    /// After a failure, start a new account instead (onboarding only).
+    var startFresh: (() -> Void)?
     @State private var key = ""
     @State private var pin = ""
     @State private var needsPin = false
@@ -152,7 +154,11 @@ struct RestoreStep: View {
                 .sbFont(.small).foregroundStyle(sb.mutedFg)
         } actions: {
             Button("Try again") { stage = .key }.buttonStyle(.sbPrimary)
-            Button("Back", action: back).buttonStyle(.sb(.ghost, .medium))
+            if let startFresh {
+                Button("Start without a backup", action: startFresh).buttonStyle(.sb(.ghost, .medium))
+            } else {
+                Button("Back", action: back).buttonStyle(.sb(.ghost, .medium))
+            }
         }
     }
 }

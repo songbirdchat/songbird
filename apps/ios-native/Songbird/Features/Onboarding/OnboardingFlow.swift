@@ -170,7 +170,7 @@ struct OnboardingView: View {
         case .restore: RestoreStep(finish: {
             let name = AppModel.shared.profile.name
             flow.finish(welcome: name.isEmpty ? "Welcome back" : "Welcome back, \(name.split(separator: " ").first.map(String.init) ?? name)")
-        }, back: { flow.back() })
+        }, back: { flow.back() }, startFresh: { flow.go(.invite) })
         case .transfer: TransferReceiveStep(flow: flow)
         case .linkDevice: LinkDeviceStep(flow: flow)
         case .lostKey: LostKeyStep(flow: flow)
