@@ -199,6 +199,24 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0247 — The native Registered device page has no "Messages waiting" row
+
+- Date: 2026-12-06
+- Status: accepted
+- Decided by: agent
+- Context: SV-3 lists "messages waiting" on the Registered device page. In NSH the row reads
+  `Link.waiting`, which nothing ever sets but the reset to 0 (`apps/ui/src/backend/mod.rs:312`):
+  it always says 0. The core has no such count to give: the delivery service hands a device its
+  envelopes as soon as it connects and deletes them once acknowledged, and the session API
+  exposes no mailbox length.
+- Options considered: show the row with 0 as NSH does; add a mailbox count to the API and the
+  core; leave the row out.
+- Decision: leave it out. A number that is always 0 would tell a person their messages are all
+  delivered when the app doesn't know that, against the no-inert-settings rule. The page keeps
+  account, device, username, Reconnect, Show devices, "Forget on this device" and the device list.
+- Consequences: if the delivery service ever reports what waits for a device that is offline, the
+  row comes back reading that number.
+
 ## D-0246 — Location cards and the picker draw Songbird's own map tiles
 
 - Date: 2026-12-06
