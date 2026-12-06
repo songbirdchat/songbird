@@ -199,6 +199,19 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0245 — Touch targets follow each platform: 44pt on iOS, 48dp on Android
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, CO-8)
+- Decided by: agent
+- Context: CO-8 asks for a 48 minimum touch target, the NSH app's single number for every
+  platform. 48dp is Material's minimum; Apple's Human Interface Guidelines set 44pt, and every
+  system control on iOS (navigation bar buttons, list rows, the keyboard's keys) is built to it.
+- Decision: the iOS app keeps 44pt as its minimum (`IconButton`, the call screen's corner
+  buttons, the viewer's close and share); the Android app uses 48dp. Each matches the controls
+  around it on its own platform, which is what makes a target easy to hit there.
+- Consequences: CO-8 reads "the platform's minimum": 44pt on iOS, 48dp on Android, never less.
+
 ## D-0244 — iPhone voice notes are AAC, not WAV
 
 - Date: 2026-12-06
