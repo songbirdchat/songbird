@@ -7,6 +7,19 @@ use serde_json::Value;
 use crate::answers::{self, explain};
 use crate::core::{Core, CoreError};
 
+/// What a new passkey must be made with (SET-8, D-0177).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeyRegistration {
+    /// The relying party ID (the server's domain).
+    pub rp_id: String,
+    /// The server's challenge.
+    pub challenge: Vec<u8>,
+    /// The passkey's user handle: the account (16 bytes).
+    pub user_id: Vec<u8>,
+    /// The name the system shows for it.
+    pub user_name: String,
+}
+
 /// The account's second factors (`GET /v1/account/factors`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Factors {
@@ -67,6 +80,111 @@ impl Core {
                 .and_then(Value::as_array)
                 .map_or(0, |a| u32::try_from(a.len()).unwrap_or(u32::MAX)),
         })
+    }
+
+    /// The account's passkeys as the server lists them: their credential IDs, hex (SET-8).
+    ///
+    /// # Errors
+    /// The server's or the network's.
+    pub async fn passkeys(&self) -> Result<Vec<String>, CoreError> {
+        let s = self.session()?;
+        let v: Value = answers::json(&s.net, "GET", "/v1/account/factors", None).await?;
+        Ok(v.get("passkeys")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// What a new passkey for this account must be made with (the main phone only, D-0177):
+    /// the server's challenge, its relying party, and the account as the passkey's user.
+    ///
+    /// # Errors
+    /// Not the main phone; a server that takes no passkeys; the server's or the network's.
+    pub async fn passkey_registration(&self) -> Result<PasskeyRegistration, CoreError> {
+        self.main_phone_only()?;
+        let account = self
+            .account()
+            .get()
+            .ok_or(CoreError::Invalid("no account yet"))?
+            .id;
+        let s = self.session()?;
+        let v: Value =
+            answers::json(&s.net, "POST", "/v1/account/passkeys/challenge", None).await?;
+        let challenge = v
+            .get("challenge")
+            .and_then(Value::as_str)
+            .and_then(crate::wire::unhex)
+            .ok_or_else(answers::incomplete)?;
+        let rp_id = v
+            .get("rp_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CoreError::Refused("This server doesn't take passkeys.".into()))?
+            .to_owned();
+        let me: crate::profile::MyProfile = s
+            .actor
+            .with(|m| crate::kv::get_or_default(&m.store, crate::kv::key::PROFILE))
+            .await?;
+        let user_name = me
+            .username
+            .filter(|u| !u.is_empty())
+            .map_or_else(|| "Songbird account".to_owned(), |u| format!("@{u}"));
+        Ok(PasskeyRegistration {
+            rp_id,
+            challenge,
+            user_id: account.to_vec(),
+            user_name,
+        })
+    }
+
+    /// Registers a passkey the system just made over [`Core::passkey_registration`]'s
+    /// challenge (the main phone only).
+    ///
+    /// # Errors
+    /// Not the main phone; [`CoreError::Refused`] when the account has the most it can or has
+    /// it already; the server's or the network's.
+    pub async fn add_passkey(
+        &self,
+        client_data_json: Vec<u8>,
+        attestation_object: Vec<u8>,
+    ) -> Result<(), CoreError> {
+        self.main_phone_only()?;
+        let s = self.session()?;
+        let body = serde_json::json!({
+            "client_data_json": crate::wire::hex(&client_data_json),
+            "attestation_object": crate::wire::hex(&attestation_object),
+        });
+        let r = answers::call(
+            &s.net,
+            "PUT",
+            "/v1/account/passkeys",
+            Some(body.to_string().into_bytes()),
+        )
+        .await?;
+        if r.status == 409 {
+            return Err(CoreError::Refused(
+                "That passkey can't be added: the account has the most it can, or has it already."
+                    .into(),
+            ));
+        }
+        answers::ok_json(&r).map(|_| ())
+    }
+
+    /// Removes passkey `id` (hex, as [`Core::passkeys`] lists it) from the account (the main
+    /// phone only).
+    ///
+    /// # Errors
+    /// Not the main phone; the server's or the network's.
+    pub async fn remove_passkey(&self, id: String) -> Result<(), CoreError> {
+        self.main_phone_only()?;
+        let s = self.session()?;
+        let body = serde_json::json!({ "id": id });
+        answers::json(&s.net, "DELETE", "/v1/account/passkeys", Some(body))
+            .await
+            .map(|_| ())
     }
 
     /// What the server holds about the account, as it answers it (pretty JSON, none of it

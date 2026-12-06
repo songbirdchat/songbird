@@ -1422,6 +1422,17 @@ pub struct SyncProblem {
 
 // ---------------------------------------------------------------------- the account
 
+/// What a new passkey must be made with: the relying party, the server's challenge, and the
+/// account as the passkey's user.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeyRegistration {
+    pub rp_id: String,
+    pub challenge: Vec<u8>,
+    pub user_id: Vec<u8>,
+    pub user_name: String,
+}
+
 /// The account's second factors.
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3331,6 +3342,42 @@ impl SongbirdCore {
                 pin_unusable: f.pin_unusable,
                 passkeys: f.passkeys,
             })
+    }
+
+    /// The account's passkeys: their credential IDs (hex), as the server lists them.
+    pub async fn passkeys(&self) -> Result<Vec<String>, CoreFailure> {
+        self.on_core(|core| async move { core.passkeys().await })
+            .await
+    }
+
+    /// What a new passkey must be made with (the main phone only).
+    pub async fn passkey_registration(&self) -> Result<PasskeyRegistration, CoreFailure> {
+        self.on_core(|core| async move { core.passkey_registration().await })
+            .await
+            .map(|r| PasskeyRegistration {
+                rp_id: r.rp_id,
+                challenge: r.challenge,
+                user_id: r.user_id,
+                user_name: r.user_name,
+            })
+    }
+
+    /// Registers a passkey the system made over `passkey_registration`'s challenge.
+    pub async fn add_passkey(
+        &self,
+        client_data_json: Vec<u8>,
+        attestation_object: Vec<u8>,
+    ) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move {
+            core.add_passkey(client_data_json, attestation_object).await
+        })
+        .await
+    }
+
+    /// Removes a passkey (its hex ID, as `passkeys` lists it).
+    pub async fn remove_passkey(&self, id: String) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.remove_passkey(id).await })
+            .await
     }
 
     /// What the server holds about the account (pretty JSON).
