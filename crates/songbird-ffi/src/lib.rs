@@ -726,12 +726,17 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
                     id: id.to_vec(),
                     status: status.into(),
                 },
-                Received::Typing {
+                Received::Typing { account, started } => Self::Typing {
+                    chat: account.to_vec(),
+                    account: account.to_vec(),
+                    started,
+                },
+                Received::GroupTyping {
                     account,
                     started,
                     group,
                 } => Self::Typing {
-                    chat: group.unwrap_or(account).to_vec(),
+                    chat: group.to_vec(),
                     account: account.to_vec(),
                     started,
                 },

@@ -166,8 +166,15 @@ pub enum Received {
         account: [u8; 16],
         /// Started (else stopped).
         started: bool,
-        /// The group they're typing in; `None` for a 1:1 chat.
-        group: Option<[u8; 16]>,
+    },
+    /// A group's member started or stopped typing in it (D-0242; ephemeral, never stored).
+    GroupTyping {
+        /// Who.
+        account: [u8; 16],
+        /// Started (else stopped).
+        started: bool,
+        /// The group.
+        group: [u8; 16],
     },
     /// A contact's profile changed (PROTOCOL §10.4): fetch it again.
     ProfileChanged {
@@ -2655,16 +2662,22 @@ impl<N: Net> Messenger<N> {
             }),
             Some(Body::Typing(t)) if account != self.local.account => {
                 // A group's typing counts only from a member device of that group (D-0242).
-                let group = match <[u8; 16]>::try_from(t.group_id.as_slice()) {
-                    Ok(gid) if self.device_in_group(&gid, &account, &dec.device) => Some(gid),
-                    Err(_) if t.group_id.is_empty() => None,
-                    _ => return Ok(Received::Nothing),
-                };
-                Ok(Received::Typing {
-                    account,
-                    started: t.started,
-                    group,
-                })
+                if t.group_id.is_empty() {
+                    return Ok(Received::Typing {
+                        account,
+                        started: t.started,
+                    });
+                }
+                match <[u8; 16]>::try_from(t.group_id.as_slice()) {
+                    Ok(group) if self.device_in_group(&group, &account, &dec.device) => {
+                        Ok(Received::GroupTyping {
+                            account,
+                            started: t.started,
+                            group,
+                        })
+                    }
+                    _ => Ok(Received::Nothing),
+                }
             }
             Some(Body::ProfileChanged(c)) if account != self.local.account => {
                 Ok(Received::ProfileChanged {
