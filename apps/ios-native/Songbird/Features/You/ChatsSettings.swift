@@ -40,12 +40,14 @@ struct ChatsSettingsPage: View {
                 ToggleRow("Enter is send", subtitle: "The return key sends your message. Turn it off to write on several lines.", icon: .keyboard, isOn: model.setting(\.enterSends, true))
                 ToggleRow("Keep chats archived", subtitle: "Archived chats stay archived when a new message arrives.", icon: .archive, isOn: model.setting(\.keepArchived, true))
                 ToggleRow("Save to photos", subtitle: "Save photos and videos you receive to your Photos. Never from locked or disappearing chats.", icon: .image, isOn: saveToPhotos)
+                ToggleRow("Play sound stickers", subtitle: "Sound stickers play their sound when you open the chat.", icon: .volume, isOn: model.setting(\.soundStickersAutoplay, false))
                 SBRow("Stickers and packs", icon: .sticker, subtitle: "Packs you added, and GIF search", end: .chevron) { SettingsIndex.push(.packs) }
             }
 
             SectionTitle("Chat history")
             SBGroup {
                 SBRow("Chat backup", icon: .cloud, end: .value(backupOn == true ? "On" : backupOn == false ? "Off" : "")) { SettingsIndex.push(.backups) }
+                SBRow("Transfer chats", icon: .smartphone, end: .chevron) { SettingsIndex.push(.transfer) }
                 SBRow("Export chat", icon: .share, end: .chevron) { exporting = true }
                 SBRow("Archive all chats", icon: .archive) { confirmArchive = true }
                 SBRow("Clear all chats", icon: .trash, danger: true) { confirmClear = true }
