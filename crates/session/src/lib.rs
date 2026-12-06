@@ -57,7 +57,7 @@ pub use crate::contacts::{DEFAULT_GROUPS, Safety, SavedContact};
 pub use crate::contacts::{MAX_NAME_CHARS as MAX_CONTACT_NAME_CHARS, MAX_NOTES_CHARS};
 pub use crate::conversation::{
     AlbumPlace, Conversation, LinkCard, MessageBody, MessageItem, PollOption, QuoteItem,
-    ReactionItem, preview,
+    ReactionItem, Rsvp, preview,
 };
 pub use crate::conversation::{MAX_OPTIONS, MAX_PAGE, MAX_QUESTION_CHARS, MAX_TEXT_CHARS};
 pub use crate::core::{

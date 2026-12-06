@@ -147,6 +147,35 @@ pub struct SearchResult {
 
 // ---------------------------------------------------------------------- the conversation
 
+/// An answer to an event.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rsvp {
+    Going,
+    Maybe,
+    Declined,
+}
+
+impl From<core::Rsvp> for Rsvp {
+    fn from(r: core::Rsvp) -> Self {
+        match r {
+            core::Rsvp::Going => Self::Going,
+            core::Rsvp::Maybe => Self::Maybe,
+            core::Rsvp::Declined => Self::Declined,
+        }
+    }
+}
+
+impl From<Rsvp> for core::Rsvp {
+    fn from(r: Rsvp) -> Self {
+        match r {
+            Rsvp::Going => Self::Going,
+            Rsvp::Maybe => Self::Maybe,
+            Rsvp::Declined => Self::Declined,
+        }
+    }
+}
+
 /// What a message is.
 #[data]
 #[derive(Debug, Clone, PartialEq)]
@@ -191,6 +220,12 @@ pub enum MessageBody {
         start_ms: u64,
         end_ms: u64,
         place: String,
+        /// How many answered going, maybe and can't go.
+        going: u32,
+        maybe: u32,
+        declined: u32,
+        /// This account's answer.
+        mine: Option<Rsvp>,
     },
     /// A shared contact.
     Contact {
@@ -275,12 +310,20 @@ impl From<core::MessageBody> for MessageBody {
                 start_ms,
                 end_ms,
                 place,
+                going,
+                maybe,
+                declined,
+                mine,
             } => Self::Event {
                 title,
                 description,
                 start_ms,
                 end_ms,
                 place,
+                going,
+                maybe,
+                declined,
+                mine: mine.map(Into::into),
             },
             B::Contact {
                 name,
@@ -1766,6 +1809,23 @@ impl SongbirdCore {
             id16(&id, "the message")?,
         );
         self.on_core(move |core| async move { core.delete_member_message(group, author, id).await })
+            .await
+    }
+
+    /// Answers an event for everyone in the chat; the last answer counts.
+    pub async fn rsvp(
+        &self,
+        chat: Vec<u8>,
+        author: Vec<u8>,
+        id: Vec<u8>,
+        answer: Rsvp,
+    ) -> Result<(), CoreFailure> {
+        let (chat, author, id) = (
+            id16(&chat, "the chat")?,
+            id16(&author, "the author")?,
+            id16(&id, "the message")?,
+        );
+        self.on_core(move |core| async move { core.rsvp(chat, author, id, answer.into()).await })
             .await
     }
 

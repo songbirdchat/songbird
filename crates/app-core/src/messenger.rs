@@ -189,6 +189,12 @@ pub enum Received {
     },
     /// A poll's votes changed, or it was closed: read its tally again ([`Messenger::poll_tally`]).
     PollChanged { author: [u8; 16], id: [u8; 16] },
+    /// Someone answered an event (an RSVP) in `chat`.
+    RsvpChanged {
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+    },
     /// A commit in a group broke the group's rules (a change the committer's role does not
     /// allow): this device did not follow it, and stops following the group.
     GroupRulesBroken { group: [u8; 16] },
@@ -1970,6 +1976,7 @@ impl<N: Net> Messenger<N> {
             Some(data_message::Kind::PollVote(_) | data_message::Kind::PollClose(_)) => {
                 self.apply_poll(account, data)
             }
+            Some(data_message::Kind::Rsvp(r)) => self.apply_rsvp(chat, account, r),
             Some(data_message::Kind::Message(_)) | None => Ok(None),
             // Kinds with no behaviour on this device yet are not shown as messages.
             Some(_) => nothing,
@@ -2037,6 +2044,74 @@ impl<N: Net> Messenger<N> {
     }
 
     /// The `PollCreate` of a stored message.
+    /// A received answer to an event: kept when it names an event of this chat, a known answer
+    /// and a newer counter than the one kept for that person.
+    fn apply_rsvp(
+        &mut self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        r: &schema::Rsvp,
+    ) -> Result<Option<Received>> {
+        let nothing = Ok(Some(Received::Nothing));
+        let Some((author, id)) = r.event.as_ref().and_then(|t| {
+            Some((
+                <[u8; 16]>::try_from(t.author.as_slice()).ok()?,
+                <[u8; 16]>::try_from(t.message_id.as_slice()).ok()?,
+            ))
+        }) else {
+            return nothing;
+        };
+        let known = matches!(
+            schema::rsvp::Answer::try_from(r.answer),
+            Ok(schema::rsvp::Answer::Going
+                | schema::rsvp::Answer::Maybe
+                | schema::rsvp::Answer::Declined)
+        );
+        let Some(row) = self.store.message(&author, &id)? else {
+            return nothing;
+        };
+        if !known || row.chat != *chat || !is_event(&row) {
+            return nothing;
+        }
+        if self
+            .store
+            .rsvp(&author, &id, account, r.answer, r.counter)?
+        {
+            return Ok(Some(Received::RsvpChanged {
+                chat: *chat,
+                author,
+                id,
+            }));
+        }
+        nothing
+    }
+
+    /// Answers event `id` (by `author`) in `chat` for everyone in it: `answer` is
+    /// [`schema::rsvp::Answer`]'s value (going, maybe or declined); the last answer counts.
+    pub async fn rsvp(
+        &mut self,
+        chat: &[u8; 16],
+        author: &[u8; 16],
+        id: &[u8; 16],
+        answer: schema::rsvp::Answer,
+    ) -> Result<()> {
+        let counter = self.next_counter("rsvp_counter")?;
+        let kind = data_message::Kind::Rsvp(schema::Rsvp {
+            event: Some(schema::MessageRef {
+                author: author.to_vec(),
+                message_id: id.to_vec(),
+            }),
+            answer: answer.into(),
+            counter,
+        });
+        self.own_event(chat, kind).await
+    }
+
+    /// An event's answers: each person's last one.
+    pub fn rsvps(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<([u8; 16], i32)>> {
+        self.store.rsvps(author, id)
+    }
+
     fn poll_of(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Option<schema::PollCreate>> {
         let Some(row) = self.store.message(author, id)? else {
             return Ok(None);
@@ -2767,4 +2842,17 @@ pub(crate) fn data_row(
         content: content.encode_to_vec(),
         status,
     })
+}
+/// Whether `row` is an event.
+fn is_event(row: &MessageRow) -> bool {
+    matches!(
+        Content::decode(row.content.as_slice()).map(|c| c.body),
+        Ok(Some(Body::Data(DataMessage {
+            kind: Some(data_message::Kind::Message(schema::Message {
+                event: Some(_),
+                ..
+            })),
+            ..
+        })))
+    )
 }

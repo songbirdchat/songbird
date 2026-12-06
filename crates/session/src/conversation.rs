@@ -24,6 +24,26 @@ use crate::observable::Observable;
 use crate::records::Records;
 use crate::wire;
 
+/// An answer to an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rsvp {
+    Going,
+    Maybe,
+    Declined,
+}
+
+impl Rsvp {
+    fn of(v: i32) -> Option<Self> {
+        use songbird_content::schema::rsvp::Answer;
+        match Answer::try_from(v) {
+            Ok(Answer::Going) => Some(Self::Going),
+            Ok(Answer::Maybe) => Some(Self::Maybe),
+            Ok(Answer::Declined) => Some(Self::Declined),
+            _ => None,
+        }
+    }
+}
+
 /// What a message is, as the screens show it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MessageBody {
@@ -95,6 +115,12 @@ pub enum MessageBody {
         end_ms: u64,
         /// Where, when set.
         place: String,
+        /// How many answered going, maybe and can't go (each person's last answer).
+        going: u32,
+        maybe: u32,
+        declined: u32,
+        /// This account's answer.
+        mine: Option<Rsvp>,
     },
     /// A shared contact.
     Contact {
@@ -349,6 +375,10 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
                         }
                     })
                     .unwrap_or_default(),
+                going: 0,
+                maybe: 0,
+                declined: 0,
+                mine: None,
             };
         }
         let link = m.previews.into_iter().next().map(|p| LinkCard {
@@ -432,6 +462,37 @@ fn stars(records: &Records, chat: &[u8; 16]) -> Vec<([u8; 16], [u8; 16])> {
         .collect()
 }
 
+/// Fills an event's answers: counts and this account's own.
+fn tally_rsvps(
+    m: &Messenger,
+    row: &MessageRow,
+    me: [u8; 16],
+    body: &mut MessageBody,
+) -> songbird_app_core::Result<()> {
+    let MessageBody::Event {
+        going,
+        maybe,
+        declined,
+        mine,
+        ..
+    } = body
+    else {
+        return Ok(());
+    };
+    for (who, answer) in m.rsvps(&row.author, &row.id)? {
+        let Some(a) = Rsvp::of(answer) else { continue };
+        match a {
+            Rsvp::Going => *going += 1,
+            Rsvp::Maybe => *maybe += 1,
+            Rsvp::Declined => *declined += 1,
+        }
+        if who == me {
+            *mine = Some(a);
+        }
+    }
+    Ok(())
+}
+
 /// Decorates stored rows: bodies, quotes, reactions, polls, pins and stars. On the actor.
 pub(crate) fn items(
     m: &Messenger,
@@ -468,6 +529,7 @@ pub(crate) fn items(
             *mine = chosen;
             *closed = final_;
         }
+        tally_rsvps(m, &row, me, &mut body)?;
         let reply_to = quote_in(&row.content).map(|(author, id)| QuoteItem {
             author,
             id,
@@ -1027,6 +1089,37 @@ impl Core {
             ..Default::default()
         };
         self.send(chat, message, preview).await
+    }
+
+    /// Answers an event (GAP-16) for everyone in the chat; the last answer counts.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] when the message isn't an event of `chat`; [`CoreError`].
+    pub async fn rsvp(
+        &self,
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+        answer: Rsvp,
+    ) -> Result<(), CoreError> {
+        use songbird_content::schema::rsvp::Answer;
+        let answer = match answer {
+            Rsvp::Going => Answer::Going,
+            Rsvp::Maybe => Answer::Maybe,
+            Rsvp::Declined => Answer::Declined,
+        };
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.rsvp(&chat, &author, &id, answer).await }))
+            .await?
+            .map_err(|e| match e {
+                songbird_app_core::Error::Malformed => {
+                    CoreError::Invalid("that isn't an event here")
+                }
+                e => e.into(),
+            })?;
+        self.shared().views.touch();
+        Ok(())
     }
 
     /// Shares an event.

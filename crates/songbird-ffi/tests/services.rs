@@ -20,8 +20,8 @@ mod common;
 use common::phone::{Phone, text};
 use common::{random_key, servers};
 use songbird_session::{
-    Audience, CoreError, CoreEvent, Found, MessageBody, NoticeKind, OutgoingFile, Received,
-    SavedContact,
+    Audience, CoreError, CoreEvent, Found, MessageBody, MessageItem, NoticeKind, OutgoingFile,
+    Received, Rsvp, SavedContact,
 };
 use std::time::Duration;
 use tokio::time::timeout;
@@ -331,7 +331,8 @@ async fn the_services_work_end_to_end_with_no_ui() {
         .send_contact(gid, Some(c.id), "Cy".into(), cy_name.clone())
         .await
         .unwrap();
-    ana.core
+    let hike = ana
+        .core
         .send_event(
             gid,
             "Hike".into(),
@@ -357,6 +358,37 @@ async fn the_services_work_end_to_end_with_no_ui() {
             (place && card && event).then_some(())
         })
         .await;
+    // Answers to the event reach everyone; each person's last answer counts (GAP-16).
+    ben.core.rsvp(gid, a.id, hike, Rsvp::Maybe).await.unwrap();
+    ben.core.rsvp(gid, a.id, hike, Rsvp::Going).await.unwrap();
+    cy.core.rsvp(gid, a.id, hike, Rsvp::Declined).await.unwrap();
+    let answers = |m: &MessageItem| match &m.body {
+        MessageBody::Event {
+            going,
+            maybe,
+            declined,
+            mine,
+            ..
+        } => (*going, *maybe, *declined, *mine),
+        _ => (0, 0, 0, None),
+    };
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let m = ana.core.message(a.id, hike).await.unwrap().unwrap();
+            if answers(&m) == (1, 0, 1, None) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the answers didn't reach ana");
+    let at_ben = ben.core.message(a.id, hike).await.unwrap().unwrap();
+    assert_eq!(answers(&at_ben).3, Some(Rsvp::Going));
+    assert!(matches!(
+        ana.core.rsvp(gid, a.id, gid, Rsvp::Going).await,
+        Err(CoreError::Invalid(_))
+    ));
     ana.core
         .set_group_info(gid, Some("Long weekend".into()), None)
         .await

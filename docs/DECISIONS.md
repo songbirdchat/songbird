@@ -199,6 +199,26 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0217 — Event answers (RSVPs) are kept in app-core's store (GAP-16)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: owner (direction: every §15 gap implemented), agent (design)
+- Context: GAP-16. In the NSH app, answering an event never left the device. The content schema
+  already defines `Rsvp` (an event reference, going/maybe/declined, a counter; validated in
+  `songbird-content`), but app-core neither sent nor applied it. `PHX-plan.md` expected no store
+  change. Keeping each person's answer needs one.
+- Decision:
+  - **Store.** Migration 11 adds an `rsvps` table: author, id, responder, answer, counter. Each
+    person's last answer wins by their counter, as reactions do.
+  - **app-core.** `rsvp` sends the existing message and applies it here through `own_event`. A
+    received answer is kept only for an event of that chat, with a known answer and a newer
+    counter, and it emits `Received::RsvpChanged`. Deleting an event deletes its answers.
+  - **Session.** `MessageBody::Event` carries the counts and this account's answer.
+- Consequences: the wire is unchanged, and the store gains one table, migrated forward. The NSH
+  app opens the same store, and its `Ok(_)` arm ignores the new event. `services.rs` checks
+  answers reaching the event's author, the last answer winning, and a non-event refused.
+
 ## D-0216 — Moderators delete others' group messages for everyone (GAP-22)
 
 - Date: 2026-12-06

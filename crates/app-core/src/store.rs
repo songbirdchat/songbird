@@ -62,7 +62,7 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
 }
 
 /// The schema version this code writes.
-pub const SCHEMA: i64 = 10;
+pub const SCHEMA: i64 = 11;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -437,6 +437,18 @@ impl Store {
                    created_ms INTEGER NOT NULL, idem BLOB NOT NULL, epoch INTEGER NOT NULL,
                    body BLOB NOT NULL, commitment BLOB NOT NULL, content BLOB NOT NULL);
                  PRAGMA user_version = 10;",
+            ))?;
+            db(tx.commit())?;
+        }
+        if v < 11 {
+            // Answers to events (RSVPs, GAP-16): the last answer of each person, by their
+            // counter, as reactions keep theirs.
+            let tx = db(self.db.transaction())?;
+            db(tx.execute_batch(
+                "CREATE TABLE rsvps (author BLOB NOT NULL, id BLOB NOT NULL, responder BLOB NOT NULL,
+                   answer INTEGER NOT NULL, counter INTEGER NOT NULL,
+                   PRIMARY KEY (author, id, responder));
+                 PRAGMA user_version = 11;",
             ))?;
             db(tx.commit())?;
         }
@@ -1051,6 +1063,39 @@ impl Store {
         .collect()
     }
 
+    /// Keeps `responder`'s answer to event `id` (by `author`) when its counter is newer than
+    /// the one kept; whether it changed.
+    pub fn rsvp(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        responder: &[u8; 16],
+        answer: i32,
+        counter: u64,
+    ) -> Result<bool> {
+        let n = db(self.db.execute(
+            "INSERT INTO rsvps (author, id, responder, answer, counter) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (author, id, responder) DO UPDATE SET answer = ?4, counter = ?5 WHERE counter < ?5",
+            params![&author[..], &id[..], &responder[..], answer, sql_ms(counter)],
+        ))?;
+        Ok(n > 0)
+    }
+
+    /// An event's answers: (responder, answer).
+    pub fn rsvps(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<([u8; 16], i32)>> {
+        let mut st = db(self
+            .db
+            .prepare("SELECT responder, answer FROM rsvps WHERE author = ?1 AND id = ?2"))?;
+        let rows = db(st.query_map(params![&author[..], &id[..]], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i32>(1)?))
+        }))?;
+        rows.map(|r| {
+            let (a, x) = db(r)?;
+            Ok((arr16(&a)?, x))
+        })
+        .collect()
+    }
+
     /// Deletes a message's content for everyone: the row stays as "deleted", with no text, no
     /// content, no files and no reactions.
     pub fn mark_deleted(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
@@ -1060,6 +1105,10 @@ impl Store {
         ))?;
         db(self.db.execute(
             "DELETE FROM reactions WHERE author = ?1 AND id = ?2",
+            params![&author[..], &id[..]],
+        ))?;
+        db(self.db.execute(
+            "DELETE FROM rsvps WHERE author = ?1 AND id = ?2",
             params![&author[..], &id[..]],
         ))?;
         db(self.db.execute(
@@ -1977,6 +2026,7 @@ mod tests {
              INSERT INTO receipts (author, id, account, level, ms) VALUES (x'01', x'02', x'03', 3, 77);
              DROP TABLE pending_media;
              DROP TABLE group_outbox;
+             DROP TABLE rsvps;
              PRAGMA user_version = 7;",
         )
         .unwrap();

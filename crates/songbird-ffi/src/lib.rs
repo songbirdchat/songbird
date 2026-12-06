@@ -556,9 +556,9 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
                 | Received::RemovedFromGroup { group }
                 | Received::GroupUpdated { group, .. }
                 | Received::GroupRulesBroken { group } => chat(group),
-                Received::TimerChanged { chat: c, .. } | Received::Pinned { chat: c, .. } => {
-                    chat(c)
-                }
+                Received::TimerChanged { chat: c, .. }
+                | Received::Pinned { chat: c, .. }
+                | Received::RsvpChanged { chat: c, .. } => chat(c),
                 Received::Nudge { account } | Received::RequestAnswered { account, .. } => {
                     chat(account)
                 }
