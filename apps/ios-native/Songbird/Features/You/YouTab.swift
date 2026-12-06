@@ -22,11 +22,15 @@ enum SettingsIndex {
 
     /// The rows in WhatsApp's order, each group in turn (SET-3); only pages Songbird has.
     static let groups: [[String]] = [
+        ["Account"],
         ["Lists", "Starred messages"],
     ]
 
     /// Every page, including the ones search alone finds.
     static let entries: [SettingsEntry] = [
+        SettingsEntry(title: "Account", keywords: "security notifications two-step pin delete request info report inactivity", icon: .key) { push(.account) },
+        SettingsEntry(title: "Two-step PIN", keywords: "account security pin", icon: .key) { push(.accountSecurity) },
+        SettingsEntry(title: "Request account info", keywords: "account report data gdpr export", icon: .file) { push(.accountInfo) },
         SettingsEntry(title: "Lists", keywords: "custom chat lists family work filters", icon: .filter) { Nav.shared.push(.lists, on: .you) },
         SettingsEntry(title: "Starred messages", keywords: "saved favourite star", icon: .star) { Nav.shared.push(.starred, on: .you) },
         SettingsEntry(title: "Profile", keywords: "name photo about username link qr status", icon: .user) { push(.profile) },
