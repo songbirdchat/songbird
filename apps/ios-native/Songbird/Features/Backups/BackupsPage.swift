@@ -11,6 +11,7 @@ struct BackupsPage: View {
     @State private var failed = false
     @State private var settingUp = false
     @State private var choosing = false
+    @State private var choosingSecond = false
     @State private var turningOff = false
     @Environment(\.sb) private var sb
 
@@ -52,7 +53,25 @@ struct BackupsPage: View {
         .confirmationDialog("Turn off backups?", isPresented: $turningOff, titleVisibility: .visible) {
             Button("Turn off", role: .destructive, action: turnOff)
         } message: {
-            Text("Your backup in \(settings?.place.label ?? "its place") is deleted, and new messages aren't backed up.")
+            if let second = settings?.second {
+                Text("Your backups in \(settings?.place.label ?? "its place") and \(second.label) are deleted, and new messages aren't backed up.")
+            } else {
+                Text("Your backup in \(settings?.place.label ?? "its place") is deleted, and new messages aren't backed up.")
+            }
+        }
+        .confirmationDialog("Second destination", isPresented: $choosingSecond, titleVisibility: .visible) {
+            if let settings {
+                // A second copy goes where nothing needs a sign-in of its own: Songbird's
+                // servers or a file on this iPhone, never the main place.
+                ForEach([BackupPlace.server, .folder].filter { $0 != settings.place }, id: \.self) { place in
+                    Button(place.label) { setSecond(place) }
+                }
+                if settings.second != nil {
+                    Button("None", role: .destructive) { setSecond(nil) }
+                }
+            }
+        } message: {
+            Text("A second copy keeps your chats safe if one place has a problem. Both are encrypted the same way.")
         }
     }
 
@@ -107,6 +126,11 @@ struct BackupsPage: View {
                         Text("\(s.every.label) · \(s.includeMedia ? "Photos and videos included" : "Messages only")")
                             .sbFont(.small)
                             .foregroundStyle(sb.mutedFg)
+                        if let second = s.second {
+                            Text("A second copy in \(second.label)")
+                                .sbFont(.small)
+                                .foregroundStyle(sb.mutedFg)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -160,6 +184,9 @@ struct BackupsPage: View {
                     IconTile(icon: s.place.icon)
                 } trailing: {
                     EmptyView()
+                }
+                SBRow("Second destination", icon: .layers, subtitle: "Keep a second copy somewhere else", end: .value(s.second?.label ?? "None")) {
+                    choosingSecond = true
                 }
             }
 
@@ -222,6 +249,13 @@ struct BackupsPage: View {
             }
             if thenBackUp { backUpNow() }
         }
+    }
+
+    private func setSecond(_ place: BackupPlace?) {
+        guard var s = settings else { return }
+        s.second = place
+        if place == .folder, s.place != .folder { s.folder = BackupFolder.url?.path ?? "" }
+        save(s, thenBackUp: place != nil)
     }
 
     private func backUpNow() {

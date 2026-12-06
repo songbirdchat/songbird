@@ -78,7 +78,8 @@ struct BackupSetupStep: View {
     @State private var settings = BackupSettings(
         on: true, place: .server, includeMedia: true, every: .day, folder: "",
         nextcloud: NextcloudLogin(url: "", user: "", password: ""),
-        s3: S3Login(endpoint: "", bucket: "", region: "", accessKey: "", secretKey: "")
+        s3: S3Login(endpoint: "", bucket: "", region: "", accessKey: "", secretKey: ""),
+        second: nil
     )
     @State private var typed = ""
     @State private var saving = false
