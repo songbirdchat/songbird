@@ -49,6 +49,10 @@ final class AppModel {
     private(set) var backup: BackupState?
     private(set) var transfer: TransferStage?
     private(set) var plan: PlanInfo?
+    /// What the user chose for themselves: online, away, busy, invisible.
+    private(set) var presence: PresenceChoice = .online
+    /// The contacts' presence as their apps last said.
+    private(set) var contactPresence: [Data: ContactPresence] = [:]
 
     /// Who is typing, by chat (the account, for direct chats), with when it started.
     private(set) var typing: [Data: Date] = [:]
@@ -123,6 +127,11 @@ final class AppModel {
             read(core.backupStates()) { $0.backup = $1 }
             read(core.transferStages()) { $0.transfer = $1 }
             read(core.planStates()) { $0.plan = $1 }
+            presence = core.presence()
+            read(core.presenceChanges()) { $0.presence = $1 }
+            read(core.contactPresences()) { m, l in
+                m.contactPresence = Dictionary(l.contacts.map { ($0.account, $0) }, uniquingKeysWith: { $1 })
+            }
             read(core.events()) { $0.handle($1) }
             watchNetwork(core)
         } catch {

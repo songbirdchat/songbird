@@ -22,6 +22,7 @@ struct ChatRow: View {
                 id: chat.id,
                 size: 52,
                 photo: chat.isGroup ? nil : model.photo(of: chat.id),
+                online: !chat.isGroup && model.contactPresence[chat.id]?.online == true,
                 group: chat.isGroup
             )
             VStack(alignment: .leading, spacing: 3) {

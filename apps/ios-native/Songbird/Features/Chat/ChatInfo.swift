@@ -41,6 +41,9 @@ struct PersonScreen: View {
                 if let u = person?.username, !u.isEmpty {
                     Text(handle(u)).sbFont(.body).foregroundStyle(sb.mutedFg).textSelection(.enabled)
                 }
+                if let p = model.contactPresence[account] {
+                    Text(p.line).sbFont(.small).foregroundStyle(p.online ? sb.primary : sb.mutedFg)
+                }
                 if let p = person, !p.status.isEmpty, p.statusExpiresMs == 0 || p.statusExpiresMs > Times.nowMs {
                     Text("\(p.statusEmoji) \(p.status)").sbFont(.small).foregroundStyle(sb.fg)
                         .padding(.horizontal, 12).padding(.vertical, 6)

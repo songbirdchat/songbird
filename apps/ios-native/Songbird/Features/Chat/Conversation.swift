@@ -155,6 +155,7 @@ struct ConversationScreen: View {
         if chat.blocked { return "Blocked" }
         switch chat.kind {
         case .direct:
+            if let p = model.contactPresence[chatId] { return p.line }
             if chat.timerSecs > 0 { return "Disappearing messages: \(Times.timer(UInt64(chat.timerSecs)))" }
             return "Tap here for contact info"
         case .channel, .announcement:
