@@ -20,7 +20,7 @@ The tests found two bugs, both now fixed:
   that the roles rule refuses (D-0214).
 - `set_timer` accepted any length.
 
-Decisions D-0203 to D-0214.
+Decisions D-0203 to D-0215.
 
 ## What was done
 
@@ -201,6 +201,8 @@ say so.
   It needs its own stack test (back up, erase, restore, read the messages again).
 - **Plans.** Plus, entitlements and the store's receipts (about 1,000 lines in NSH). GAP-8
   (themes gated by Plus) goes with it.
+- **Development TLS on the LAN (D-0215).** The CA and certificate scripts, TLS on the api and
+  delivery, and the development builds' pinned CA.
 - **Joining a call link's room.** Links are made, listed and revoked. Joining one is the call
   controller's work (lobby, admitting people), next to group calls.
 - **Gaps left in the core**:
@@ -247,13 +249,14 @@ say so.
   `Failed(Server 429)`. Such a screen should space its changes or retry after a moment.
   `group_admin.rs` waits for the budget twice.
 - **`Device.current`.** The field is `current`, not `this_device`; the name follows the lint.
-- **Plain HTTP on the LAN is still undecided.** A phone testing against a backend on the LAN is
-  refused by `Endpoint::validate`. I asked for the owner's choice:
-  - (A) a per-machine development CA in `target/`, never committed, pinned only for that
-    endpoint;
-  - (B) a development-only Cargo feature allowing plain HTTP to RFC1918 addresses.
+- **Phones reach a LAN backend over development TLS (D-0215, the owner's choice).** The design:
+  - a per-machine development CA in `target/`, never committed;
+  - a certificate for the Mac's LAN IP;
+  - the api and delivery serving TLS;
+  - development builds trusting that CA only for that endpoint;
+  - no plaintext path in any build.
 
-  I recommended A. Until the owner decides, phone testing uses Songbird's servers or a
-  machine-local backend.
+  It isn't built yet; it's part of what remains in M2. Until it is, phone testing uses
+  Songbird's servers or a machine-local backend.
 - **Build:** `scripts/build-core.sh ios|android`. After changing any FFI type or export, run
   `boltffi generate swift` (and kotlin), or the build stops on a stale descriptor.

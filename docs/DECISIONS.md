@@ -199,6 +199,32 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0215 — Phones test against a LAN backend over development TLS, never plain HTTP
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`); built later in M2, before phone testing needs it
+- Decided by: owner
+- Context: a phone testing against a development backend on the Mac's LAN address is refused,
+  because `Endpoint` allows plain connections only to this machine (loopback). PHX-M1 asked how
+  phones should reach a LAN backend.
+- Options considered:
+  - (A) Development TLS on the LAN: a per-machine development CA, a certificate for the Mac's
+    LAN IP, the api and delivery serving TLS, and development builds trusting that CA for that
+    endpoint only.
+  - (B) A development-only Cargo feature allowing plain HTTP to RFC1918 addresses.
+- Decision: (A), the owner's choice ("Dev TLS on the LAN", the recommended option).
+  - The CA's key and the LAN certificate are made per machine under `target/` and are never
+    committed.
+  - The api and delivery serve TLS on the LAN with that certificate.
+  - Development builds trust that CA only for that endpoint. It is pinned to it, not added to
+    the platform's trust store, and doesn't apply to any other host.
+  - No build has a plaintext path. Plain connections stay limited to this machine (loopback),
+    as now.
+- Consequences: `Endpoint::validate` keeps refusing plain HTTP to anything but loopback. The
+  endpoint gains an optional development CA that release builds never carry. The local stack
+  scripts gain making the CA and certificate. The phones' development builds take the CA from
+  the build, not from the repository.
+
 ## D-0214 — A member's leaving is committed with the roles it changes
 
 - Date: 2026-12-06
