@@ -556,9 +556,13 @@ pub enum SecurityLineKind {
     /// Songbird's key log doesn't match the devices the server lists for them: check the
     /// safety number before sharing anything sensitive.
     KeyLogMismatch,
+    /// This account nudged them (MSG-8).
+    NudgeSent,
+    /// They nudged this account.
+    NudgeReceived,
 }
 
-/// A security line in a chat (this device's own, never sent).
+/// A line in a chat this device keeps (its own, never sent): a security notice or a nudge.
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecurityLine {
@@ -577,6 +581,8 @@ impl From<core::ChatNotice> for SecurityLine {
                     SecurityLineKind::NewDevices { count }
                 }
                 core::ChatNoticeKind::KeyLogMismatch => SecurityLineKind::KeyLogMismatch,
+                core::ChatNoticeKind::NudgeSent => SecurityLineKind::NudgeSent,
+                core::ChatNoticeKind::NudgeReceived => SecurityLineKind::NudgeReceived,
             },
         }
     }

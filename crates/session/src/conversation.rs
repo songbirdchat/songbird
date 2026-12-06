@@ -1399,6 +1399,14 @@ impl Core {
             .actor
             .run(move |m| Box::pin(async move { m.nudge(&account).await }))
             .await??;
+        // "You sent a nudge" in the chat, once some device of theirs got it.
+        if n > 0 {
+            let _ = s
+                .actor
+                .with(move |m| crate::security::keep_nudge(m, &account, true))
+                .await;
+            self.shared().views.touch();
+        }
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 

@@ -10,7 +10,8 @@
 //!   rest of the session.
 //!
 //! The lines are this device's own: kept in its store, never sent or synced, removed with the
-//! chat.
+//! chat. Nudges leave a line the same way ("You sent a nudge", "They sent you a nudge", MSG-8):
+//! a nudge itself is never stored as a message.
 
 use songbird_app_core::kt::Notice;
 
@@ -22,6 +23,8 @@ use crate::views::Views;
 /// The store's codes for a line's kind.
 const NEW_DEVICES: u8 = 1;
 const NOT_IN_LOG: u8 = 2;
+const NUDGE_SENT: u8 = 3;
+const NUDGE_RECEIVED: u8 = 4;
 
 /// What a security line in a chat says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,9 +37,13 @@ pub enum ChatNoticeKind {
     /// Songbird's key log doesn't match the devices the server lists for them: check the
     /// safety number before sharing anything sensitive.
     KeyLogMismatch,
+    /// This account nudged them.
+    NudgeSent,
+    /// They nudged this account.
+    NudgeReceived,
 }
 
-/// A security line in a chat, placed among its messages by time.
+/// A line in a chat, placed among its messages by time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChatNotice {
     /// When this device noticed it (ms).
@@ -64,13 +71,27 @@ impl ChatNotice {
         let kind = match kind {
             NEW_DEVICES => ChatNoticeKind::NewDevices { count },
             NOT_IN_LOG => ChatNoticeKind::KeyLogMismatch,
+            NUDGE_SENT => ChatNoticeKind::NudgeSent,
+            NUDGE_RECEIVED => ChatNoticeKind::NudgeReceived,
             _ => return None,
         };
         Some(Self { at_ms, kind })
     }
 }
 
-/// `chat`'s security lines since `since_ms`, oldest first.
+/// Keeps the line a nudge leaves in the direct chat with `account` (`sent`: this account
+/// nudged them).
+pub(crate) fn keep_nudge(
+    m: &crate::actor::Core,
+    account: &[u8; 16],
+    sent: bool,
+) -> songbird_app_core::Result<()> {
+    let kind = if sent { NUDGE_SENT } else { NUDGE_RECEIVED };
+    m.store
+        .add_chat_notice(account, crate::chats::now_ms(), kind, 0)
+}
+
+/// `chat`'s lines since `since_ms`, oldest first.
 pub(crate) fn lines(
     m: &crate::actor::Core,
     chat: &[u8; 16],
@@ -170,6 +191,14 @@ mod tests {
         assert_eq!(
             ChatNotice::from_row((6, NOT_IN_LOG, 0)).map(|n| n.kind),
             Some(ChatNoticeKind::KeyLogMismatch)
+        );
+        assert_eq!(
+            ChatNotice::from_row((8, NUDGE_SENT, 0)).map(|n| n.kind),
+            Some(ChatNoticeKind::NudgeSent)
+        );
+        assert_eq!(
+            ChatNotice::from_row((9, NUDGE_RECEIVED, 0)).map(|n| n.kind),
+            Some(ChatNoticeKind::NudgeReceived)
         );
         assert_eq!(ChatNotice::from_row((7, 9, 0)), None);
     }

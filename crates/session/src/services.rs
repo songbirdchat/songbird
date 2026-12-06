@@ -292,6 +292,17 @@ impl Hooks {
             Received::ProfileChanged { account, .. } => self.refresh_profile(*account),
             Received::Joined { group } => groups::mark(&self.records, group, true),
             Received::RemovedFromGroup { group } => groups::mark(&self.records, group, false),
+            // "They sent you a nudge" in the chat (the caller dropped it if nudges are off).
+            Received::Nudge { account } => {
+                let (actor, views, account) =
+                    (self.actor.clone(), Arc::clone(&self.views), *account);
+                tokio::spawn(async move {
+                    let _ = actor
+                        .with(move |m| security::keep_nudge(m, &account, false))
+                        .await;
+                    views.touch();
+                });
+            }
             _ => {}
         }
         if matches!(r, Received::Message(_) | Received::Reaction { .. }) {
