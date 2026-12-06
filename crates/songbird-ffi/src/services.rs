@@ -1319,6 +1319,60 @@ pub struct Factors {
     pub passkeys: u32,
 }
 
+// ---------------------------------------------------------------------- app lock
+
+/// Whether the app lock is on, and how the passcode's guesses stand.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockStatus {
+    /// A passcode is set and the lock is on.
+    pub on: bool,
+    /// Wrong guesses since the last right one.
+    pub wrong: u32,
+    /// The wait before the next guess (ms); 0 when one may be made now.
+    pub wait_ms: u64,
+}
+
+impl From<songbird_session::LockStatus> for LockStatus {
+    fn from(s: songbird_session::LockStatus) -> Self {
+        Self {
+            on: s.on,
+            wrong: s.wrong,
+            wait_ms: s.wait_ms,
+        }
+    }
+}
+
+/// What a passcode opened.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlock {
+    /// It was right.
+    Opened,
+    /// It was wrong: the count and the wait it earned (ms).
+    Wrong {
+        /// Wrong guesses since the last right one.
+        wrong: u32,
+        /// The wait before the next guess (ms).
+        wait_ms: u64,
+    },
+    /// A wait is still running: nothing was checked.
+    Waiting {
+        /// The wait left (ms).
+        wait_ms: u64,
+    },
+}
+
+impl From<songbird_session::Unlock> for Unlock {
+    fn from(u: songbird_session::Unlock) -> Self {
+        match u {
+            songbird_session::Unlock::Opened => Self::Opened,
+            songbird_session::Unlock::Wrong { wrong, wait_ms } => Self::Wrong { wrong, wait_ms },
+            songbird_session::Unlock::Waiting { wait_ms } => Self::Waiting { wait_ms },
+        }
+    }
+}
+
 // ---------------------------------------------------------------------- presence
 
 /// What the user chose for themselves (SET-1's presence pills).
@@ -3018,5 +3072,51 @@ impl SongbirdCore {
     /// On a linked device: logs this device out and erases the account here.
     pub fn forget_this_device(&self) -> Result<(), CoreFailure> {
         Ok(self.core()?.forget_this_device()?)
+    }
+
+    // ------------------------------------------------------------------ app lock
+
+    /// Whether the app lock is on, and the passcode's guesses and wait.
+    pub async fn app_lock_status(&self) -> Result<LockStatus, CoreFailure> {
+        self.on_core(|core| async move { core.app_lock_status().await })
+            .await
+            .map(Into::into)
+    }
+
+    /// Sets the six-digit passcode and turns the lock on (kept on this device as a slow hash).
+    pub async fn set_app_passcode(&self, code: String) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.set_app_passcode(code).await })
+            .await
+    }
+
+    /// Checks a passcode on the lock screen.
+    pub async fn check_app_passcode(&self, code: String) -> Result<Unlock, CoreFailure> {
+        self.on_core(|core| async move { core.check_app_passcode(code).await })
+            .await
+            .map(Into::into)
+    }
+
+    /// Face ID or a fingerprint opened the lock: the guesses start again.
+    pub async fn app_lock_opened(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.app_lock_opened().await })
+            .await
+    }
+
+    /// Turns the lock off with the passcode.
+    pub async fn turn_off_app_lock(&self, code: String) -> Result<Unlock, CoreFailure> {
+        self.on_core(|core| async move { core.turn_off_app_lock(code).await })
+            .await
+            .map(Into::into)
+    }
+
+    /// The app went to the background.
+    pub fn app_went_away(&self) -> Result<(), CoreFailure> {
+        self.core()?.app_went_away();
+        Ok(())
+    }
+
+    /// The app came back: whether the lock is due.
+    pub fn app_came_back(&self) -> Result<bool, CoreFailure> {
+        Ok(self.core()?.app_came_back())
     }
 }

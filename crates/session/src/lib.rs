@@ -14,6 +14,7 @@
 mod account;
 mod actor;
 mod answers;
+mod applock;
 mod autoload;
 mod backup;
 mod calls;
@@ -53,6 +54,7 @@ mod views;
 mod wire;
 
 pub use crate::account::RegisterError;
+pub use crate::applock::{FREE_TRIES, LockStatus, PASSCODE_DIGITS, Unlock};
 pub use crate::actor::{Actor, Stopped};
 pub use crate::backup::{
     BackupConfig, BackupDestination, BackupDone, BackupFrequency, BackupProgress, BackupStatus,

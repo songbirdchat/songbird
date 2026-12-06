@@ -20,6 +20,10 @@ pub(crate) mod key {
     pub(crate) const DEVICE_SETTINGS: &str = "app.device_settings";
     /// Unsent drafts per chat.
     pub(crate) const DRAFTS: &str = "app.drafts";
+    /// The app lock's salt and passcode hash (`applock.rs`): this device's only.
+    pub(crate) const APP_LOCK: &str = "app.app_lock";
+    /// The app lock's wrong guesses and the wait left.
+    pub(crate) const APP_LOCK_TRIES: &str = "app.app_lock_tries";
     /// Chats locked on this device (never synced: a lock is about who holds the device).
     pub(crate) const LOCKED: &str = "app.locked";
     /// Names this device gave the account's devices.

@@ -55,6 +55,8 @@ pub(crate) struct Views {
     pub(crate) plan: Observable<crate::plans::Entitlement>,
     /// The user's presence and their contacts' (`presence.rs`).
     pub(crate) presence: Arc<crate::presence::Presence>,
+    /// The app lock's guesses and when the app went away (`applock.rs`).
+    pub(crate) app_lock: crate::applock::AppLock,
     dirty: Notify,
 }
 
@@ -76,6 +78,7 @@ impl Views {
             transfer: Observable::new(crate::backup::TransferState::default()),
             plan: Observable::new(crate::plans::Entitlement::default()),
             presence: Arc::new(crate::presence::Presence::new()),
+            app_lock: crate::applock::AppLock::default(),
             dirty: Notify::new(),
         })
     }
@@ -105,5 +108,6 @@ impl Views {
         self.backup.set(crate::backup::BackupStatus::default());
         self.plan.set(crate::plans::Entitlement::default());
         self.presence.stop();
+        self.app_lock.reset();
     }
 }
