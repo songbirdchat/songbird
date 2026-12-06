@@ -199,6 +199,32 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0202 — The native apps take `chat.songbird.app` now, not at M6
+
+- Date: 2026-12-06
+- Status: accepted. It replaces D-0193's "the phone shells use `chat.songbird.phx`… M6 switches
+  them".
+- Decided by: owner
+- Context: the shells used `chat.songbird.phx` so they could sit beside the NSH app
+  (`chat.songbird.app`) on the same phones. The owner doesn't want a codename on an installed
+  app.
+- Options considered:
+  - Take `chat.songbird.app` now. Chosen.
+  - Another temporary id until M6 (`chat.songbird.next`, `chat.songbird.native`).
+- Decision:
+  - iOS `Songbird` is `chat.songbird.app`, and its core framework is `chat.songbird.app.core`.
+  - Android `applicationId` is `chat.songbird.app`, matching its namespace.
+  - "PHX" stays as the plan's internal name in docs and branches.
+- Consequences:
+  - Installing the native app replaces the NSH app on a phone. Both apps are signed by the
+    same team (iOS) and the same debug key (Android), so it installs as an update, and the
+    NSH app's files stay in the container. The native core keeps its own files
+    (`Songbird/songbird-vault.bin`) and its own vault key (`chat.songbird.vault`), so it never
+    reads the NSH app's.
+  - The NSH app, as the reference, now runs on the simulator or the Mac, or is reinstalled
+    from `apps/ui` when it's needed.
+  - APNs and FCM are set up once, for the final id (P08's push hosts, M3).
+
 ## D-0201 — The Android core: one `JNI_OnLoad`, and the C++ runtime linked in
 
 - Date: 2026-12-06

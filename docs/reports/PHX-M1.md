@@ -14,7 +14,7 @@ Milestone M1 of `PHX-plan.md` (D-0190): the runtime, store, vault, HTTP, deliver
 - a restarted core keeps its account, messages and keys.
 
 The test passed in 8–10 s on every run (four in a row). Both phone shells start the core and
-reach Ready: the iOS simulator, the owner's iPhone and the Android emulator. Decisions D-0194 to D-0201.
+reach Ready: the iOS simulator, the owner's iPhone and the Android emulator. Decisions D-0194 to D-0202.
 
 ## What was done
 
@@ -162,6 +162,8 @@ On Ubuntu:
 - **Server choice and the app group.** The shells use Songbird's public servers
   (`songbird.chat`). Choosing a server is onboarding's. On iOS, the data directory moves to the
   app group's container when the NotificationService joins (M3).
+- **App id: `chat.songbird.app` on both phones (D-0202, the owner's call).** Installing the
+  native app replaces the NSH app on that phone. Push (APNs, FCM) is set up for that id.
 - **Build:** `scripts/build-core.sh ios|android` is the only supported way to build the phones'
   core. Run Cargo for `songbird-ffi` from its own directory.
 - **Simulator builds that touch the Keychain** need signing (`CODE_SIGN_IDENTITY=-`). Unsigned,

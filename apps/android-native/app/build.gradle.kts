@@ -15,9 +15,8 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 1 } }
 
     defaultConfig {
-        // Its own id while the NSH app (chat.songbird.app) is the reference on the same phones;
-        // it becomes chat.songbird.app when it replaces it (M6, PHX-plan.md).
-        applicationId = "chat.songbird.phx"
+        // The app's real id, the NSH app's (D-0202): installing it replaces the NSH app.
+        applicationId = "chat.songbird.app"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

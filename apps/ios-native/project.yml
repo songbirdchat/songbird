@@ -29,7 +29,7 @@ targets:
         group: Generated
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.phx.core
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.app.core
         SWIFT_VERSION: "5.0"
         SWIFT_STRICT_CONCURRENCY: minimal
         GENERATE_INFOPLIST_FILE: YES
@@ -45,9 +45,8 @@ targets:
       - target: SongbirdCore
     settings:
       base:
-        # Its own id while the NSH app (chat.songbird.app) is the reference on the same phones;
-        # it becomes chat.songbird.app when it replaces it (M6, PHX-plan.md).
-        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.phx
+        # The app's real id, the NSH app's (D-0202): installing it replaces the NSH app.
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.app
         PRODUCT_NAME: Songbird
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
