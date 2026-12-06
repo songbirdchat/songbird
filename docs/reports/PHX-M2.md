@@ -9,7 +9,7 @@ frozen reference).
 groups, contacts, settings sync, media, notification rules, call history and call links, the
 account's PIN, report and deletion, and devices and linking. Each is tested headless against the
 compose stack, and the tests run in CI's `core` job. Both phone shells reach Ready on the new
-core: the iOS simulator and the Android emulator.
+core: the iOS simulator, the owner's iPhone and the Android emulator.
 
 **The core's gaps from `PHX-features.md` §15 are closed where the core can close them alone:**
 GAP-16, GAP-18, GAP-21, GAP-22 and GAP-24 in full, and GAP-3 except `protect_ip_in_calls`. The
@@ -189,16 +189,13 @@ say so.
 | `scripts/build-core.sh ios`, `xcodebuild` for the simulator | built |
 | iOS simulator (iPhone 18 Pro), rebuilt on 5442d90 | **Ready**: `PHX-M2/ios-simulator-core.png` |
 | `xcodebuild` for the iPhone (signed, team 69QGT49729), rebuilt on 5442d90 | built; installed and launched on the iPhone 18 Pro Max through VMPal; no crash reports |
+| The owner's iPhone 18 Pro Max (iOS 27.2.1), through VMPal | **Ready**: `PHX-M2/iphone-core.jpg`, read from the screen's tree and a screenshot |
 | `scripts/build-core.sh android`, `gradle assembleDebug` | built |
 | Android emulator `songbird-pixel`, rebuilt on 5442d90 | **Ready**, no crash in logcat: `PHX-M2/android-emulator-core.png` |
 | `apps/ui` (NSH) | unchanged; `cargo check --locked` passes against the changed app-core |
 
 ## Not verified, and why
 
-- **The iPhone's screen.** The signed build installed and launched on the iPhone 18 Pro Max
-  through VMPal, with no crash reports. The phone was locked (`passcodeRequired`), so VMPal
-  couldn't read its screen to confirm "Ready". Unlocking it is the owner's step. It's the same
-  build that reads Ready on the simulator.
 - **The `core` CI job on GitHub.** Nothing was pushed, as asked.
 - **Root `cargo fmt --check`** still flags `crates/router/tests/valkey_live.rs` and
   `apps/calls-media/src/lib.rs`. This branch doesn't touch either, and M1 noted the same.
