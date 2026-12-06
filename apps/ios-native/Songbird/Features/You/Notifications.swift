@@ -20,6 +20,11 @@ struct NotificationsPage: View {
                 Banner(tone: .warning, icon: .bellOff, text: "Notifications are off for Songbird in your device's settings. Nothing below shows until you turn them on.", action: ("Open Settings", openSettings))
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
+            } else if allowed == .notDetermined {
+                // Skipped in onboarding: asked here, the one place it still can be.
+                Banner(tone: .info, icon: .bell, text: "Songbird hasn't asked to show notifications yet. Until you allow them, nothing below shows.", action: ("Allow notifications", allow))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
             }
 
             SectionTitle("Messages")
@@ -58,6 +63,13 @@ struct NotificationsPage: View {
         .navigationTitle("Notifications")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: phase) { if phase == .active { allowed = await Notices.status() } }
+    }
+
+    private func allow() {
+        Task {
+            if await Notices.ask() { Push.register() }
+            allowed = await Notices.status()
+        }
     }
 
     private func note(_ icon: Icon, _ title: String, _ line: String) -> some View {
