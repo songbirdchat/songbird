@@ -1349,6 +1349,8 @@ pub(crate) struct Transfer {
     sending: Option<transfer::Channel<tokio::net::TcpStream>>,
     /// The new phone: the user's answer to "do the digits match?".
     confirm: Option<tokio::sync::oneshot::Sender<bool>>,
+    /// The old phone, while sending: records written so far, and in all (BK-7).
+    progress: Option<(Arc<AtomicU32>, u32)>,
 }
 
 impl std::fmt::Debug for Transfer {
@@ -1670,6 +1672,24 @@ impl Core {
         Ok(digits)
     }
 
+    /// The old phone's progress while it sends (BK-7): records written and in all, or `None`
+    /// when nothing is being sent.
+    #[must_use]
+    pub fn transfer_progress(&self) -> Option<BackupProgress> {
+        let t = self
+            .shared()
+            .transfer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        t.progress.as_ref().map(|(done, total)| {
+            let done = done.load(Ordering::Relaxed);
+            BackupProgress {
+                done,
+                total: (*total).max(done),
+            }
+        })
+    }
+
     /// The old phone, after the user compared the digits: sends everything, with a hand-over
     /// that makes the new phone this account's main phone.
     ///
@@ -1708,12 +1728,24 @@ impl Core {
                 let snap = snapshot(&shared, &session, true).await?;
                 let pipe = Arc::new(PipeStore::new(ch, &hello).await.map_err(|_| failed())?);
                 let done = Arc::new(AtomicU32::new(0));
-                run::backup(pipe.clone(), keys, None, options(), move |w| {
+                let progress = |p| {
+                    shared
+                        .transfer
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .progress = p;
+                };
+                progress(Some((Arc::clone(&done), snap.total)));
+                let sent = run::backup(pipe.clone(), keys, None, options(), move |w| {
                     write_all(w, snap, &done)
                 })
-                .await
-                .map_err(|_| failed())?;
-                pipe.finish().await.map_err(|_| failed())
+                .await;
+                let finished = match sent {
+                    Ok(_) => pipe.finish().await.map_err(|_| failed()),
+                    Err(_) => Err(failed()),
+                };
+                progress(None);
+                finished
             })
             .await
             .map_err(|_| CoreError::Stopped(crate::actor::Stopped))?

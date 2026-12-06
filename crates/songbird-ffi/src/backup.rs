@@ -185,6 +185,14 @@ impl From<BackupSettings> for core::BackupConfig {
     }
 }
 
+/// How far the old phone's transfer has got: records written, of `total`.
+#[data]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransferProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
 /// Backups as the screens show them.
 #[data]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -402,6 +410,18 @@ impl SongbirdCore {
         self.on_core(move |core| async move { core.restore_backup(from.into(), key, pin).await })
             .await
             .map(RestoreResult::from)
+    }
+
+    /// The old phone's progress while it sends (BK-7): records written and in all; both 0 when
+    /// nothing is being sent.
+    pub fn transfer_progress(&self) -> TransferProgress {
+        self.core()
+            .ok()
+            .and_then(|c| c.transfer_progress())
+            .map_or_else(TransferProgress::default, |p| TransferProgress {
+                done: p.done,
+                total: p.total,
+            })
     }
 
     /// The transfer now.
