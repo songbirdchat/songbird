@@ -14,7 +14,7 @@ Milestone M1 of `PHX-plan.md` (D-0190): the runtime, store, vault, HTTP, deliver
 - a restarted core keeps its account, messages and keys.
 
 The test passed in 8–10 s on every run (four in a row). Both phone shells start the core and
-reach Ready: the iOS simulator and the Android emulator. Decisions D-0194 to D-0201.
+reach Ready: the iOS simulator, the owner's iPhone and the Android emulator. Decisions D-0194 to D-0201.
 
 ## What was done
 
@@ -121,17 +121,13 @@ On Ubuntu:
 | `scripts/build-core.sh ios dev` | device and simulator libraries, Swift bindings |
 | `xcodebuild` for the simulator and for the iPhone (signed) | both build |
 | iOS simulator (iPhone 18 Pro) | **Ready**: `PHX-M1/ios-simulator-core.png` |
+| iPhone 18 Pro Max (iOS 27.2.1, signed build, launched through VMPal) | **Ready**: the screen reads "Songbird", "Ready" (VMPal's accessibility tree); no crash reports |
 | `scripts/build-core.sh android`, `gradle assembleDebug` | built |
 | Android emulator `songbird-pixel` (Android 16, arm64) | **Ready**: `PHX-M1/android-emulator-core.png` |
 | `apps/ui` (NSH) | unchanged; `cargo check --locked` passes |
 
 ## Not verified, and why
 
-- **The core on the owner's iPhone.** The signed build installed on the iPhone 18 Pro Max
-  through VMPal. iOS refused to launch it because the phone was locked ("Unable to launch …
-  because the device was not, or could not be, unlocked"). Unlocking needs the owner's
-  passcode. To check it, unlock the phone and open Songbird (`chat.songbird.phx`, beside the
-  NSH app): it should show "Ready".
 - **The `core` CI job.** It hasn't run on GitHub: nothing was pushed, as asked. libwebrtc has
   never been built on Linux in this repository. The apt packages (GLib and libva headers) come
   from webrtc-sys's build script and may need adding to on the first run.
