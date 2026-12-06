@@ -19,6 +19,7 @@
     reason = "BoltFFI's #[export] and #[data] expand to the extern \"C\" ABI; no hand-written unsafe code is here"
 )]
 
+mod backup;
 pub mod media;
 mod services;
 
@@ -763,6 +764,8 @@ pub struct SongbirdCore {
     events: Arc<EventSubscription<CoreEvent>>,
     /// The services' state streams.
     views: services::Streams,
+    /// Backups and the transfer.
+    backups: backup::Streams,
 }
 
 impl std::fmt::Debug for SongbirdCore {
@@ -877,9 +880,11 @@ impl SongbirdCore {
             calls: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             events: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             views: services::Streams::new(),
+            backups: backup::Streams::new(),
             core: Mutex::new(None),
         };
         this.views.feed(&core);
+        this.backups.feed(&core);
         feed(
             &core,
             core.lifecycle().changes(),

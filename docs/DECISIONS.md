@@ -199,6 +199,71 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0224 — Backups, restore, account recovery and the transfer move into the core
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent (port of the NSH app's `backend/backup.rs`, on D-0121–D-0125, D-0130,
+  D-0134 and D-0165)
+- Context: The NSH app backed up, restored and transferred through `backend/backup.rs` over
+  `songbird-backup-format` and `songbird-backup-storage`. The core had none of it, and no way
+  to recover an account on a new phone. The api's vault and blinded vault tokens were built
+  (D-0121, D-0130) but no client of the core asked for them.
+- Decision:
+  - **The recovery key** is made the first time it's asked for and kept in the vault
+    (`recovery_secret`). Everything a backup holds is encrypted under keys derived from it.
+  - **Destinations**: Songbird's vault, a folder, Nextcloud (`WebDAV`) and S3 work now. iCloud
+    Drive, Google Drive, `OneDrive` and Dropbox are listed with the reason they wait (GAP-7:
+    Songbird's own sign-in with each service). Settings are checked before they're kept:
+    `https` only, except a loopback address, and an S3 bucket name.
+  - **What a backup holds**, in PROTOCOL §11.5's order:
+    - the account: its ID, the account identity key's seed on the main phone, the record store's
+      key, the username and the server's name;
+    - the profile;
+    - every synced record and every device-only setting (`d/<name>`);
+    - every chat and message app-core keeps, with this device's files when "Include media" is
+      on, read from a second connection to the store (D-0165).
+    The records are synced first, so a backup and the account's records agree.
+  - **The vault's passes** are asked of the api as this account, blinded, and checked against
+    the token key: a release build trusts only the keys it ships; a development build pins the
+    first key it sees and refuses any other (`tokens.rs`). Day passes are fetched a week ahead
+    when backups go to the vault (D-0134).
+  - **Scheduled backups** are checked a minute after the session opens and every ten minutes
+    after, and run when the chosen period (a day, a week, a month) has passed. The progress,
+    the last backup and the last problem are an `Observable` the screens follow. Each
+    destination's last generation is kept, so an older backup there is refused (rollback).
+  - **Restoring** verifies the whole backup before anything changes.
+    - On a device with no account, the account is **recovered** first (PROTOCOL §4.11): the
+      backup's account identity key signs this device in as the main phone, with the account's
+      PIN if it has one. A backup from a linked device, or from another server, is refused.
+      The record store's key comes back, so the records follow by sync; the vault marks the
+      account recovered, and publishing then leaves its profile alone.
+    - A recovered session never shares a blank profile or its own profile key before the sync:
+      the account's come with it.
+    - With an account, the backup must be the same account's.
+    - Then: the records the server lacks, the device's own settings, every chat, message and
+      file, and the groups joined again by external commit. The key becomes this device's
+      recovery key, and backups go on where they were.
+  - **The transfer** (PROTOCOL §11.7): the new phone listens and shows a code, the old one
+    connects, both show the same six digits, and nothing is answered or applied before the new
+    phone's user says they match (D-0125). The old phone sends a one-time backup with a
+    hand-over, so the new phone recovers the account without a PIN.
+  - **The FFI** gains the backup settings, the recovery key, `back_up_now`, `delete_backup`,
+    `restore_backup`, the transfer's four calls, and the backup and transfer streams.
+- Consequences:
+  - The test harness runs the api with `[api.vault]` (its bucket on the stack's `RustFS`) and
+    `[api.tokens]`.
+  - Tests: `tests/backups.rs` on the compose stack:
+    - backups to the vault (with blinded passes), a folder and an S3 bucket;
+    - a mistyped key is refused;
+    - a new phone restores from the vault: the account is recovered as its main phone, the
+      messages, chat and profile come back, and it writes to and hears from a contact;
+    - the folder's and the bucket's backups open too;
+    - the transfer moves the account to another new phone once the digits match.
+  - The iPhone shell needs a local-network usage description before the transfer runs there.
+  - A records edit made right after registration could wait for the 30-second sync period; a
+    backup no longer depends on that, but the delay is left as a follow-up.
+
 ## D-0223 — The core joins call links' calls, as the NSH app did
 
 - Date: 2026-12-06

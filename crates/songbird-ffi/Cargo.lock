@@ -4300,6 +4300,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "songbird-backup-format"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "chacha20poly1305",
+ "getrandom 0.4.3",
+ "prost",
+ "songbird-proto",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "songbird-backup-storage"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "bytes",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "songbird-backup-format",
+ "songbird-proto",
+ "songbird-s3",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots 1.0.12",
+ "zeroize",
+]
+
+[[package]]
 name = "songbird-calls-media"
 version = "0.1.0"
 dependencies = [
@@ -4357,7 +4396,9 @@ dependencies = [
  "log",
  "rcgen",
  "songbird-calls-media",
+ "songbird-s3",
  "songbird-session",
+ "songbird-types",
  "tempfile",
  "tokio",
  "zeroize",
@@ -4410,9 +4451,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "songbird-s3"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "bytes",
+ "futures-core",
+ "hex",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-pki-types",
+ "songbird-types",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "zeroize",
+]
+
+[[package]]
 name = "songbird-session"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "aws-lc-rs",
  "bytes",
  "futures-util",
@@ -4426,6 +4487,8 @@ dependencies = [
  "serde",
  "serde_json",
  "songbird-app-core",
+ "songbird-backup-format",
+ "songbird-backup-storage",
  "songbird-client",
  "songbird-content",
  "songbird-groups",
@@ -4433,6 +4496,7 @@ dependencies = [
  "songbird-pow",
  "songbird-proto",
  "songbird-sync",
+ "songbird-tokens",
  "songbird-types",
  "thiserror 2.0.21",
  "tokio",
@@ -4451,6 +4515,18 @@ dependencies = [
  "songbird-proto",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "songbird-tokens"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "curve25519-dalek 5.0.0",
+ "getrandom 0.4.3",
+ "hex",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

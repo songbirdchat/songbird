@@ -15,6 +15,7 @@ mod account;
 mod actor;
 mod answers;
 mod autoload;
+mod backup;
 mod calls;
 mod calls_log;
 mod chats;
@@ -42,6 +43,7 @@ mod security;
 mod services;
 mod settings;
 mod tls;
+mod tokens;
 mod uploads;
 mod vault;
 mod views;
@@ -49,6 +51,10 @@ mod wire;
 
 pub use crate::account::RegisterError;
 pub use crate::actor::{Actor, Stopped};
+pub use crate::backup::{
+    BackupConfig, BackupDestination, BackupDone, BackupFrequency, BackupProgress, BackupStatus,
+    NextcloudAccount, RestoreSummary, S3Account, TransferState,
+};
 pub use crate::calls::{
     CallError, CallMedia, CallPhase, CallState, Calls, EndReason, KeySource, LinkCall, LobbyGuest,
     MediaError, Participant, Room, RoomEvent,

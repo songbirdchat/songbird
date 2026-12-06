@@ -30,6 +30,16 @@ pub(crate) mod key {
     pub(crate) const USERNAME_LINK: &str = "app.username_link";
     /// The call history.
     pub(crate) const CALL_HISTORY: &str = "app.call_history";
+    /// The backup settings (device-only, with the destination's sign-in).
+    pub(crate) const BACKUP: &str = "app.backup";
+    /// Each backup's last generation and manifest hash seen, against rollback (D-0165).
+    pub(crate) const BACKUP_SEEN: &str = "app.backup_seen";
+    /// When the last backup finished, and what it uploaded.
+    pub(crate) const BACKUP_LAST: &str = "app.backup_last";
+    /// The token key a development build pinned on first use (`tokens.rs`).
+    pub(crate) const TOKEN_PIN: &str = "app.token_pin";
+    /// The vault's day passes fetched ahead, by UTC day (D-0134).
+    pub(crate) const VAULT_PASSES: &str = "app.vault_passes";
 }
 
 /// The value under `key`, or `None` when absent or not what `T` reads (a newer core's record).

@@ -1,0 +1,423 @@
+//! Backups, restore and the transfer to a new phone for the apps (PHX-M2, D-0224): the
+//! settings, the recovery key, a backup now, restoring (which recovers the account on a new
+//! device), and the transfer's steps. Backups and the transfer cross as a snapshot and a stream
+//! each.
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "BoltFFI's exports take their arguments as owned values from the other side"
+)]
+
+use std::sync::Arc;
+
+use boltffi::{EventSubscription, data, export};
+use songbird_session as core;
+use songbird_session::Core;
+
+use crate::{CoreFailure, STREAM_BUFFER, SongbirdCore, feed};
+
+/// Where backups go.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupPlace {
+    /// Songbird's vault, on the account's server.
+    Server,
+    /// A folder on this device.
+    Folder,
+    /// A Nextcloud (or any `WebDAV`) server.
+    Nextcloud,
+    /// An S3 bucket.
+    S3,
+    /// iCloud Drive (not yet: GAP-7).
+    ICloudDrive,
+    /// Google Drive (not yet: GAP-7).
+    GoogleDrive,
+    /// `OneDrive` (not yet: GAP-7).
+    OneDrive,
+    /// Dropbox (not yet: GAP-7).
+    Dropbox,
+}
+
+impl From<core::BackupDestination> for BackupPlace {
+    fn from(d: core::BackupDestination) -> Self {
+        use core::BackupDestination as D;
+        match d {
+            D::Server => Self::Server,
+            D::Folder => Self::Folder,
+            D::Nextcloud => Self::Nextcloud,
+            D::S3 => Self::S3,
+            D::ICloudDrive => Self::ICloudDrive,
+            D::GoogleDrive => Self::GoogleDrive,
+            D::OneDrive => Self::OneDrive,
+            D::Dropbox => Self::Dropbox,
+        }
+    }
+}
+
+impl From<BackupPlace> for core::BackupDestination {
+    fn from(d: BackupPlace) -> Self {
+        use BackupPlace as P;
+        match d {
+            P::Server => Self::Server,
+            P::Folder => Self::Folder,
+            P::Nextcloud => Self::Nextcloud,
+            P::S3 => Self::S3,
+            P::ICloudDrive => Self::ICloudDrive,
+            P::GoogleDrive => Self::GoogleDrive,
+            P::OneDrive => Self::OneDrive,
+            P::Dropbox => Self::Dropbox,
+        }
+    }
+}
+
+/// How often scheduled backups run.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupEvery {
+    Day,
+    Week,
+    Month,
+}
+
+/// A Nextcloud (`WebDAV`) sign-in.
+#[data]
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct NextcloudLogin {
+    /// The `WebDAV` folder's address.
+    pub url: String,
+    pub user: String,
+    /// An app password.
+    pub password: String,
+}
+
+impl std::fmt::Debug for NextcloudLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NextcloudLogin").finish_non_exhaustive()
+    }
+}
+
+/// An S3 bucket's sign-in.
+#[data]
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct S3Login {
+    pub endpoint: String,
+    pub bucket: String,
+    /// `us-east-1` when empty.
+    pub region: String,
+    pub access_key: String,
+    pub secret_key: String,
+}
+
+impl std::fmt::Debug for S3Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Login").finish_non_exhaustive()
+    }
+}
+
+/// The backup settings (this device's own).
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSettings {
+    /// Scheduled backups run.
+    pub on: bool,
+    pub place: BackupPlace,
+    /// The files this device has go in too.
+    pub include_media: bool,
+    pub every: BackupEvery,
+    /// The folder for [`BackupPlace::Folder`]; empty for the app's own.
+    pub folder: String,
+    pub nextcloud: NextcloudLogin,
+    pub s3: S3Login,
+}
+
+impl From<core::BackupConfig> for BackupSettings {
+    fn from(c: core::BackupConfig) -> Self {
+        Self {
+            on: c.on,
+            place: c.destination.into(),
+            include_media: c.include_media,
+            every: match c.frequency {
+                core::BackupFrequency::Daily => BackupEvery::Day,
+                core::BackupFrequency::Weekly => BackupEvery::Week,
+                core::BackupFrequency::Monthly => BackupEvery::Month,
+            },
+            folder: c.folder,
+            nextcloud: NextcloudLogin {
+                url: c.nextcloud.url,
+                user: c.nextcloud.user,
+                password: c.nextcloud.password,
+            },
+            s3: S3Login {
+                endpoint: c.s3.endpoint,
+                bucket: c.s3.bucket,
+                region: c.s3.region,
+                access_key: c.s3.access_key,
+                secret_key: c.s3.secret_key,
+            },
+        }
+    }
+}
+
+impl From<BackupSettings> for core::BackupConfig {
+    fn from(s: BackupSettings) -> Self {
+        Self {
+            on: s.on,
+            destination: s.place.into(),
+            include_media: s.include_media,
+            frequency: match s.every {
+                BackupEvery::Day => core::BackupFrequency::Daily,
+                BackupEvery::Week => core::BackupFrequency::Weekly,
+                BackupEvery::Month => core::BackupFrequency::Monthly,
+            },
+            folder: s.folder,
+            nextcloud: core::NextcloudAccount {
+                url: s.nextcloud.url,
+                user: s.nextcloud.user,
+                password: s.nextcloud.password,
+            },
+            s3: core::S3Account {
+                endpoint: s.s3.endpoint,
+                bucket: s.s3.bucket,
+                region: s.s3.region,
+                access_key: s.s3.access_key,
+                secret_key: s.s3.secret_key,
+            },
+        }
+    }
+}
+
+/// Backups as the screens show them.
+#[data]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupState {
+    /// A backup goes on.
+    pub running: bool,
+    /// Its records written, of `total` (an estimate).
+    pub done: u32,
+    pub total: u32,
+    /// When the last one finished (ms; 0: never).
+    pub last_ms: u64,
+    /// What it uploaded (bytes).
+    pub last_bytes: u64,
+    /// Why the last one failed, in words.
+    pub problem: Option<String>,
+}
+
+impl From<core::BackupStatus> for BackupState {
+    fn from(s: core::BackupStatus) -> Self {
+        Self {
+            running: s.running.is_some(),
+            done: s.running.map_or(0, |p| p.done),
+            total: s.running.map_or(0, |p| p.total),
+            last_ms: s.last_ms,
+            last_bytes: s.last_bytes,
+            problem: s.problem,
+        }
+    }
+}
+
+/// What a backup did.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupResult {
+    pub records: u64,
+    pub media: u64,
+    /// Bytes of new chunks uploaded.
+    pub uploaded: u64,
+    pub plaintext: u64,
+}
+
+/// What a restore or a transfer put back.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoreResult {
+    pub chats: u32,
+    pub messages: u32,
+    /// The account was recovered on this device.
+    pub account_recovered: bool,
+}
+
+impl From<core::RestoreSummary> for RestoreResult {
+    fn from(s: core::RestoreSummary) -> Self {
+        Self {
+            chats: s.chats,
+            messages: s.messages,
+            account_recovered: s.account_recovered,
+        }
+    }
+}
+
+/// The transfer to a new phone.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferStage {
+    Idle,
+    /// The new phone waits: the code to show as a QR code.
+    Waiting {
+        code: String,
+    },
+    /// Both phones show these six digits; the new phone's user says whether they match.
+    Compare {
+        digits: u32,
+    },
+    Moving,
+    Done {
+        result: RestoreResult,
+    },
+    /// It stopped, in words; nothing changed on the new phone.
+    Failed {
+        reason: String,
+    },
+}
+
+impl From<core::TransferState> for TransferStage {
+    fn from(s: core::TransferState) -> Self {
+        use core::TransferState as T;
+        match s {
+            T::Idle => Self::Idle,
+            T::Waiting { code } => Self::Waiting { code },
+            T::Compare { digits } => Self::Compare { digits },
+            T::Moving => Self::Moving,
+            T::Done(r) => Self::Done { result: r.into() },
+            T::Failed(reason) => Self::Failed { reason },
+        }
+    }
+}
+
+/// The backup streams.
+pub(crate) struct Streams {
+    backups: Arc<EventSubscription<BackupState>>,
+    transfers: Arc<EventSubscription<TransferStage>>,
+}
+
+impl Streams {
+    pub(crate) fn new() -> Self {
+        Self {
+            backups: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+            transfers: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+        }
+    }
+
+    pub(crate) fn feed(&self, core: &Core) {
+        feed(
+            core,
+            core.backup_status().changes(),
+            &self.backups,
+            BackupState::from,
+        );
+        feed(
+            core,
+            core.transfer_state().changes(),
+            &self.transfers,
+            TransferStage::from,
+        );
+    }
+}
+
+#[export]
+impl SongbirdCore {
+    /// Why backups can't go to `place` yet, in words; none when they can.
+    pub fn backup_place_unavailable(&self, place: BackupPlace) -> Option<String> {
+        core::BackupDestination::from(place)
+            .unavailable_reason()
+            .map(str::to_owned)
+    }
+
+    /// This device's recovery key, as shown (made the first time it's asked for).
+    pub fn recovery_key(&self) -> Result<String, CoreFailure> {
+        Ok(self.core()?.recovery_key()?)
+    }
+
+    /// The backup settings.
+    pub async fn backup_settings(&self) -> Result<BackupSettings, CoreFailure> {
+        self.on_core(|core| async move { core.backup_config().await })
+            .await
+            .map(BackupSettings::from)
+    }
+
+    /// Keeps the backup settings (checked first).
+    pub async fn set_backup_settings(&self, settings: BackupSettings) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.set_backup_config(settings.into()).await })
+            .await
+    }
+
+    /// Backups now.
+    pub fn backup_state(&self) -> BackupState {
+        self.core()
+            .map(|c| BackupState::from(c.backup_status().get()))
+            .unwrap_or_default()
+    }
+
+    /// Backups from now on.
+    #[ffi_stream(item = BackupState)]
+    pub fn backup_states(&self) -> Arc<EventSubscription<BackupState>> {
+        Arc::clone(&self.backups.backups)
+    }
+
+    /// Backs up now.
+    pub async fn back_up_now(&self) -> Result<BackupResult, CoreFailure> {
+        self.on_core(|core| async move { core.back_up_now().await })
+            .await
+            .map(|d| BackupResult {
+                records: d.records,
+                media: d.media,
+                uploaded: d.uploaded,
+                plaintext: d.plaintext,
+            })
+    }
+
+    /// Deletes the backup where the settings point, and turns scheduled backups off.
+    pub async fn delete_backup(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.delete_backup().await })
+            .await
+    }
+
+    /// Restores the backup `key` opens at `from`; on a device with no account, recovers the
+    /// account first (with `pin` when it has one).
+    pub async fn restore_backup(
+        &self,
+        from: BackupSettings,
+        key: String,
+        pin: Option<String>,
+    ) -> Result<RestoreResult, CoreFailure> {
+        self.on_core(move |core| async move { core.restore_backup(from.into(), key, pin).await })
+            .await
+            .map(RestoreResult::from)
+    }
+
+    /// The transfer now.
+    pub fn transfer_stage(&self) -> TransferStage {
+        self.core().map_or(TransferStage::Idle, |c| {
+            TransferStage::from(c.transfer_state().get())
+        })
+    }
+
+    /// The transfer from now on.
+    #[ffi_stream(item = TransferStage)]
+    pub fn transfer_stages(&self) -> Arc<EventSubscription<TransferStage>> {
+        Arc::clone(&self.backups.transfers)
+    }
+
+    /// The new phone: listens on the local network; the code to show as a QR code.
+    pub async fn transfer_listen(&self) -> Result<String, CoreFailure> {
+        self.on_core(|core| async move { core.transfer_listen().await })
+            .await
+    }
+
+    /// The new phone's user says whether both phones show the same digits.
+    pub fn transfer_confirm(&self, same: bool) -> Result<(), CoreFailure> {
+        self.core()?.transfer_confirm(same);
+        Ok(())
+    }
+
+    /// The old phone: connects to the scanned code; the six digits both phones show.
+    pub async fn transfer_connect(&self, code: String) -> Result<u32, CoreFailure> {
+        self.on_core(move |core| async move { core.transfer_connect(code).await })
+            .await
+    }
+
+    /// The old phone, once the digits matched: sends everything.
+    pub async fn transfer_send(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.transfer_send().await })
+            .await
+    }
+}

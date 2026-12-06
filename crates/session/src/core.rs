@@ -166,6 +166,9 @@ pub(crate) mod item {
     pub(crate) const STORE_KEY: &str = "store_key";
     /// Set once keys, key packages, the device list and the profile were published.
     pub(crate) const PUBLISHED: &str = "published";
+    /// Set when the account was recovered here from a backup or a transfer (PROTOCOL §4.11):
+    /// it has a profile already, so publishing leaves it alone.
+    pub(crate) const RECOVERED: &str = "recovered";
 }
 
 /// The store's file in the data directory.
@@ -203,6 +206,8 @@ pub(crate) struct Shared {
     pub(crate) views: Arc<Views>,
     /// Link previews fetched (D-0222).
     pub(crate) previews: crate::preview::Cache,
+    /// The transfer to a new phone going on (`backup.rs`).
+    pub(crate) transfer: Mutex<crate::backup::Transfer>,
 }
 
 /// The core. The app starts one at launch (with PushKit and CallKit on iOS, from the
@@ -260,6 +265,7 @@ impl Core {
             registering: tokio::sync::Mutex::new(()),
             linking: tokio::sync::Mutex::new(None),
             previews: crate::preview::Cache::default(),
+            transfer: Mutex::new(crate::backup::Transfer::default()),
             views: Views::new(),
         });
         {
@@ -640,7 +646,7 @@ fn endpoint_of(vault: &Vault) -> Result<Endpoint, VaultError> {
         .ok_or(VaultError::Damaged)
 }
 
-fn http_for(shared: &Shared, endpoint: &Endpoint) -> Result<Http, EndpointError> {
+pub(crate) fn http_for(shared: &Shared, endpoint: &Endpoint) -> Result<Http, EndpointError> {
     let tls = http_tls(&*crate::tls::client_tls(endpoint)?);
     let proxy = proxy_route(endpoint)?.map(|route| {
         (
@@ -734,7 +740,17 @@ pub(crate) async fn open_session(
     if let Some(key) = storage_key {
         records.adopt_key(key);
     }
-    crate::services::start(shared, &actor, &net, &records, primary).await;
+    // A recovered account (opened under the backup's storage key) has its profile and profile
+    // key in its records already: they come with the sync, never replaced by blank ones here.
+    crate::services::start(
+        shared,
+        &actor,
+        &net,
+        &records,
+        primary && storage_key.is_none(),
+    )
+    .await;
+    crate::backup::load(&actor, &shared.views.backup).await;
     let session = Arc::new(Session {
         actor: actor.clone(),
         thread: Mutex::new(Some(thread)),
@@ -746,11 +762,12 @@ pub(crate) async fn open_session(
     // Publishing goes first in the actor's queue, before anything the connection starts.
     if vault.get(item::PUBLISHED).is_none() {
         let identity_seed = vault.get_array::<32>(item::IDENTITY_SEED);
+        let recovered = vault.get(item::RECOVERED).is_some();
         let shared2 = Arc::clone(shared);
         let vault2 = Arc::clone(vault);
         let actor2 = actor.clone();
         shared.handle.spawn(async move {
-            publish(&shared2, &vault2, &actor2, identity_seed).await;
+            publish(&shared2, &vault2, &actor2, identity_seed, recovered).await;
         });
     }
     let inbox = Arc::new(CoreInbox {
@@ -771,6 +788,7 @@ pub(crate) async fn open_session(
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(session);
     shared.account.set(Some(account));
+    crate::backup::schedule(shared);
     Ok(())
 }
 
@@ -783,6 +801,7 @@ async fn publish(
     vault: &Vault,
     actor: &Actor,
     identity_seed: Option<Zeroizing<[u8; 32]>>,
+    recovered: bool,
 ) {
     let done = actor
         .run(move |m| {
@@ -795,6 +814,9 @@ async fn publish(
                 };
                 let key = wire::ed25519(&seed).ok_or(songbird_app_core::Error::Malformed)?;
                 m.publish_device_list(&key, |_, _| false).await?;
+                if recovered {
+                    return Ok(()); // the account's profile is the one it had
+                }
                 m.publish_profile(&songbird_content::profile::ProfilePlain::default(), false)
                     .await
             })
@@ -874,6 +896,29 @@ impl Shared {
         self.lifecycle.get() == Lifecycle::Ready
     }
 
+    /// The app's data directory.
+    pub(crate) fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
+    }
+
+    /// The store's file.
+    pub(crate) fn store_path(&self) -> PathBuf {
+        self.data_dir.join(STORE_FILE)
+    }
+
+    /// The account on this device now.
+    pub(crate) fn account_now(&self) -> Option<Account> {
+        self.account.get()
+    }
+
+    /// The account's session now, if open.
+    pub(crate) fn current_session(&self) -> Option<Arc<Session>> {
+        self.session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Removes a store an earlier account left on this device: it can't be the new one's.
     fn forget_store(&self) {
         let path = self.data_dir.join(STORE_FILE);
@@ -909,6 +954,37 @@ pub(crate) async fn keep_linked(
         (item::DEVICE_SEED, auth_seed),
         (item::DEVICE_IDENTITY, identity_seed),
         (item::STORE_KEY, store_key.as_ref()),
+    ])?;
+    open_session(shared, &vault, account, true, storage_key).await
+}
+
+/// On a device that just recovered the account (PROTOCOL §4.11): keeps it in the vault as the
+/// main phone (the account identity key with it, so this device signs the device list) and
+/// opens its session under the backup's storage key.
+pub(crate) async fn keep_recovered(
+    shared: &Arc<Shared>,
+    account: Account,
+    account_seed: &[u8; 32],
+    auth_seed: &[u8; 32],
+    identity_seed: &[u8; 32],
+    storage_key: Option<[u8; 32]>,
+) -> Result<(), CoreError> {
+    let vault = shared.vault().ok_or(CoreError::NotReady)?;
+    if vault.get(item::ACCOUNT).is_some() {
+        return Err(CoreError::Registered);
+    }
+    let store_key = Zeroizing::new(wire::random::<32>());
+    shared.forget_store();
+    let endpoint_json = shared.endpoint.to_json();
+    vault.put_all(&[
+        (item::ENDPOINT, &endpoint_json),
+        (item::ACCOUNT, &account.id),
+        (item::DEVICE, &account.device),
+        (item::IDENTITY_SEED, account_seed),
+        (item::DEVICE_SEED, auth_seed),
+        (item::DEVICE_IDENTITY, identity_seed),
+        (item::STORE_KEY, store_key.as_ref()),
+        (item::RECOVERED, &[1]),
     ])?;
     open_session(shared, &vault, account, true, storage_key).await
 }

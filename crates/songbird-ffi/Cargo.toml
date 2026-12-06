@@ -37,6 +37,9 @@ zeroize = "1.9.1"
 # Node-link identities (internal CA) for the delivery cluster and the API's send path.
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile = "3.27.0"
+# The backup vault's bucket on the stack's RustFS, and the S3 destination's (tests/backups.rs).
+songbird-s3 = { path = "../s3" }
+songbird-types = { path = "../types" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 
 # libwebrtc per target (D-0175): LiveKit's build helper, patched to read

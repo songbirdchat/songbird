@@ -41,6 +41,9 @@ fn valkey(url: &str) -> (String, String) {
     (addr.to_owned(), auth.trim_start_matches(':').to_owned())
 }
 
+/// The backup vault's bucket on the stack's `RustFS`.
+pub const VAULT_BUCKET: &str = "songbird-vault-test";
+
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -313,6 +316,11 @@ api_secret = {{ env = "SB_TEST_LIVEKIT_SECRET" }}
 [api.calls.limits]
 calls_per_hour = 10000
 call_burst = 1000
+[api.vault]
+secret = {{ file = "{vault}" }}
+bucket = "{VAULT_BUCKET}"
+[api.tokens]
+secret = {{ file = "{tokens}" }}
 "#,
         push_index = secret(d, "push-index"),
         jobs_secret = secret(d, "jobs"),
@@ -323,6 +331,8 @@ call_burst = 1000
         storage = secret(d, "storage"),
         media = secret(d, "media"),
         calls = secret(d, "calls"),
+        vault = secret(d, "vault"),
+        tokens = secret(d, "tokens"),
     );
     let delivery_toml = format!(
         r#"
@@ -393,6 +403,17 @@ timeout_ms = 30000
         delivery_toml.push_str(&section);
         ca
     });
+    // The backup vault's own bucket (the api makes only the attachments').
+    songbird_s3::Client::new(songbird_s3::Config::new(
+        s3.clone(),
+        VAULT_BUCKET.into(),
+        songbird_types::Secret::new(s3_key.clone()),
+        songbird_types::Secret::new(s3_secret.clone()),
+    ))
+    .unwrap()
+    .create_bucket()
+    .await
+    .unwrap();
     std::fs::write(d.join("api.toml"), api_toml).unwrap();
     std::fs::write(d.join("delivery.toml"), delivery_toml).unwrap();
     let start = |bin: &Path, config: &str| {

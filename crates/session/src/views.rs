@@ -47,6 +47,10 @@ pub(crate) struct Views {
     pub(crate) key_log_forked: Observable<bool>,
     /// File messages on their way (GAP-24).
     pub(crate) uploads: crate::uploads::Uploads,
+    /// Backups (`backup.rs`).
+    pub(crate) backup: Observable<crate::backup::BackupStatus>,
+    /// The transfer to a new phone.
+    pub(crate) transfer: Observable<crate::backup::TransferState>,
     dirty: Notify,
 }
 
@@ -64,6 +68,8 @@ impl Views {
             metered: crate::autoload::Metered::default(),
             key_log_forked: Observable::new(false),
             uploads: crate::uploads::Uploads::default(),
+            backup: Observable::new(crate::backup::BackupStatus::default()),
+            transfer: Observable::new(crate::backup::TransferState::default()),
             dirty: Notify::new(),
         })
     }
@@ -90,5 +96,6 @@ impl Views {
         self.calls.set(Vec::new());
         self.key_log_forked.set(false);
         self.uploads.reset();
+        self.backup.set(crate::backup::BackupStatus::default());
     }
 }

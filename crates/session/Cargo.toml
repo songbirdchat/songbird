@@ -26,6 +26,12 @@ songbird-types.workspace = true
 songbird-groups.workspace = true
 songbird-keys.workspace = true
 songbird-sync.workspace = true
+# Backups, restore and the transfer (PROTOCOL §11, D-0224): the format, the stores and the runs;
+# the vault's blinded day passes (D-0130).
+songbird-backup-format.workspace = true
+songbird-backup-storage.workspace = true
+songbird-tokens.workspace = true
+async-trait.workspace = true
 aws-lc-rs.workspace = true
 bytes.workspace = true
 futures-util.workspace = true

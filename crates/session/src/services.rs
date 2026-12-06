@@ -31,7 +31,7 @@ async fn device_settings(actor: &Actor) -> HashMap<String, String> {
 }
 
 /// Applies what a sync brought: settings, contacts, groups, chat state.
-async fn apply_synced(actor: &Actor, records: &Records, views: &Views, keys: &[String]) {
+pub(crate) async fn apply_synced(actor: &Actor, records: &Records, views: &Views, keys: &[String]) {
     if keys.iter().any(|k| k.starts_with("s/")) {
         let device = device_settings(actor).await;
         prefs::reload(records, &device, &views.settings);
