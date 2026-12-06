@@ -39,7 +39,7 @@ struct PrivacyPage: View {
         let s = model.settings
         SBPage {
             if SettingsIndex.entry("What Songbird can see") != nil {
-                PrivacyCallout().padding(.top, 16)
+                PrivacyCallout(message: "In plain words: what our servers know, and what they never see.").padding(.top, 16)
             }
             SectionTitle("Who can see my personal info")
             SBGroup {
@@ -99,26 +99,31 @@ struct PrivacyPage: View {
 
 /// "What Songbird can see", the privacy centre's door.
 struct PrivacyCallout: View {
+    var message = "Exactly what our servers know, and what they never see."
     @Environment(\.sb) private var sb
 
     var body: some View {
         Button { SettingsIndex.entry("What Songbird can see")?.open() } label: {
-            HStack(spacing: 14) {
-                Glyph(.shieldCheck, size: 22)
+            // NSH's call-out: the info wash and a hairline, with the rows' 30pt tile on the card
+            // so the title sits on their text spine.
+            HStack(spacing: 12) {
+                Glyph(.shieldCheck, size: 17)
                     .foregroundStyle(sb.primary)
-                    .frame(width: 44, height: 44)
-                    .background(sb.accent, in: RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
+                    .frame(width: 30, height: 30)
+                    .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("What Songbird can see").sbFont(.body, .semibold).foregroundStyle(sb.fg)
-                    Text("Exactly what our servers know, and what they never see.")
+                    Text(message)
                         .sbFont(.small).foregroundStyle(sb.mutedFg)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Glyph(.chevronRight, size: 18).foregroundStyle(sb.mutedFg)
             }
-            .padding(16)
-            .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(sb.p.infoBg.color, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: sb.r.card, style: .continuous).strokeBorder(sb.border, lineWidth: 0.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(RowPress())

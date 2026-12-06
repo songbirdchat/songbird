@@ -44,10 +44,10 @@ enum SettingsIndex {
         SettingsEntry(title: "Chats", keywords: "wallpaper animations reactions enter send archive save photos export clear history", icon: .chats) { push(.chats) },
         SettingsEntry(title: "Appearance", keywords: "theme dark light mode high contrast app icon text size reduce motion", icon: .palette) { push(.appearance) },
         SettingsEntry(title: "Notifications", keywords: "sounds tone ringtone reactions groups calls preview hide sender alerts", icon: .bell) { push(.notifications) },
-        SettingsEntry(title: "Storage and data", keywords: "storage space files delete network usage data mobile wifi auto-download hd upload quality less data calls", icon: .hardDrive) { push(.storageData) },
+        SettingsEntry(title: "Storage and data", keywords: "storage space files delete network usage data mobile wifi auto-download hd upload quality less data calls", icon: .database) { push(.storageData) },
         SettingsEntry(title: "Backups", keywords: "backup restore recovery key transfer new phone cloud nextcloud s3 export", icon: .cloud) { push(.backups) },
         SettingsEntry(title: "Transfer to a new phone", keywords: "backups move migrate new phone wifi", icon: .smartphone) { push(.transfer) },
-        SettingsEntry(title: "Subscription", keywords: "plan plus family premium pay billing price restore purchases manage cancel app store", icon: .feather, value: { PlanName.current }) { push(.subscription) },
+        SettingsEntry(title: "Subscription", keywords: "plan plus family premium pay billing price restore purchases manage cancel app store", icon: .sparkles, value: { PlanName.current }) { push(.subscription) },
         SettingsEntry(title: "Manage subscription", keywords: "plan billing cancel renew app store", icon: .settings) { push(.manageSubscription) },
         SettingsEntry(title: "Invite a friend", keywords: "invite link qr share friend join beta", icon: .heart) { push(.inviteFriend) },
         SettingsEntry(title: "Invites", keywords: "invite codes beta friends joined left", icon: .gift) { push(.invites) },
@@ -129,6 +129,7 @@ struct YouTab: View {
             .foregroundStyle(sb.mutedFg)
             .frame(maxWidth: .infinity)
             .padding(.top, 24)
+            .padding(.bottom, 32)
     }
 
     private static var version: String {
@@ -150,7 +151,7 @@ struct YouTab: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.name).sbFont(.title, .semibold).foregroundStyle(sb.fg).lineLimit(1)
                     if !p.about.isEmpty {
-                        Text(p.about).sbFont(.body).foregroundStyle(sb.mutedFg).lineLimit(1)
+                        Text(p.about).sbFont(.preview).foregroundStyle(sb.mutedFg).lineLimit(1)
                     }
                     if let statusLine {
                         Text(statusLine).sbFont(.small).foregroundStyle(sb.primary).lineLimit(1)
@@ -162,6 +163,7 @@ struct YouTab: View {
             }
             .padding(16)
             .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: sb.r.card, style: .continuous).strokeBorder(sb.border, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(RowPress())
@@ -183,7 +185,7 @@ struct YouTab: View {
             Button { settingStatus = true } label: {
                 Label { Text(statusLine == nil ? "Set a status" : "Change status") } icon: { Glyph(.smile, size: 16) }
             }
-            .buttonStyle(.sb(.secondary, .small, fill: false))
+            .buttonStyle(.sb(.outline, .small, fill: false))
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
@@ -224,14 +226,16 @@ struct PresencePill: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            // NSH's option pill: the small buttons' 36pt height, the secondary fill, and only
+            // the chosen one ringed, in the accent with its ink.
+            HStack(spacing: 4) {
                 PresenceMark(choice: choice)
-                Text(choice.label).sbFont(.small, .medium).foregroundStyle(sb.fg)
+                Text(choice.label).sbFont(.preview, .medium).foregroundStyle(selected ? sb.onAccent : sb.fg)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 34)
-            .background(selected ? sb.accent : sb.card, in: Capsule())
-            .overlay(Capsule().strokeBorder(selected ? sb.primary : sb.border, lineWidth: selected ? 1.5 : 1))
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(selected ? sb.accent : sb.secondary, in: Capsule())
+            .overlay { if selected { Capsule().strokeBorder(sb.primary, lineWidth: 1) } }
         }
         .buttonStyle(PressDim())
         .accessibilityLabel(choice.label)

@@ -25,7 +25,8 @@ struct Glyph: View {
 
 // MARK: - Buttons
 
-enum SBButtonKind { case primary, secondary, destructive, ghost, plainDestructive }
+/// `outline`: NSH's quiet bordered button, primary ink on the page with a 1pt hairline.
+enum SBButtonKind { case primary, secondary, destructive, ghost, plainDestructive, outline }
 enum SBButtonSize { case small, medium, large }
 
 /// Today's capsule buttons (Apple skin): a press dims and settles to 0.97 (CO-7).
@@ -51,6 +52,7 @@ struct SBButtonStyle: ButtonStyle {
             .frame(maxWidth: fill ? .infinity : nil)
             .foregroundStyle(foreground)
             .background(background, in: Capsule())
+            .overlay { if kind == .outline { Capsule().strokeBorder(sb.border, lineWidth: 1) } }
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
             .scaleEffect(configuration.isPressed && !reduce ? Tokens.Motion.pressScale : 1)
             .animation(SBMotion.settle(Tokens.Motion.instant, reduce: reduce), value: configuration.isPressed)
@@ -62,7 +64,7 @@ struct SBButtonStyle: ButtonStyle {
         case .primary: sb.onPrimary
         case .secondary: sb.onSecondary
         case .destructive: sb.onDestructive
-        case .ghost: sb.primary
+        case .ghost, .outline: sb.primary
         case .plainDestructive: sb.destructive
         }
     }
@@ -72,7 +74,7 @@ struct SBButtonStyle: ButtonStyle {
         case .primary: sb.primary
         case .secondary: sb.secondary
         case .destructive: sb.destructive
-        case .ghost, .plainDestructive: .clear
+        case .ghost, .plainDestructive, .outline: .clear
         }
     }
 }
