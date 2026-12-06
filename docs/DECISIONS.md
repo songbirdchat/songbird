@@ -199,6 +199,20 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0243 — The native app doesn't claim channel followers can't see each other
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-91)
+- Decided by: agent
+- Context: the NSH app's channel info and New channel say "Followers can't see each other"
+  (`apps/ui/src/features/groups/info.rs:879`, `groups/mod.rs:232`). PROTOCOL §6.10 says the
+  opposite: subscribers see each other's devices in the ratchet tree, as in any MLS group, and
+  public channels aren't built (D-0065).
+- Decision: the iOS app leaves the sentence out and shows the follower list as the core gives
+  it. A privacy claim the protocol doesn't keep is worse than no claim.
+- Consequences: the NSH app's copy is wrong. Fix it there only if `apps/ui` is ever unfrozen.
+  Hiding followers from each other would need channels outside MLS's member list (D-0065 §4).
+
 ## D-0242 — Typing in groups goes pairwise, to small groups only
 
 - Date: 2026-12-06
