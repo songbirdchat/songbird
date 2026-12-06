@@ -7,6 +7,19 @@ use serde_json::Value;
 use crate::answers::{self, explain};
 use crate::core::{Core, CoreError};
 
+/// The account's second factors (`GET /v1/account/factors`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Factors {
+    /// A two-step PIN is set.
+    pub pin: bool,
+    /// Seconds until a PIN locked by wrong tries may be tried again (0: not locked).
+    pub pin_locked_secs: u64,
+    /// Too many wrong tries: the PIN can't be used until it is set again.
+    pub pin_unusable: bool,
+    /// Passkeys registered.
+    pub passkeys: u32,
+}
+
 impl Core {
     /// Sets the account's two-step PIN (6 to 12 digits; the server keeps only a salted Argon2id
     /// verifier under its pepper). A new device then needs it to be linked.
@@ -35,6 +48,25 @@ impl Core {
         } else {
             Err(explain(r.status, &r.body))
         }
+    }
+
+    /// The account's second factors as the server keeps them: whether a two-step PIN is set
+    /// (and whether too many wrong tries locked it), and how many passkeys.
+    ///
+    /// # Errors
+    /// The server's or the network's.
+    pub async fn factors(&self) -> Result<Factors, CoreError> {
+        let s = self.session()?;
+        let v: Value = answers::json(&s.net, "GET", "/v1/account/factors", None).await?;
+        Ok(Factors {
+            pin: v.get("pin").and_then(Value::as_bool).unwrap_or(false),
+            pin_locked_secs: v.get("pin_locked_secs").and_then(Value::as_u64).unwrap_or(0),
+            pin_unusable: v.get("pin_unusable").and_then(Value::as_bool).unwrap_or(false),
+            passkeys: v
+                .get("passkeys")
+                .and_then(Value::as_array)
+                .map_or(0, |a| u32::try_from(a.len()).unwrap_or(u32::MAX)),
+        })
     }
 
     /// What the server holds about the account, as it answers it (pretty JSON, none of it

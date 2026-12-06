@@ -1303,6 +1303,22 @@ pub struct SyncProblem {
     pub problem: Option<String>,
 }
 
+// ---------------------------------------------------------------------- the account
+
+/// The account's second factors.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Factors {
+    /// A two-step PIN is set.
+    pub pin: bool,
+    /// Seconds until a PIN locked by wrong tries may be tried again (0: not locked).
+    pub pin_locked_secs: u64,
+    /// Too many wrong tries: set the PIN again.
+    pub pin_unusable: bool,
+    /// Passkeys registered.
+    pub passkeys: u32,
+}
+
 // ---------------------------------------------------------------------- presence
 
 /// What the user chose for themselves (SET-1's presence pills).
@@ -2973,6 +2989,18 @@ impl SongbirdCore {
     pub async fn clear_pin(&self) -> Result<(), CoreFailure> {
         self.on_core(|core| async move { core.clear_pin().await })
             .await
+    }
+
+    /// The account's second factors as the server keeps them.
+    pub async fn factors(&self) -> Result<Factors, CoreFailure> {
+        self.on_core(|core| async move { core.factors().await })
+            .await
+            .map(|f| Factors {
+                pin: f.pin,
+                pin_locked_secs: f.pin_locked_secs,
+                pin_unusable: f.pin_unusable,
+                passkeys: f.passkeys,
+            })
     }
 
     /// What the server holds about the account (pretty JSON).

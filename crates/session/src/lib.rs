@@ -85,6 +85,7 @@ pub use crate::groups::{
     MAX_TITLE_CHARS as MAX_GROUP_TITLE_CHARS,
 };
 pub use crate::http::{Http, HttpError};
+pub use crate::leaving::Factors;
 pub use crate::link::{
     DeviceInfo, LINK_SCHEME, LinkStep, MAX_DEVICE_NAME_CHARS, PasskeyAssertion, PasskeyChallenge,
     link_code, parse_link_code,
