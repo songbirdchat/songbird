@@ -528,7 +528,7 @@ struct GroupComposer: View {
     private var footer: String {
         switch kind {
         case .community: "A space keeps related groups in one place, with an announcement group to reach everyone at once."
-        case .channel: "Channels are one-way: admins post, followers read. Followers can't see each other."
+        case .channel: "Channels are one-way: admins post, followers read."
         }
     }
 

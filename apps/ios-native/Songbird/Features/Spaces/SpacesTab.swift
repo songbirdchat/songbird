@@ -52,7 +52,7 @@ struct SpacesTab: View {
                 SBRow("Find channels", icon: .search, end: .chevron) { Nav.shared.push(.findChannels) }
                 SBRow("New channel", icon: .megaphone) { creating = .channel }
             }
-            Footnote("Channels are one-way: admins post, followers read. Followers can't see each other.")
+            Footnote("Channels are one-way: admins post, followers read.")
         }
         .navigationTitle("Spaces")
         .toolbar {
