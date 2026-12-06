@@ -53,6 +53,8 @@ struct ConversationScreen: View {
     @State private var deleting: [MessageEntry] = []
     @State private var forwarding: [MessageEntry] = []
     @State private var info: MessageEntry?
+    @State private var shaking = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sb) private var sb
     @Environment(\.scenePhase) private var phase
 
@@ -97,6 +99,13 @@ struct ConversationScreen: View {
             }
         }
         .onDisappear { try? model.core?.closeChat() }
+        .modifier(Shake(amount: shaking ? 1 : 0))
+        .onChange(of: model.nudge?.at) { _, _ in
+            // Under Reduce Motion the buzz carries it, without the swing.
+            guard model.nudge?.account == chatId, !reduceMotion else { return }
+            withAnimation(.linear(duration: 0.5)) { shaking.toggle() }
+            Task { try? await Task.sleep(for: .milliseconds(520)); var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { shaking.toggle() } }
+        }
         .onChange(of: live.last?.id) { _, _ in
             if phase == .active { Task { try? await model.core?.markRead(chat: chatId) } }
             Task { await state.refreshDetails(group: chat?.isGroup ?? false) }
@@ -610,5 +619,18 @@ struct PinnedBar: View {
             .background(.bar)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// A nudge's shake: three quick swings side to side as `amount` goes 0 → 1.
+struct Shake: GeometryEffect {
+    var amount: CGFloat
+    var animatableData: CGFloat {
+        get { amount }
+        set { amount = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 10 * sin(amount * .pi * 6), y: 0))
     }
 }

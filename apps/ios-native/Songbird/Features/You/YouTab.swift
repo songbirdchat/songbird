@@ -24,6 +24,7 @@ enum SettingsIndex {
     static let groups: [[String]] = [
         ["Account", "Privacy", "Chats", "Appearance", "Notifications", "Storage and data"],
         ["Contacts", "Lists", "Broadcast lists", "Starred messages"],
+        ["Presence and nudges"],
     ]
 
     /// Every page, including the ones search alone finds.
@@ -48,6 +49,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Contacts", keywords: "people address book save buddy groups notes friends work", icon: .contact) { push(.contacts) },
         SettingsEntry(title: "Lists", keywords: "custom chat lists family work filters", icon: .filter) { Nav.shared.push(.lists, on: .you) },
         SettingsEntry(title: "Broadcast lists", keywords: "broadcast send many people megaphone announce", icon: .megaphone) { push(.broadcasts) },
+        SettingsEntry(title: "Presence and nudges", keywords: "online away busy invisible nudge shake attention buzz", icon: .zap) { push(.presence) },
         SettingsEntry(title: "Starred messages", keywords: "saved favourite star", icon: .star) { Nav.shared.push(.starred, on: .you) },
         SettingsEntry(title: "Profile", keywords: "name photo about username link qr status", icon: .user) { push(.profile) },
         SettingsEntry(title: "Status", keywords: "custom status emoji away meeting", icon: .smile) { push(.profile) },

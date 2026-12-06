@@ -58,6 +58,8 @@ final class AppModel {
     private(set) var typing: [Data: Date] = [:]
     /// A security alert to show at once (SH-2 layer), cleared once seen.
     var securityAlert: SecurityAlert?
+    /// The latest nudge: who, and when (the open chat with them shakes; MSG-8).
+    private(set) var nudge: (account: Data, at: Date)?
     /// A chat a notification asked to open.
     var openRequest: Data?
     /// A Songbird link to follow (a scanned code, a tapped link): the shell opens what it names.
@@ -190,12 +192,22 @@ final class AppModel {
             securityAlert = alert
         case .saveToPhotos(let author, let id, let idx, let video):
             Task { await PhotoLibrary.save(author: author, id: id, idx: idx, video: video) }
+        case .nudged(let account):
+            nudged(by: account)
         case .changed, .lagged, .chatChanged, .status, .published:
             break
         }
     }
 
     func isTyping(_ chat: Data) -> Bool { typing[chat] != nil }
+
+    /// A nudge came (the core already dropped it if nudges are off for them): a buzz, unless
+    /// this account is Busy; the chat shakes if it's open, else a toast says who.
+    private func nudged(by account: Data) {
+        nudge = (account, Date())
+        if presence != .busy { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+        if conversation.chat != account || UIAccessibility.isReduceMotionEnabled { toast("\(name(of: account)) nudged you") }
+    }
 
     /// The app came to the front or left it (notices for the open chat go silent; NT-1).
     func setFocused(_ focused: Bool) {

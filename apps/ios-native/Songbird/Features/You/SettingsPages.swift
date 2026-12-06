@@ -14,6 +14,7 @@ enum SettingsPage: Hashable {
     /// Contacts, and one contact to edit (`""`: a new one).
     case contacts, contact(String)
     case broadcasts
+    case presence
 }
 
 /// Where a settings route leads.
@@ -51,6 +52,7 @@ struct SettingsDestination: View {
         case .contacts: ContactsPage()
         case .contact(let id): ContactEditPage(id: id)
         case .broadcasts: BroadcastsPage()
+        case .presence: PresenceNudgesPage()
         }
     }
 }
