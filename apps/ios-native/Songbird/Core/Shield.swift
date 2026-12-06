@@ -59,7 +59,8 @@ final class Shield {
         guard checking else { return }
         Task {
             let status = await AppModel.shared.ask { try await $0.appLockStatus() }
-            if status?.on == true { lock() }
+            // Unreadable: go by the synced setting, so a failure never opens a locked app.
+            if status?.on ?? (AppModel.shared.settings?.appLock ?? false) { lock() }
             checking = false
         }
     }
