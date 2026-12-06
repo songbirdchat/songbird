@@ -494,6 +494,8 @@ pub struct CallInfo {
     pub participants: Vec<CallParticipant>,
     /// A call link's call: its link.
     pub link: Option<LinkCallInfo>,
+    /// "Use less data for calls" is on (the call screen says "Using less data").
+    pub low_data: bool,
 }
 
 impl From<CallState> for CallInfo {
@@ -507,6 +509,7 @@ impl From<CallState> for CallInfo {
             code: c.code.map(|c| c.to_vec()),
             muted: c.muted,
             reconnecting: c.reconnecting,
+            low_data: c.low_data,
             hand: c.hand,
             participants: c
                 .participants

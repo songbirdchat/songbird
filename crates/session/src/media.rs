@@ -134,10 +134,18 @@ pub(crate) async fn fetch(
     id: [u8; 16],
     idx: u32,
 ) -> Result<Zeroizing<Vec<u8>>, CoreError> {
-    match actor
-        .with(move |m| m.file_here(&author, &id, idx))
-        .await??
-    {
+    let at = actor
+        .with(move |m| {
+            let at = m.file_here(&author, &id, idx)?;
+            // Deleted here to free space: the server let it go once everyone had it.
+            let gone = matches!(at, FileAt::Fetch(_))
+                && crate::usage::removed(&m.store).contains(&crate::usage::file_key(&author, &id, idx));
+            Ok::<_, songbird_app_core::Error>((!gone).then_some(at))
+        })
+        .await??;
+    match at.ok_or(CoreError::Invalid(
+        "this file was deleted from this device to free space",
+    ))? {
         FileAt::Here(bytes) => Ok(bytes),
         FileAt::Fetch(pointer) => {
             let net2 = net.clone();

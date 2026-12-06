@@ -347,6 +347,7 @@ impl Net for CoreNet {
 
     async fn ephemeral(&self, device: DeviceIdBytes, payload: Vec<u8>) -> CoreResult<()> {
         let client = self.delivery.client().ok_or(CoreError::Network)?;
+        self.delivery.count(payload.len(), 0);
         client
             .ephemeral(DeviceId::from_bytes(device), payload.into())
             .await
@@ -355,6 +356,7 @@ impl Net for CoreNet {
 
     async fn attention(&self, device: DeviceIdBytes, payload: Vec<u8>) -> CoreResult<()> {
         let client = self.delivery.client().ok_or(CoreError::Network)?;
+        self.delivery.count(payload.len(), 0);
         client
             .attention(DeviceId::from_bytes(device), payload.into())
             .await
@@ -368,6 +370,7 @@ impl Net for CoreNet {
         body: Vec<u8>,
     ) -> CoreResult<SendStatus> {
         let client = self.delivery.client().ok_or(CoreError::Network)?;
+        self.delivery.count(body.len(), 0);
         self.answered(client.send_with(
             idempotency_key,
             hints,
@@ -386,6 +389,8 @@ impl Net for CoreNet {
         recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
     ) -> CoreResult<SendStatus> {
         let client = self.delivery.client().ok_or(CoreError::Network)?;
+        self.delivery
+            .count(recipients.iter().map(|(_, e)| e.len() + 16).sum(), 0);
         let r = recipients
             .into_iter()
             .map(|(d, e)| Recipient {

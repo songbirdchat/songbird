@@ -74,6 +74,8 @@ struct Inner {
     waiting: AtomicU32,
     /// A quiet reconnect is due.
     retry_due: AtomicBool,
+    /// Where frames are counted (network usage), when they are.
+    traffic: Option<Arc<crate::usage::Traffic>>,
 }
 
 /// The delivery connection. Cheap to clone.
@@ -121,7 +123,26 @@ impl Delivery {
                 setup: Mutex::new(None),
                 waiting: AtomicU32::new(0),
                 retry_due: AtomicBool::new(false),
+                traffic: None,
             }),
+        }
+    }
+
+    /// This connection, counting its frames into `traffic` (network usage). Called as it's
+    /// made, before it has a clone.
+    #[must_use]
+    pub(crate) fn counting(mut self, traffic: Arc<crate::usage::Traffic>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.traffic = Some(traffic);
+        }
+        self
+    }
+
+    /// Counts a frame of `sent` and `received` payload bytes (network usage).
+    pub(crate) fn count(&self, sent: usize, received: usize) {
+        if let Some(t) = &self.inner.traffic {
+            let framed = |n: usize| if n == 0 { 0 } else { n + crate::usage::FRAME };
+            t.count(crate::usage::Lane::Messages, framed(sent), framed(received));
         }
     }
 
@@ -240,6 +261,7 @@ impl Delivery {
                 }
                 // Stored, then acknowledged; in `seq` order.
                 Event::Deliver { seq, envelope } => {
+                    self.count(0, envelope.len());
                     if inbox.deliver(envelope).await {
                         let _ = client.ack(seq).await;
                     } else {
@@ -247,8 +269,14 @@ impl Delivery {
                         self.retry_waiting();
                     }
                 }
-                Event::Ephemeral { payload } => inbox.ephemeral(payload).await,
-                Event::Attention { payload } => inbox.attention(payload).await,
+                Event::Ephemeral { payload } => {
+                    self.count(0, payload.len());
+                    inbox.ephemeral(payload).await;
+                }
+                Event::Attention { payload } => {
+                    self.count(0, payload.len());
+                    inbox.attention(payload).await;
+                }
                 Event::Disconnected { .. } => self.inner.link.set(Link::Retrying),
                 Event::Failed { code } => {
                     self.inner.link.set(Link::Refused(code));

@@ -217,6 +217,8 @@ pub(crate) struct Shared {
     pub(crate) previews: crate::preview::Cache,
     /// The transfer to a new phone going on (`backup.rs`).
     pub(crate) transfer: Mutex<crate::backup::Transfer>,
+    /// Bytes this device moved and hasn't kept in the store yet (`usage.rs`).
+    pub(crate) traffic: Arc<crate::usage::Traffic>,
 }
 
 /// The core. The app starts one at launch (with PushKit and CallKit on iOS, from the
@@ -275,6 +277,7 @@ impl Core {
             linking: tokio::sync::Mutex::new(None),
             previews: crate::preview::Cache::default(),
             transfer: Mutex::new(crate::backup::Transfer::default()),
+            traffic: Arc::default(),
             views: Views::new(),
         });
         {
@@ -667,7 +670,7 @@ pub(crate) fn http_for(shared: &Shared, endpoint: &Endpoint) -> Result<Http, End
             endpoint.own_hosts(),
         )
     });
-    Ok(Http::new(shared.handle.clone(), tls, proxy))
+    Ok(Http::new(shared.handle.clone(), tls, proxy).counting(Arc::clone(&shared.traffic)))
 }
 
 /// Opens the account's session: the store on the actor's thread (created on `first`), the
@@ -697,7 +700,8 @@ pub(crate) async fn open_session(
         shared.handle.clone(),
         Arc::clone(&endpoint),
         Arc::clone(&shared.link),
-    );
+    )
+    .counting(Arc::clone(&shared.traffic));
     let net = CoreNet::new(api, signer, delivery.clone());
     let actor_net = net.clone();
     let path = shared.data_dir.join(STORE_FILE);
@@ -744,7 +748,22 @@ pub(crate) async fn open_session(
         shared.handle.clone(),
         account.id,
         Arc::clone(&shared.call),
+        Arc::clone(&shared.traffic),
     );
+    // "Use less data for calls", followed as the settings change (here or by sync), for as
+    // long as this session's call controller lives.
+    {
+        let weak = calls.downgrade();
+        let mut settings = shared.views.settings.changes();
+        shared.handle.spawn(async move {
+            while let Some(s) = settings.next().await {
+                let Some(calls) = weak.upgrade() else {
+                    return;
+                };
+                calls.set_low_data(s.low_data_calls);
+            }
+        });
+    }
     let records = Records::load(shared.handle.clone(), actor.clone(), net.clone()).await;
     if let Some(key) = storage_key {
         records.adopt_key(key);

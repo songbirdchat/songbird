@@ -22,6 +22,58 @@ use crate::{AccountInfo, CoreFailure, MessageStatus, STREAM_BUFFER, SongbirdCore
 /// A link's preview (D-0222): its page's title and description, fetched through Songbird's
 /// content relay.
 #[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredKind {
+    Photo,
+    Video,
+    Voice,
+    Document,
+}
+
+/// A file this device keeps (Manage storage).
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredFile {
+    /// Its chat (16 bytes).
+    pub chat: Vec<u8>,
+    /// Its message's author and id (16 bytes each), and its place in the message.
+    pub author: Vec<u8>,
+    pub id: Vec<u8>,
+    pub idx: u32,
+    pub kind: StoredKind,
+    /// Its name as sent, or what it is ("Photo").
+    pub name: String,
+    pub bytes: u64,
+    /// When its message arrived (ms since 1970).
+    pub stored_ms: u64,
+    /// Whether its chat is locked here: the screens keep its name out of the list.
+    pub locked: bool,
+}
+
+/// One kept file, to delete: its message's author and id, and its place in the message.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredFileRef {
+    pub author: Vec<u8>,
+    pub id: Vec<u8>,
+    pub idx: u32,
+}
+
+/// Network usage on this device since the last reset, in bytes.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkUsage {
+    pub messages_sent: u64,
+    pub messages_received: u64,
+    pub media_sent: u64,
+    pub media_received: u64,
+    pub calls_sent: u64,
+    pub calls_received: u64,
+    /// When counting began (ms since 1970).
+    pub since_ms: u64,
+}
+
+#[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkPreview {
     /// The link, as the text has it.
@@ -422,6 +474,8 @@ pub struct MessageEntry {
     pub forwarded: bool,
     /// Its files are on this device (downloaded, or sent from here); true without files.
     pub downloaded: bool,
+    /// One of its files was deleted from this device to free space: it can't come back.
+    pub removed: bool,
     pub edited: bool,
     /// Its album (16 bytes), place and size, when it is one of several sent together.
     pub album: Option<Vec<u8>>,
@@ -460,6 +514,7 @@ impl From<core::MessageItem> for MessageEntry {
             pinned: m.pinned,
             forwarded: m.forwarded,
             downloaded: m.downloaded,
+            removed: m.removed,
             edited: m.edited,
             album: m.album.map(|a| a.id.to_vec()),
             album_index: m.album.map_or(0, |a| a.index),
@@ -2124,6 +2179,71 @@ impl SongbirdCore {
     ) -> Result<String, CoreFailure> {
         let chat = id16(&chat, "the chat")?;
         self.on_core(move |core| async move { core.export_chat(chat, utc_offset_min).await })
+            .await
+    }
+
+    /// Every file this device keeps, largest first (Manage storage).
+    pub async fn stored_files(&self) -> Result<Vec<StoredFile>, CoreFailure> {
+        let files = self
+            .on_core(|core| async move { core.stored_files().await })
+            .await?;
+        Ok(files
+            .into_iter()
+            .map(|f| StoredFile {
+                chat: f.chat.to_vec(),
+                author: f.author.to_vec(),
+                id: f.id.to_vec(),
+                idx: f.idx,
+                kind: match f.kind {
+                    songbird_session::StoredKind::Photo => StoredKind::Photo,
+                    songbird_session::StoredKind::Video => StoredKind::Video,
+                    songbird_session::StoredKind::Voice => StoredKind::Voice,
+                    songbird_session::StoredKind::Document => StoredKind::Document,
+                },
+                name: f.name,
+                bytes: f.bytes,
+                stored_ms: f.stored_ms,
+                locked: f.locked,
+            })
+            .collect())
+    }
+
+    /// Deletes kept files from this device (their messages stay); answers the bytes freed. A
+    /// locked chat's files are left alone.
+    pub async fn delete_stored_files(&self, files: Vec<StoredFileRef>) -> Result<u64, CoreFailure> {
+        let files = files
+            .iter()
+            .map(|f| {
+                Ok((
+                    id16(&f.author, "the author")?,
+                    id16(&f.id, "the message")?,
+                    f.idx,
+                ))
+            })
+            .collect::<Result<Vec<_>, CoreFailure>>()?;
+        self.on_core(move |core| async move { core.delete_stored_files(files).await })
+            .await
+    }
+
+    /// Network usage on this device since the last reset.
+    pub async fn network_usage(&self) -> Result<NetworkUsage, CoreFailure> {
+        let u = self
+            .on_core(|core| async move { core.network_usage().await })
+            .await?;
+        Ok(NetworkUsage {
+            messages_sent: u.messages_sent,
+            messages_received: u.messages_received,
+            media_sent: u.media_sent,
+            media_received: u.media_received,
+            calls_sent: u.calls_sent,
+            calls_received: u.calls_received,
+            since_ms: u.since_ms,
+        })
+    }
+
+    /// Starts network usage again from zero, from now.
+    pub async fn reset_network_usage(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.reset_network_usage().await })
             .await
     }
 

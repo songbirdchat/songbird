@@ -235,6 +235,8 @@ struct Inner {
     tls: Arc<rustls::ClientConfig>,
     idle: Mutex<HashMap<Origin, Vec<(Sender, Instant)>>>,
     proxy: Option<(Tunnel, Vec<String>)>,
+    /// Where what crosses the network is counted (network usage), when it is.
+    traffic: Option<Arc<crate::usage::Traffic>>,
 }
 
 /// The HTTP client. Cheap to clone; clones share kept connections.
@@ -274,8 +276,19 @@ impl Http {
                 tls,
                 idle: Mutex::new(HashMap::new()),
                 proxy,
+                traffic: None,
             }),
         }
+    }
+
+    /// This client, counting what it sends and receives into `traffic` (network usage). Called
+    /// as it's made, before it has a clone.
+    #[must_use]
+    pub(crate) fn counting(mut self, traffic: Arc<crate::usage::Traffic>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.traffic = Some(traffic);
+        }
+        self
     }
 
     /// Sends `req` and reads the whole answer, within `deadline`. Runs on the core's runtime,
@@ -285,10 +298,23 @@ impl Http {
     /// [`HttpError`].
     pub async fn send(&self, req: Request, deadline: Duration) -> Result<Response, HttpError> {
         let inner = Arc::clone(&self.inner);
+        let counted = self
+            .inner
+            .traffic
+            .clone()
+            .map(|t| (t, crate::usage::lane_of(&req.url), req.body.len()));
         let work = async move {
-            tokio::time::timeout(deadline, inner.send(req))
+            let r = tokio::time::timeout(deadline, inner.send(req))
                 .await
-                .map_err(|_| HttpError::Timeout)?
+                .map_err(|_| HttpError::Timeout)?;
+            if let (Some((traffic, lane, out)), Ok(answer)) = (&counted, &r) {
+                traffic.count(
+                    *lane,
+                    out + crate::usage::HTTP_HEADERS,
+                    answer.body.len() + crate::usage::HTTP_HEADERS,
+                );
+            }
+            r
         };
         self.inner
             .handle

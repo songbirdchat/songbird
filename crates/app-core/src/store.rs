@@ -1212,6 +1212,24 @@ impl Store {
         .map(|_| ())
     }
 
+    /// Deletes one kept file (Manage storage): the message stays, and the file can be
+    /// downloaded again while the server keeps it. Answers how many bytes it freed.
+    pub fn drop_file(&self, author: &[u8; 16], id: &[u8; 16], idx: u32) -> Result<u64> {
+        let len: Option<i64> = db(self
+            .db
+            .query_row(
+                "SELECT length(bytes) FROM files WHERE author = ?1 AND id = ?2 AND idx = ?3",
+                params![&author[..], &id[..], i64::from(idx)],
+                |r| r.get(0),
+            )
+            .optional())?;
+        db(self.db.execute(
+            "DELETE FROM files WHERE author = ?1 AND id = ?2 AND idx = ?3",
+            params![&author[..], &id[..], i64::from(idx)],
+        ))?;
+        Ok(len.and_then(|l| u64::try_from(l).ok()).unwrap_or(0))
+    }
+
     /// Records that a view-once message was opened (or is the sender's own).
     pub fn mark_viewed(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
         let key = viewed_key(author, id);
@@ -2056,6 +2074,21 @@ mod tests {
         let s = Store::open(&path, &[7; 32]).unwrap();
         assert_eq!(s.search("findable", 10).unwrap().len(), 1);
         drop(s);
+    }
+
+    #[test]
+    fn one_kept_file_goes_and_says_what_it_freed() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let m = msg(1, 2, 3, 10, "");
+        s.insert_message(&m, true).unwrap();
+        s.put_file(&m.author, &m.id, 0, &[5; 300]).unwrap();
+        s.put_file(&m.author, &m.id, 1, &[6; 40]).unwrap();
+        assert_eq!(s.file_index().unwrap().len(), 2);
+        assert_eq!(s.drop_file(&m.author, &m.id, 0).unwrap(), 300);
+        assert_eq!(s.drop_file(&m.author, &m.id, 0).unwrap(), 0);
+        let left = s.file_index().unwrap();
+        assert_eq!((left.len(), left[0].idx, left[0].bytes), (1, 1, 40));
+        assert!(s.message(&m.author, &m.id).unwrap().is_some());
     }
 
     #[test]

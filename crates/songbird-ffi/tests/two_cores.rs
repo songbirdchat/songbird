@@ -346,6 +346,22 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
         (history.chat, history.direction),
         (b.id, CallDirection::Outgoing)
     );
+    // --- Network usage counts the call's bytes, as WebRTC counted them, once it's left (SET-15).
+    let usage = timeout(Duration::from_secs(15), async {
+        loop {
+            let u = bob.core().network_usage().await.unwrap();
+            if u.calls_sent > 0 && u.calls_received > 0 {
+                return u;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the call's bytes were never counted");
+    assert!(
+        usage.messages_sent > 0 && usage.messages_received > 0,
+        "{usage:?}"
+    );
     // Carol's call to a busy bob is in her history as an outgoing call that never connected.
     let busy_call = until(&mut carol.core().call_history().changes(), 10, |h| {
         h.first().cloned()

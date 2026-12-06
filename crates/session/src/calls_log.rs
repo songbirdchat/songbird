@@ -293,6 +293,7 @@ mod tests {
             hand: false,
             participants: Vec::new(),
             link: None,
+            low_data: false,
         }
     }
 

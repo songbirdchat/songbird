@@ -43,6 +43,8 @@ struct Feed {
 
 /// The camera's published size: LiveKit picks its bitrate and simulcast layers from it.
 const CAMERA: (u32, u32) = (1280, 720);
+/// The camera's published size with "Use less data for calls" on.
+const LOW_CAMERA: (u32, u32) = (640, 360);
 /// Others' video, at most this many frames a second, the newest only (D-0183).
 const VIDEO_FPS: u32 = 24;
 
@@ -177,7 +179,8 @@ impl LiveKitMedia {
             l.publishing = true;
             call
         };
-        let published = call.publish_camera(CAMERA.0, CAMERA.1).await;
+        let (width, height) = if call.low_data() { LOW_CAMERA } else { CAMERA };
+        let published = call.publish_camera(width, height).await;
         let mut l = self.live();
         l.publishing = false;
         let sender = published.map_err(|e| MediaError(e.to_string()))?;
@@ -467,14 +470,21 @@ impl Room for LiveKitRoom {
             .map_err(|e| MediaError(e.to_string()))
     }
 
-    fn close(&self) -> BoxFuture<'static, ()> {
+    fn set_low_data(&self, on: bool) {
+        self.call.set_low_data(on);
+    }
+
+    fn close(&self) -> BoxFuture<'static, (u64, u64)> {
         let (call, feed) = (Arc::clone(&self.call), Arc::clone(&self.feed));
         forget(&self.live, &call);
         Box::pin(async move {
             feed.lock().unwrap_or_else(PoisonError::into_inner).sender = None;
+            // Read before leaving: the transports' counters go with the room (network usage).
+            let traffic = call.traffic().await;
             if let Err(e) = call.close().await {
                 log::info!("leaving a call's room: {e}");
             }
+            traffic
         })
     }
 }
@@ -608,6 +618,7 @@ impl CallMedia for LiveKitMedia {
         identity: String,
         keys: KeySource,
         encrypt_data: bool,
+        low_data: bool,
     ) -> BoxFuture<'static, Result<(Arc<dyn Room>, UnboundedReceiver<RoomEvent>), MediaError>> {
         let (input, feed, remote) = (self.input, Arc::clone(&self.feed), self.remote_tx.clone());
         let (live, media) = (Arc::clone(&self.live), self.media_tx.clone());
@@ -619,6 +630,8 @@ impl CallMedia for LiveKitMedia {
                 .await
                 .map_err(err)?;
             let call = Arc::new(call);
+            // Before anything is published, so the microphone starts small.
+            call.set_low_data(low_data);
             match input {
                 AudioInput::Microphone => call.publish_microphone().await.map_err(err)?,
                 AudioInput::Pcm {

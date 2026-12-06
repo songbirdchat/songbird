@@ -50,14 +50,14 @@ mod settings;
 mod tls;
 mod tokens;
 mod uploads;
+mod usage;
 mod vault;
 mod views;
 mod wire;
 
 pub use crate::account::RegisterError;
-pub use crate::help::{Article, help_article, search_help};
-pub use crate::applock::{FREE_TRIES, LockStatus, PASSCODE_DIGITS, Unlock};
 pub use crate::actor::{Actor, Stopped};
+pub use crate::applock::{FREE_TRIES, LockStatus, PASSCODE_DIGITS, Unlock};
 pub use crate::backup::{
     BackupConfig, BackupDestination, BackupDone, BackupFrequency, BackupProgress, BackupStatus,
     NextcloudAccount, RestoreSummary, S3Account, TransferState,
@@ -88,6 +88,7 @@ pub use crate::groups::{
     MAX_ABOUT_CHARS as MAX_GROUP_ABOUT_CHARS, MAX_START_MEMBERS,
     MAX_TITLE_CHARS as MAX_GROUP_TITLE_CHARS,
 };
+pub use crate::help::{Article, help_article, search_help};
 pub use crate::http::{Http, HttpError};
 pub use crate::leaving::Factors;
 pub use crate::link::{
@@ -113,6 +114,7 @@ pub use crate::settings::{
     valid_link,
 };
 pub use crate::uploads::Upload;
+pub use crate::usage::{NetworkUsage, StoredFile, StoredKind, Traffic};
 pub use crate::vault::VaultError;
 /// What app-core gives the app, as the core passes it on.
 pub use songbird_app_core::Error as MessengerError;

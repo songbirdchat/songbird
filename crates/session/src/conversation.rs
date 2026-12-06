@@ -251,6 +251,9 @@ pub struct MessageItem {
     pub forwarded: bool,
     /// Its files are on this device (downloaded, or sent from here); true without files.
     pub downloaded: bool,
+    /// One of its files was deleted from this device to free space (Manage storage): it can't
+    /// be downloaded again.
+    pub removed: bool,
     /// The author changed the text after sending it.
     pub edited: bool,
     /// Its place in an album.
@@ -515,6 +518,7 @@ pub(crate) fn items(
     starred: &HashSet<([u8; 16], [u8; 16])>,
 ) -> songbird_app_core::Result<Vec<MessageItem>> {
     let me = m.local().account;
+    let removed = crate::usage::removed(&m.store);
     let mut pinned: HashMap<[u8; 16], HashSet<MessageKey>> = HashMap::new();
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -588,6 +592,9 @@ pub(crate) fn items(
             status: row.status,
             files,
             downloaded: m.files_kept(&row.author, &row.id)? >= files,
+            removed: !removed.is_empty()
+                && (0..files)
+                    .any(|i| removed.contains(&crate::usage::file_key(&row.author, &row.id, i))),
             album: album_in(&row.content).map(|a| AlbumPlace {
                 id: a.id,
                 index: a.index,

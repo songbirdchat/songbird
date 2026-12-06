@@ -118,8 +118,12 @@ pub trait Room: Send + Sync {
     /// # Errors
     /// [`MediaError`].
     fn set_key(&self, identity: &str, index: u32, key: &[u8; 32]) -> Result<(), MediaError>;
-    /// Leaves the room.
-    fn close(&self) -> BoxFuture<'static, ()>;
+    /// "Use less data for calls": what's sent from now on is smaller, and others' video comes at
+    /// its lowest layer.
+    fn set_low_data(&self, on: bool);
+    /// Leaves the room; answers the bytes the call sent and received over its transports
+    /// (network usage), `(0, 0)` when they can't be read.
+    fn close(&self) -> BoxFuture<'static, (u64, u64)>;
 }
 
 /// The media layer: joins rooms.
@@ -127,7 +131,9 @@ pub trait CallMedia: Send + Sync + 'static {
     /// Joins `url`'s room with `token` as `identity`, every participant's media encrypted with
     /// the keys from `keys`, sending this device's audio. `encrypt_data`: the data channel is
     /// encrypted with the media too (a call link's is not: what it carries is sealed already).
+    /// `low_data`: "Use less data for calls" (see [`Room::set_low_data`]), from the start.
     #[allow(clippy::type_complexity, reason = "a future of a room and its events")]
+    #[allow(clippy::too_many_arguments, reason = "the room, its keys and how to send")]
     fn join(
         &self,
         url: String,
@@ -135,6 +141,7 @@ pub trait CallMedia: Send + Sync + 'static {
         identity: String,
         keys: KeySource,
         encrypt_data: bool,
+        low_data: bool,
     ) -> BoxFuture<'static, Result<(Arc<dyn Room>, UnboundedReceiver<RoomEvent>), MediaError>>;
 }
 
@@ -252,6 +259,9 @@ pub struct CallState {
     pub participants: Vec<Participant>,
     /// A call link's call: its link.
     pub link: Option<LinkCall>,
+    /// "Use less data for calls" is on: what's sent is smaller and others' video comes at its
+    /// lowest layer (the call screen says so).
+    pub low_data: bool,
 }
 
 /// Why a call command failed.
@@ -388,6 +398,20 @@ struct Inner {
     me: [u8; 16],
     state: Arc<Observable<Option<CallState>>>,
     live: Mutex<Option<Live>>,
+    /// Where each call's bytes are counted as it ends (network usage).
+    traffic: Arc<crate::usage::Traffic>,
+    /// "Use less data for calls", as the settings say now.
+    low_data: std::sync::atomic::AtomicBool,
+}
+
+/// A [`Calls`] handle that doesn't keep it alive.
+pub(crate) struct WeakCalls(std::sync::Weak<Inner>);
+
+impl WeakCalls {
+    /// The controller, while it's alive.
+    pub(crate) fn upgrade(&self) -> Option<Calls> {
+        self.0.upgrade().map(|inner| Calls { inner })
+    }
 }
 
 /// The call controller. Cheap to clone.
@@ -417,7 +441,8 @@ const MAX_LINK_NAME: usize = 64;
 
 impl Calls {
     /// The controller for account `me`, over `actor`, joining rooms through `media` (`None`
-    /// without a screen), with its timers on `handle`, showing the call in `state`.
+    /// without a screen), with its timers on `handle`, showing the call in `state`, counting
+    /// each call's bytes into `traffic` as it ends.
     #[must_use]
     pub fn new(
         actor: Actor,
@@ -425,6 +450,7 @@ impl Calls {
         handle: Handle,
         me: [u8; 16],
         state: Arc<Observable<Option<CallState>>>,
+        traffic: Arc<crate::usage::Traffic>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -434,6 +460,8 @@ impl Calls {
                 me,
                 state,
                 live: Mutex::new(None),
+                traffic,
+                low_data: std::sync::atomic::AtomicBool::new(false),
             }),
         }
     }
@@ -443,6 +471,35 @@ impl Calls {
     #[must_use]
     pub fn state(&self) -> &Observable<Option<CallState>> {
         &self.inner.state
+    }
+
+    fn low_data(&self) -> bool {
+        self.inner
+            .low_data
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Follows "Use less data for calls" (the settings, as they change here or by sync): the
+    /// call going on changes at once, and the next ones start that way.
+    pub(crate) fn set_low_data(&self, on: bool) {
+        self.inner
+            .low_data
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        if let Some(Some(room)) = self.with_live(|l| l.room.clone()) {
+            room.set_low_data(on);
+        }
+        self.inner.state.update(|s| match s {
+            Some(s) if s.low_data != on && !matches!(s.phase, CallPhase::Ended(_)) => {
+                s.low_data = on;
+                true
+            }
+            _ => false,
+        });
+    }
+
+    /// A handle that doesn't keep the controller (and its session) alive.
+    pub(crate) fn downgrade(&self) -> WeakCalls {
+        WeakCalls(Arc::downgrade(&self.inner))
     }
 
     fn with_live<T>(&self, f: impl FnOnce(&mut Live) -> T) -> Option<T> {
@@ -564,6 +621,7 @@ impl Calls {
                 hand: false,
                 participants: Vec::new(),
                 link: None,
+                low_data: self.low_data(),
             },
         )?;
         let set_up = self
@@ -780,6 +838,7 @@ impl Calls {
             hand: false,
             participants: Vec::new(),
             link: None,
+            low_data: self.low_data(),
         };
         if self.claim(live, state).is_err() {
             if group.is_none() && !self.is_live(&call) {
@@ -942,8 +1001,17 @@ impl Calls {
         } = ticket;
         // A call link's data channel carries only what app-core sealed (D-0153).
         let encrypt_data = self.with_live(|l| l.link.is_none()).unwrap_or(true);
+        let low_data = self.low_data();
+        self.update(&call, |s| s.low_data = low_data);
         let joined = media
-            .join(url, token, identity, key_source(keys), encrypt_data)
+            .join(
+                url,
+                token,
+                identity,
+                key_source(keys),
+                encrypt_data,
+                low_data,
+            )
             .await;
         let (room, events) = match joined {
             Ok(x) => x,
@@ -1259,6 +1327,7 @@ impl Calls {
                 hand: false,
                 participants: Vec::new(),
                 link: Some(LinkCall::default()),
+                low_data: self.low_data(),
             },
         )?;
         let root = Zeroizing::new(root);
@@ -1808,6 +1877,7 @@ impl Calls {
         let cancel_ring = by_user && live.rang && !live.others;
         let actor = self.inner.actor.clone();
         let room = live.room;
+        let traffic = Arc::clone(&self.inner.traffic);
         self.inner.handle.spawn(async move {
             if tell && let Some(peer) = peer {
                 let _ = actor
@@ -1827,7 +1897,12 @@ impl Calls {
                     .await;
             }
             if let Some(room) = room {
-                room.close().await;
+                let (sent, received) = room.close().await;
+                traffic.count(
+                    crate::usage::Lane::Calls,
+                    usize::try_from(sent).unwrap_or(usize::MAX),
+                    usize::try_from(received).unwrap_or(usize::MAX),
+                );
             }
         });
     }

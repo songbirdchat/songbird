@@ -59,6 +59,11 @@ pub(crate) mod key {
     pub(crate) const SEAT: &str = "app.family_seat";
     /// The support tickets this device opened, with their bearers and reply keys.
     pub(crate) const TICKETS: &str = "app.tickets";
+    /// Network usage since the last reset (`usage.rs`): this device's only.
+    pub(crate) const NETWORK_USAGE: &str = "app.network_usage";
+    /// Files deleted from this device to free space (`usage.rs`), as `author id:index` in hex:
+    /// the server keeps a file only until everyone has it, so these can't come back.
+    pub(crate) const REMOVED_FILES: &str = "app.removed_files";
     /// The support key a development build pinned.
     pub(crate) const SUPPORT_PIN: &str = "app.support_pin";
 }

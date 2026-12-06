@@ -85,6 +85,7 @@ pub(crate) async fn start(
         let weak_records = Arc::downgrade(records);
         let views = Arc::clone(&views);
         let events = shared.events.clone();
+        let traffic = Arc::clone(&shared.traffic);
         shared.handle.spawn(async move {
             loop {
                 let ticked = tokio::time::timeout(TICK, views.wait_dirty())
@@ -101,6 +102,8 @@ pub(crate) async fn start(
                     let _ = actor
                         .run(|m| Box::pin(async move { m.commit_pending_all().await }))
                         .await;
+                    // What crossed the network meanwhile is kept (network usage).
+                    crate::usage::flush(&actor, &traffic).await;
                 }
                 let alerts = security::drain(&actor, &views).await;
                 security::announce(&events, alerts);
