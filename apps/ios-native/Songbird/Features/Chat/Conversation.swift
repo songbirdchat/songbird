@@ -153,7 +153,7 @@ struct ConversationScreen: View {
                 onSafety: chat?.kind == .direct ? { checkingSafety = true } : nil
             )
             .environment(\.openURL, OpenURLAction { open($0) })
-            bottom
+            .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
         }
         .environment(\.messageActions, actions)
         .background(ChatWallpaper(ink: ink, themed: (chat?.theme ?? 0) != 0, scene: chat?.scene).ignoresSafeArea())

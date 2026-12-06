@@ -29,18 +29,26 @@ struct Composer: View {
     /// Messages sent from here still sending: "Sent" is said once each leaves that state (SH-12).
     @State private var awaiting: Set<Data> = []
     @Environment(\.sb) private var sb
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var model: AppModel { AppModel.shared }
 
     var body: some View {
         VStack(spacing: 0) {
             if let edit = state.editing {
-                contextBar(title: "Edit message", text: edit.copyText, icon: .edit, cancel: "Cancel edit") {
+                contextCard(title: "Edit message", label: "Editing", text: edit.copyText, icon: .edit, hue: sb.primary, cancel: "Cancel edit") {
                     state.editing = nil
                     text = ""
                 }
             } else if let reply = state.replyTo {
-                contextBar(title: "Reply to \(model.name(of: reply.author))", text: reply.copyText.isEmpty ? "Attachment" : reply.copyText, icon: .reply, cancel: "Cancel reply") {
+                let name = model.name(of: reply.author)
+                contextCard(
+                    title: name, label: "Replying to \(name)",
+                    text: reply.copyText.isEmpty ? "Attachment" : reply.copyText, icon: .reply,
+                    hue: Legible.sender(hue: reply.mine ? sb.primary : sb.avatar(reply.author), quiet: sb.mutedFg, canvas: sb.card, scheme: scheme),
+                    cancel: "Cancel reply"
+                ) {
                     state.replyTo = nil
                 }
             }
@@ -54,7 +62,10 @@ struct Composer: View {
                     Spacer()
                     IconButton(.close, "Remove link preview", size: 16) { self.preview = nil }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 6)
+                .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 4)
+                .glass(in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
             }
             if !suggestions.isEmpty, !recorder.recording {
                 MentionList(people: suggestions, pick: mention)
@@ -62,48 +73,56 @@ struct Composer: View {
             if recorder.recording {
                 RecordingBar(recorder: recorder, send: sendVoice)
             } else {
-                HStack(alignment: .bottom, spacing: 8) {
-                    IconButton(.plus, "Attach", size: 24) { attaching = true }
-                        .disabled(state.editing != nil)
-                    HStack(alignment: .bottom, spacing: 4) {
-                        ComposerField(
-                            text: $text,
-                            caret: $caret,
-                            cursor: $cursor,
-                            focused: $focused,
-                            placeholder: "Message",
-                            returnSends: model.settings?.enterSends == true,
-                            ink: UIColor(sb.fg),
-                            muted: UIColor(sb.mutedFg),
-                            tint: UIColor(sb.primary),
-                            submit: send
-                        )
-                        Button { choosingEmoji = true } label: {
-                            Glyph(.smile, size: 20).foregroundStyle(sb.mutedFg).frame(width: 32, height: 38)
-                        }
-                        .accessibilityLabel("Emoji")
+                // One floating capsule (NSH): attach, the field, emoji, then the microphone
+                // that becomes Send. The messages scroll on under it.
+                HStack(alignment: .bottom, spacing: 0) {
+                    Button { attaching = true } label: {
+                        Glyph(.plus, size: 22).foregroundStyle(sb.mutedFg).frame(width: 44, height: 44)
                     }
-                        .padding(.leading, 14)
-                        .padding(.trailing, 6)
-                        .background(sb.control, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(sb.border, lineWidth: 1))
-                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && state.editing == nil {
-                        MicButton(recorder: recorder, send: sendVoice)
-                    } else {
-                        Button(action: send) {
-                            Glyph(.send, size: 20)
-                                .foregroundStyle(sb.onPrimary)
-                                .frame(width: 40, height: 40)
-                                .background(sb.primary, in: Circle())
-                        }
-                        .accessibilityLabel(state.editing == nil ? "Send" : "Save edit")
+                    .accessibilityLabel("Attach")
+                    .disabled(state.editing != nil)
+                    ComposerField(
+                        text: $text,
+                        caret: $caret,
+                        cursor: $cursor,
+                        focused: $focused,
+                        placeholder: "Message",
+                        returnSends: model.settings?.enterSends == true,
+                        ink: UIColor(sb.fg),
+                        muted: UIColor(sb.mutedFg),
+                        tint: UIColor(sb.primary),
+                        submit: send
+                    )
+                    Button { choosingEmoji = true } label: {
+                        Glyph(.smile, size: 22).foregroundStyle(sb.mutedFg).frame(width: 44, height: 44)
                     }
+                    .accessibilityLabel("Emoji")
+                    ZStack {
+                        if sendable {
+                            Button(action: send) {
+                                Glyph(.send, size: 18)
+                                    .foregroundStyle(sb.onPrimary)
+                                    .frame(width: 36, height: 36)
+                                    .background(sb.primary, in: Circle())
+                                    .frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel(state.editing == nil ? "Send" : "Save edit")
+                            .transition(swap)
+                        } else {
+                            MicButton(recorder: recorder, send: sendVoice)
+                                .transition(swap)
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: sendable)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 2)
+                .glass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
             }
         }
-        .background(.bar)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: state.editing?.id)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: state.replyTo?.id)
         .onAppear { text = chat?.draft ?? "" }
         .onChange(of: state.editing?.id) { _, _ in
             if let e = state.editing { text = e.copyText; focused = true }
@@ -136,18 +155,40 @@ struct Composer: View {
         }
     }
 
-    private func contextBar(title: String, text: String, icon: Icon, cancel: String, run: @escaping () -> Void) -> some View {
-        HStack(spacing: 10) {
-            Glyph(icon, size: 16).foregroundStyle(sb.primary)
+    private var sendable: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.editing != nil
+    }
+
+    /// Send and the microphone trade places by fading and growing (NSH, 240 ms).
+    private var swap: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.6))
+    }
+
+    /// What a reply or an edit is about, on a card floating over the messages: a bar and the
+    /// name in the author's hue (the primary while editing), the text quiet under it.
+    private func contextCard(title: String, label: String, text: String, icon: Icon, hue: Color, cancel: String, run: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            Rectangle().fill(hue).frame(width: 3)
+            Glyph(icon, size: 16).foregroundStyle(hue).padding(.leading, 10)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).sbFont(.caption, .semibold).foregroundStyle(sb.primary)
-                Text(text).sbFont(.small).foregroundStyle(sb.mutedFg).lineLimit(1)
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(hue).lineLimit(1)
+                Text(text).font(.system(size: 13)).foregroundStyle(sb.mutedFg).lineLimit(1)
             }
-            Spacer()
-            IconButton(.close, cancel, size: 18, action: run)
+            .padding(.leading, 8)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(label): \(text)")
+            Spacer(minLength: 8)
+            IconButton(.close, cancel, size: 16, action: run)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .frame(minHeight: 48)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(sb.card)
+        .clipShape(RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: sb.r.card, style: .continuous).strokeBorder(sb.border, lineWidth: 1))
+        .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
     }
 
     private func changed(_ new: String) {
@@ -347,7 +388,10 @@ private struct MentionList: View {
                 .accessibilityLabel("Mention \(p.name), \(handle(p.username))")
             }
         }
-        .padding(.top, 6)
+        .padding(.vertical, 6)
+        .glass(in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("People to mention")
     }
@@ -371,7 +415,7 @@ struct ComposerField: UIViewRepresentable {
     let submit: () -> Void
 
     static let maxLines: CGFloat = 6
-    static let inset: CGFloat = 9
+    static let inset: CGFloat = 11.5
 
     static var font: UIFont {
         UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: SBText.body.size))
@@ -624,10 +668,12 @@ private struct MicButton: View {
     @Environment(\.sb) private var sb
 
     var body: some View {
-        Glyph(.mic, size: 22)
-            .foregroundStyle(holding ? sb.onPrimary : sb.fg)
-            .frame(width: 40, height: 40)
+        Glyph(.mic, size: 20)
+            .foregroundStyle(holding ? sb.onPrimary : sb.mutedFg)
+            .frame(width: 36, height: 36)
             .background(holding ? sb.primary : Color.clear, in: Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             .scaleEffect(holding ? 1.25 : 1)
             .animation(.spring(duration: 0.2), value: holding)
             .gesture(
@@ -684,7 +730,7 @@ private struct RecordingBar: View {
                     Button {
                         if let (url, ms) = recorder.stop(send: true) { send(url, ms) }
                     } label: {
-                        Glyph(.send, size: 20).foregroundStyle(sb.onPrimary).frame(width: 40, height: 40).background(sb.primary, in: Circle())
+                        Glyph(.send, size: 18).foregroundStyle(sb.onPrimary).frame(width: 36, height: 36).background(sb.primary, in: Circle())
                     }
                     .accessibilityLabel("Send voice message")
                 } else {
@@ -692,8 +738,12 @@ private struct RecordingBar: View {
                     Text("Slide up to lock").sbFont(.caption).foregroundStyle(sb.mutedFg)
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(height: 56)
+            .padding(.leading, 16)
+            .padding(.trailing, recorder.locked ? 4 : 16)
+            .frame(height: 44)
+            .glass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
         }
     }
 }
