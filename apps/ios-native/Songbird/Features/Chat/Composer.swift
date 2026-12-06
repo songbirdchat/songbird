@@ -810,9 +810,8 @@ struct AttachSheet: View {
         var out: [FileToSend] = []
         for item in items {
             if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-                if let movie = try? await item.loadTransferable(type: PickedMovie.self), let f = await Outgoing.video(at: movie.url) {
+                if let movie = try? await item.loadTransferable(type: PickedMovie.self), let f = await Self.cleanVideo(movie.url, hd: hd) {
                     out.append(f)
-                    try? FileManager.default.removeItem(at: movie.url)
                 }
             } else if let data = try? await item.loadTransferable(type: Data.self), let f = Outgoing.photo(data, hd: hd) {
                 out.append(f)
@@ -827,13 +826,21 @@ struct AttachSheet: View {
     private func sendRecorded(_ url: URL) async {
         sending = true
         defer { sending = false }
-        let clean = await CameraPicker.stripped(url, hd: AppModel.shared.settings?.hdUploads ?? false)
-        try? FileManager.default.removeItem(at: url)
-        guard let clean else { toast("That video couldn't be prepared."); return }
-        let file = await Outgoing.video(at: clean)
-        try? FileManager.default.removeItem(at: clean)
-        guard let file else { toast("That video couldn't be prepared."); return }
+        guard let file = await Self.cleanVideo(url, hd: AppModel.shared.settings?.hdUploads ?? false) else {
+            toast("That video couldn't be prepared.")
+            return
+        }
         send([file])
+    }
+
+    /// A video to send, from the camera or the library: re-exported without its metadata
+    /// (where and when it was taken, the device), so a picked video doesn't carry its place
+    /// either. Neither the original copy nor the clean one is kept.
+    private static func cleanVideo(_ url: URL, hd: Bool) async -> FileToSend? {
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let clean = await CameraPicker.stripped(url, hd: hd) else { return nil }
+        defer { try? FileManager.default.removeItem(at: clean) }
+        return await Outgoing.video(at: clean)
     }
 
     /// One photo or video to be viewed once (MSG-51).
@@ -843,8 +850,7 @@ struct AttachSheet: View {
         var file: FileToSend?
         if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
             if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
-                file = await Outgoing.video(at: movie.url)
-                try? FileManager.default.removeItem(at: movie.url)
+                file = await Self.cleanVideo(movie.url, hd: AppModel.shared.settings?.hdUploads ?? false)
             }
         } else if let data = try? await item.loadTransferable(type: Data.self) {
             file = Outgoing.photo(data, hd: AppModel.shared.settings?.hdUploads ?? false)
