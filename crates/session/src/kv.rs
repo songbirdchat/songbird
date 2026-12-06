@@ -40,11 +40,31 @@ pub(crate) mod key {
     pub(crate) const TOKEN_PIN: &str = "app.token_pin";
     /// The vault's day passes fetched ahead, by UTC day (D-0134).
     pub(crate) const VAULT_PASSES: &str = "app.vault_passes";
+    /// The plan as last read (`plans.rs`).
+    pub(crate) const PLAN: &str = "app.plan";
+    /// The EU payment provider's subscriber secret (hex): this device's payment, never the
+    /// account's.
+    pub(crate) const SUBSCRIBER: &str = "app.subscriber";
+    /// The store's proof of a purchase (D-0178).
+    pub(crate) const STORE_PROOF: &str = "app.store_proof";
+    /// Next month's plan token and when to redeem it (D-0134).
+    pub(crate) const NEXT_TOKEN: &str = "app.next_token";
+    /// The family this device made: its id, management token and seats.
+    pub(crate) const FAMILY: &str = "app.family";
+    /// The seat link this device was given in someone's family.
+    pub(crate) const SEAT: &str = "app.family_seat";
+    /// The support tickets this device opened, with their bearers and reply keys.
+    pub(crate) const TICKETS: &str = "app.tickets";
+    /// The support key a development build pinned.
+    pub(crate) const SUPPORT_PIN: &str = "app.support_pin";
 }
 
 /// The value under `key`, or `None` when absent or not what `T` reads (a newer core's record).
 pub(crate) fn get<T: DeserializeOwned>(store: &Store, key: &str) -> Option<T> {
     let bytes = store.secret(key).ok()??;
+    if bytes.as_slice() == CLEARED {
+        return None;
+    }
     match serde_json::from_slice(&bytes) {
         Ok(v) => Some(v),
         Err(e) => {
@@ -70,6 +90,17 @@ pub(crate) fn put<T: Serialize + ?Sized>(
 ) -> songbird_app_core::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(|_| songbird_app_core::Error::Malformed)?;
     store.put_secret(key, &bytes)
+}
+
+/// What a cleared key holds (the store keeps no deletes for these).
+const CLEARED: &[u8] = b"null";
+
+/// Clears `key`: [`get`] reads `None` after.
+///
+/// # Errors
+/// The store's.
+pub(crate) fn clear(store: &Store, key: &str) -> songbird_app_core::Result<()> {
+    store.put_secret(key, CLEARED)
 }
 
 /// Raw bytes under `key`.

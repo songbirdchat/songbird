@@ -285,11 +285,16 @@ async fn the_services_work_end_to_end_with_no_ui() {
     assert_eq!(at_ben[0].id, reply);
     ana.core.set_pinned(b.id, true).unwrap();
     ana.core.set_muted_until(b.id, u64::MAX).unwrap();
-    ana.core.set_chat_theme(b.id, 3).unwrap();
+    // Chat themes are Plus's (GAP-8; tests/plans.rs sets one on Plus); the default is everyone's.
+    assert!(matches!(
+        ana.core.set_chat_theme(b.id, 3),
+        Err(CoreError::Refused(_))
+    ));
+    ana.core.set_chat_theme(b.id, 0).unwrap();
     let row = ana
         .chats_until(|l| l.iter().find(|c| c.id == b.id && c.state.pinned).cloned())
         .await;
-    assert!(row.muted && row.state.theme == 3);
+    assert!(row.muted && row.state.theme == 0);
     assert!(ana.core.set_chat_theme(b.id, 99).is_err());
     ana.core
         .set_draft(b.id, "half a thought".into())

@@ -199,6 +199,60 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0225 — Plans, Family seats, support, invites and the Plus gate on chat themes move into the core
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`; closes GAP-8)
+- Decided by: agent (port of the NSH app's `backend/plans.rs`, on D-0126–D-0134 and D-0178)
+- Context: The NSH app read the plan, sold it, filled Family seats, opened support tickets
+  and showed invite codes through `backend/plans.rs`. The core had none of it, so the native
+  shells had no plan to show and nothing to gate. GAP-8 in `PHX-plan.md` §15: the catalogue
+  lists chat themes as a Plus feature, but nothing enforced it.
+- Decision:
+  - **The entitlement** (`GET /v1/entitlements`: level, last day, standing) is kept and shown
+    as `plan_states`. It is read 5 s after the session opens and every hour after. A kept
+    token is redeemed once its moment comes.
+  - **Buying**: desktop checkout goes through billing with a random **subscriber secret** kept
+    on the device. Billing never learns the account, and the api never learns the payment.
+  - **Store purchases**: the shells hand the core `StoreKit` 2's signed transaction or Play
+    Billing's purchase token (`use_store_proof`).
+  - **Renewal**: this month's tokens are fetched blinded against the pinned token key (D-0224's
+    `tokens.rs`). One is redeemed on the account and one is sealed into each Family seat. Next
+    month's own token is kept and redeemed at a random moment of that month's first two days
+    (D-0134).
+  - **The plan after a redemption** is the redemption's own answer, shown at once. The api's
+    entitlement snapshot catches up within its poll (1 s by default). A token already spent (a
+    retry after a lost answer) is no error, and the plan is read instead.
+  - **Family seats are registered when they're made, even before anything is paid**, with an
+    empty box. In the NSH app, a seat made before the first payment answered 404 until the next
+    renewal. Its member then read "no longer in the family". A member of an unpaid seat now
+    reads "nothing yet" (`claim_seat` → `false`). The seat counts toward the five from the
+    start. The server learns nothing new: it already held the seat's bearer hash once filled.
+  - **Support tickets** are sealed to the support key. A release build trusts only the key it
+    ships (`SHIPPED_SUPPORT_KEY`, filled at release). A development build pins the first key it
+    sees, as with token keys. Each ticket keeps its own reply key on the device. An appeal
+    attaches the account.
+  - **Invites**: the link carries the account's ID, profile key and identity fingerprint in the
+    fragment, so only the main phone makes one. Codes are made up to the allowance and their
+    status is asked by hash.
+  - **GAP-8**: `set_chat_theme` refuses any theme but the default unless the plan is Plus
+    ("Chat themes come with Plus."). The check reads the plan the core last read, so it works
+    offline. A theme already set stays when Plus ends: only setting a new one is refused.
+- Consequences:
+  - The shells show the plan, sell it, manage the family, open tickets and share invites
+    through the core. They keep no plan logic of their own.
+  - The headless test (`crates/songbird-ffi/tests/plans.rs`) runs the real api, delivery and
+    billing on the stack, with no payment provider configured. It covers:
+    - checkout and renewal refused in plain words;
+    - a seat made, joined, emptied and removed;
+    - a seat filled with a plan token issued as billing issues it, then claimed: Plus, and a
+      theme allowed;
+    - tickets opened, read and closed;
+    - invites.
+  - CI builds `songbird-billing` for it.
+  - Not covered on the stack: the payment providers' own paths (Mollie, App Store, Play).
+    They need sandbox accounts, and their webhooks need public URLs.
+
 ## D-0224 — Backups, restore, account recovery and the transfer move into the core
 
 - Date: 2026-12-06

@@ -1031,10 +1031,7 @@ async fn recover(
 /// Puts a verified backup back: recovers the account on a device that has none, then the
 /// records the server doesn't already hold, the device's own settings, and every chat,
 /// message and file; the account's groups are joined again by external commit.
-#[allow(
-    clippy::too_many_lines,
-    reason = "a restore's steps, in their order"
-)]
+#[allow(clippy::too_many_lines, reason = "a restore's steps, in their order")]
 async fn apply(
     shared: &Arc<Shared>,
     restored: Restored,

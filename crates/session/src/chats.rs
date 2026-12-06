@@ -403,6 +403,10 @@ impl Core {
         if usize::from(theme) >= CHAT_THEMES.len() {
             return Err(CoreError::Invalid("there's no such theme"));
         }
+        // GAP-8: chat themes are Plus's (the catalogue, D-0126); the default is everyone's.
+        if !crate::plans::theme_allowed(&self.shared().views.plan.get(), theme) {
+            return Err(CoreError::Refused("Chat themes come with Plus.".into()));
+        }
         self.edit_state(chat, |st| {
             st.theme = theme;
             Ok(())

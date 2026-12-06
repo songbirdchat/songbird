@@ -21,6 +21,7 @@
 
 mod backup;
 pub mod media;
+mod plans;
 mod services;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -766,6 +767,8 @@ pub struct SongbirdCore {
     views: services::Streams,
     /// Backups and the transfer.
     backups: backup::Streams,
+    /// The plan.
+    plans: plans::Streams,
 }
 
 impl std::fmt::Debug for SongbirdCore {
@@ -881,10 +884,12 @@ impl SongbirdCore {
             events: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             views: services::Streams::new(),
             backups: backup::Streams::new(),
+            plans: plans::Streams::new(),
             core: Mutex::new(None),
         };
         this.views.feed(&core);
         this.backups.feed(&core);
+        this.plans.feed(&core);
         feed(
             &core,
             core.lifecycle().changes(),

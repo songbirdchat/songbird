@@ -79,6 +79,18 @@ impl Api {
         }
     }
 
+    /// A request as it is (a mailbox or ticket call carrying its own bearer header).
+    ///
+    /// # Errors
+    /// [`HttpError`].
+    pub(crate) async fn send(
+        &self,
+        req: Request,
+        deadline: Duration,
+    ) -> Result<Response, HttpError> {
+        self.http.send(req, deadline).await
+    }
+
     /// An unsigned request; a `GET` that runs out of time goes once more (the one that hung
     /// closed its dead connection, so the second gets a fresh one).
     ///

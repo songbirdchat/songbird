@@ -295,7 +295,7 @@ jobs:
       - name: start SurrealDB, Iggy, valkey-hot, valkey-jobs, RustFS, LiveKit and wait for health
         run: cargo xtask compose up
       - name: the api and delivery servers the cores talk to
-        run: cargo build --locked -p songbird-api -p songbird-delivery
+        run: cargo build --locked -p songbird-api -p songbird-delivery -p songbird-billing
       - name: the core and its services against the stack (no skipping)
         working-directory: crates/songbird-ffi
         run: |

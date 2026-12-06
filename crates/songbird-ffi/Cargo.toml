@@ -40,7 +40,11 @@ tempfile = "3.27.0"
 # The backup vault's bucket on the stack's RustFS, and the S3 destination's (tests/backups.rs).
 songbird-s3 = { path = "../s3" }
 songbird-types = { path = "../types" }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
+# The support key's pair, and plan tokens issued as billing issues them, in tests/plans.rs.
+songbird-keys = { path = "../keys" }
+songbird-tokens = { path = "../tokens" }
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "sync", "io-util"] }
 
 # libwebrtc per target (D-0175): LiveKit's build helper, patched to read
 # `LK_CUSTOM_WEBRTC_<target>` first (apps/vendor/webrtc-sys-build/PATCH.md), so the iOS device

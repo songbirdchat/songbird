@@ -51,6 +51,8 @@ pub(crate) struct Views {
     pub(crate) backup: Observable<crate::backup::BackupStatus>,
     /// The transfer to a new phone.
     pub(crate) transfer: Observable<crate::backup::TransferState>,
+    /// The plan as last read (`plans.rs`).
+    pub(crate) plan: Observable<crate::plans::Entitlement>,
     dirty: Notify,
 }
 
@@ -70,6 +72,7 @@ impl Views {
             uploads: crate::uploads::Uploads::default(),
             backup: Observable::new(crate::backup::BackupStatus::default()),
             transfer: Observable::new(crate::backup::TransferState::default()),
+            plan: Observable::new(crate::plans::Entitlement::default()),
             dirty: Notify::new(),
         })
     }
@@ -97,5 +100,6 @@ impl Views {
         self.key_log_forked.set(false);
         self.uploads.reset();
         self.backup.set(crate::backup::BackupStatus::default());
+        self.plan.set(crate::plans::Entitlement::default());
     }
 }

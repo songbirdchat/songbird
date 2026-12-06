@@ -751,6 +751,7 @@ pub(crate) async fn open_session(
     )
     .await;
     crate::backup::load(&actor, &shared.views.backup).await;
+    crate::plans::load(&actor, &shared.views.plan).await;
     let session = Arc::new(Session {
         actor: actor.clone(),
         thread: Mutex::new(Some(thread)),
@@ -789,6 +790,7 @@ pub(crate) async fn open_session(
         .unwrap_or_else(PoisonError::into_inner) = Some(session);
     shared.account.set(Some(account));
     crate::backup::schedule(shared);
+    crate::plans::schedule(shared);
     Ok(())
 }
 

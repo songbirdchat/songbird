@@ -76,6 +76,10 @@ fn binary(var: &str, name: &str) -> Option<PathBuf> {
 pub struct Servers {
     children: Vec<Child>,
     pub endpoint: Endpoint,
+    /// The deployment's token secret (billing issues under it, the api redeems).
+    pub token_secret: [u8; 32],
+    /// The support key's private half.
+    pub support_private: [u8; 32],
     _dir: tempfile::TempDir,
 }
 
@@ -102,6 +106,22 @@ fn random_hex(n: usize) -> String {
         let _ = write!(s, "{:02x}", rand_byte());
         s
     })
+}
+
+fn random_hex_of(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+fn unhex32(h: &str) -> Option<[u8; 32]> {
+    let v: Vec<u8> = (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok())
+        .collect::<Option<_>>()?;
+    v.try_into().ok()
 }
 
 fn rand_byte() -> u8 {
@@ -199,12 +219,27 @@ pub async fn servers_with(tls: bool) -> Option<Servers> {
     let iggy_pass = env("SONGBIRD_TEST_IGGY_PASS")?;
     let api_bin = binary("SONGBIRD_TEST_API_BIN", "songbird-api")?;
     let delivery_bin = binary("SONGBIRD_TEST_DELIVERY_BIN", "songbird-delivery")?;
+    let billing_bin = binary("SONGBIRD_TEST_BILLING_BIN", "songbird-billing")?;
 
     let dir = tempfile::tempdir().unwrap();
     let dir_path = dir.path().to_path_buf();
     let d = dir_path.as_path();
     let (api_port, delivery_port) = (free_port(), free_port());
     let (api_admin, delivery_admin) = (free_port(), free_port());
+    let (billing_port, billing_admin) = (free_port(), free_port());
+    // The token keys, shared by the api (redeems) and billing (issues), as deployed (D-0128).
+    let tokens = secret(d, "tokens");
+    let token_secret: [u8; 32] = std::fs::read_to_string(&tokens)
+        .ok()
+        .and_then(|h| unhex32(h.trim()))
+        .unwrap();
+    // The support team's key (D-0132): its private half stays with the test, as with staff.
+    let support_private: [u8; 32] = std::array::from_fn(|_| rand_byte());
+    let support_key = random_hex_of(
+        &songbird_keys::provisioning::ProvisioningKey::from_private(&support_private)
+            .unwrap()
+            .public(),
+    );
     let push_pub = random_hex(32);
     // A database of its own: the stack's may pin other secrets (registry pins), as the
     // services' own live tests do.
@@ -321,6 +356,8 @@ secret = {{ file = "{vault}" }}
 bucket = "{VAULT_BUCKET}"
 [api.tokens]
 secret = {{ file = "{tokens}" }}
+[api.support]
+key = "{support_key}"
 "#,
         push_index = secret(d, "push-index"),
         jobs_secret = secret(d, "jobs"),
@@ -332,7 +369,6 @@ secret = {{ file = "{tokens}" }}
         media = secret(d, "media"),
         calls = secret(d, "calls"),
         vault = secret(d, "vault"),
-        tokens = secret(d, "tokens"),
     );
     let delivery_toml = format!(
         r#"
@@ -393,6 +429,35 @@ timeout_ms = 30000
         delivery_name = if tls { "127.0.0.1" } else { "localhost" },
         master = secret(d, "mailbox-master"),
     );
+    // Billing with no payment provider configured: its proofs resolve to no subscription.
+    let billing_toml = format!(
+        r#"
+[common]
+environment = "dev"
+admin_listen = "127.0.0.1:{billing_admin}"
+shutdown_grace_secs = 5
+[common.log]
+format = "pretty"
+filter = "{log}"
+
+[billing]
+listen = "127.0.0.1:{billing_port}"
+environment = "sandbox"
+secret = {{ file = "{billing_secret}" }}
+[billing.surrealdb]
+addr = "{surreal}"
+host = "localhost"
+user = "{surreal_user}"
+database = "billing_{run}"
+pass = {{ env = "SB_TEST_SURREAL_PASS" }}
+timeout_ms = 30000
+[billing.tokens]
+secret = {{ file = "{tokens}" }}
+"#,
+        billing_secret = secret(d, "billing"),
+        run = &database[3..],
+    );
+    std::fs::write(d.join("billing.toml"), billing_toml).unwrap();
     let (mut api_toml, mut delivery_toml) = (api_toml, delivery_toml);
     let dev_ca = tls.then(|| {
         let (ca, cert, key) = dev_tls(d);
@@ -442,17 +507,20 @@ timeout_ms = 30000
             api_name: "api.localhost".into(),
             ws_addr: format!("127.0.0.1:{delivery_port}"),
             ws_name: if tls { "127.0.0.1" } else { "localhost" }.into(),
-            billing: "http://127.0.0.1:9".into(),
+            billing: format!("http://127.0.0.1:{billing_port}"),
             proxy: None,
             content_relay: None,
             dev_ca,
         },
+        token_secret,
+        support_private,
         _dir: dir,
     };
     // One after the other: each defines the new database's schema, which conflicts at once.
     for (bin, config, port) in [
         (&api_bin, "api.toml", api_port),
         (&delivery_bin, "delivery.toml", delivery_port),
+        (&billing_bin, "billing.toml", billing_port),
     ] {
         let mut child = start(bin, config);
         let ready = timeout(Duration::from_secs(60), async {

@@ -34,6 +34,7 @@ mod net;
 mod notify;
 mod observable;
 mod onboarding;
+mod plans;
 mod platform;
 mod prefs;
 mod preview;
@@ -90,6 +91,10 @@ pub use crate::media::{MAX_ALBUM, MAX_FILE, OutgoingFile};
 pub use crate::notify::{Notice, NoticeKind, PRIVATE_TITLE};
 pub use crate::observable::{Changes, Observable};
 pub use crate::onboarding::{Found, InviteAllowance, check_username};
+pub use crate::plans::{
+    Entitlement, FamilySeat, Interval, InviteCode, MAX_SEATS, PlanChoice, PlanLevel, Standing,
+    StoreProof, Subscription, Ticket, TicketKind, TicketMessage,
+};
 pub use crate::platform::{Platform, PlatformError, VaultKey};
 pub use crate::prefs::ServerSettings;
 pub use crate::profile::{Known, MyProfile, StatusLine};
