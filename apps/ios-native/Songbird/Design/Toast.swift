@@ -52,7 +52,14 @@ final class Toasts {
 
 struct ToastLayer: View {
     let toasts = Toasts.shared
+    @State private var model = AppModel.shared
+    @State private var calls = CallCenter.shared
     @Environment(\.sb) private var sb
+
+    /// Over the tab bar; over the controls while the call screen is up.
+    private var lift: CGFloat {
+        (model.call?.live ?? false) && !calls.minimised ? 136 : 96
+    }
 
     var body: some View {
         VStack {
@@ -77,7 +84,7 @@ struct ToastLayer: View {
                 .background(sb.fg.opacity(0.92), in: Capsule())
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { toasts.frame = $0 }
                 .padding(.horizontal, 24)
-                .padding(.bottom, 96)
+                .padding(.bottom, lift)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .id(item.id)
                 .onTapGesture { toasts.dismiss() }

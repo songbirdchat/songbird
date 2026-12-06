@@ -36,7 +36,7 @@ use songbird_session::{
 };
 use tokio::sync::broadcast;
 
-use crate::media::{AudioInput, LiveKitMedia};
+use crate::media::{AudioInput, LiveKitMedia, MediaEvent};
 
 boltffi::scaffolding!();
 
@@ -538,6 +538,54 @@ impl From<CallState> for CallInfo {
     }
 }
 
+/// What the call's media says beside the call's state: others' video, and who speaks (D-0230).
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallMediaEvent {
+    /// A decoded frame of someone's camera (or screen, with `screen`): RGBA, `width * 4` bytes
+    /// a row, to be turned `rotation` degrees clockwise for display. Frames a slow reader hasn't
+    /// taken are dropped, never queued: the newest is what a tile shows.
+    Frame {
+        identity: String,
+        screen: bool,
+        width: u32,
+        height: u32,
+        rotation: u16,
+        pixels: Vec<u8>,
+    },
+    /// Their camera (or screen) went off: no frames until the next.
+    Off { identity: String, screen: bool },
+    /// Who speaks now, loudest first, and this device's own level (0 to 100).
+    Speaking { identities: Vec<String>, level: u8 },
+    /// This device's screen is shared now, or no longer.
+    Sharing { on: bool },
+}
+
+impl From<MediaEvent> for CallMediaEvent {
+    fn from(e: MediaEvent) -> Self {
+        match e {
+            MediaEvent::Frame {
+                identity,
+                screen,
+                width,
+                height,
+                rotation,
+                pixels,
+            } => Self::Frame {
+                identity,
+                screen,
+                width,
+                height,
+                rotation,
+                pixels,
+            },
+            MediaEvent::Off { identity, screen } => Self::Off { identity, screen },
+            MediaEvent::Speaking { identities, level } => Self::Speaking { identities, level },
+            MediaEvent::Sharing { on } => Self::Sharing { on },
+        }
+    }
+}
+
 /// The call, as its stream says it.
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -715,6 +763,8 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 /// How many items a stream holds for a slow reader. A state stream's feeder waits rather than
 /// drop one (BoltFFI's buffer refuses when full); the newest state is what a screen wants.
 const STREAM_BUFFER: usize = 64;
+/// The call media stream's buffer: a few frames (each up to 3.7 MB), never a backlog.
+const MEDIA_BUFFER: usize = 6;
 
 /// Feeds `changes` into `sink` as `map` turns them, on `core`'s runtime. A full buffer waits
 /// for the reader (BoltFFI's single-consumer stream refuses rather than queue).
@@ -763,6 +813,9 @@ pub struct SongbirdCore {
     links: Arc<EventSubscription<LinkState>>,
     calls: Arc<EventSubscription<CallUpdate>>,
     events: Arc<EventSubscription<CoreEvent>>,
+    /// The call's media, when this core makes calls.
+    media: Option<Arc<LiveKitMedia>>,
+    call_media: Arc<EventSubscription<CallMediaEvent>>,
     /// The services' state streams.
     views: services::Streams,
     /// Backups and the transfer.
@@ -780,6 +833,29 @@ impl std::fmt::Debug for SongbirdCore {
 }
 
 impl SongbirdCore {
+    fn call_media_handle(&self) -> Result<Arc<LiveKitMedia>, CoreFailure> {
+        self.media.clone().ok_or(CoreFailure::NoMedia)
+    }
+
+    /// Runs media `work` on the core's runtime (LiveKit's tasks need it).
+    async fn on_media<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, songbird_session::MediaError>> + Send + 'static,
+    ) -> Result<T, CoreFailure> {
+        self.core()?
+            .handle()
+            .spawn(work)
+            .await
+            .map_err(|_| CoreFailure::NotReady)?
+            .map_err(|e| {
+                if e.0 == "no call" {
+                    CoreFailure::NoCall
+                } else {
+                    CoreFailure::Failed { reason: e.0 }
+                }
+            })
+    }
+
     fn core(&self) -> Result<Arc<Core>, CoreFailure> {
         self.core
             .lock()
@@ -840,9 +916,11 @@ impl SongbirdCore {
         if RUNNING.swap(true, Ordering::SeqCst) {
             return Err(StartFailure::AlreadyRunning);
         }
-        let media = config.media.then(|| {
-            let m: Arc<dyn songbird_session::CallMedia> =
-                Arc::new(LiveKitMedia::new(AudioInput::Microphone));
+        let livekit = config
+            .media
+            .then(|| Arc::new(LiveKitMedia::new(AudioInput::Microphone)));
+        let media = livekit.clone().map(|m| {
+            let m: Arc<dyn songbird_session::CallMedia> = m;
             m
         });
         let started = Core::start(
@@ -882,6 +960,8 @@ impl SongbirdCore {
             links: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             calls: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             events: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+            call_media: Arc::new(EventSubscription::new(MEDIA_BUFFER)),
+            media: livekit,
             views: services::Streams::new(),
             backups: backup::Streams::new(),
             plans: plans::Streams::new(),
@@ -905,6 +985,20 @@ impl SongbirdCore {
         feed(&core, core.call().changes(), &this.calls, |c| CallUpdate {
             call: c.map(CallInfo::from),
         });
+        if let Some(mut rx) = this.media.as_ref().and_then(|m| m.media_events()) {
+            let sink = Arc::clone(&this.call_media);
+            core.spawn(async move {
+                while let Some(e) = rx.recv().await {
+                    let e = CallMediaEvent::from(e);
+                    if matches!(e, CallMediaEvent::Frame { .. }) {
+                        // A full buffer drops the frame: the next one is newer.
+                        let _ = sink.push_event(e);
+                    } else if !push(&sink, e).await {
+                        return;
+                    }
+                }
+            });
+        }
         let mut events = core.events();
         let sink = Arc::clone(&this.events);
         core.spawn(async move {
@@ -1043,6 +1137,70 @@ impl SongbirdCore {
     /// Mutes or unmutes this device's microphone in the call.
     pub fn set_muted(&self, muted: bool) -> Result<(), CoreFailure> {
         Ok(self.core()?.set_muted(muted)?)
+    }
+
+    /// Others' video and who speaks, from now on (D-0230).
+    #[ffi_stream(item = CallMediaEvent)]
+    pub fn call_media(&self) -> Arc<EventSubscription<CallMediaEvent>> {
+        Arc::clone(&self.call_media)
+    }
+
+    /// Turns this device's camera on or off in the call; the app sends its frames
+    /// ([`Self::send_camera_frame`]).
+    pub async fn set_camera(&self, on: bool) -> Result<(), CoreFailure> {
+        let media = self.call_media_handle()?;
+        self.on_media(async move { media.set_camera(on).await }).await
+    }
+
+    /// Sends one NV12 camera frame into the call: `luma` rows of `luma_stride` bytes, then the
+    /// interleaved `CbCr` rows of `chroma_stride` bytes, to be turned `rotation` degrees
+    /// clockwise for display. `false` when the camera is off or the frame was dropped.
+    #[allow(clippy::too_many_arguments, reason = "one frame's planes and geometry")]
+    #[allow(clippy::needless_pass_by_value, reason = "BoltFFI hands bytes over owned")]
+    pub fn send_camera_frame(
+        &self,
+        width: u32,
+        height: u32,
+        luma: Vec<u8>,
+        luma_stride: u32,
+        chroma: Vec<u8>,
+        chroma_stride: u32,
+        rotation: u16,
+        timestamp_us: i64,
+    ) -> bool {
+        self.media.as_ref().is_some_and(|m| {
+            m.send_camera(
+                (width, height),
+                (&luma, luma_stride),
+                (&chroma, chroma_stride),
+                rotation,
+                timestamp_us,
+            )
+        })
+    }
+
+    /// Starts sharing this device's screen: the system's capture connects to `socket` (a path
+    /// in the app group's container) once the person starts it. Returns once it listens;
+    /// [`CallMediaEvent::Sharing`] says when the screen is shared, and when no longer.
+    pub async fn share_screen(&self, socket: String) -> Result<(), CoreFailure> {
+        let media = self.call_media_handle()?;
+        #[cfg(unix)]
+        {
+            self.on_media(async move { media.share_screen(socket.into()).await })
+                .await
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (media, socket);
+            Err(CoreFailure::NoMedia)
+        }
+    }
+
+    /// Stops sharing the screen (or waiting for the system's capture).
+    pub fn stop_sharing(&self) {
+        if let Some(m) = &self.media {
+            m.stop_sharing();
+        }
     }
 
     /// Makes the delivery connection again (the network came back, or the user asked).

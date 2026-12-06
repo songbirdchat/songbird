@@ -184,32 +184,62 @@ struct CallScreen: View {
     let call: CallInfo
     @State private var center = CallCenter.shared
     @State private var model = AppModel.shared
+    @State private var video = CallVideo.shared
     @State private var verifying = false
     @State private var showingPeople = false
+    @State private var showingMore = false
+    @State private var showingDevices = false
     @Environment(\.sb) private var sb
 
     private var ink: Color { sb.p.callForeground.color }
+    private var many: Bool { call.isGroup || call.isLink }
+    /// A 1:1 call shows pictures once connected with either camera on.
+    private var directVideo: Bool {
+        guard call.stage == .connected, !many else { return false }
+        return video.cameraOn || call.participants.first.map { feed(of: $0.identity) != nil } ?? false
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             VStack(spacing: 0) {
                 top
-                Spacer(minLength: 24)
-                who(now: ctx.date)
-                Spacer(minLength: 24)
+                CallNotices(call: call, ink: ink).padding(.bottom, 8)
+                if many && call.stage == .connected {
+                    GroupStage(call: call, ink: ink)
+                } else if directVideo {
+                    DirectVideoStage(call: call, status: callStatus(call, connectedAt: center.connectedAt, now: ctx.date), ink: ink)
+                } else {
+                    Spacer(minLength: 24)
+                    who(now: ctx.date)
+                    Spacer(minLength: 24)
+                }
                 if let link = call.link, link.admin, !link.waiting.isEmpty {
                     LobbyRequests(guests: link.waiting, ink: ink).padding(.horizontal, 16).padding(.bottom, 16)
                 }
                 controls
+                    .padding(.top, 16)
                     .padding(.bottom, 24)
             }
             .foregroundStyle(ink)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(sb.p.callBg.color.ignoresSafeArea())
+            .animation(.easeOut(duration: 0.25), value: directVideo)
         }
         .sheet(isPresented: $verifying) { VerifyCallSheet(call: call) }
         .sheet(isPresented: $showingPeople) { CallPeopleSheet(call: call) }
+        .sheet(isPresented: $showingDevices) { CallDevicesSheet() }
+        .sheet(isPresented: $showingMore) {
+            CallMoreSheet(call: call, verify: { present { verifying = true } }, people: { present { showingPeople = true } }, devices: { present { showingDevices = true } })
+        }
         .preferredColorScheme(.dark)
+    }
+
+    /// Opens another sheet once More has gone.
+    private func present(_ open: @escaping () -> Void) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            open()
+        }
     }
 
     private var top: some View {
@@ -285,22 +315,27 @@ struct CallScreen: View {
         case .ended:
             EmptyView()
         default:
-            HStack(spacing: 20) {
-                RoundAction(icon: call.muted ? .micOff : .mic, label: call.muted ? "Unmute" : "Mute", fill: call.muted ? ink : ink.opacity(0.14), ink: call.muted ? sb.p.callBg.color : ink, small: true) {
-                    center.setMuted(!call.muted)
-                }
+            // Phones (CL-7): Speaker, Camera, Mute, More, End. A group voice call is audio-only.
+            let canVideo = !(call.isGroup && !call.video)
+            HStack(spacing: 12) {
                 RoundAction(icon: .speaker, label: "Speaker", fill: center.speaker ? ink : ink.opacity(0.14), ink: center.speaker ? sb.p.callBg.color : ink, small: true) {
                     center.toggleSpeaker()
                 }
                 .accessibilityAddTraits(center.speaker ? .isSelected : [])
-                if (call.isGroup || call.isLink) && call.stage == .connected {
-                    RoundAction(icon: .hand, label: call.hand ? "Lower hand" : "Raise hand", fill: call.hand ? ink : ink.opacity(0.14), ink: call.hand ? sb.p.callBg.color : ink, small: true) {
-                        let raise = !call.hand
-                        model.now { try $0.setHand(raised: raise) }
-                        UIAccessibility.post(notification: .announcement, argument: raise ? "Hand raised" : "Hand lowered")
+                if canVideo {
+                    RoundAction(icon: video.cameraOn ? .video : .videoOff, label: "Camera", fill: video.cameraOn ? ink : ink.opacity(0.14), ink: video.cameraOn ? sb.p.callBg.color : ink, small: true) {
+                        video.setCamera(!video.cameraOn)
                     }
+                    .accessibilityLabel(video.cameraOn ? "Turn camera off" : "Turn camera on")
                 }
-                RoundAction(icon: .phoneOff, label: "End call", fill: sb.p.callDecline.color, ink: .white, small: true) { center.end() }
+                RoundAction(icon: call.muted ? .micOff : .mic, label: call.muted ? "Unmute" : "Mute", fill: call.muted ? ink : ink.opacity(0.14), ink: call.muted ? sb.p.callBg.color : ink, small: true) {
+                    center.setMuted(!call.muted)
+                }
+                RoundAction(icon: .moreHorizontal, label: "More", fill: ink.opacity(0.14), ink: ink, small: true) {
+                    showingMore = true
+                }
+                RoundAction(icon: .phoneOff, label: "End", fill: sb.p.callDecline.color, ink: .white, small: true) { center.end() }
+                    .accessibilityLabel("End call")
             }
         }
     }

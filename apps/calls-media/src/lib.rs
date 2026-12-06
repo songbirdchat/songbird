@@ -156,8 +156,14 @@ pub struct Pcm {
     pub samples: Vec<i16>,
 }
 
-/// A participant's video track.
-pub struct RemoteVideo(livekit::track::RemoteVideoTrack);
+/// A participant's video track: their camera, or their screen. Its frame streams end when the
+/// track leaves the call (unpublished, or its participant gone), so a tile clears rather than
+/// keep the last frame (GAP-15).
+pub struct RemoteVideo(
+    livekit::track::RemoteVideoTrack,
+    bool,
+    tokio::sync::watch::Receiver<bool>,
+);
 
 impl std::fmt::Debug for RemoteVideo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -166,9 +172,26 @@ impl std::fmt::Debug for RemoteVideo {
 }
 
 impl RemoteVideo {
+    /// The track is a shared screen rather than a camera.
+    #[must_use]
+    pub fn is_screen(&self) -> bool {
+        self.1
+    }
+
+    /// Resolves once the track has left the call.
+    fn gone(&self) -> impl Future<Output = ()> + use<> {
+        let mut gone = self.2.clone();
+        async move {
+            // A dropped sender (the room is gone) ends it too.
+            let _ = gone.wait_for(|g| *g).await;
+        }
+    }
+
     /// Its decoded frames as RGBA, ready for the app's canvas.
     pub fn frames(&self) -> impl futures_util::Stream<Item = Rgba> {
-        NativeVideoStream::new(self.0.rtc_track()).map(|f| to_rgba(&f))
+        NativeVideoStream::new(self.0.rtc_track())
+            .map(|f| to_rgba(&f))
+            .take_until(self.gone())
     }
 
     /// The newest decoded frame as RGBA, at most `max_fps` a second on average (D-0183): frames
@@ -177,7 +200,7 @@ impl RemoteVideo {
     pub fn latest_frames(&self, max_fps: u32) -> impl futures_util::Stream<Item = Rgba> {
         use futures_util::FutureExt as _;
         let gap = std::time::Duration::from_micros(1_000_000 / u64::from(max_fps.max(1)));
-        let stream = Box::pin(NativeVideoStream::new(self.0.rtc_track()));
+        let stream = Box::pin(NativeVideoStream::new(self.0.rtc_track()).take_until(self.gone()));
         let due = std::time::Instant::now();
         futures_util::stream::unfold((stream, due), move |(mut stream, mut due)| async move {
             loop {
@@ -606,6 +629,7 @@ impl Call {
             own: own.clone(),
             send_index: send_index.clone(),
             decrypting: HashMap::new(),
+            videos: HashMap::new(),
         };
         tokio::spawn(async move {
             while let Some(ev) = room_events.recv().await {
@@ -915,6 +939,8 @@ struct Pump {
     send_index: Arc<Mutex<i32>>,
     /// The last decryption state reported per identity, so each change is reported once.
     decrypting: HashMap<String, bool>,
+    /// Others' video tracks, told when they leave the call.
+    videos: HashMap<TrackSid, tokio::sync::watch::Sender<bool>>,
 }
 
 impl Pump {
@@ -956,7 +982,9 @@ impl Pump {
                     .then_some(Event::Decryption { identity, ok })
             }
             RoomEvent::TrackSubscribed {
-                track, participant, ..
+                track,
+                participant,
+                publication,
             } => {
                 let identity = participant.identity().to_string();
                 Some(match track {
@@ -964,11 +992,25 @@ impl Pump {
                         identity,
                         audio: RemoteAudio(a),
                     },
-                    RemoteTrack::Video(v) => Event::Video {
-                        identity,
-                        video: RemoteVideo(v),
-                    },
+                    RemoteTrack::Video(v) => {
+                        let (gone, watch) = tokio::sync::watch::channel(false);
+                        self.videos.insert(publication.sid(), gone);
+                        Event::Video {
+                            identity,
+                            video: RemoteVideo(
+                                v,
+                                publication.source() == TrackSource::Screenshare,
+                                watch,
+                            ),
+                        }
+                    }
                 })
+            }
+            RoomEvent::TrackUnsubscribed { publication, .. } => {
+                if let Some(gone) = self.videos.remove(&publication.sid()) {
+                    let _ = gone.send(true);
+                }
+                None
             }
             RoomEvent::TrackMuted {
                 participant,

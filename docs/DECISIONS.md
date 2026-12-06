@@ -199,6 +199,45 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0230 — Call video stays in the media layer, beside the core's call state
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, CL-6, CL-11 to CL-13; closes GAP-15 for the native apps)
+- Decided by: agent
+- Context: The core's call controller (`crates/session/src/calls.rs`) speaks to call media
+  through an audio-only `Room` trait: who is in the room, mute, keys, data. The NSH app sent
+  the camera, showed others' video and shared a phone's screen from its own backend
+  (`apps/ui/src/backend/calls.rs`). The native shells had none of it.
+- Options considered:
+  - Video in the call state: a `video` flag per participant, frames through the session crate.
+    Frames are not state. Every frame would go through the controller, and the trait every
+    media backend implements would grow.
+  - **Video in `LiveKitMedia`**, beside the state: chosen. The core keeps deciding who joins
+    which room with which keys. The media layer that joined the room also sends the camera and
+    hands back frames.
+- Decision:
+  - **Camera:** `set_camera` publishes the camera track (1280×720, VP8, simulcast, encrypted
+    like the rest) the first time, then mutes or unmutes it. The app sends NV12 frames with
+    their rotation (`send_camera_frame`); the camera is never turned in the app.
+  - **Others' video:** `call_media` streams `Frame` (RGBA, with the rotation to show it at,
+    camera or screen), `Off`, `Speaking` (who, and this device's level) and `Sharing`. Frames
+    are the newest only, at most 24 a second. A full buffer drops a frame rather than queue it,
+    and the app keeps one frame per feed.
+  - **A track's frames end when it leaves the call.** `calls-media` ends a remote video's
+    frame stream on `TrackUnsubscribed`, so a tile clears instead of freezing on its last frame
+    (GAP-15, D-0189). The public `Event` enum is unchanged, so the NSH app still builds.
+  - **A phone's screen** (D-0180): `share_screen(socket)` publishes a screen-share track,
+    listens on a socket in the app group's container (mode 0600), and feeds the broadcast
+    extension's NV12 frames into it. Either side stopping ends the broadcast and takes the
+    track out of the call. The extension is the NSH app's, unchanged.
+  - The app group `group.chat.songbird.app` joins the app's entitlements for it.
+- Consequences:
+  - The shells draw frames straight into views, never through their UI state.
+  - The simulator can't share a screen: its app-group path is longer than a Unix socket
+    allows, and ReplayKit doesn't broadcast there. Sharing is checked on a phone.
+  - A device build needs the app group in the team's provisioning profile (the owner's Xcode
+    account).
+
 ## D-0225 — Plans, Family seats, support, invites and the Plus gate on chat themes move into the core
 
 - Date: 2026-12-06

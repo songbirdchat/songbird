@@ -1,7 +1,7 @@
 # Songbird for iPhone and iPad (D-0190): SwiftUI over the Rust core. xcodegen writes the Xcode
 # project from this file (the project itself is never committed):
 #   scripts/build-core.sh ios && (cd apps/ios-native && xcodegen) && open apps/ios-native/Songbird.xcodeproj
-# The NotificationService, ScreenShare and NotifyRules targets join from apps/ios in M3.
+# The NotificationService and NotifyRules targets join from apps/ios in M3; ScreenShare has.
 name: Songbird
 options:
   bundleIdPrefix: chat.songbird
@@ -43,6 +43,13 @@ targets:
       - path: Songbird
     dependencies:
       - target: SongbirdCore
+      - target: SongbirdScreen
+    # The app group: the screen-sharing extension's socket (D-0180), later the notification
+    # service's shared data.
+    entitlements:
+      path: Songbird/Songbird.entitlements
+      properties:
+        com.apple.security.application-groups: [group.chat.songbird.app]
     # Keys the generated Info.plist can't carry (arrays), merged with the INFOPLIST_KEY_ ones
     # below. xcodegen writes the file; it is not committed.
     info:
@@ -91,3 +98,31 @@ targets:
           -framework QuartzCore -framework Security -framework VideoToolbox
         "OTHER_LDFLAGS[sdk=iphoneos*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphoneos/libsongbird_ffi.a
         "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphonesimulator/libsongbird_ffi.a
+  # Screen sharing (D-0180, CL-13): ReplayKit's broadcast extension, the NSH app's, sending the
+  # screen to the app over a socket in the app group's container.
+  SongbirdScreen:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ScreenShare
+    entitlements:
+      path: ScreenShare/ScreenShare.entitlements
+      properties:
+        com.apple.security.application-groups: [group.chat.songbird.app]
+    info:
+      path: ScreenShare/Info.plist
+      properties:
+        CFBundleDisplayName: Songbird
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.app.screen
+        PRODUCT_NAME: SongbirdScreen
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Songbird
