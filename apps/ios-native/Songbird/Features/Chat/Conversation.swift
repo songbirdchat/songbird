@@ -1005,6 +1005,7 @@ struct CallRecord: View {
             // A missed call says "Tap to call back", so the line calls back too.
             .onTapGesture { if missed { onCallBack?(call.video) } }
             .accessibilityElement(children: .combine)
+            .accessibilityValue(Times.clock(call.atMs))
             if let onCallBack {
                 Button { onCallBack(call.video) } label: {
                     Label("Call back", image: Icon.phone.rawValue)
@@ -1042,7 +1043,8 @@ struct CallRecord: View {
         case .incoming: call.secs == 0 ? "Declined" : callLength(call.secs)
         case .outgoing: call.secs == 0 ? "No answer" : callLength(call.secs)
         }
-        return "\(what) · \(Times.clock(call.atMs))"
+        // The time labels above say when (NSH draws no clock here); VoiceOver still hears it.
+        return what
     }
 }
 

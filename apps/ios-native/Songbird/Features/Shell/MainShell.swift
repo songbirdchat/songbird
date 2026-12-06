@@ -191,6 +191,15 @@ struct MainShell: View {
     static let wideFrom: CGFloat = 900
 
     var body: some View {
+        // A minimised call takes the top of the screen and the app starts under it, so nothing
+        // is covered (navigation bars ignore a safe-area inset, so the bar stacks above them).
+        VStack(spacing: 0) {
+            CallBarSlot()
+            tabs
+        }
+    }
+
+    private var tabs: some View {
         TabView(selection: $nav.tab) {
             ForEach(Tab.allCases, id: \.self) { tab in
                 Group {

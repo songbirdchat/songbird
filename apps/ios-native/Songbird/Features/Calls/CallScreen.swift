@@ -125,10 +125,7 @@ struct CallLayer: View {
     var body: some View {
         ZStack(alignment: .top) {
             if let call = model.call, call.live || lingering == call.id {
-                if center.minimised && call.live {
-                    CallBar(call: call)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                } else {
+                if !(center.minimised && call.live) {
                     CallScreen(call: call)
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
@@ -213,6 +210,21 @@ struct MicPermissionScreen: View {
 }
 
 /// The folded call: who, how long, back to the call.
+/// Where the minimised call's bar sits: above the app, which it pushes down.
+struct CallBarSlot: View {
+    @State private var model = AppModel.shared
+    @State private var center = CallCenter.shared
+
+    var body: some View {
+        Group {
+            if let call = model.call, call.live, center.minimised {
+                CallBar(call: call).transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: center.minimised)
+    }
+}
+
 struct CallBar: View {
     let call: CallInfo
     @State private var center = CallCenter.shared
@@ -220,24 +232,23 @@ struct CallBar: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let status = callStatus(call, connectedAt: center.connectedAt, now: ctx.date)
             Button { center.minimised = false } label: {
-                HStack(spacing: 8) {
-                    Glyph(call.video ? .video : .phone, size: 16)
-                    Text(CallCenter.title(call)).sbFont(.small, .semibold).lineLimit(1)
-                    Text("·")
-                    Text(callStatus(call, connectedAt: center.connectedAt, now: ctx.date)).sbFont(.small).monospacedDigit().lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text("Return to call").sbFont(.caption, .medium).opacity(0.85)
+                // NSH's bar: the width of the screen, up into the status bar, one centred line.
+                HStack(spacing: 6) {
+                    Glyph(call.video ? .video : .phone, size: 15)
+                    Text("Tap to return to call · \(status)")
+                        .font(.system(size: 14, weight: .semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .frame(height: 40)
+                .foregroundStyle(sb.onPrimary)
                 .frame(maxWidth: .infinity)
-                .background(sb.p.callAccept.color, in: Capsule())
-                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .background(sb.primary.ignoresSafeArea(edges: .top))
             }
             .buttonStyle(PressDim())
-            .accessibilityLabel("Return to call with \(CallCenter.title(call))")
+            .accessibilityLabel("Return to call with \(CallCenter.title(call)), \(status)")
         }
     }
 }
@@ -281,8 +292,8 @@ struct CallScreen: View {
                     LobbyRequests(guests: link.waiting, ink: ink).padding(.horizontal, 16).padding(.bottom, 16)
                 }
                 controls
-                    .padding(.top, 16)
-                    .padding(.bottom, 24)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
             }
             .foregroundStyle(ink)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -307,56 +318,53 @@ struct CallScreen: View {
     }
 
     private var top: some View {
-        HStack {
+        HStack(alignment: .center) {
             if call.live && call.stage != .incoming {
-                Button { center.minimised = true } label: {
-                    Glyph(.minimize, size: 20).frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Minimise")
+                CallTopButton(icon: .minimize, label: "Minimise", ink: ink) { center.minimised = true }
             } else {
                 Color.clear.frame(width: 44, height: 44)
             }
             Spacer()
-            Button { verifying = true } label: {
-                HStack(spacing: 4) {
-                    Glyph(.lock, size: 13)
-                    Text(call.code != nil ? "End-to-end encrypted. Verify this call" : "End-to-end encrypted")
-                        .sbFont(.caption, .medium)
+            VStack(spacing: 2) {
+                if many && call.stage == .connected {
+                    Text(CallCenter.title(call)).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                 }
-                .opacity(0.75)
+                Button { verifying = true } label: {
+                    HStack(spacing: 4) {
+                        Glyph(.lock, size: 12)
+                        Text("End-to-end encrypted").font(.system(size: 12, weight: .medium))
+                    }
+                    .opacity(0.8)
+                    .frame(minHeight: 28)
+                }
+                .accessibilityLabel(call.code != nil ? "End-to-end encrypted. Verify this call" : "End-to-end encrypted")
             }
             Spacer()
-            if call.isGroup || call.isLink, call.live, call.stage != .incoming {
-                Button { showingPeople = true } label: {
-                    Glyph(.users, size: 20).frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Participants, \(call.participants.count + 1)")
+            if many, call.live, call.stage != .incoming {
+                CallTopButton(icon: .users, label: "Participants, \(call.participants.count + 1)", ink: ink) { showingPeople = true }
             } else {
                 Color.clear.frame(width: 44, height: 44)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 12)
     }
 
     private func who(now: Date) -> some View {
         let title = CallCenter.title(call)
         let photo = call.peer.flatMap { model.photo(of: $0) }
+        let waiting = [.calling, .ringing, .connecting, .lobby, .incoming].contains(call.stage)
         return VStack(spacing: 12) {
-            Avatar(name: title, id: call.group ?? call.peer ?? call.id, size: 120, photo: photo, group: call.isGroup)
-                .overlay {
-                    if call.stage == .incoming || call.stage == .ringing || call.stage == .calling {
-                        Circle().stroke(ink.opacity(0.25), lineWidth: 2).scaleEffect(1.12)
-                    }
-                }
-            Text(title).sbFont(.title, .semibold).multilineTextAlignment(.center).lineLimit(2)
+            Avatar(name: title, id: call.group ?? call.peer ?? call.id, size: 128, photo: photo, group: call.isGroup)
+                .background { if waiting { RingingPulse(ink: ink) } }
+            Text(title).font(.system(size: 28, weight: .semibold)).multilineTextAlignment(.center).lineLimit(2)
                 .accessibilityAddTraits(.isHeader)
             if call.isGroup && call.stage == .incoming {
-                Text("Group call").sbFont(.small).opacity(0.75)
+                Text("Group call").font(.system(size: 14)).opacity(0.7)
             }
             Text(callStatus(call, connectedAt: center.connectedAt, now: now))
-                .sbFont(.body)
+                .font(.system(size: 17))
                 .monospacedDigit()
-                .opacity(0.8)
+                .opacity(call.stage == .incoming ? 0.85 : 0.8)
                 .multilineTextAlignment(.center)
             if call.lowData && call.stage == .connected {
                 Label("Using less data", systemImage: "arrow.down.circle")
@@ -377,36 +385,86 @@ struct CallScreen: View {
     @ViewBuilder private var controls: some View {
         switch call.stage {
         case .incoming:
-            HStack(spacing: 72) {
+            HStack {
+                Spacer()
                 RoundAction(icon: .phoneOff, label: "Decline", fill: sb.p.callDecline.color, ink: .white) { center.end() }
-                RoundAction(icon: .phone, label: "Answer", fill: sb.p.callAccept.color, ink: .white) { center.answer() }
+                Spacer()
+                Spacer()
+                RoundAction(icon: call.video ? .video : .phone, label: "Accept", fill: sb.p.callAccept.color, ink: .white) { center.answer() }
+                    .accessibilityLabel(call.video ? "Accept video call" : "Accept call")
+                Spacer()
             }
+            .padding(.horizontal, 32)
+            .padding(.bottom, 12)
         case .ended:
-            EmptyView()
+            // The controls' room stays, so the last words don't jump.
+            Color.clear.frame(height: 96)
         default:
             // Phones (CL-7): Speaker, Camera, Mute, More, End. A group voice call is audio-only.
+            // Captions stay put as a control turns on: its fill says the state (NSH).
             let canVideo = !(call.isGroup && !call.video)
-            HStack(spacing: 12) {
-                RoundAction(icon: .speaker, label: "Speaker", fill: center.speaker ? ink : ink.opacity(0.14), ink: center.speaker ? sb.p.callBg.color : ink, small: true) {
+            HStack(alignment: .top, spacing: 8) {
+                RoundAction(icon: .speaker, label: "Speaker", fill: center.speaker ? ink : ink.opacity(0.16), ink: center.speaker ? sb.p.callBg.color : ink, small: true) {
                     center.toggleSpeaker()
                 }
                 .accessibilityAddTraits(center.speaker ? .isSelected : [])
                 if canVideo {
-                    RoundAction(icon: video.cameraOn ? .video : .videoOff, label: "Camera", fill: video.cameraOn ? ink : ink.opacity(0.14), ink: video.cameraOn ? sb.p.callBg.color : ink, small: true) {
+                    RoundAction(icon: video.cameraOn ? .video : .videoOff, label: "Camera", fill: video.cameraOn ? ink : ink.opacity(0.16), ink: video.cameraOn ? sb.p.callBg.color : ink, small: true) {
                         video.setCamera(!video.cameraOn)
                     }
-                    .accessibilityLabel(video.cameraOn ? "Turn camera off" : "Turn camera on")
+                    .accessibilityLabel("Camera")
+                    .accessibilityAddTraits(video.cameraOn ? .isSelected : [])
                 }
-                RoundAction(icon: call.muted ? .micOff : .mic, label: call.muted ? "Unmute" : "Mute", fill: call.muted ? ink : ink.opacity(0.14), ink: call.muted ? sb.p.callBg.color : ink, small: true) {
+                RoundAction(icon: call.muted ? .micOff : .mic, label: "Mute", fill: call.muted ? ink : ink.opacity(0.16), ink: call.muted ? sb.p.callBg.color : ink, small: true) {
                     center.setMuted(!call.muted)
                 }
-                RoundAction(icon: .moreHorizontal, label: "More", fill: ink.opacity(0.14), ink: ink, small: true) {
+                .accessibilityAddTraits(call.muted ? .isSelected : [])
+                RoundAction(icon: .moreHorizontal, label: "More", fill: ink.opacity(0.16), ink: ink, small: true) {
                     showingMore = true
                 }
                 RoundAction(icon: .phoneOff, label: "End", fill: sb.p.callDecline.color, ink: .white, small: true) { center.end() }
                     .accessibilityLabel("End call")
             }
         }
+    }
+}
+
+/// A filled round button in the call's top bar (NSH: 40pt, the ink at 16%).
+struct CallTopButton: View {
+    let icon: Icon
+    let label: String
+    let ink: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Glyph(icon, size: 17)
+                .frame(width: 40, height: 40)
+                .background(ink.opacity(0.16), in: Circle())
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(PressDim())
+        .accessibilityLabel(label)
+    }
+}
+
+/// Behind the picture while the call waits: a disc that grows and fades, over and over (NSH).
+/// Still with Reduce Motion: one soft ring.
+struct RingingPulse: View {
+    let ink: Color
+    @State private var out = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Circle()
+            .fill(ink.opacity(0.22))
+            .scaleEffect(reduceMotion ? 1.18 : (out ? 1.4 : 1))
+            .opacity(reduceMotion ? 0.6 : (out ? 0 : 0.9))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) { out = true }
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -421,12 +479,12 @@ struct RoundAction: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 8) {
-                Glyph(icon, size: small ? 24 : 30)
+            VStack(spacing: 6) {
+                Glyph(icon, size: small ? 27 : 30)
                     .foregroundStyle(ink)
-                    .frame(width: small ? 64 : 76, height: small ? 64 : 76)
+                    .frame(width: small ? 64 : 72, height: small ? 64 : 72)
                     .background(fill, in: Circle())
-                Text(label).sbFont(.caption, .medium).lineLimit(1).fixedSize()
+                Text(label).font(.system(size: 12, weight: .medium)).opacity(0.86).lineLimit(1).fixedSize()
             }
         }
         .buttonStyle(PressDim())
