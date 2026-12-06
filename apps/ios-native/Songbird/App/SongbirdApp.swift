@@ -34,6 +34,11 @@ struct RootView: View {
                 if new == .active { model.updateBadge() }
             }
             .onOpenURL { model.pendingLink = $0.absoluteString }
+            // The synced app icon, applied once the app is in front (iOS changes it only then),
+            // and the main one again when Plus has ended (BE-22).
+            .task(id: AppIconSync.Key(chosen: model.settings?.appIcon, plus: model.plan?.tier == .plus, ready: phase == .active && model.onboarded)) {
+                await AppIconSync.apply()
+            }
     }
 
     @ViewBuilder private var content: some View {
@@ -49,6 +54,43 @@ struct RootView: View {
             MainShell()
         } else {
             OnboardingView()
+        }
+    }
+}
+
+/// The app icon the account chose (`s/app_icon`, synced), kept on this device's home screen.
+/// Icons other than the main one come with Plus: when the plan has ended, the main icon comes
+/// back and the setting with it. A revert waits for the server to confirm the plan, so a device
+/// that hasn't read it yet never undoes the choice for every device.
+@MainActor
+enum AppIconSync {
+    struct Key: Equatable {
+        let chosen: UInt8?
+        let plus: Bool
+        let ready: Bool
+    }
+
+    static func apply() async {
+        let model = AppModel.shared
+        guard UIApplication.shared.supportsAlternateIcons, UIApplication.shared.applicationState == .active,
+              model.onboarded, let settings = model.settings else { return }
+        let chosen = Int(settings.appIcon) < AppIconPicker.icons.count ? Int(settings.appIcon) : 0
+        var want = chosen
+        if chosen > 0, model.plan?.tier != .plus {
+            // Quietly: a plan that can't be read now is read again at the next start.
+            guard let core = model.core, let fresh = try? await core.refreshPlan() else { return }
+            if fresh.tier != .plus { want = 0 }
+        }
+        let shown = AppIconPicker.index(of: UIApplication.shared.alternateIconName)
+        if want != shown {
+            do {
+                try await UIApplication.shared.setAlternateIconName(AppIconPicker.icons[want].alternate)
+            } catch {
+                return
+            }
+        }
+        if want != Int(settings.appIcon) {
+            model.change { $0.appIcon = UInt8(want) }
         }
     }
 }
