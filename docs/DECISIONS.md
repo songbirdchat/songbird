@@ -199,6 +199,154 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0239 — The app clears its temporary folder at launch
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`)
+- Decided by: agent
+- Context: Some files are decrypted into `tmp` for a moment. That covers a file opened to share or preview, a video picked to send, a voice
+  note being recorded, and an exported recovery key or account report. iOS clears `tmp` when it likes, which may be never.
+- Options considered: delete each file when its share sheet closes (misses crashes and kills);
+  **sweep the whole folder at launch**, chosen. Nothing in it is in use before the app runs.
+- Decision: `TempFiles.sweep()` runs first thing in `didFinishLaunching`, off the main actor.
+- Consequences: a file shared to another app was already copied by it, so nothing breaks.
+
+## D-0238 — The notification extension joins the app as it is; decrypting in it waits
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, NT-3, GAP-4 and GAP-12 in part)
+- Decided by: agent
+- Context: The plan has the iOS extensions join the Xcode project as they are. GAP-4 has two
+  halves:
+  - the App Group preferences were never written;
+  - the extension can't decrypt.
+  Decrypting means opening the store from two processes. The app and the extension would share it, so the store moves into
+  the app group's container. It needs a lock across processes and one delivery connection per device. All of it is security-critical, and none of it can be tried
+  end to end while the development stack is down.
+- Options considered: run the core in the extension now; **bring the extension in as it is,
+  with the preferences mirrored**, chosen; leave it out until decrypting works.
+- Decision:
+  - `SongbirdNotify` compiles `apps/ios/NotificationService` and `NotifyRules` unchanged, Swift 5
+    mode, in the app group. The NSH app's build uses the same files.
+  - The app mirrors `notify.messages`, `notify.sound`, `notify.hide_content` and `notify.tone`
+    into the app group whenever the settings change (`Notices.mirror`). This closes GAP-4's first
+    half.
+  - The app asks for APNs (`aps-environment: development`); a release profile says production.
+  - The extension doesn't connect anywhere, so it doesn't read the proxy or server settings
+    yet. When it fetches, it reads both from the app group, as the app does (D-0231, D-0235).
+- Consequences: a push shows "Songbird / New message", silent when message notifications are off.
+  Decrypting in the extension (a headless pass on a shared store with a cross-process lock) is a
+  follow-up. A device build needs the push capability and the app group in the team's profile:
+  the owner's Xcode account.
+
+## D-0237 — GIFs: only the proxy's own media paths, sent as an encrypted photo
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-57)
+- Decided by: agent
+- Context: GIF search goes through Songbird's privacy proxy (`/v1/gifs/search`, `/trending`).
+  The answer names media paths the device then fetches. A hostile or broken answer must not
+  turn the device into a fetcher of arbitrary URLs.
+- Decision:
+  - The core accepts only `/v1/gifs/media/<[A-Za-z0-9-_.]+>` paths (`is_gif_media`). It fetches them
+    unsigned from the api, with a 30 s deadline and a 15 MB cap.
+  - Searches are at most 64 characters, offsets at most 4999.
+  - A GIF picked is downloaded, then sent like any photo (`gif: true`): end-to-end encrypted, so the
+    provider never learns who sent it to whom.
+- Consequences: the GIF provider sees the proxy, never the device. Built-in stickers are
+  emoji; installed packs' artwork is attached when sent. A received pack sticker still shows
+  its emoji: `MessageBody.sticker` doesn't carry the artwork yet (a core follow-up).
+
+## D-0236 — Nudge lines are this device's chat notices
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-8)
+- Decided by: agent
+- Context: The NSH app showed "You sent a nudge" and "<name> sent you a nudge" in the chat. A
+  nudge travels on the attention channel and isn't a message.
+- Decision: they're kept as chat notices in app-core's store (kinds 3 and 4, beside the
+  security notices of D-0218), written when a nudge is sent or received, and shown as a quiet
+  line. They don't sync and aren't backed up as messages.
+- Consequences: another linked device doesn't show the line. That's acceptable for a transient
+  signal.
+
+## D-0235 — An account's server is fixed; another server is chosen before signing up
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, SV-1 to SV-4, BE-1)
+- Decided by: agent
+- Context: Songbird can run on a server someone runs themselves. An account, its keys and its
+  groups live on the server it was made on, so switching servers under a live account would
+  strand it.
+- Decision:
+  - Server connection shows the addresses read-only.
+  - Before signing up, onboarding's "Choose a server" takes a domain, which gives `api.`, `ws.:443`, `billing.` and `content.`.
+    Or it takes each address for a server laid out differently.
+  - The addresses are checked: `https` (plain `http` only to this machine), host names, and
+    `host:port`.
+  - The core starts again on the new server and goes back to the old one if it can't.
+  - The choice is kept in the app group (`server`), so the extension can use it.
+  - Development builds always use the Mac's backend (D-0221).
+- Consequences: moving an account between servers is not offered. It would be a migration,
+  not a setting.
+
+## D-0234 — The licences page is generated from what the app links
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, PL-12)
+- Decided by: agent
+- Decision: `apps/ios-native/scripts/gen-licences.py` writes `Support/licences.json` from three sources:
+  - `cargo metadata` for the core's normal dependencies, for iOS, with each crate's LICENSE, COPYING and NOTICE texts;
+  - libwebrtc's notices;
+  - Lucide's.
+  Identical texts are kept once. It's run again when the core's dependencies change.
+- Consequences: the page lists what ships, not a hand-kept list.
+
+## D-0233 — A support request attaches only the scrubbed log, previewed, with consent
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, PL-9 to PL-11)
+- Decided by: agent
+- Decision:
+  - The core keeps a short local log (`applog.rs`) with its version at start.
+  - A support request attaches the log only after its preview and an explicit yes. It attaches exactly the scrubbed text shown. Emails, phone numbers, usernames, IP addresses, ids,
+    tokens, URLs, paths, numbers and quoted text become markers (`[email]`, `[id]`, `"…"`).
+  - The request is end-to-end encrypted to support. An appeal names the account; other requests don't.
+- Consequences: support sees what the user saw and approved, nothing more.
+
+## D-0232 — StoreKit: no account token, finished only once redeemed, Apple's prices only
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, PL-1 to PL-6; follows D-0178)
+- Decided by: agent
+- Decision:
+  - Purchases carry no `appAccountToken`: Apple knows the payment, never the account.
+  - The signed transaction goes to the core, which redeems it with billing for anonymous tokens.
+  - The transaction is finished only after that, so a redemption that failed (offline, server
+    down) comes back from `Transaction.unfinished` at the next start.
+  - Prices shown are only the App Store's (`displayPrice`), never a number in the app.
+  - A subscription bought on a computer through the EU provider is shown and cancelled in the
+    app.
+  - Family seat links are shown and copied on this device only. They're never synced or logged.
+- Consequences: a purchase can't be tied to an account by Apple, and none is lost to a failed
+  redemption.
+
+## D-0231 — The proxy is this device's, kept in the app group, never a silent fallback
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, SET-21)
+- Decided by: agent
+- Context: A proxy is about the network a device is on, and its address is a way around a
+  block.
+- Decision:
+  - The proxy is a device setting, not a synced one. It's kept in the app group (`proxy`,
+    and `proxy.last` to turn it back on), so the notification extension goes through it too.
+  - With the proxy on, the core never falls back to a direct connection: it fails closed (D-0164).
+  - A `songbird://proxy#…` link only fills in the field; the user turns it on.
+  - Development builds refuse a proxy: their pinned LAN backend (D-0221) isn't reachable through one.
+- Consequences: someone who is blocked can't set a proxy before onboarding (the NSH app had none
+  either). That's a follow-up.
+
 ## D-0230 — Call video stays in the media layer, beside the core's call state
 
 - Date: 2026-12-06
@@ -237,6 +385,51 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     allows, and ReplayKit doesn't broadcast there. Sharing is checked on a phone.
   - A device build needs the app group in the team's provisioning profile (the owner's Xcode
     account).
+
+## D-0229 — Backups written to a folder land in Files
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, BK-1)
+- Decided by: agent
+- Decision: a backup to "a folder on this phone" is written to `Documents/Backups`, and the app
+  sets `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`. The file shows in Files
+  under On My iPhone › Songbird, where it can be moved off the phone. The file is encrypted with
+  the backup key either way.
+- Consequences: Files shows the app's Documents folder; nothing else is kept there.
+
+## D-0228 — A location card fetches no map
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-18; closes GAP-19 for iOS)
+- Decided by: agent
+- Context: Drawing a map tile in the chat would tell a map service where someone is, every time
+  the chat is opened.
+- Decision: the card shows the place's name and coordinates. "Open in Maps" hands them to the
+  maps app (`MKMapItem.openInMaps`) only on a tap.
+- Consequences: no map service learns a location unless the person chooses to open it.
+
+## D-0227 — Locked chats and the app lock use the device's own check
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-7, SET-10)
+- Decided by: agent
+- Decision:
+  - Locked chats open behind Face ID or the device passcode (`LAContext`,
+    `deviceOwnerAuthentication`). The app lock uses that check or the app's own passcode, whose
+    guesses and timing the core keeps.
+  - If the lock's status can't be read, the app stays locked.
+  - Locked chats stay out of the list and search.
+- Consequences: no Songbird-specific secret is needed to open locked chats on a phone that
+  already has a passcode.
+
+## D-0226 — An avatar's colour comes from its id, the same on every platform
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`)
+- Decided by: agent
+- Decision: of the theme's eight avatar hues, an id (16 bytes) takes the one at its first eight
+  bytes as a big-endian number, modulo 8. The Android and desktop shells use the same rule.
+- Consequences: a person has the same colour on every device and app.
 
 ## D-0225 — Plans, Family seats, support, invites and the Plus gate on chat themes move into the core
 
