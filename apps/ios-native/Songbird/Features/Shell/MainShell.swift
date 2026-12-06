@@ -4,13 +4,14 @@ import SwiftUI
 
 /// The four destinations (SH-1).
 enum Tab: Hashable, CaseIterable {
-    case chats, calls, spaces
+    case chats, calls, spaces, you
 
     var label: String {
         switch self {
         case .chats: "Chats"
         case .calls: "Calls"
         case .spaces: "Spaces"
+        case .you: "You"
         }
     }
 
@@ -19,6 +20,7 @@ enum Tab: Hashable, CaseIterable {
         case .chats: .chats
         case .calls: .calls
         case .spaces: .spaces
+        case .you: .you
         }
     }
 }
@@ -179,6 +181,7 @@ struct MainShell: View {
         case .chats: ChatsTab()
         case .calls: CallsTab()
         case .spaces: SpacesTab()
+        case .you: YouTab()
         }
     }
 

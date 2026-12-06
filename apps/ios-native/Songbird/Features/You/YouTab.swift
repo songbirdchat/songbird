@@ -1,0 +1,221 @@
+import SongbirdCore
+import SwiftUI
+
+/// One row of the You list, and what the settings search finds (SET-2).
+struct SettingsEntry: Identifiable {
+    let title: String
+    let keywords: String
+    let icon: Icon
+    let open: @MainActor () -> Void
+    var id: String { title }
+
+    /// Every word typed is in the title or the keywords.
+    func matches(_ query: String) -> Bool {
+        let hay = (title + " " + keywords).lowercased()
+        return query.lowercased().split(whereSeparator: \.isWhitespace).allSatisfy { hay.contains($0) }
+    }
+}
+
+@MainActor
+enum SettingsIndex {
+    static func push(_ page: SettingsPage) { Nav.shared.push(.settings(page), on: .you) }
+
+    /// The rows in WhatsApp's order, each group in turn (SET-3); only pages Songbird has.
+    static let groups: [[String]] = [
+        ["Lists", "Starred messages"],
+    ]
+
+    /// Every page, including the ones search alone finds.
+    static let entries: [SettingsEntry] = [
+        SettingsEntry(title: "Lists", keywords: "custom chat lists family work filters", icon: .filter) { Nav.shared.push(.lists, on: .you) },
+        SettingsEntry(title: "Starred messages", keywords: "saved favourite star", icon: .star) { Nav.shared.push(.starred, on: .you) },
+        SettingsEntry(title: "Profile", keywords: "name photo about username link qr status", icon: .user) { push(.profile) },
+        SettingsEntry(title: "Status", keywords: "custom status emoji away meeting", icon: .smile) { push(.profile) },
+    ]
+
+    static func entry(_ title: String) -> SettingsEntry? { entries.first { $0.title == title } }
+}
+
+/// The You tab (SET-1..3): the profile card, presence and status, search, then the settings.
+struct YouTab: View {
+    @State private var model = AppModel.shared
+    @State private var query = ""
+    @State private var settingStatus = false
+    @Environment(\.sb) private var sb
+
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        SBPage {
+            SBSearchField(placeholder: "Search settings", text: $query)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+            if searching {
+                results
+            } else {
+                home
+            }
+        }
+        .navigationTitle("You")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { SettingsIndex.push(.profile) } label: { Glyph(.qrCode, size: 22) }
+                    .accessibilityLabel("My QR code")
+            }
+        }
+        .sheet(isPresented: $settingStatus) { StatusSheet() }
+    }
+
+    // MARK: Home
+
+    @ViewBuilder private var home: some View {
+        profileCard
+        presenceBar
+        if SettingsIndex.entry("What Songbird can see") != nil { callout.padding(.top, 24) }
+        ForEach(SettingsIndex.groups, id: \.self) { titles in
+            SBGroup {
+                ForEach(titles.compactMap(SettingsIndex.entry)) { e in
+                    SBRow(e.title, icon: e.icon, end: .chevron) { e.open() }
+                }
+            }
+            .padding(.top, 16)
+        }
+        Text("Songbird \(Self.version) · Made in the EU")
+            .sbFont(.small)
+            .foregroundStyle(sb.mutedFg)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 24)
+    }
+
+    private static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    }
+
+    private var statusLine: String? {
+        let p = model.profile
+        guard !p.status.isEmpty, p.statusExpiresMs == 0 || p.statusExpiresMs > Times.nowMs else { return nil }
+        let until = p.statusExpiresMs == 0 ? nil : Times.date(p.statusExpiresMs)
+        return "\(p.statusEmoji) \(p.status) · \(StatusExpiry.label(until: until).lowercased())"
+    }
+
+    private var profileCard: some View {
+        let p = model.profile
+        return Button { SettingsIndex.push(.profile) } label: {
+            HStack(spacing: 16) {
+                Avatar(name: p.name, id: model.me ?? Data(), size: 64, photo: model.myPhoto)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(p.name).sbFont(.title, .semibold).foregroundStyle(sb.fg).lineLimit(1)
+                    if !p.about.isEmpty {
+                        Text(p.about).sbFont(.body).foregroundStyle(sb.mutedFg).lineLimit(1)
+                    }
+                    if let statusLine {
+                        Text(statusLine).sbFont(.small).foregroundStyle(sb.primary).lineLimit(1)
+                    }
+                    Text(handle(p.username)).sbFont(.small).foregroundStyle(sb.mutedFg).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Glyph(.chevronRight, size: 18).foregroundStyle(sb.mutedFg)
+            }
+            .padding(16)
+            .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .accessibilityLabel("Your profile, \(p.name)")
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+    }
+
+    /// Quick presence and "Set a status".
+    private var presenceBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            FlowRow(spacing: 8) {
+                ForEach(PresenceChoice.order, id: \.self) { c in
+                    PresencePill(choice: c, selected: model.presence == c) { choose(c) }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Presence")
+            Button { settingStatus = true } label: {
+                Label { Text(statusLine == nil ? "Set a status" : "Change status") } icon: { Glyph(.smile, size: 16) }
+            }
+            .buttonStyle(.sb(.secondary, .small, fill: false))
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+    }
+
+    private func choose(_ c: PresenceChoice) {
+        guard c != model.presence else { return }
+        Task {
+            guard await model.run({ try await $0.setPresence(choice: c) }) else { return }
+            if c == .invisible { toast("You're invisible. You can still chat.") }
+        }
+    }
+
+    private var callout: some View {
+        Button { SettingsIndex.entry("What Songbird can see")?.open() } label: {
+            HStack(spacing: 14) {
+                Glyph(.shieldCheck, size: 22)
+                    .foregroundStyle(sb.primary)
+                    .frame(width: 44, height: 44)
+                    .background(sb.accent, in: RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("What Songbird can see").sbFont(.body, .semibold).foregroundStyle(sb.fg)
+                    Text("Exactly what our servers know, and what they never see.")
+                        .sbFont(.small).foregroundStyle(sb.mutedFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Glyph(.chevronRight, size: 18).foregroundStyle(sb.mutedFg)
+            }
+            .padding(16)
+            .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .padding(.horizontal, 16)
+    }
+
+    // MARK: Search
+
+    @ViewBuilder private var results: some View {
+        let found = SettingsIndex.entries.filter { $0.matches(query) }
+        if found.isEmpty {
+            EmptyState(icon: .search, title: "No settings found", message: "Try another word, like \u{201C}theme\u{201D} or \u{201C}blocked\u{201D}.")
+                .padding(.top, 24)
+        } else {
+            SBGroup {
+                ForEach(found) { e in
+                    SBRow(e.title, icon: e.icon, end: .chevron) { e.open() }
+                }
+            }
+            .padding(.top, 12)
+        }
+    }
+}
+
+/// One presence choice as a pill: its mark, its name; selected fills with the accent wash.
+struct PresencePill: View {
+    let choice: PresenceChoice
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                PresenceMark(choice: choice)
+                Text(choice.label).sbFont(.small, .medium).foregroundStyle(sb.fg)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(selected ? sb.accent : sb.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? sb.primary : sb.border, lineWidth: selected ? 1.5 : 1))
+        }
+        .buttonStyle(PressDim())
+        .accessibilityLabel(choice.label)
+        .accessibilityHint(choice.explanation)
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+}
