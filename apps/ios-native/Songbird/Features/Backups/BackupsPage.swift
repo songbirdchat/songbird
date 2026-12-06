@@ -121,13 +121,29 @@ struct BackupsPage: View {
                         .sbFont(.small)
                         .foregroundStyle(sb.mutedFg)
                 }
-                if !running, let problem = state?.problem {
-                    Banner(tone: .warning, icon: .alert, text: "Your last backup didn't finish: \(problem)")
-                    HStack(spacing: 8) {
-                        Button("Try again", action: backUpNow)
+                if !running, let problem = state?.problem, let kind = state?.problemKind {
+                    // Each kind of failure with its own fix (BK-2).
+                    switch kind {
+                    case .storageFull:
+                        Banner(tone: .warning, icon: .alert, text: "Your last backup didn't finish because \(s.place.label) is full. Free up space there, or choose another place.")
+                        HStack(spacing: 8) {
+                            Button("Choose another place") { choosing = true }
+                                .buttonStyle(.sb(.primary, .small))
+                            Button("Try again", action: backUpNow)
+                                .buttonStyle(.sb(.ghost, .small))
+                        }
+                    case .signedOut:
+                        Banner(tone: .warning, icon: .alert, text: "Your last backup didn't finish because Songbird was signed out of \(s.place.label). Sign in again to keep backing up.")
+                        Button("Sign in again") { choosing = true }
                             .buttonStyle(.sb(.primary, .small))
-                        Button("Choose another place") { choosing = true }
-                            .buttonStyle(.sb(.ghost, .small))
+                    case .other:
+                        Banner(tone: .warning, icon: .alert, text: "Your last backup didn't finish. \(problem)")
+                        HStack(spacing: 8) {
+                            Button("Try again", action: backUpNow)
+                                .buttonStyle(.sb(.primary, .small))
+                            Button("Choose another place") { choosing = true }
+                                .buttonStyle(.sb(.ghost, .small))
+                        }
                     }
                 }
                 Button(action: backUpNow) {
