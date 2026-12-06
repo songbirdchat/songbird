@@ -1097,9 +1097,20 @@ struct EmojiSheet: View {
     ]
     let pick: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.sb) private var sb
 
     var body: some View {
         ScrollView {
+            // Every emoji, with the system's search: the emoji keyboard, its first pick taken (GAP-26).
+            EmojiField { e in
+                pick(e)
+                dismiss()
+            }
+            .frame(height: 44)
+            .padding(.horizontal, 12)
+            .background(sb.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 4) {
                 ForEach(Self.emoji, id: \.self) { e in
                     Button {
@@ -1114,5 +1125,64 @@ struct EmojiSheet: View {
             }
             .padding(16)
         }
+    }
+}
+
+/// A field that opens the system's emoji keyboard (all emoji, searchable) and hands over the
+/// first emoji chosen, keeping nothing typed. Without the emoji keyboard installed, the
+/// person's own keyboard opens, and an emoji from it is taken the same way.
+struct EmojiField: UIViewRepresentable {
+    let pick: (String) -> Void
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = EmojiTextField()
+        field.placeholder = "All emoji"
+        field.delegate = context.coordinator
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.autocorrectionType = .no
+        field.returnKeyType = .done
+        field.accessibilityLabel = "All emoji"
+        field.accessibilityHint = "Opens the emoji keyboard"
+        return field
+    }
+
+    func updateUIView(_ view: UITextField, context: Context) { context.coordinator.pick = pick }
+
+    func makeCoordinator() -> Coordinator { Coordinator(pick: pick) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var pick: (String) -> Void
+        init(pick: @escaping (String) -> Void) { self.pick = pick }
+
+        func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+            if let e = string.first(where: \.isEmoji) {
+                field.resignFirstResponder()
+                pick(String(e))
+            }
+            return false
+        }
+
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            field.resignFirstResponder()
+            return true
+        }
+    }
+
+    final class EmojiTextField: UITextField {
+        // A context of its own, so iOS doesn't carry the composer's keyboard over to it.
+        override var textInputContextIdentifier: String? { "songbird.emoji" }
+        override var textInputMode: UITextInputMode? {
+            UITextInputMode.activeInputModes.first { $0.primaryLanguage == "emoji" } ?? super.textInputMode
+        }
+    }
+}
+
+extension Character {
+    /// An emoji as people mean it: drawn as a picture by default, or made so by a sequence (a
+    /// variation selector, a skin tone, a joined family), not a bare digit or "#".
+    var isEmoji: Bool {
+        guard let first = unicodeScalars.first else { return false }
+        return first.properties.isEmojiPresentation || (first.properties.isEmoji && unicodeScalars.count > 1)
     }
 }

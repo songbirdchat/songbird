@@ -201,7 +201,7 @@ struct ConversationScreen: View {
         }
         .sheet(item: Binding(get: { reacting.map { IdentifiedMessage(m: $0) } }, set: { reacting = $0?.m })) { item in
             EmojiSheet { e in act(.react(e), [item.m]) }
-                .presentationDetents([.height(300)])
+                .presentationDetents([.height(360)])
         }
         .sheet(isPresented: $checkingSafety) {
             SafetyNumberSheet(account: chatId, name: chat?.displayTitle ?? model.name(of: chatId)) { verified = $0.verified }
@@ -785,7 +785,7 @@ struct MessageMenu: View {
                     .accessibilityLabel(mine == emoji ? "Remove \(emoji)" : "React with \(emoji)")
             }
         }
-        .controlGroupStyle(.compactMenu)
+        .controlGroupStyle(.palette)
         Button { onAction(.reactMore) } label: { Label("More reactions", image: Icon.smile.rawValue) }
         Button { onAction(.reply) } label: { Label("Reply", image: Icon.reply.rawValue) }
         if !m.copyText.isEmpty {
