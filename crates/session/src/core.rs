@@ -468,6 +468,49 @@ impl Core {
         Ok(())
     }
 
+    /// Raises or lowers this device's hand in the call.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub fn set_hand(&self, raised: bool) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let _rt = self.handle().enter();
+        s.calls.set_hand(raised);
+        Ok(())
+    }
+
+    /// Joins a call link's call (`url`, `https://songbird.chat/call#…`): into the room, or into
+    /// its lobby to wait for the link's admin. This device's card gives its profile name. The
+    /// answer is the call's id (a placeholder while waiting, which the room's replaces).
+    ///
+    /// # Errors
+    /// Not a call link; [`CallError::LinkGone`], [`CallError::LobbyFull`] and the others.
+    pub async fn join_call_link(&self, url: String) -> Result<[u8; 16], CoreError> {
+        let root = songbird_proto::call_link::CallLink::parse(url.trim())
+            .ok_or(CoreError::Invalid("that isn't a call link"))?
+            .root;
+        let name = self.shared().views.profile.get().name;
+        let calls = self.session()?.calls.clone();
+        self.handle()
+            .spawn(async move { calls.join_link(root, name).await })
+            .await
+            .map_err(|_| CoreError::Stopped(Stopped))?
+            .map_err(CoreError::from)
+    }
+
+    /// Lets someone waiting in the lobby of this device's link in, or turns them away.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn admit(&self, handle: [u8; 16], let_in: bool) -> Result<(), CoreError> {
+        let calls = self.session()?.calls.clone();
+        self.handle()
+            .spawn(async move { calls.admit(handle, let_in).await })
+            .await
+            .map_err(|_| CoreError::Stopped(Stopped))?
+            .map_err(CoreError::from)
+    }
+
     // ------------------------------------------------------------------ stopping
 
     /// Stops the core: the call ends, the connection closes, the messenger finishes its queued

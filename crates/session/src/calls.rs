@@ -11,7 +11,13 @@
 //!   identity key, checked against their account's signed device list. In a 1:1 call a hello
 //!   from anyone but the person called is ignored;
 //! - a group call takes the group's new epoch at every commit, and its verification code moves
-//!   with it.
+//!   with it;
+//! - a call link's call (D-0153, PROTOCOL §8.7) has no hello and no shared secret: everyone
+//!   draws their own random sender key and sends it, in a Signal session, to each participant's
+//!   device that their sealed card names, new on every join and leave. The link's lobby holds
+//!   newcomers until its admin lets them in. Its data channel is not LiveKit-encrypted:
+//!   everything sent there is sealed by app-core (cards, the link's name and raised hands under
+//!   the link key, sender keys in Signal sessions).
 //!
 //! Media sits behind [`CallMedia`]: the app's LiveKit (`apps/calls-media`, through
 //! `songbird-ffi`), or nothing in a process without a screen (the notification extension), where
@@ -22,7 +28,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use songbird_app_core::call_links::{
+    CARD_TOPIC, Card, HAND_TOPIC, KEY_TOPIC, LINK_NAME_TOPIC, LinkJoin, open_link_card,
+    open_link_data, seal_link_data,
+};
 use songbird_app_core::calls::{HELLO_TOPIC, RING_MS, Signal, Ticket};
+use songbird_app_core::messenger::Received;
 use songbird_content::call::EpochSecret;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -102,6 +113,11 @@ pub trait Room: Send + Sync {
     fn install_keys(&self, keys: &KeySource) -> Result<u32, MediaError>;
     /// Starts sending with the key at `index` (after the others had time to install it).
     fn send_with(&self, index: u32);
+    /// Installs one participant's key at `index` (a link call's, as it arrived).
+    ///
+    /// # Errors
+    /// [`MediaError`].
+    fn set_key(&self, identity: &str, index: u32, key: &[u8; 32]) -> Result<(), MediaError>;
     /// Leaves the room.
     fn close(&self) -> BoxFuture<'static, ()>;
 }
@@ -109,7 +125,8 @@ pub trait Room: Send + Sync {
 /// The media layer: joins rooms.
 pub trait CallMedia: Send + Sync + 'static {
     /// Joins `url`'s room with `token` as `identity`, every participant's media encrypted with
-    /// the keys from `keys`, sending this device's audio.
+    /// the keys from `keys`, sending this device's audio. `encrypt_data`: the data channel is
+    /// encrypted with the media too (a call link's is not: what it carries is sealed already).
     #[allow(clippy::type_complexity, reason = "a future of a room and its events")]
     fn join(
         &self,
@@ -117,6 +134,7 @@ pub trait CallMedia: Send + Sync + 'static {
         token: String,
         identity: String,
         keys: KeySource,
+        encrypt_data: bool,
     ) -> BoxFuture<'static, Result<(Arc<dyn Room>, UnboundedReceiver<RoomEvent>), MediaError>>;
 }
 
@@ -127,6 +145,8 @@ pub enum CallPhase {
     Ringing,
     /// Ringing here.
     Incoming,
+    /// Waiting in a call link's lobby for its admin.
+    Lobby,
     /// Answered; joining the room.
     Connecting,
     /// In the room with someone.
@@ -156,6 +176,8 @@ pub enum EndReason {
     Removed,
     /// The call couldn't go on (no media, the room failed, the keys never came).
     Failed,
+    /// A call link's admin didn't let this device in from the lobby (or the link went).
+    NotAdmitted,
 }
 
 /// A participant of the call going on.
@@ -163,15 +185,49 @@ pub enum EndReason {
 pub struct Participant {
     /// Their participant identity in the room.
     pub identity: String,
-    /// The account behind it, once their hello checked out.
+    /// The account behind it, once their hello checked out (in a call link's call: once their
+    /// key came from the device their card names, over a Signal session).
     pub account: Option<[u8; 16]>,
+    /// The name their card gives, in a call link's call: anyone holding the link can write any
+    /// name, so it is shown as unverified unless `account` is a contact.
+    pub name: Option<String>,
     /// Their media decrypts.
     pub decrypting: bool,
     /// Their microphone is muted.
     pub muted: bool,
+    /// Their hand is raised.
+    pub hand: bool,
+}
+
+/// What a call link's call adds to its state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkCall {
+    /// This device made the link: it may let people in from the lobby.
+    pub admin: bool,
+    /// The link has a lobby.
+    pub lobby: bool,
+    /// The link's name, as its admin sent it (empty until then).
+    pub title: String,
+    /// Who waits in the lobby (shown to the admin).
+    pub waiting: Vec<LobbyGuest>,
+}
+
+/// Someone waiting in a call link's lobby, as their card says (unverified).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LobbyGuest {
+    /// Their place in the lobby ([`Calls::admit`] takes it).
+    pub handle: [u8; 16],
+    /// The account their card names.
+    pub account: [u8; 16],
+    /// The name their card gives (may be empty).
+    pub name: String,
 }
 
 /// The call this core has, as the app shows it.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "video, muted, reconnecting and a raised hand are independent flags"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallState {
     /// The call.
@@ -190,8 +246,12 @@ pub struct CallState {
     pub muted: bool,
     /// The room's connection is being made again.
     pub reconnecting: bool,
+    /// This device's hand is raised.
+    pub hand: bool,
     /// Who is in the room besides this device.
     pub participants: Vec<Participant>,
+    /// A call link's call: its link.
+    pub link: Option<LinkCall>,
 }
 
 /// Why a call command failed.
@@ -209,6 +269,12 @@ pub enum CallError {
     /// The chat can't be called.
     #[error("this chat can't be called")]
     NotCallable,
+    /// The call link doesn't work any more (revoked or expired).
+    #[error("this link doesn't work any more")]
+    LinkGone,
+    /// The call link's lobby is full.
+    #[error("the lobby is full")]
+    LobbyFull,
     /// app-core refused or the network failed.
     #[error("{0}")]
     Core(#[from] songbird_app_core::Error),
@@ -227,6 +293,10 @@ enum Keys {
         secret: Zeroizing<[u8; 32]>,
         epoch: u64,
     },
+    /// A call link's: each participant's own random key, as it arrived (this device's too).
+    Link {
+        keys: HashMap<String, (u32, Zeroizing<[u8; 32]>)>,
+    },
 }
 
 impl Keys {
@@ -234,6 +304,7 @@ impl Keys {
         match self {
             Self::OneToOne { call, secret } => EpochSecret::one_to_one(call, secret).ok(),
             Self::Group { secret, epoch } => Some(EpochSecret::group(**secret, *epoch)),
+            Self::Link { .. } => None,
         }
     }
 
@@ -242,9 +313,43 @@ impl Keys {
     }
 
     fn key_of(&self, identity: &str) -> Option<(u32, Zeroizing<[u8; 32]>)> {
+        if let Self::Link { keys } = self {
+            return keys.get(identity).map(|(i, k)| (*i, k.clone()));
+        }
         let e = self.epoch()?;
         Some((e.key_index(), e.sender_key(identity.as_bytes()).ok()?))
     }
+
+    /// A call link's key map: `identity`'s key, now at `index`.
+    fn set_link_key(&mut self, identity: &str, index: u32, key: &Zeroizing<[u8; 32]>) {
+        if let Self::Link { keys } = self {
+            keys.insert(identity.to_owned(), (index, key.clone()));
+        }
+    }
+}
+
+/// A key that came before its sender's card: (account, device, index, key).
+type EarlyKey = ([u8; 16], [u8; 16], u32, Zeroizing<[u8; 32]>);
+
+/// What a call link's call keeps (D-0153).
+struct LinkState {
+    root: Zeroizing<[u8; 32]>,
+    /// This device made the link.
+    admin: bool,
+    /// The link has a lobby.
+    lobby: bool,
+    /// The name this device's card gives.
+    name: String,
+    /// The link's name (its admin's own link), sent to each person who joins.
+    title: Option<String>,
+    /// This device's sender key and its index.
+    own: (u32, Zeroizing<[u8; 32]>),
+    /// Participants' opened cards, by participant identity (each sent by that identity).
+    cards: HashMap<String, Card>,
+    /// Keys that came before their sender's card.
+    pending: HashMap<String, EarlyKey>,
+    /// Identities whose key came from the device their card names.
+    keyed: HashSet<String>,
 }
 
 fn key_source(keys: &Arc<Mutex<Keys>>) -> KeySource {
@@ -272,6 +377,8 @@ struct Live {
     rang: bool,
     /// Someone else joined the room while this device was in it.
     others: bool,
+    /// A call link's call.
+    link: Option<LinkState>,
 }
 
 struct Inner {
@@ -300,6 +407,13 @@ impl std::fmt::Debug for Calls {
 /// How long a group's new key waits before this device sends with it: time for the others to
 /// install it.
 const EPOCH_SWITCH: Duration = Duration::from_secs(1);
+/// How often a lobby is asked again (a waiting device's place, an admin's list).
+const LOBBY_POLL: Duration = Duration::from_secs(3);
+/// How many key indexes LiveKit's key ring holds (`songbird_calls_media::KEY_RING`): a call
+/// link's sender keys go round them.
+const KEY_RING: u32 = 16;
+/// The longest card or link name shown.
+const MAX_LINK_NAME: usize = 64;
 
 impl Calls {
     /// The controller for account `me`, over `actor`, joining rooms through `media` (`None`
@@ -392,6 +506,7 @@ impl Calls {
             ringer: None,
             rang: false,
             others: false,
+            link: None,
         }
     }
 
@@ -446,7 +561,9 @@ impl Calls {
                 code: None,
                 muted: false,
                 reconnecting: false,
+                hand: false,
                 participants: Vec::new(),
+                link: None,
             },
         )?;
         let set_up = self
@@ -511,7 +628,8 @@ impl Calls {
         if peer.is_some() {
             self.ring_out(call);
         }
-        self.join(call, ticket, &keys, hello, group.is_some()).await;
+        self.join(call, ticket, &keys, Some(hello), group.is_some())
+            .await;
         Ok(call)
     }
 
@@ -659,7 +777,9 @@ impl Calls {
             code: None,
             muted: false,
             reconnecting: false,
+            hand: false,
             participants: Vec::new(),
+            link: None,
         };
         if self.claim(live, state).is_err() {
             if group.is_none() && !self.is_live(&call) {
@@ -749,7 +869,8 @@ impl Calls {
         let keys = Arc::new(Mutex::new(keys));
         self.with_live(|l| l.keys = Some(Arc::clone(&keys)));
         self.update(&call, |s| s.code = code);
-        self.join(call, ticket, &keys, hello, group.is_some()).await;
+        self.join(call, ticket, &keys, Some(hello), group.is_some())
+            .await;
         Ok(())
     }
 
@@ -776,7 +897,7 @@ impl Calls {
             CallPhase::Ended(_) => return Err(CallError::NoCall),
             CallPhase::Incoming => EndReason::Declined,
             CallPhase::Ringing => EndReason::NoAnswer,
-            CallPhase::Connecting | CallPhase::Connected => EndReason::Hangup,
+            CallPhase::Lobby | CallPhase::Connecting | CallPhase::Connected => EndReason::Hangup,
         };
         self.end(&state.id, reason, true);
         Ok(())
@@ -798,14 +919,15 @@ impl Calls {
 
     // ------------------------------------------------------------------ in the room
 
-    /// Joins `ticket`'s room with the call's keys, says hello and follows the room.
-    /// `open`: the call counts as connected once in the room (groups).
+    /// Joins `ticket`'s room with the call's keys, says hello (a call link's call: sends its
+    /// card) and follows the room. `open`: the call counts as connected once in the room
+    /// (groups, links).
     async fn join(
         &self,
         call: [u8; 16],
         ticket: Ticket,
         keys: &Arc<Mutex<Keys>>,
-        hello: Vec<u8>,
+        hello: Option<Vec<u8>>,
         open: bool,
     ) {
         let Some(media) = self.inner.media.clone() else {
@@ -818,7 +940,11 @@ impl Calls {
             identity,
             ..
         } = ticket;
-        let joined = media.join(url, token, identity, key_source(keys)).await;
+        // A call link's data channel carries only what app-core sealed (D-0153).
+        let encrypt_data = self.with_live(|l| l.link.is_none()).unwrap_or(true);
+        let joined = media
+            .join(url, token, identity, key_source(keys), encrypt_data)
+            .await;
         let (room, events) = match joined {
             Ok(x) => x,
             Err(e) => {
@@ -841,17 +967,30 @@ impl Calls {
         };
         room.set_muted(muted);
         // Everyone already there learns who this device is; newcomers get it as they join.
-        let r = Arc::clone(&room);
-        self.inner.handle.spawn(async move {
-            let _ = r.send_data(HELLO_TOPIC, hello, None).await;
-        });
+        if let Some(hello) = hello {
+            let r = Arc::clone(&room);
+            self.inner.handle.spawn(async move {
+                let _ = r.send_data(HELLO_TOPIC, hello, None).await;
+            });
+        }
         if open {
             self.update(&call, |s| s.phase = CallPhase::Connected);
+        }
+        if self
+            .inner
+            .state
+            .get()
+            .is_some_and(|s| s.id == call && s.hand)
+        {
+            self.send_hand(call, true, None);
         }
         let this = self.clone();
         self.inner.handle.spawn(async move {
             this.follow(call, events).await;
         });
+        if !encrypt_data {
+            self.link_in_room(call, &room);
+        }
     }
 
     async fn follow(&self, call: [u8; 16], mut events: UnboundedReceiver<RoomEvent>) {
@@ -871,17 +1010,39 @@ impl Calls {
                         s.participants.push(Participant {
                             identity: identity.clone(),
                             account: None,
+                            name: None,
                             decrypting: true,
                             muted: true,
+                            hand: false,
                         });
                     }
                     s.phase = CallPhase::Connected;
                 });
-                self.with_live(|l| l.others = true);
-                self.greet(call, identity, false).await;
+                let link = self
+                    .with_live(|l| {
+                        l.others = true;
+                        l.link.is_some()
+                    })
+                    .unwrap_or(false);
+                if self
+                    .inner
+                    .state
+                    .get()
+                    .is_some_and(|s| s.id == call && s.hand)
+                {
+                    self.send_hand(call, true, Some(identity.clone()));
+                }
+                if link {
+                    self.link_joined(call, &identity);
+                } else {
+                    self.greet(call, identity, false).await;
+                }
             }
             RoomEvent::Left(identity) => {
                 self.update(&call, |s| s.participants.retain(|p| p.identity != identity));
+                if self.with_live(|l| l.link.is_some()).unwrap_or(false) {
+                    self.link_left(call, &identity);
+                }
                 let direct = self.with_live(|l| l.peer.is_some()).unwrap_or(false);
                 if direct {
                     // The other person left a 1:1 call.
@@ -899,8 +1060,13 @@ impl Calls {
                 topic,
                 payload,
             } => {
-                if topic == HELLO_TOPIC {
+                if self.with_live(|l| l.link.is_some()).unwrap_or(false) {
+                    self.link_data(call, identity, &topic, payload).await;
+                } else if topic == HELLO_TOPIC {
                     self.check_hello(call, identity, payload).await;
+                } else if topic == HAND_TOPIC {
+                    let raised = payload.first() == Some(&1);
+                    self.participant(&call, &identity, |p| p.hand = raised);
                 }
             }
             RoomEvent::Reconnecting => self.update(&call, |s| s.reconnecting = true),
@@ -1029,6 +1195,582 @@ impl Calls {
         }
     }
 
+    // ------------------------------------------------------------------ raised hands
+
+    /// Raises or lowers this device's hand (before joining too: it goes once in the room).
+    pub fn set_hand(&self, raised: bool) {
+        let Some(call) = self.with_live(|l| l.call) else {
+            return;
+        };
+        self.update(&call, |s| s.hand = raised);
+        self.send_hand(call, raised, None);
+    }
+
+    /// Sends this device's hand to `to` (or everyone): one byte, 1 raised, on the encrypted
+    /// data channel; in a call link's call sealed under the link key.
+    fn send_hand(&self, call: [u8; 16], raised: bool, to: Option<String>) {
+        let Some((Some(room), link_root)) = self
+            .with_live(|l| {
+                (l.call == call).then(|| (l.room.clone(), l.link.as_ref().map(|k| k.root.clone())))
+            })
+            .flatten()
+        else {
+            return;
+        };
+        let byte = [u8::from(raised)];
+        let payload = match link_root {
+            Some(link_root) => match seal_link_data(&link_root, &byte) {
+                Ok(p) => p,
+                Err(_) => return,
+            },
+            None => byte.to_vec(),
+        };
+        self.inner.handle.spawn(async move {
+            let _ = room.send_data(HAND_TOPIC, payload, to).await;
+        });
+    }
+
+    // ------------------------------------------------------------------ call links
+
+    /// Joins a call link's call (PROTOCOL §8.7): straight into the room when this device made
+    /// the link or it has no lobby, else into its lobby to wait for the admin
+    /// ([`CallPhase::Lobby`], then connecting once let in, or [`EndReason::NotAdmitted`]).
+    /// `name` is what this device's card gives. Answers the call's id; while in the lobby it
+    /// is a placeholder the room's id replaces.
+    ///
+    /// # Errors
+    /// [`CallError::LinkGone`], [`CallError::LobbyFull`], or as [`Calls::start`].
+    pub async fn join_link(&self, root: [u8; 32], name: String) -> Result<[u8; 16], CallError> {
+        if self.inner.media.is_none() {
+            return Err(CallError::NoMedia);
+        }
+        let pending: [u8; 16] = crate::wire::random();
+        self.claim(
+            Self::new_live(pending, None, None),
+            CallState {
+                id: pending,
+                peer: None,
+                group: None,
+                video: true,
+                phase: CallPhase::Connecting,
+                code: None,
+                muted: false,
+                reconnecting: false,
+                hand: false,
+                participants: Vec::new(),
+                link: Some(LinkCall::default()),
+            },
+        )?;
+        let root = Zeroizing::new(root);
+        let (r, n) = (root.clone(), name.clone());
+        let asked = self
+            .inner
+            .actor
+            .run(move |m| {
+                Box::pin(async move {
+                    let joined = m.join_call_link(&r, &n).await?;
+                    let own = m
+                        .call_links()
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .find(|l| *l.root == *r)
+                        .map(|l| (l.name.clone(), l.lobby, l.video));
+                    Ok((joined, m.is_link_admin(&r), own))
+                })
+            })
+            .await
+            .map_err(CallError::from)
+            .and_then(|r| r.map_err(link_error));
+        let (joined, admin, own) = match asked {
+            Ok(x) => x,
+            Err(e) => {
+                log::info!("a call link couldn't be joined: {e}");
+                self.end(&pending, EndReason::Failed, false);
+                return Err(e);
+            }
+        };
+        let waiting = matches!(joined, LinkJoin::Waiting(_));
+        let (title, lobby, video) = own.map_or((None, waiting, true), |(n, l, v)| (Some(n), l, v));
+        self.update(&pending, |s| {
+            s.video = video;
+            s.link = Some(LinkCall {
+                admin,
+                lobby,
+                title: title.clone().unwrap_or_default(),
+                waiting: Vec::new(),
+            });
+        });
+        let link = LinkState {
+            root,
+            admin,
+            lobby,
+            name,
+            title,
+            own: (0, Zeroizing::new([0; 32])),
+            cards: HashMap::new(),
+            pending: HashMap::new(),
+            keyed: HashSet::new(),
+        };
+        match joined {
+            LinkJoin::Ticket(ticket) => self.enter_link(pending, link, ticket).await,
+            LinkJoin::Waiting(place) => {
+                self.update(&pending, |s| s.phase = CallPhase::Lobby);
+                self.wait_in_lobby(pending, link, place);
+                Ok(pending)
+            }
+        }
+    }
+
+    /// Asks the lobby again every few seconds until the admin lets this device in (then the
+    /// room) or turns it away; stops when the call ends here.
+    fn wait_in_lobby(&self, pending: [u8; 16], link: LinkState, place: [u8; 16]) {
+        let this = self.clone();
+        self.inner.handle.spawn(async move {
+            loop {
+                tokio::time::sleep(LOBBY_POLL).await;
+                if !this.is_live(&pending) {
+                    return;
+                }
+                let root = link.root.clone();
+                let polled = this
+                    .inner
+                    .actor
+                    .run(move |m| Box::pin(async move { m.poll_lobby(&root, &place).await }))
+                    .await;
+                match polled {
+                    Ok(Ok(Some(ticket))) => {
+                        this.update(&pending, |s| s.phase = CallPhase::Connecting);
+                        let _ = this.enter_link(pending, link, ticket).await;
+                        return;
+                    }
+                    Ok(Err(songbird_app_core::Error::Server(404))) => {
+                        this.end(&pending, EndReason::NotAdmitted, false);
+                        return;
+                    }
+                    Err(Stopped) => return,
+                    // Still waiting, or a passing failure: ask again.
+                    Ok(_) => {}
+                }
+            }
+        });
+    }
+
+    /// In with a ticket: this device's own random sender key, then the room.
+    async fn enter_link(
+        &self,
+        pending: [u8; 16],
+        mut link: LinkState,
+        ticket: Ticket,
+    ) -> Result<[u8; 16], CallError> {
+        let call = ticket.call;
+        let own = Zeroizing::new(crate::wire::random::<32>());
+        link.own = (0, own.clone());
+        let keys = Arc::new(Mutex::new(Keys::Link {
+            keys: HashMap::from([(ticket.identity.clone(), (0, own))]),
+        }));
+        let still = self
+            .with_live(|l| {
+                (l.call == pending).then(|| {
+                    l.call = call;
+                    l.keys = Some(Arc::clone(&keys));
+                    l.link = Some(link);
+                })
+            })
+            .flatten()
+            .is_some();
+        if !still {
+            return Err(CallError::NoCall);
+        }
+        self.inner.state.update(|s| match s {
+            Some(s) if s.id == pending => {
+                s.id = call;
+                true
+            }
+            _ => false,
+        });
+        self.join(call, ticket, &keys, None, true).await;
+        Ok(call)
+    }
+
+    fn room_of(&self, call: &[u8; 16]) -> Option<Arc<dyn Room>> {
+        self.with_live(|l| (l.call == *call).then(|| l.room.clone()).flatten())
+            .flatten()
+    }
+
+    /// In the room: this device's card to everyone, and (the admin of a link with a lobby) the
+    /// lobby watched.
+    fn link_in_room(&self, call: [u8; 16], room: &Arc<dyn Room>) {
+        self.send_card(call, Arc::clone(room), None);
+        let watch = self
+            .with_live(|l| l.link.as_ref().is_some_and(|k| k.admin && k.lobby))
+            .unwrap_or(false);
+        if watch {
+            self.watch_lobby(call);
+        }
+    }
+
+    /// Sends this device's sealed card to `to` (or everyone).
+    fn send_card(&self, call: [u8; 16], room: Arc<dyn Room>, to: Option<String>) {
+        let Some((link_root, name)) = self
+            .with_live(|l| {
+                (l.call == call)
+                    .then(|| l.link.as_ref().map(|k| (k.root.clone(), k.name.clone())))
+                    .flatten()
+            })
+            .flatten()
+        else {
+            return;
+        };
+        let actor = self.inner.actor.clone();
+        self.inner.handle.spawn(async move {
+            let own = room.identity();
+            let card = actor
+                .with(move |m| m.link_card(&link_root, &own, &name).ok())
+                .await
+                .ok()
+                .flatten();
+            if let Some(card) = card {
+                let _ = room.send_data(CARD_TOPIC, card, to).await;
+            }
+        });
+    }
+
+    /// Someone entered: they get this device's card (and, from the admin, the link's name), and
+    /// everyone present a new key from this device, so the newcomer can't decrypt what came
+    /// before.
+    fn link_joined(&self, call: [u8; 16], identity: &str) {
+        let Some(room) = self.room_of(&call) else {
+            return;
+        };
+        self.send_card(call, Arc::clone(&room), Some(identity.to_owned()));
+        self.send_link_name(call, &room, identity);
+        self.rotate(call);
+    }
+
+    /// The link's name, sealed, from its admin to `identity`.
+    fn send_link_name(&self, call: [u8; 16], room: &Arc<dyn Room>, identity: &str) {
+        let Some((link_root, title)) = self
+            .with_live(|l| {
+                let k = l.link.as_ref().filter(|k| k.admin && l.call == call)?;
+                Some((k.root.clone(), k.title.clone()?))
+            })
+            .flatten()
+        else {
+            return;
+        };
+        let Ok(payload) = seal_link_data(&link_root, title.as_bytes()) else {
+            return;
+        };
+        let (room, to) = (Arc::clone(room), identity.to_owned());
+        self.inner.handle.spawn(async move {
+            let _ = room.send_data(LINK_NAME_TOPIC, payload, Some(to)).await;
+        });
+    }
+
+    /// Someone left: their card and key go, and those still present get a new key from this
+    /// device, so the leaver can't decrypt what follows.
+    fn link_left(&self, call: [u8; 16], identity: &str) {
+        self.with_live(|l| {
+            if let Some(k) = l.link.as_mut() {
+                k.cards.remove(identity);
+                k.pending.remove(identity);
+                k.keyed.remove(identity);
+            }
+            if let Some(keys) = &l.keys
+                && let Ok(mut keys) = keys.lock()
+                && let Keys::Link { keys } = &mut *keys
+            {
+                keys.remove(identity);
+            }
+        });
+        self.rotate(call);
+    }
+
+    /// A new sender key for this device at the next index: installed at once, sent to every
+    /// participant whose card arrived, and sent with a second later (§8.4, as §8.2's epochs).
+    fn rotate(&self, call: [u8; 16]) {
+        let Some(room) = self.room_of(&call) else {
+            return;
+        };
+        let key = Zeroizing::new(crate::wire::random::<32>());
+        let own = room.identity();
+        let Some((index, targets)) = self
+            .with_live(|l| {
+                let k = l.link.as_mut()?;
+                let index = (k.own.0 + 1) % KEY_RING;
+                k.own = (index, key.clone());
+                if let Some(keys) = &l.keys
+                    && let Ok(mut keys) = keys.lock()
+                {
+                    keys.set_link_key(&own, index, &key);
+                }
+                Some((index, k.cards.clone()))
+            })
+            .flatten()
+        else {
+            return;
+        };
+        if room.set_key(&own, index, &key).is_err() {
+            return;
+        }
+        for (identity, card) in targets {
+            self.send_key(call, identity, (card.account, card.device));
+        }
+        self.inner.handle.spawn(async move {
+            tokio::time::sleep(EPOCH_SWITCH).await;
+            room.send_with(index);
+        });
+    }
+
+    /// Sends this device's current key to one participant's device (`account`, `device`, as
+    /// their card names it), sealed in a Signal session, on the room's data channel.
+    fn send_key(&self, call: [u8; 16], identity: String, (account, device): ([u8; 16], [u8; 16])) {
+        let Some((room, own)) = self
+            .with_live(|l| {
+                (l.call == call)
+                    .then(|| Some((l.room.clone()?, l.link.as_ref()?.own.clone())))
+                    .flatten()
+            })
+            .flatten()
+        else {
+            return;
+        };
+        let actor = self.inner.actor.clone();
+        self.inner.handle.spawn(async move {
+            let me = room.identity();
+            let envelope = actor
+                .run(move |m| {
+                    Box::pin(async move {
+                        m.link_key_envelope(&account, &device, &call, &me, own.0, &own.1)
+                            .await
+                    })
+                })
+                .await;
+            match envelope {
+                Ok(Ok(env)) => {
+                    let _ = room.send_data(KEY_TOPIC, env, Some(identity)).await;
+                }
+                _ => log::info!("a participant couldn't be sent this device's key"),
+            }
+        });
+    }
+
+    /// Data on a call link's channel: a card, a key (a Signal envelope), the link's name, a
+    /// raised hand. Anything that doesn't open is dropped.
+    async fn link_data(&self, call: [u8; 16], identity: String, topic: &str, payload: Vec<u8>) {
+        let Some(root) = self
+            .with_live(|l| l.link.as_ref().map(|k| k.root.clone()))
+            .flatten()
+        else {
+            return;
+        };
+        match topic {
+            CARD_TOPIC => {
+                // A card counts only for the identity that sent it.
+                let Ok(card) = open_link_card(&root, &payload) else {
+                    return;
+                };
+                if card.identity != identity {
+                    return;
+                }
+                let fresh = self
+                    .with_live(|l| {
+                        l.link
+                            .as_mut()
+                            .map(|k| k.cards.insert(identity.clone(), card.clone()).is_none())
+                    })
+                    .flatten()
+                    .unwrap_or(false);
+                self.name_participant(&call, &identity);
+                if fresh {
+                    self.send_key(call, identity.clone(), (card.account, card.device));
+                }
+                let early = self
+                    .with_live(|l| l.link.as_mut().and_then(|k| k.pending.remove(&identity)))
+                    .flatten();
+                if let Some((account, device, index, key)) = early {
+                    self.use_key(&call, &identity, (account, device), index, &key);
+                }
+            }
+            KEY_TOPIC => {
+                let opened = self
+                    .inner
+                    .actor
+                    .run(move |m| Box::pin(async move { m.receive(&payload).await }))
+                    .await;
+                if let Ok(Ok(Received::Call {
+                    account,
+                    call: c,
+                    signal:
+                        Signal::SenderKey {
+                            device,
+                            identity: kid,
+                            index,
+                            key,
+                        },
+                    ..
+                })) = opened
+                    && c == call
+                    && kid == identity
+                {
+                    self.use_key(&call, &identity, (account, device), index, &key);
+                }
+            }
+            LINK_NAME_TOPIC => {
+                if let Ok(b) = open_link_data(&root, &payload)
+                    && let Ok(name) = String::from_utf8(b)
+                {
+                    let name: String = name.trim().chars().take(MAX_LINK_NAME).collect();
+                    if !name.is_empty() {
+                        self.update(&call, |s| {
+                            if let Some(l) = &mut s.link {
+                                l.title = name;
+                            }
+                        });
+                    }
+                }
+            }
+            HAND_TOPIC => {
+                if let Ok(b) = open_link_data(&root, &payload) {
+                    let raised = b.first() == Some(&1);
+                    self.participant(&call, &identity, |p| p.hand = raised);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Installs a participant's key if it came from the device their card names; one that came
+    /// before the card waits for it.
+    fn use_key(
+        &self,
+        call: &[u8; 16],
+        identity: &str,
+        (account, device): ([u8; 16], [u8; 16]),
+        index: u32,
+        key: &Zeroizing<[u8; 32]>,
+    ) {
+        let matches = self
+            .with_live(|l| {
+                let k = l.link.as_mut()?;
+                if let Some(card) = k.cards.get(identity) {
+                    Some(card.account == account && card.device == device)
+                } else {
+                    k.pending
+                        .insert(identity.to_owned(), (account, device, index, key.clone()));
+                    None
+                }
+            })
+            .flatten();
+        if matches != Some(true) {
+            return;
+        }
+        let Some(room) = self.room_of(call) else {
+            return;
+        };
+        if room.set_key(identity, index, key).is_err() {
+            return;
+        }
+        self.with_live(|l| {
+            if let Some(keys) = &l.keys
+                && let Ok(mut keys) = keys.lock()
+            {
+                keys.set_link_key(identity, index, key);
+            }
+            if let Some(k) = l.link.as_mut() {
+                k.keyed.insert(identity.to_owned());
+            }
+        });
+        self.name_participant(call, identity);
+    }
+
+    /// A link participant's card name, and their account once their key came from the device
+    /// their card names (anyone holding the link can write any name in a card, §8.7).
+    fn name_participant(&self, call: &[u8; 16], identity: &str) {
+        let Some((card, keyed)) = self
+            .with_live(|l| {
+                let k = l.link.as_ref()?;
+                Some((k.cards.get(identity)?.clone(), k.keyed.contains(identity)))
+            })
+            .flatten()
+        else {
+            return;
+        };
+        let name: String = card.name.trim().chars().take(MAX_LINK_NAME).collect();
+        self.participant(call, identity, |p| {
+            p.name = (!name.is_empty()).then_some(name);
+            if keyed {
+                p.account = Some(card.account);
+            }
+        });
+    }
+
+    /// The admin's view of the lobby, asked again every few seconds while the call lasts.
+    fn watch_lobby(&self, call: [u8; 16]) {
+        let this = self.clone();
+        self.inner.handle.spawn(async move {
+            loop {
+                let Some(root) = this
+                    .with_live(|l| {
+                        (l.call == call)
+                            .then(|| l.link.as_ref().map(|k| k.root.clone()))
+                            .flatten()
+                    })
+                    .flatten()
+                else {
+                    return;
+                };
+                let waiting = this
+                    .inner
+                    .actor
+                    .run(move |m| Box::pin(async move { m.lobby_waiting(&root).await }))
+                    .await;
+                match waiting {
+                    Ok(Ok(w)) => {
+                        let w: Vec<LobbyGuest> = w
+                            .into_iter()
+                            .map(|w| LobbyGuest {
+                                handle: w.handle,
+                                account: w.account,
+                                name: w.name.trim().chars().take(MAX_LINK_NAME).collect(),
+                            })
+                            .collect();
+                        this.update(&call, |s| {
+                            if let Some(l) = &mut s.link {
+                                l.waiting = w;
+                            }
+                        });
+                    }
+                    Err(Stopped) => return,
+                    Ok(Err(e)) => log::info!("the lobby couldn't be read: {e}"),
+                }
+                tokio::time::sleep(LOBBY_POLL).await;
+            }
+        });
+    }
+
+    /// Lets someone waiting in the lobby in, or turns them away (this device made the link).
+    ///
+    /// # Errors
+    /// [`CallError::NoCall`] outside a link call this device administers; the server's.
+    pub async fn admit(&self, handle: [u8; 16], let_in: bool) -> Result<(), CallError> {
+        let (call, root) = self
+            .with_live(|l| Some((l.call, l.link.as_ref().filter(|k| k.admin)?.root.clone())))
+            .flatten()
+            .ok_or(CallError::NoCall)?;
+        self.update(&call, |s| {
+            if let Some(l) = &mut s.link {
+                l.waiting.retain(|w| w.handle != handle);
+            }
+        });
+        self.inner
+            .actor
+            .run(move |m| Box::pin(async move { m.admit(&root, &handle, let_in).await }))
+            .await?
+            .map_err(CallError::from)
+    }
+
     // ------------------------------------------------------------------ ending
 
     /// Ends `call` with `reason`. `by_user`: this device ended it, so a 1:1 call's other side
@@ -1095,6 +1837,15 @@ impl Calls {
         if let Some(state) = self.inner.state.get() {
             self.end(&state.id, EndReason::Hangup, true);
         }
+    }
+}
+
+/// A link's join refusals, as the screens tell them.
+fn link_error(e: songbird_app_core::Error) -> CallError {
+    match e {
+        songbird_app_core::Error::Server(404) => CallError::LinkGone,
+        songbird_app_core::Error::Server(409) => CallError::LobbyFull,
+        e => CallError::Core(e),
     }
 }
 

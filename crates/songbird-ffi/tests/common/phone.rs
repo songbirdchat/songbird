@@ -1,13 +1,21 @@
 //! A phone (or desktop) with no screen, for the stack tests.
-#![allow(dead_code, reason = "each test uses some of it")]
+#![allow(
+    dead_code,
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "each test uses some of it; the tone's samples are computed in floats"
+)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
+use songbird_ffi::media::{AudioInput, LiveKitMedia};
 use songbird_session::{
-    Account, ChatItem, Config, Core, CoreEvent, Endpoint, Lifecycle, Link, MessageBody,
-    MessageItem, Received,
+    Account, CallMedia, CallState, ChatItem, Config, Core, CoreEvent, Endpoint, Lifecycle, Link,
+    MessageBody, MessageItem, Received,
 };
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -22,14 +30,40 @@ pub struct Phone {
     _dir: PathBuf,
 }
 
+/// The sample rate the test media sends and reads.
+pub const RATE: u32 = 48_000;
+
 impl Phone {
     pub async fn start(name: &'static str, dir: PathBuf, endpoint: &Endpoint) -> Self {
+        Self::start_with(name, dir, endpoint, None).await
+    }
+
+    /// A phone that joins calls: LiveKit media fed PCM instead of a microphone.
+    pub async fn with_media(
+        name: &'static str,
+        dir: PathBuf,
+        endpoint: &Endpoint,
+    ) -> (Self, Arc<LiveKitMedia>) {
+        let media = Arc::new(LiveKitMedia::new(AudioInput::Pcm {
+            sample_rate: RATE,
+            channels: 1,
+        }));
+        let m: Arc<dyn CallMedia> = media.clone();
+        (Self::start_with(name, dir, endpoint, Some(m)).await, media)
+    }
+
+    async fn start_with(
+        name: &'static str,
+        dir: PathBuf,
+        endpoint: &Endpoint,
+        media: Option<Arc<dyn CallMedia>>,
+    ) -> Self {
         let core = Core::start(
             Arc::new(Keychain(random_key())),
             Config {
                 data_dir: dir.clone(),
                 endpoint: endpoint.clone(),
-                media: None,
+                media,
             },
         )
         .unwrap();
@@ -96,6 +130,18 @@ impl Phone {
         .await
     }
 
+    /// The call once it reaches a state `pick` takes, within `secs`.
+    pub async fn call_until(
+        &self,
+        secs: u64,
+        mut pick: impl FnMut(&CallState) -> bool,
+    ) -> CallState {
+        until(&mut self.core.call().changes(), secs, |c| {
+            c.as_ref().filter(|c| pick(c)).cloned()
+        })
+        .await
+    }
+
     /// The chat list once `pick` takes it.
     pub async fn chats_until<R>(&self, pick: impl FnMut(&Vec<ChatItem>) -> Option<R>) -> R {
         until(&mut self.core.chats().changes(), 30, pick).await
@@ -118,4 +164,50 @@ pub fn text(m: &MessageItem) -> &str {
         MessageBody::Text { text, .. } => text,
         _ => "",
     }
+}
+
+/// Sends a 440 Hz tone into whatever call `media` is in, until the task is aborted.
+pub fn tone(media: &Arc<LiveKitMedia>) -> tokio::task::JoinHandle<()> {
+    let media = Arc::clone(media);
+    tokio::spawn(async move {
+        let mut n: u64 = 0;
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            tick.tick().await;
+            let pcm: Vec<i16> = (0..u64::from(RATE / 100))
+                .map(|i| {
+                    let t = (n + i) as f64 / f64::from(RATE);
+                    (8000.0 * (2.0 * std::f64::consts::PI * 440.0 * t).sin()) as i16
+                })
+                .collect();
+            n += u64::from(RATE / 100);
+            media.send_pcm(&pcm).await;
+        }
+    })
+}
+
+/// Whether the other side's audio carries the tone within `secs`: a frame louder than silence
+/// or concealment, after the first second (the decoder conceals lost frames by repeating the
+/// last good audio for a moment).
+pub async fn hears_tone(media: &LiveKitMedia, secs: u64) -> bool {
+    let mut tracks = media.remote_audio().expect("remote audio is read once");
+    timeout(Duration::from_secs(secs), async {
+        let (_, audio) = tracks.recv().await?;
+        let mut frames = Box::pin(audio.frames(RATE, 1));
+        let mut skip = 100;
+        while let Some(f) = frames.next().await {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if f.samples.iter().any(|s| s.unsigned_abs() > 4000) {
+                return Some(());
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+    .is_some()
 }

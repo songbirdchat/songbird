@@ -145,6 +145,10 @@ pub enum CoreFailure {
     NoMedia,
     /// That chat can't be called.
     NotCallable,
+    /// The call link doesn't work any more (revoked or expired).
+    LinkGone,
+    /// The call link's lobby is full.
+    LobbyFull,
     /// An argument isn't valid (an id that isn't 16 bytes).
     InvalidArgument { reason: String },
     /// What was asked isn't allowed, with the reason to show ("a poll has 2 to 12 options").
@@ -168,6 +172,8 @@ impl std::fmt::Display for CoreFailure {
             Self::NoCall => f.write_str("there's no such call"),
             Self::NoMedia => f.write_str("calls can't be joined here"),
             Self::NotCallable => f.write_str("this chat can't be called"),
+            Self::LinkGone => f.write_str("this link doesn't work any more"),
+            Self::LobbyFull => f.write_str("the lobby is full"),
             Self::InvalidArgument { reason } => write!(f, "invalid argument: {reason}"),
             Self::Rejected { reason } | Self::Failed { reason } => f.write_str(reason),
             Self::Explained { message } => f.write_str(message),
@@ -201,6 +207,8 @@ impl From<CoreError> for CoreFailure {
                 CallError::NoCall => Self::NoCall,
                 CallError::NoMedia => Self::NoMedia,
                 CallError::NotCallable => Self::NotCallable,
+                CallError::LinkGone => Self::LinkGone,
+                CallError::LobbyFull => Self::LobbyFull,
                 CallError::Core(songbird_session::MessengerError::Network) => Self::Network,
                 CallError::Stopped(_) => Self::NotReady,
                 other @ CallError::Core(_) => Self::Failed {
@@ -360,6 +368,8 @@ pub enum CallEnd {
     Removed,
     /// The call couldn't go on.
     Failed,
+    /// A call link's admin didn't let this device in from the lobby.
+    NotAdmitted,
 }
 
 impl From<EndReason> for CallEnd {
@@ -374,6 +384,7 @@ impl From<EndReason> for CallEnd {
             EndReason::AnsweredElsewhere => Self::AnsweredElsewhere,
             EndReason::Removed => Self::Removed,
             EndReason::Failed => Self::Failed,
+            EndReason::NotAdmitted => Self::NotAdmitted,
         }
     }
 }
@@ -386,6 +397,8 @@ pub enum CallStage {
     Ringing,
     /// Ringing here.
     Incoming,
+    /// Waiting in a call link's lobby.
+    Lobby,
     /// Joining.
     Connecting,
     /// In the room with someone.
@@ -399,6 +412,7 @@ impl From<CallPhase> for CallStage {
         match p {
             CallPhase::Ringing => Self::Ringing,
             CallPhase::Incoming => Self::Incoming,
+            CallPhase::Lobby => Self::Lobby,
             CallPhase::Connecting => Self::Connecting,
             CallPhase::Connected => Self::Connected,
             CallPhase::Ended(r) => Self::Ended { reason: r.into() },
@@ -412,12 +426,44 @@ impl From<CallPhase> for CallStage {
 pub struct CallParticipant {
     /// Their identity in the room.
     pub identity: String,
-    /// Their account (16 bytes), once their hello checked out.
+    /// Their account (16 bytes), once their hello checked out (a call link's call: once their
+    /// key came from the device their card names).
     pub account: Option<Vec<u8>>,
+    /// The name their card gives in a call link's call (unverified unless `account` is a
+    /// contact).
+    pub name: Option<String>,
     /// Their media decrypts.
     pub decrypting: bool,
     /// Their microphone is muted.
     pub muted: bool,
+    /// Their hand is raised.
+    pub hand: bool,
+}
+
+/// Someone waiting in a call link's lobby, as their card says (unverified).
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LobbyGuest {
+    /// Their place in the lobby (16 bytes; `admit` takes it).
+    pub handle: Vec<u8>,
+    /// The account their card names (16 bytes).
+    pub account: Vec<u8>,
+    /// The name their card gives (may be empty).
+    pub name: String,
+}
+
+/// What a call link's call adds.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkCallInfo {
+    /// This device made the link: it lets people in from the lobby.
+    pub admin: bool,
+    /// The link has a lobby.
+    pub lobby: bool,
+    /// The link's name, as its admin sent it (empty until then).
+    pub title: String,
+    /// Who waits in the lobby (the admin sees them).
+    pub waiting: Vec<LobbyGuest>,
 }
 
 /// The call.
@@ -440,8 +486,12 @@ pub struct CallInfo {
     pub muted: bool,
     /// The room's connection is being made again.
     pub reconnecting: bool,
+    /// This device's hand is raised.
+    pub hand: bool,
     /// Who else is in the room.
     pub participants: Vec<CallParticipant>,
+    /// A call link's call: its link.
+    pub link: Option<LinkCallInfo>,
 }
 
 impl From<CallState> for CallInfo {
@@ -455,16 +505,33 @@ impl From<CallState> for CallInfo {
             code: c.code.map(|c| c.to_vec()),
             muted: c.muted,
             reconnecting: c.reconnecting,
+            hand: c.hand,
             participants: c
                 .participants
                 .into_iter()
                 .map(|p| CallParticipant {
                     identity: p.identity,
                     account: p.account.map(|a| a.to_vec()),
+                    name: p.name,
                     decrypting: p.decrypting,
                     muted: p.muted,
+                    hand: p.hand,
                 })
                 .collect(),
+            link: c.link.map(|l| LinkCallInfo {
+                admin: l.admin,
+                lobby: l.lobby,
+                title: l.title,
+                waiting: l
+                    .waiting
+                    .into_iter()
+                    .map(|w| LobbyGuest {
+                        handle: w.handle.to_vec(),
+                        account: w.account.to_vec(),
+                        name: w.name,
+                    })
+                    .collect(),
+            }),
         }
     }
 }
@@ -913,6 +980,38 @@ impl SongbirdCore {
         self.on_core(move |core| async move { core.start_call(peer, video).await })
             .await
             .map(|id| id.to_vec())
+    }
+
+    /// Starts (or joins) a group's call and rings the group: the call's id (16 bytes).
+    pub async fn start_group_call(
+        &self,
+        group: Vec<u8>,
+        video: bool,
+    ) -> Result<Vec<u8>, CoreFailure> {
+        let group = id16(&group, "the group")?;
+        self.on_core(move |core| async move { core.start_group_call(group, video).await })
+            .await
+            .map(|id| id.to_vec())
+    }
+
+    /// Joins a call link's call: into the room, or into its lobby to wait for the admin. The
+    /// call's id (16 bytes; a placeholder while waiting, which the room's replaces).
+    pub async fn join_call_link(&self, url: String) -> Result<Vec<u8>, CoreFailure> {
+        self.on_core(move |core| async move { core.join_call_link(url).await })
+            .await
+            .map(|id| id.to_vec())
+    }
+
+    /// Lets someone waiting in the lobby of this device's link in, or turns them away.
+    pub async fn admit(&self, handle: Vec<u8>, let_in: bool) -> Result<(), CoreFailure> {
+        let handle = id16(&handle, "the lobby place")?;
+        self.on_core(move |core| async move { core.admit(handle, let_in).await })
+            .await
+    }
+
+    /// Raises or lowers this device's hand in the call.
+    pub fn set_hand(&self, raised: bool) -> Result<(), CoreFailure> {
+        Ok(self.core()?.set_hand(raised)?)
     }
 
     /// Answers the call ringing here.

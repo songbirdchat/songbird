@@ -138,6 +138,12 @@ impl Room for LiveKitRoom {
         }
     }
 
+    fn set_key(&self, identity: &str, index: u32, key: &[u8; 32]) -> Result<(), MediaError> {
+        self.call
+            .set_key(identity, index, key)
+            .map_err(|e| MediaError(e.to_string()))
+    }
+
     fn close(&self) -> BoxFuture<'static, ()> {
         let (call, feed) = (Arc::clone(&self.call), Arc::clone(&self.feed));
         Box::pin(async move {
@@ -194,12 +200,14 @@ impl CallMedia for LiveKitMedia {
         token: String,
         identity: String,
         keys: KeySource,
+        encrypt_data: bool,
     ) -> BoxFuture<'static, Result<(Arc<dyn Room>, UnboundedReceiver<RoomEvent>), MediaError>> {
         let (input, feed, remote) = (self.input, Arc::clone(&self.feed), self.remote_tx.clone());
         Box::pin(async move {
             let err = |e: songbird_calls_media::Error| MediaError(e.to_string());
-            // Data packets are encrypted with the media (hellos travel there, §8.3).
-            let (call, mut events) = Call::join_with(&url, &token, &identity, keys, true)
+            // Data packets are encrypted with the media (hellos travel there, §8.3), except a
+            // call link's, which app-core seals itself (D-0153).
+            let (call, mut events) = Call::join_with(&url, &token, &identity, keys, encrypt_data)
                 .await
                 .map_err(err)?;
             let call = Arc::new(call);

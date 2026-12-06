@@ -1,6 +1,6 @@
 //! The Calls tab's data: the call history, recorded by the core as each call ends (the NSH
 //! app's `CallState::history`, D-0183), and the call links this device made (made, listed and
-//! revoked through app-core; joining a link's room is the call controller's, see PHX-M2.md).
+//! revoked through app-core; joining a link's call is the call controller's, D-0223).
 
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +53,8 @@ pub(crate) fn direction(
     let reached = connected_ms.is_some();
     Some(match reason {
         EndReason::Missed => (CallDirection::Missed, 0),
-        EndReason::AnsweredElsewhere => return None,
+        // Another device's call, or a link's lobby nobody let this device out of.
+        EndReason::AnsweredElsewhere | EndReason::NotAdmitted => return None,
         EndReason::Declined => (CallDirection::Incoming, 0),
         EndReason::TheyDeclined | EndReason::Busy | EndReason::NoAnswer => {
             (CallDirection::Outgoing, 0)
@@ -289,7 +290,9 @@ mod tests {
             code: None,
             muted: false,
             reconnecting: false,
+            hand: false,
             participants: Vec::new(),
+            link: None,
         }
     }
 

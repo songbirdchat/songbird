@@ -199,6 +199,55 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0223 — The core joins call links' calls, as the NSH app did
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent (port of D-0153's design)
+- Context: M2 made, listed and revoked call links but couldn't join one's room. The NSH app's
+  `backend/calls.rs` did, with the lobby, per-participant keys and sealed data from D-0153.
+  The core's call controller had only 1:1 and group keys. The FFI also had no way to start a
+  group call.
+- Decision:
+  - **Joining.** `Core::join_call_link(url)` (FFI `join_call_link`) asks app-core for a ticket.
+    - The link's maker, or anyone when there is no lobby, joins straight in.
+    - Otherwise the call waits in `CallPhase::Lobby` under a placeholder id. The core asks the
+      lobby every 3 s until let in, when the room's id replaces the placeholder. A refusal ends
+      the call with `EndReason::NotAdmitted`.
+    - A revoked or expired link is `CallError::LinkGone`; a full lobby is
+      `CallError::LobbyFull`.
+    - The card gives the profile name.
+  - **The maker** sees the lobby in `CallState.link.waiting`, read every 3 s, and calls
+    `admit(handle, let_in)`. Each joiner gets the link's name, sealed (`LINK_NAME_TOPIC`, now in
+    app-core beside the other topics).
+  - **Keys.** Each device draws its own random sender key (`Keys::Link`):
+    - it goes to each participant whose card arrived, in a Signal session to the device that
+      card names, on `KEY_TOPIC`;
+    - a received key is installed only when it came from the device the sender's card names. A
+      key that comes before its card waits for it;
+    - the key rotates on every join and leave (the next of LiveKit's 16 indexes), and the device
+      sends with it a second later, as with group epochs.
+  - **The data channel** of a link call isn't LiveKit-encrypted (`CallMedia::join`'s
+    `encrypt_data`). Cards, the name and raised hands are sealed under the link key. A link
+    call has no hello and no shared code.
+  - **Participants** carry their card's `name` (unverified). `account` is set once their key
+    came from their card's device, so the app names a contact by their contact name and anyone
+    else by their card's name, marked unverified.
+  - **Raised hands** (`set_hand`) work in every call: one byte on the encrypted data channel,
+    sealed in a link call. A raised hand is sent again to each newcomer.
+  - **The FFI** gains `start_group_call`, `join_call_link`, `admit`, `set_hand`, the lobby stage,
+    the not-admitted end, and `CallInfo.link` and `hand`.
+- Consequences:
+  - Link calls aren't in the call history: it records a chat's calls, and a link has no chat.
+  - Tests: `tests/call_links.rs` on the compose stack, with real LiveKit:
+    - the maker joins straight in;
+    - a stranger waits in the lobby and is let in;
+    - each names the other by the account whose device sent the key;
+    - audio decrypts both ways;
+    - a raised hand and the link's name arrive;
+    - someone turned away ends `NotAdmitted`;
+    - a revoked link is `LinkGone`.
+
 ## D-0222 — Link previews are fetched through Songbird's content relay (GAP-2)
 
 - Date: 2026-12-06
