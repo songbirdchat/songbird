@@ -67,6 +67,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Linked devices", keywords: "devices computer tablet laptop ipad link log out desktop", icon: .laptop) { push(.linkedDevices(nil)) },
         SettingsEntry(title: "Lists", keywords: "custom chat lists family work filters", icon: .filter) { Nav.shared.push(.lists, on: .you) },
         SettingsEntry(title: "Broadcast lists", keywords: "broadcast send many people megaphone announce", icon: .megaphone) { push(.broadcasts) },
+        SettingsEntry(title: "Crash reports", keywords: "privacy help diagnostics send crash reports", icon: .alert) { push(.privacy) },
         SettingsEntry(title: "Proxy", keywords: "privacy network blocked censorship circumvention connect ip address", icon: .globe) { push(.proxy("")) },
         SettingsEntry(title: "Presence and nudges", keywords: "online away busy invisible nudge shake attention buzz", icon: .zap) { push(.presence) },
         SettingsEntry(title: "Starred messages", keywords: "saved favourite star", icon: .star) { Nav.shared.push(.starred, on: .you) },

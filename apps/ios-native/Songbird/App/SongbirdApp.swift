@@ -127,6 +127,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             TempFiles.sweep()
             Shield.shared.start()
             AppModel.shared.start()
+            CrashReports.shared.start()
             UNUserNotificationCenter.current().delegate = NotificationRouter.shared
             Task {
                 let status = await Notices.status()
