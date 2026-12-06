@@ -36,7 +36,13 @@ struct LinkedDevicesPage: View {
                         Label { Text("Link a device") } icon: { Glyph(.qrCode, size: 16) }
                     }
                     .buttonStyle(.sb(.primary, .medium))
-                    .disabled(linking)
+                    .disabled(linking || full)
+                    if full, let limit {
+                        Text("You've linked \(limit) devices. Log one out to link another.")
+                            .sbFont(.small)
+                            .foregroundStyle(sb.mutedFg)
+                            .multilineTextAlignment(.center)
+                    }
                 } else {
                     Text("Link new devices from your main phone.")
                         .sbFont(.small)
@@ -52,7 +58,7 @@ struct LinkedDevicesPage: View {
                 SBGroup(inset: 64) {
                     ForEach(devices, id: \.id) { d in
                         SBRow(title: d.name, subtitle: Self.subtitle(d), end: d.current ? .none : .chevron, action: { selected = d }) {
-                            IconTile(icon: d.primary ? .smartphone : .laptop)
+                            IconTile(icon: Self.icon(d))
                         } trailing: {
                             if d.current { Tag(text: "This device", tone: sb.primary) }
                         }
@@ -95,6 +101,26 @@ struct LinkedDevicesPage: View {
         .sheet(item: $selected) { d in
             DeviceSheet(device: d, canLogOut: main && !d.current && !d.primary) { Task { await load() } }
         }
+    }
+
+    /// The plan's limit on devices besides the main phone (DEV-1); `nil` until the server said.
+    private var limit: Int? {
+        guard let n = model.plan?.linkedDevices, n > 0 else { return nil }
+        return Int(n)
+    }
+
+    /// Every linked device the plan allows is taken (pending ones count): the server would
+    /// refuse another.
+    private var full: Bool {
+        guard let limit, let devices else { return false }
+        return devices.filter { !$0.primary }.count >= limit
+    }
+
+    /// A phone for the main one, a tablet for a tablet's name, else a computer.
+    static func icon(_ d: Device) -> Icon {
+        if d.primary { return .smartphone }
+        let name = d.name.lowercased()
+        return ["ipad", "tablet", "galaxy tab", "pixel tablet"].contains(where: name.contains) ? .tablet : .laptop
     }
 
     private static func subtitle(_ d: Device) -> String {
@@ -220,7 +246,7 @@ private struct DeviceSheet: View {
         NavigationStack {
             SBPage {
                 HStack(spacing: 12) {
-                    IconTile(icon: device.primary ? .smartphone : .laptop)
+                    IconTile(icon: LinkedDevicesPage.icon(device))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(device.name).sbFont(.body, .semibold).foregroundStyle(sb.fg)
                         Text(device.primary ? "Main phone" : device.pending ? "Finishing linking…" : "Linked")
