@@ -957,7 +957,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// The group's device → account pairs this device verified and keeps (D-0155).
-    fn account_cache(&self, gid: &[u8; 16]) -> Result<HashMap<[u8; 16], [u8; 16]>> {
+    pub(crate) fn account_cache(&self, gid: &[u8; 16]) -> Result<HashMap<[u8; 16], [u8; 16]>> {
         Ok(self
             .store
             .secret(&format!("group_accounts.{}", hex(gid)))?

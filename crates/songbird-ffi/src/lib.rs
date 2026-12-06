@@ -606,8 +606,13 @@ pub enum CoreEvent {
     Message { message: Message },
     /// One of this account's messages changed status.
     Status { id: Vec<u8>, status: MessageStatus },
-    /// Someone started or stopped typing.
-    Typing { account: Vec<u8>, started: bool },
+    /// Someone started or stopped typing: in `chat` (their account for a 1:1 chat, else the
+    /// group's id).
+    Typing {
+        chat: Vec<u8>,
+        account: Vec<u8>,
+        started: bool,
+    },
     /// A chat changed otherwise (a reaction, an edit, a group's title): read it again.
     ChatChanged { chat: Vec<u8> },
     /// Something else changed: read the chats again.
@@ -718,7 +723,12 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
                     id: id.to_vec(),
                     status: status.into(),
                 },
-                Received::Typing { account, started } => Self::Typing {
+                Received::Typing {
+                    account,
+                    started,
+                    group,
+                } => Self::Typing {
+                    chat: group.unwrap_or(account).to_vec(),
                     account: account.to_vec(),
                     started,
                 },

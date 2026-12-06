@@ -47,6 +47,8 @@ use crate::{Error, Result};
 
 /// How many times a send is retried after device mismatches.
 const MISMATCH_RETRIES: usize = 3;
+/// The most member devices a group may have for this device to send it "typing" (D-0242).
+pub const GROUP_TYPING_DEVICES: usize = 64;
 /// One-time prekeys kept on the server (refilled below [`REFILL_BELOW`]).
 pub const ONE_TIME_TARGET: usize = 100;
 /// Refill when fewer than this many one-time keys of a kind are left.
@@ -164,6 +166,8 @@ pub enum Received {
         account: [u8; 16],
         /// Started (else stopped).
         started: bool,
+        /// The group they're typing in; `None` for a 1:1 chat.
+        group: Option<[u8; 16]>,
     },
     /// A contact's profile changed (PROTOCOL §10.4): fetch it again.
     ProfileChanged {
@@ -1524,6 +1528,52 @@ impl<N: Net> Messenger<N> {
         Ok(())
     }
 
+    /// Tells group `gid`'s other members this account started or stopped typing (PROTOCOL §5.7,
+    /// D-0242): the same ephemeral message with the group named, sent pairwise to each member
+    /// device of the group's own MLS state that already has a session with this one. Groups of
+    /// more than [`GROUP_TYPING_DEVICES`] devices get none: the fan-out would cost more than
+    /// "typing" is worth.
+    pub async fn group_typing(&mut self, gid: &[u8; 16], started: bool) -> Result<()> {
+        let devices = self.group_devices(gid)?;
+        if devices.len() > GROUP_TYPING_DEVICES {
+            return Ok(());
+        }
+        let accounts = self.account_cache(gid)?;
+        let content = Content {
+            version: songbird_content::VERSION,
+            required_version: 1,
+            message_id: random::<16>()?.to_vec(),
+            sent_at_ms: now_ms(),
+            body: Some(Body::Typing(schema::TypingMessage {
+                started,
+                group_id: gid.to_vec(),
+            })),
+        };
+        let (padded, _) = songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
+        for d in devices {
+            let Some(a) = accounts.get(&d).copied() else {
+                continue;
+            };
+            let addr = (a, d);
+            if a == self.local.account || !self.sessions.has(&addr) {
+                continue;
+            }
+            let env = self.sessions.encrypt(&self.local, &addr, &padded)?;
+            self.store.save_sessions(&self.sessions, &addr)?;
+            let _ = self.net.ephemeral(d, env).await;
+        }
+        Ok(())
+    }
+
+    /// Whether `device` of `account` is a member of group `gid` as this device knows it: in the
+    /// group's MLS state, and named for that account.
+    fn device_in_group(&self, gid: &[u8; 16], account: &[u8; 16], device: &[u8; 16]) -> bool {
+        self.group_devices(gid).is_ok_and(|v| v.contains(device))
+            && self
+                .account_cache(gid)
+                .is_ok_and(|c| c.get(device) == Some(account))
+    }
+
     /// Sends a location the user picked on the map (PROTOCOL §5.4 `LocationPin`).
     pub async fn send_location(
         &mut self,
@@ -2603,10 +2653,19 @@ impl<N: Net> Messenger<N> {
                 account,
                 presence: p.clone(),
             }),
-            Some(Body::Typing(t)) if account != self.local.account => Ok(Received::Typing {
-                account,
-                started: t.started,
-            }),
+            Some(Body::Typing(t)) if account != self.local.account => {
+                // A group's typing counts only from a member device of that group (D-0242).
+                let group = match <[u8; 16]>::try_from(t.group_id.as_slice()) {
+                    Ok(gid) if self.device_in_group(&gid, &account, &dec.device) => Some(gid),
+                    Err(_) if t.group_id.is_empty() => None,
+                    _ => return Ok(Received::Nothing),
+                };
+                Ok(Received::Typing {
+                    account,
+                    started: t.started,
+                    group,
+                })
+            }
             Some(Body::ProfileChanged(c)) if account != self.local.account => {
                 Ok(Received::ProfileChanged {
                     account,

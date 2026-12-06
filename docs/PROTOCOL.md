@@ -1105,6 +1105,12 @@ Decision D-0060 (M2).
 never stored, dropped first under pressure. Apps stop showing "typing" 15 seconds after the last
 "started".
 
+For a group, `group_id` names it and the message goes pairwise to each member device in the
+group's MLS state that already has a session with the sender; it never starts one. Groups with
+more than 64 member devices get no typing, and channels get none at all. A receiver accepts a
+group's typing only from a device that is in that group's MLS state for that account, and drops
+it otherwise.
+
 ### 5.8 Sync messages
 
 Sent only to the sender's own other devices (a send that addresses only the sender's account,

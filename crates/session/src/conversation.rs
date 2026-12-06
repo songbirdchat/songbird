@@ -991,7 +991,8 @@ impl Core {
     }
 
     /// Tells `chat`'s other side this account started or stopped typing, when typing
-    /// indicators are on (1:1 chats: app-core has no group typing).
+    /// indicators are on: a 1:1 chat's devices, or a group's members (not a channel's
+    /// followers; D-0242).
     ///
     /// # Errors
     /// [`CoreError`].
@@ -1004,7 +1005,10 @@ impl Core {
             .run(move |m| {
                 Box::pin(async move {
                     if m.is_group(&chat) {
-                        return Ok(());
+                        if matches!(m.group_kind(&chat), Ok((true, _, _))) {
+                            return Ok(());
+                        }
+                        return m.group_typing(&chat, started).await;
                     }
                     m.typing(&chat, started).await
                 })

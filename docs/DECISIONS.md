@@ -199,6 +199,29 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0242 — Typing in groups goes pairwise, to small groups only
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-3, MSG-10)
+- Decided by: agent
+- Context: `PHX-features.md` shows "Someone is typing…" in groups. PROTOCOL §5.7's
+  `TypingMessage` already has an optional group, but app-core only sent typing in 1:1 chats.
+- Options considered:
+  - an MLS application message to the group: stored on the server's group queue and it advances
+    every member's ratchet, for something that should vanish;
+  - **pairwise ephemeral messages to the group's member devices that already have a session**,
+    chosen;
+  - no group typing.
+- Decision:
+  - Member devices come from the group's own MLS state, with their accounts from the device's
+    cache. No session is started for typing.
+  - Groups of more than 64 member devices get none, and channels get none.
+  - A receiver accepts a group's typing only from a device of that account in that group's MLS
+    state.
+  - `CoreEvent::Typing` names the chat.
+- Consequences: members without a 1:1 session with the typist don't see them typing. Neither the
+  server nor non-members learn anything new: the ephemeral lane already carries 1:1 typing.
+
 ## D-0241 — Locked chats open with the app passcode, not the phone's
 
 - Date: 2026-12-06
