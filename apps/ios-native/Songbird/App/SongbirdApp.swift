@@ -1,5 +1,7 @@
+import PushKit
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /// Songbird for iPhone and iPad (D-0190): SwiftUI over the Rust core.
 @main
@@ -8,19 +10,76 @@ struct SongbirdApp: App {
 
     var body: some Scene {
         WindowGroup {
-            CoreScreen(model: CoreModel.shared)
+            RootView()
         }
     }
 }
 
-/// Starts the core at launch, before any scene: PushKit and CallKit (M3) wake the app without
-/// one.
+/// The window's root: the theme, onboarding or the shell, and the layers over everything
+/// (toasts, the app lock, the privacy cover; SH-2).
+struct RootView: View {
+    @State private var model = AppModel.shared
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        content
+            .overlay { ToastLayer() }
+            .modifier(ThemeRoot(choice: model.settings?.theme ?? .system))
+            .preferredColorScheme((model.settings?.theme ?? .system).scheme)
+            .onChange(of: phase) { _, new in
+                model.setFocused(new == .active)
+                if new == .active { model.updateBadge() }
+            }
+            .onOpenURL { model.pendingLink = $0.absoluteString }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let failure = model.startFailure {
+            StartFailure(reason: failure)
+        } else if case .failed(let reason) = model.state {
+            StartFailure(reason: reason)
+        } else if model.state == .starting {
+            Color.clear
+        } else if model.onboarded {
+            MainShell()
+        } else {
+            OnboardingView()
+        }
+    }
+}
+
+/// The core couldn't start: say so plainly, with what it said.
+private struct StartFailure: View {
+    let reason: String
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        EmptyState(icon: .alert, title: "Songbird couldn't start", message: "Your messages are safe on this device. Restart Songbird; if this keeps happening, contact support.\n\n\(reason)")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(sb.bg.ignoresSafeArea())
+    }
+}
+
+/// Starts the core at launch, before any scene: PushKit and CallKit wake the app without one.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        MainActor.assumeIsolated { CoreModel.shared.start() }
+        MainActor.assumeIsolated {
+            AppModel.shared.start()
+            UNUserNotificationCenter.current().delegate = NotificationRouter.shared
+            Task {
+                let status = await Notices.status()
+                if status == .authorized || status == .provisional { Push.register() }
+            }
+        }
         return true
     }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        MainActor.assumeIsolated { Push.gotAlert(deviceToken) }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
 }

@@ -1,0 +1,86 @@
+import Observation
+import SwiftUI
+import UIKit
+
+/// Short messages over everything (SH-2's top layer): one at a time, the newest replacing the
+/// last, each said to VoiceOver too (SH-12).
+@MainActor
+@Observable
+final class Toasts {
+    static let shared = Toasts()
+
+    struct Item: Identifiable, Equatable {
+        let id = UUID()
+        let text: String
+        var action: String?
+        var run: (() -> Void)?
+        static func == (a: Item, b: Item) -> Bool { a.id == b.id }
+    }
+
+    private(set) var current: Item?
+    @ObservationIgnored private var hide: Task<Void, Never>?
+
+    func show(_ text: String, action: String? = nil, run: (() -> Void)? = nil) {
+        current = Item(text: text, action: action, run: run)
+        UIAccessibility.post(notification: .announcement, argument: text)
+        hide?.cancel()
+        hide = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(action == nil ? 2.6 : 4.5))
+            guard !Task.isCancelled else { return }
+            self?.current = nil
+        }
+    }
+
+    func dismiss() {
+        hide?.cancel()
+        current = nil
+    }
+}
+
+/// Shows a toast.
+@MainActor func toast(_ text: String, action: String? = nil, run: (() -> Void)? = nil) {
+    Toasts.shared.show(text, action: action, run: run)
+}
+
+/// Copies text and says so.
+@MainActor func copyText(_ text: String, done: String = "Copied") {
+    UIPasteboard.general.string = text
+    toast(done)
+}
+
+struct ToastLayer: View {
+    let toasts = Toasts.shared
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if let item = toasts.current {
+                HStack(spacing: 12) {
+                    Text(item.text)
+                        .sbFont(.small, .medium)
+                        .foregroundStyle(sb.bg)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let action = item.action, let run = item.run {
+                        Button(action) {
+                            run()
+                            toasts.dismiss()
+                        }
+                        .sbFont(.small, .semibold)
+                        .foregroundStyle(sb.p.accent.color)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(sb.fg.opacity(0.92), in: Capsule())
+                .padding(.horizontal, 24)
+                .padding(.bottom, 96)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .id(item.id)
+                .onTapGesture { toasts.dismiss() }
+            }
+        }
+        .sbAnimation(toasts.current)
+        .allowsHitTesting(toasts.current != nil)
+    }
+}

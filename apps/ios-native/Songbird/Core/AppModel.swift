@@ -1,0 +1,375 @@
+import Foundation
+import Network
+import Observation
+import SongbirdCore
+import UIKit
+import UserNotifications
+
+extension UIImage {
+    /// The image scaled down so its longer side is at most `maxSide` pixels.
+    func fitted(maxSide: CGFloat) -> UIImage {
+        let w = size.width * scale, h = size.height * scale
+        let longest = max(w, h)
+        guard longest > maxSide else { return self }
+        let f = maxSide / longest
+        let target = CGSize(width: (w * f).rounded(), height: (h * f).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in draw(in: CGRect(origin: .zero, size: target)) }
+    }
+}
+
+// The core is one process-wide object whose methods lock inside (a Rust `Mutex` and the actor
+// thread); calling it from any task is safe.
+extension SongbirdCore: @unchecked @retroactive Sendable {}
+
+/// The one core of the process (D-0190) and its state for SwiftUI. Started by the app delegate
+/// at launch, with or without a screen. Every core stream has a single reader (BoltFFI), and
+/// that reader is here: screens read these properties, never the streams.
+@MainActor
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+
+    // The core's state.
+    private(set) var state: CoreState = .starting
+    private(set) var startFailure: String?
+    private(set) var account: AccountInfo?
+    private(set) var link: LinkState = .off
+    private(set) var call: CallInfo?
+    private(set) var chats: [ChatEntry] = []
+    private(set) var conversation = ConversationView(chat: nil, messages: [], security: [])
+    private(set) var settings: AppSettings?
+    private(set) var profile = Profile(name: "", about: "", status: "", statusEmoji: "", statusExpiresMs: 0, username: nil, photo: Data())
+    private(set) var contacts: [Contact] = []
+    private(set) var syncProblem: String?
+    private(set) var callHistory: [CallEntry] = []
+    private(set) var keyLogForked = false
+    private(set) var uploads: [UploadEntry] = []
+    private(set) var backup: BackupState?
+    private(set) var transfer: TransferStage?
+    private(set) var plan: PlanInfo?
+
+    /// Who is typing, by chat (the account, for direct chats), with when it started.
+    private(set) var typing: [Data: Date] = [:]
+    /// A security alert to show at once (SH-2 layer), cleared once seen.
+    var securityAlert: SecurityAlert?
+    /// A chat a notification asked to open.
+    var openRequest: Data?
+    /// A Songbird link to follow (a scanned code, a tapped link): the shell opens what it names.
+    var pendingLink: String?
+    /// Photos opened, by account, with the object they came from.
+    private(set) var photos: [Data: (id: Data, image: UIImage)] = [:]
+    /// Accounts this device has looked up, by id.
+    private(set) var people: [Data: Person] = [:]
+    /// Onboarding finished on this device (the recovery key and the rest were shown).
+    var onboarded: Bool {
+        get { UserDefaults.standard.bool(forKey: "onboarded") && account != nil }
+        set { UserDefaults.standard.set(newValue, forKey: "onboarded"); bump &+= 1 }
+    }
+    private var bump = 0
+
+    @ObservationIgnored private(set) var core: SongbirdCore?
+    @ObservationIgnored private var readers: [Task<Void, Never>] = []
+    @ObservationIgnored private var asking: Set<Data> = []
+    @ObservationIgnored private var fetchingPhoto: Set<Data> = []
+    @ObservationIgnored private let path = NWPathMonitor()
+
+    private init() {}
+
+    var ready: Bool { state == .ready }
+    var me: Data? { account?.id }
+
+    /// Starts the core once; later calls do nothing.
+    func start() {
+        guard core == nil, startFailure == nil else { return }
+        do {
+            let core = try SongbirdCore(start: KeychainVault(), config: Self.config())
+            self.core = core
+            state = core.state()
+            account = core.account()
+            link = core.link()
+            read(core.states()) { $0.state = $1 }
+            read(core.accounts()) { m, a in
+                m.account = a.account
+                if a.account != nil { Push.send() }
+            }
+            read(core.links()) { $0.link = $1 }
+            read(core.calls()) { $0.call = $1.call }
+            read(core.chatLists()) { m, l in m.chats = l.chats; m.updateBadge() }
+            read(core.conversations()) { $0.conversation = $1 }
+            read(core.settingsChanges()) { m, s in m.settings = s; Notices.mirror(s) }
+            read(core.profiles()) { m, p in
+                if let me = m.me, p.photo != m.profile.photo, let kept = m.photos[me], kept.id.isEmpty {
+                    m.photos[me] = (p.photo, kept.image)
+                }
+                m.profile = p
+            }
+            read(core.contactLists()) { $0.contacts = $1.contacts }
+            read(core.syncProblems()) { $0.syncProblem = $1.problem }
+            read(core.callHistories()) { $0.callHistory = $1.calls }
+            read(core.keyLogStates()) { $0.keyLogForked = $1.forked }
+            read(core.uploadLists()) { $0.uploads = $1.uploads }
+            read(core.backupStates()) { $0.backup = $1 }
+            read(core.transferStages()) { $0.transfer = $1 }
+            read(core.planStates()) { $0.plan = $1 }
+            read(core.events()) { $0.handle($1) }
+            watchNetwork(core)
+        } catch {
+            startFailure = String(describing: error)
+        }
+    }
+
+    private func read<T: Sendable>(_ stream: AsyncStream<T>, _ apply: @escaping @MainActor (AppModel, T) -> Void) {
+        readers.append(Task { [weak self] in
+            for await item in stream {
+                guard let self else { return }
+                apply(self, item)
+            }
+        })
+    }
+
+    /// Wi-Fi or not, for the auto-download settings (GAP-3).
+    private func watchNetwork(_ core: SongbirdCore) {
+        path.pathUpdateHandler = { path in
+            let metered = path.isExpensive || path.isConstrained
+            try? core.setMetered(metered: metered)
+            if path.status == .satisfied { try? core.reconnect() }
+        }
+        path.start(queue: DispatchQueue(label: "chat.songbird.path"))
+    }
+
+    // MARK: - Events
+
+    private func handle(_ event: CoreEvent) {
+        switch event {
+        case .typing(let account, let started):
+            if started { typing[account] = Date() } else { typing[account] = nil }
+            if started {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(15))
+                    guard let self, let at = self.typing[account], Date().timeIntervalSince(at) >= 14.9 else { return }
+                    self.typing[account] = nil
+                }
+            }
+        case .message(let message):
+            typing[message.author] = nil
+        case .notice(let notice):
+            Notices.show(notice)
+        case .security(let alert):
+            securityAlert = alert
+        case .changed, .lagged, .chatChanged, .status, .published:
+            break
+        }
+    }
+
+    func isTyping(_ chat: Data) -> Bool { typing[chat] != nil }
+
+    /// The app came to the front or left it (notices for the open chat go silent; NT-1).
+    func setFocused(_ focused: Bool) {
+        try? core?.setAppFocused(focused: focused)
+        if focused { try? core?.reconnect() }
+    }
+
+    func updateBadge() {
+        guard let badge = try? core?.badge() else { return }
+        UNUserNotificationCenter.current().setBadgeCount(Int(badge))
+    }
+
+    // MARK: - People
+
+    /// What this device knows about an account, looked up once and kept.
+    func person(_ account: Data) -> Person? {
+        if let p = people[account] { return p }
+        guard !asking.contains(account), let core, account.count == 16 else { return nil }
+        asking.insert(account)
+        Task {
+            if let p = try? await core.person(account: account) { people[account] = p }
+            asking.remove(account)
+        }
+        return nil
+    }
+
+    /// Forgets what was looked up, so the next read asks again (after a profile changed).
+    func refreshPerson(_ account: Data) {
+        people[account] = nil
+        _ = person(account)
+    }
+
+    /// The name to show for an account: a saved contact's, else their profile's, else their
+    /// @username, else the chat's title.
+    func name(of account: Data) -> String {
+        if account == me { return "You" }
+        let person = person(account)
+        if let username = person?.username, !username.isEmpty,
+           let saved = contacts.first(where: { $0.username == username }), !saved.name.isEmpty {
+            return saved.name
+        }
+        if let name = person?.name, !name.isEmpty { return name }
+        if let chat = chats.first(where: { $0.id == account }), !chat.title.isEmpty { return chat.title }
+        if let username = person?.username, !username.isEmpty { return "@\(username)" }
+        return "Someone"
+    }
+
+    func chat(_ id: Data) -> ChatEntry? { chats.first { $0.id == id } }
+
+    // MARK: - Photos
+
+    /// The photo of `account`, when they have one and it's been opened; asks for it otherwise.
+    /// `photoId` is the object their profile names: a new one is fetched afresh.
+    func photo(_ account: Data, photoId: Data?) -> UIImage? {
+        guard let photoId, !photoId.isEmpty else { return nil }
+        if let kept = photos[account], kept.id == photoId { return kept.image }
+        guard !fetchingPhoto.contains(account), let core else { return photos[account]?.image }
+        fetchingPhoto.insert(account)
+        Task {
+            if let bytes = try? await core.avatar(account: account), let image = UIImage(data: bytes) {
+                photos[account] = (photoId, image)
+            }
+            fetchingPhoto.remove(account)
+        }
+        return photos[account]?.image
+    }
+
+    /// This account's own photo.
+    var myPhoto: UIImage? {
+        guard let me else { return nil }
+        return photo(me, photoId: profile.photo)
+    }
+
+    /// The photo of an account this device knows (a direct chat's peer, a member).
+    func photo(of account: Data) -> UIImage? {
+        if account == me { return myPhoto }
+        return photo(account, photoId: person(account)?.photo)
+    }
+
+    /// Sets this account's photo from a picked image: made small (640 px a side), as JPEG.
+    func setPhoto(_ image: UIImage) async {
+        let small = image.fitted(maxSide: 640)
+        guard let jpeg = small.jpegData(compressionQuality: 0.82) else { toast("That photo couldn't be read."); return }
+        if await run({ try await $0.setAvatar(image: jpeg) }) {
+            if let me { photos[me] = (Data(), small) }
+        }
+    }
+
+    func removePhoto() async {
+        if await run({ try await $0.removeAvatar() }), let me { photos[me] = nil }
+    }
+
+    // MARK: - Commands
+
+    /// Runs a command, showing its failure as a toast. Answers whether it worked.
+    @discardableResult
+    func run(_ work: @escaping @Sendable (SongbirdCore) async throws -> Void) async -> Bool {
+        guard let core else { toast("Songbird is still starting."); return false }
+        do {
+            try await work(core)
+            return true
+        } catch {
+            toast(explain(error))
+            return false
+        }
+    }
+
+    /// Runs a command and answers its value, or nil after showing the failure.
+    func ask<T: Sendable>(_ work: @escaping @Sendable (SongbirdCore) async throws -> T) async -> T? {
+        guard let core else { toast("Songbird is still starting."); return nil }
+        do {
+            return try await work(core)
+        } catch {
+            toast(explain(error))
+            return nil
+        }
+    }
+
+    /// A synchronous command, its failure shown.
+    func now(_ work: (SongbirdCore) throws -> Void) {
+        guard let core else { return }
+        do { try work(core) } catch { toast(explain(error)) }
+    }
+
+    // MARK: - Configuration
+
+    /// Songbird's servers, or the development backend a dev build carries (D-0221). The store
+    /// lives in the app group's container when the entitlement is there (shared with the
+    /// notification extension), else in Application Support; never backed up to iCloud.
+    static func dataDir() throws -> URL {
+        let base: URL
+        if let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.id) {
+            base = group
+        } else {
+            base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        }
+        var dir = base.appendingPathComponent("Songbird", isDirectory: true)
+        // A store made before the app group existed moves into it once (same device, same
+        // Keychain key), so the account isn't lost when the entitlement arrives.
+        if let old = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+            .appendingPathComponent("Songbird", isDirectory: true),
+            old.path != dir.path,
+            FileManager.default.fileExists(atPath: old.path),
+            !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.moveItem(at: old, to: dir)
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dir.setResourceValues(values)
+        return dir
+    }
+
+    private static func config() throws -> CoreConfig {
+        let dir = try dataDir()
+        if let dev = SongbirdCore.devConfig(dataDir: dir.path, media: true) {
+            return dev
+        }
+        let domain = "songbird.chat"
+        return CoreConfig(
+            dataDir: dir.path,
+            api: "https://api.\(domain)",
+            apiName: "api.\(domain)",
+            wsAddr: "ws.\(domain):443",
+            wsName: "ws.\(domain)",
+            billing: "https://billing.\(domain)",
+            proxy: nil,
+            contentRelay: "content.\(domain)",
+            media: true,
+            devCa: nil
+        )
+    }
+}
+
+/// The app group the app and its extensions share (NT-3, GAP-12).
+enum AppGroup {
+    static let id = "group.chat.songbird.app"
+    static var defaults: UserDefaults? { UserDefaults(suiteName: id) }
+}
+
+/// A core failure in the words a screen shows.
+func explain(_ error: Error) -> String {
+    guard let failure = error as? CoreFailure else { return "Something went wrong. Try again." }
+    switch failure {
+    case .notReady: return "Songbird is still starting."
+    case .noAccount: return "There's no account on this device."
+    case .alreadyRegistered: return "This device already has an account."
+    case .refused(let status, let reason):
+        switch status {
+        case 429: return "Too many tries. Wait a moment and try again."
+        case 409: return reason.isEmpty ? "That's taken." : "That \(reason) is taken."
+        case 403: return "That isn't allowed."
+        case 404: return "That wasn't found."
+        default: return "The server refused (\(status))."
+        }
+    case .invalidInvite: return "That invite code isn't in the right format."
+    case .network: return "Songbird couldn't reach the server. Check your connection and try again."
+    case .busy: return "You're already in a call."
+    case .noCall: return "That call has ended."
+    case .noMedia: return "Calls can't be joined here."
+    case .notCallable: return "This chat can't be called."
+    case .linkGone: return "This link doesn't work any more."
+    case .lobbyFull: return "The waiting room is full."
+    case .invalidArgument: return "Something went wrong. Try again."
+    case .rejected(let reason): return reason.prefix(1).uppercased() + reason.dropFirst() + (reason.hasSuffix(".") ? "" : ".")
+    case .explained(let message): return message
+    case .failed: return "Something went wrong. Try again."
+    }
+}
