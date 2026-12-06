@@ -144,6 +144,42 @@ fn owner_only(path: &Path) {
 }
 
 pub async fn servers() -> Option<Servers> {
+    servers_with(false).await
+}
+
+/// A development CA and a certificate for this machine's loopback address under it, as
+/// `songbird-admin ca dev-lan` makes for a LAN address (D-0221): (CA PEM, cert path, key path).
+fn dev_tls(dir: &Path) -> (Vec<u8>, String, String) {
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+        KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, SanType,
+    };
+    let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca_pem = ca.self_signed(&ca_key).unwrap().pem().into_bytes();
+    let issuer = Issuer::new(ca, ca_key);
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
+    p.subject_alt_names = vec![SanType::IpAddress([127, 0, 0, 1].into())];
+    p.is_ca = IsCa::ExplicitNoCa;
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let cert = p.signed_by(&key, &issuer).unwrap();
+    let (cert_path, key_path) = (dir.join("lan.crt"), dir.join("lan.key"));
+    std::fs::write(&cert_path, cert.pem()).unwrap();
+    std::fs::write(&key_path, key.serialize_pem()).unwrap();
+    owner_only(&key_path);
+    (
+        ca_pem,
+        cert_path.display().to_string(),
+        key_path.display().to_string(),
+    )
+}
+
+/// The servers; with `tls`, the api and delivery serve TLS under a development CA, which the
+/// endpoint carries (D-0221).
+pub async fn servers_with(tls: bool) -> Option<Servers> {
     let surreal = env("SONGBIRD_TEST_SURREALDB")?;
     let surreal_user = env("SONGBIRD_TEST_SURREALDB_USER").unwrap_or_else(|| "root".into());
     let surreal_pass = env("SONGBIRD_TEST_SURREALDB_PASS")?;
@@ -300,7 +336,7 @@ filter = "{log}"
 
 [delivery]
 listen = "127.0.0.1:{delivery_port}"
-server_name = "localhost"
+server_name = "{delivery_name}"
 franking_key = {{ file = "{franking}" }}
 [delivery.mailbox]
 backend = "iggy"
@@ -344,8 +380,19 @@ pass = {{ env = "SB_TEST_SURREAL_PASS" }}
 timeout_ms = 30000
 "#,
         franking = secret(d, "franking"),
+        delivery_name = if tls { "127.0.0.1" } else { "localhost" },
         master = secret(d, "mailbox-master"),
     );
+    let (mut api_toml, mut delivery_toml) = (api_toml, delivery_toml);
+    let dev_ca = tls.then(|| {
+        let (ca, cert, key) = dev_tls(d);
+        let section = format!("cert_chain = \"{cert}\"\nkey = {{ file = \"{key}\" }}\n");
+        api_toml.push_str("[api.tls]\n");
+        api_toml.push_str(&section);
+        delivery_toml.push_str("[delivery.tls]\n");
+        delivery_toml.push_str(&section);
+        ca
+    });
     std::fs::write(d.join("api.toml"), api_toml).unwrap();
     std::fs::write(d.join("delivery.toml"), delivery_toml).unwrap();
     let start = |bin: &Path, config: &str| {
@@ -367,12 +414,16 @@ timeout_ms = 30000
     let mut servers = Servers {
         children: Vec::new(),
         endpoint: Endpoint {
-            api: format!("http://127.0.0.1:{api_port}"),
+            api: format!(
+                "{}://127.0.0.1:{api_port}",
+                if tls { "https" } else { "http" }
+            ),
             api_name: "api.localhost".into(),
             ws_addr: format!("127.0.0.1:{delivery_port}"),
-            ws_name: "localhost".into(),
+            ws_name: if tls { "127.0.0.1" } else { "localhost" }.into(),
             billing: "http://127.0.0.1:9".into(),
             proxy: None,
+            dev_ca,
         },
         _dir: dir,
     };

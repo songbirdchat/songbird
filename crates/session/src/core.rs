@@ -595,7 +595,7 @@ fn endpoint_of(vault: &Vault) -> Result<Endpoint, VaultError> {
 }
 
 fn http_for(shared: &Shared, endpoint: &Endpoint) -> Result<Http, EndpointError> {
-    let tls = http_tls(&*songbird_client::web_tls().ok_or(EndpointError::Invalid("TLS"))?);
+    let tls = http_tls(&*crate::tls::client_tls(endpoint)?);
     let proxy = proxy_route(endpoint)?.map(|route| {
         (
             songbird_client::https::Tunnel {

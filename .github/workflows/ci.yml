@@ -290,6 +290,7 @@ jobs:
           eval "$(../../scripts/fetch-libwebrtc.sh linux-x64-release)"
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features dev-tls -- -D warnings
           cargo deny check
       - name: start SurrealDB, Iggy, valkey-hot, valkey-jobs, RustFS, LiveKit and wait for health
         run: cargo xtask compose up
@@ -316,6 +317,9 @@ jobs:
           export SONGBIRD_TEST_LIVEKIT_SECRET="$LIVEKIT_API_SECRET"
           export SONGBIRD_REQUIRE_STACK=1
           cargo test --locked
+          # Development TLS (D-0221): the servers serve TLS under a development CA that the
+          # core pins; a development build's feature, so a run of its own.
+          cargo test --locked --features dev-tls --test dev_tls
       - if: failure()
         run: docker compose -f deploy/compose/compose.yaml --env-file .env logs --no-color
       - if: always()

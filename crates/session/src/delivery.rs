@@ -102,7 +102,7 @@ pub(crate) fn proxy_route(endpoint: &Endpoint) -> Result<Option<ProxyRoute>, End
     let link =
         songbird_types::proxy_link::ProxyLink::parse(&format!("songbird://proxy#{host}"), &[])
             .map_err(|_| EndpointError::Invalid("proxy address"))?;
-    let tls = songbird_client::web_tls().ok_or(EndpointError::Invalid("TLS"))?;
+    let tls = crate::tls::client_tls(endpoint)?;
     Ok(Some(ProxyRoute::from_link(&link, tls)))
 }
 
@@ -179,7 +179,7 @@ impl Delivery {
         } else if ep.delivery_tls() {
             // TLS 1.3 to anything but this machine: the device signs the TLS exporter
             // (D-0018), so delivery itself terminates it.
-            cfg.tls = Some(songbird_client::web_tls().ok_or(EndpointError::Invalid("TLS"))?);
+            cfg.tls = Some(crate::tls::client_tls(ep)?);
         }
         cfg.new_device_grace = NEW_DEVICE_GRACE;
         Ok(cfg)

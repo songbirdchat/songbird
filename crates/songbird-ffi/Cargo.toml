@@ -16,6 +16,12 @@ name = "songbird_ffi"
 # staticlib for the iOS app, cdylib for Android's jniLibs, lib for the tests.
 crate-type = ["staticlib", "cdylib", "lib"]
 
+[features]
+# Development builds only (D-0221): the core may trust a development machine's CA, pinned to its
+# LAN backend, and carries that backend when built with `SONGBIRD_DEV_ENDPOINT`
+# (scripts/build-core.sh with SONGBIRD_DEV_BACKEND). Release builds leave it off.
+dev-tls = ["songbird-session/dev-tls"]
+
 [dependencies]
 boltffi = "=0.32.1"
 songbird-session = { path = "../session" }

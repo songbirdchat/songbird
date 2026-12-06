@@ -5,7 +5,18 @@
 #
 #   cargo xtask compose up            # the stores (once)
 #   scripts/dev-app-backend.sh        # api on http://127.0.0.1:8443, delivery on 127.0.0.1:9201
+#   scripts/dev-app-backend.sh --lan  # the same on this Mac's LAN address, over development TLS
 #   scripts/dev-app-backend.sh invite # mint an invite code (prints it once)
+#
+# --lan (D-0215, D-0221) is for phones on the same network: songbird-admin makes this machine's
+# development CA once and a certificate for its LAN address on every start, under target/dev-tls,
+# and the api and delivery serve TLS with it on that address. It writes target/dev-tls/endpoint.json
+# for development builds of the core (SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh),
+# which pin that CA to that address alone. The address is en0's, or SONGBIRD_LAN_IP.
+# Ports: SONGBIRD_DEV_API_PORT (8443), SONGBIRD_DEV_DELIVERY_PORT (9201), and the admin ports
+# SONGBIRD_DEV_API_ADMIN_PORT (9102) and SONGBIRD_DEV_DELIVERY_ADMIN_PORT (9101).
+# SONGBIRD_DEV_DATABASE names a SurrealDB database of its own, for a second backend beside
+# another checkout's (each pins its own secrets in the registry).
 #
 # Secrets are generated into target/dev-app-backend (git-ignored), never the repository.
 set -euo pipefail
@@ -29,18 +40,49 @@ if [ "${1:-}" = "invite" ]; then
   exit 0
 fi
 
+api_port=${SONGBIRD_DEV_API_PORT:-8443}
+delivery_port=${SONGBIRD_DEV_DELIVERY_PORT:-9201}
+api_admin=${SONGBIRD_DEV_API_ADMIN_PORT:-9102}
+delivery_admin=${SONGBIRD_DEV_DELIVERY_ADMIN_PORT:-9101}
+database=""
+[ -z "${SONGBIRD_DEV_DATABASE:-}" ] || database="database = \"$SONGBIRD_DEV_DATABASE\""
+lan=""
+if [ "${1:-}" = "--lan" ]; then
+  lan=${SONGBIRD_LAN_IP:-$(ipconfig getifaddr en0 2>/dev/null || true)}
+  [ -n "$lan" ] || { echo "no LAN address: set SONGBIRD_LAN_IP" >&2; exit 1; }
+  tls=target/dev-tls
+  cargo run -q -p songbird-admin -- ca dev-lan --out "$tls" --ip "$lan" --ip 127.0.0.1
+  host=$lan
+  api_tls="[api.tls]
+cert_chain = \"$PWD/$tls/lan.crt\"
+key = { file = \"$PWD/$tls/lan.key\" }"
+  delivery_tls="[delivery.tls]
+cert_chain = \"$PWD/$tls/lan.crt\"
+key = { file = \"$PWD/$tls/lan.key\" }"
+  delivery_name=$lan
+  ca_hex=$(od -An -v -tx1 "$tls/dev-ca.crt" | tr -d ' \n')
+  cat > "$tls/endpoint.json" <<JSON
+{"api":"https://$lan:$api_port","api_name":"api.localhost","ws_addr":"$lan:$delivery_port","ws_name":"$lan","billing":"https://$lan:$api_port","proxy":null,"dev_ca":"$ca_hex"}
+JSON
+else
+  host=127.0.0.1
+  api_tls=""
+  delivery_tls=""
+  delivery_name=localhost
+fi
+
 push_pub=$(openssl rand -hex 32)
 cat > "$dir/api.toml" <<TOML
 [common]
 environment = "dev"
-admin_listen = "127.0.0.1:9102"
+admin_listen = "127.0.0.1:$api_admin"
 shutdown_grace_secs = 5
 [common.log]
 format = "pretty"
 filter = "info"
 
 [api]
-listen = "127.0.0.1:8443"
+listen = "$host:$api_port"
 server_name = "api.localhost"
 push_public_key = "$push_pub"
 push_index_secret = { file = "$(secret push-index)" }
@@ -48,6 +90,7 @@ push_index_secret = { file = "$(secret push-index)" }
 addr = "127.0.0.1:47800"
 host = "localhost"
 user = "root"
+$database
 pass = { env = "SURREAL_PASS" }
 timeout_ms = 30000  # Podman on macOS forwards ports slowly at first
 [api.valkey_hot]
@@ -82,20 +125,21 @@ secret = { file = "$(secret storage)" }
 secret = { file = "$(secret media)" }
 [api.requests]
 secret = { file = "$(secret requests)" }
+$api_tls
 TOML
 
 cat > "$dir/delivery.toml" <<TOML
 [common]
 environment = "dev"
-admin_listen = "127.0.0.1:9101"
+admin_listen = "127.0.0.1:$delivery_admin"
 shutdown_grace_secs = 5
 [common.log]
 format = "pretty"
 filter = "info"
 
 [delivery]
-listen = "127.0.0.1:9201"
-server_name = "localhost"
+listen = "$host:$delivery_port"
+server_name = "$delivery_name"
 franking_key = { file = "$(secret franking)" }
 [delivery.requests]
 secret = { file = "$(secret requests)" }
@@ -108,13 +152,25 @@ poll_ms = 1000
 addr = "127.0.0.1:47800"
 host = "localhost"
 user = "root"
+$database
 pass = { env = "SURREAL_PASS" }
 timeout_ms = 30000  # Podman on macOS forwards ports slowly at first
+$delivery_tls
 TOML
 
 cargo build -q -p songbird-api -p songbird-delivery
 trap 'kill 0' EXIT
 target/debug/songbird-api --config "$dir/api.toml" &
+# One after the other: on a new database each defines the schema, which conflicts at once.
+until (exec 3<>"/dev/tcp/$host/$api_port") 2>/dev/null; do
+  kill -0 $! 2>/dev/null || { echo "the api exited" >&2; exit 1; }
+  sleep 0.2
+done
 target/debug/songbird-delivery --config "$dir/delivery.toml" &
-echo "api: http://127.0.0.1:8443 (server name api.localhost) · delivery: 127.0.0.1:9201 (server name localhost)"
+if [ -n "$lan" ]; then
+  echo "api: https://$lan:$api_port · delivery: $lan:$delivery_port (TLS, server name $lan) · development CA: target/dev-tls/dev-ca.crt"
+  echo "core for the phones: SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh ios dev (or android)"
+else
+  echo "api: http://127.0.0.1:$api_port (server name api.localhost) · delivery: 127.0.0.1:$delivery_port (server name localhost)"
+fi
 wait

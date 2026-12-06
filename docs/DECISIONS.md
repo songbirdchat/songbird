@@ -199,6 +199,52 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0221 — Development TLS on the LAN, built as D-0215 decided
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`); builds D-0215
+- Decided by: owner (D-0215, option A), agent (design)
+- Context: phones testing against the Mac's backend need TLS (D-0215). The core trusted Mozilla's
+  roots alone. `songbird_client::web_tls` already reads a build-time `SONGBIRD_DEV_CA`, but it
+  adds that CA for every host. D-0215 rules that out: the CA is pinned to the endpoint.
+- Decision:
+  - **The CA and certificate.** `songbird-admin ca dev-lan --out target/dev-tls --ip <addr>`
+    (rcgen on aws-lc-rs) makes the machine's development CA once. It is self-signed, may issue
+    only end certificates (path length 0), and is name-constrained to private and loopback
+    ranges. The command makes a 30-day certificate for the given addresses on every run.
+    The keys are 0600 and the folder 0700, under `target/`, never committed.
+  - **The servers.** `scripts/dev-app-backend.sh --lan` runs the command for en0's address (or
+    `SONGBIRD_LAN_IP`). The api and delivery listen there with `[api.tls]` and
+    `[delivery.tls]`. Delivery's `server_name` is the address, which the device's exporter
+    signature binds. It writes `target/dev-tls/endpoint.json`.
+    - Ports and the database can be set (`SONGBIRD_DEV_*`), so it runs beside another
+      checkout's backend.
+    - The api starts before delivery, because both define a new database's schema.
+  - **The core.** `Endpoint.dev_ca` (PEM or DER) is taken only by a core built with the
+    `dev-tls` feature. Without it, both `validate` and the TLS setup refuse it
+    (`EndpointError::DevCa`).
+    - With it, the api, billing and delivery addresses that are private IP addresses are
+      checked against the development CA alone. Every other name is checked against Mozilla's
+      roots alone (`tls.rs`, a rustls verifier over two `WebPkiServerVerifier`s).
+    - The api and delivery must be private addresses, over TLS, with no proxy. Delivery is
+      reached over TLS even on loopback when a CA is set.
+    - Plain connections stay limited to this machine.
+  - **The builds.** `SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh ios|android`
+    turns on `dev-tls` and bakes the endpoint in (`SONGBIRD_DEV_ENDPOINT`).
+    `SongbirdCore.devConfig(dataDir, media)` gives it to the shells, which use it before
+    Songbird's public servers. Any build without the feature answers `nil`.
+- Consequences:
+  - The FFI's `CoreConfig` gains `dev_ca`.
+  - Tests:
+    - unit tests check the CA's constraints and the verifier's routing (another address,
+      another CA, a public name signed by the development CA: all refused);
+    - `dev_tls.rs` runs the real api and delivery over TLS on the stack: two cores register,
+      exchange a text and a file, and a core without the CA is refused. It runs in CI's core
+      job with `--features dev-tls`.
+  - Calls against a LAN backend use LiveKit's own connection settings, which this doesn't
+    change.
+  - `web_tls`'s `SONGBIRD_DEV_CA` stays for the NSH app, which is frozen.
+
 ## D-0220 — The core drops the IP setting, and retries a leave's commit
 
 - Date: 2026-12-06

@@ -7,6 +7,11 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Development builds only (D-0215, D-0221): an endpoint may carry a development machine's CA,
+# pinned to its private addresses. Release builds leave it off and refuse such an endpoint.
+dev-tls = []
+
 [dependencies]
 # What carries over unchanged (PHX-plan.md): the store, the Messenger, MLS, the ratchets and the
 # calls key schedule; the delivery client; the registration wire format and its proof of work.
@@ -39,6 +44,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros"] }
 tokio-rustls.workspace = true
+# Mozilla's roots, beside a development build's pinned CA (`tls.rs`, D-0221).
+webpki-roots.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

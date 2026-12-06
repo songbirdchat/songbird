@@ -47,6 +47,11 @@ final class CoreModel {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try dir.setResourceValues(values)
+        // A development build of the core carries the Mac's LAN backend and its CA (D-0221);
+        // every other build answers nil.
+        if let dev = SongbirdCore.devConfig(dataDir: dir.path, media: true) {
+            return dev
+        }
         let domain = "songbird.chat"
         return CoreConfig(
             dataDir: dir.path,
@@ -56,7 +61,8 @@ final class CoreModel {
             wsName: "ws.\(domain)",
             billing: "https://billing.\(domain)",
             proxy: nil,
-            media: true
+            media: true,
+            devCa: nil
         )
     }
 }

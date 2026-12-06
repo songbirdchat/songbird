@@ -10,9 +10,20 @@
 #   scripts/build-core.sh android            → target/boltffi/android
 #       jniLibs/arm64-v8a/libsongbird_ffi.so (with BoltFFI's JNI glue) and kotlin/ for
 #       apps/android-native; needs ANDROID_HOME with an NDK, and CMake
+# With SONGBIRD_DEV_BACKEND=target/dev-tls (from scripts/dev-app-backend.sh --lan), either build
+# is a development build (D-0221): the `dev-tls` feature, and that backend's endpoint and CA baked
+# in (SongbirdCore.devConfig). Never for a build that ships.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 ffi="$root/crates/songbird-ffi"
+features=()
+if [ -n "${SONGBIRD_DEV_BACKEND:-}" ]; then
+  endpoint="$(cd "$root" && cd "$SONGBIRD_DEV_BACKEND" && pwd)/endpoint.json"
+  [ -f "$endpoint" ] || { echo "no $endpoint: run scripts/dev-app-backend.sh --lan first" >&2; exit 1; }
+  export SONGBIRD_DEV_ENDPOINT="$(cat "$endpoint")"
+  features=(--features dev-tls)
+  echo "development build for $(sed 's/.*"api":"\([^"]*\)".*/\1/' "$endpoint")" >&2
+fi
 
 case "${1:-}" in
 ios)
@@ -25,7 +36,7 @@ ios)
   cd "$ffi"
   for pair in aarch64-apple-ios:ios-device-arm64-release aarch64-apple-ios-sim:ios-simulator-arm64-release; do
     (eval "$("$root/scripts/fetch-libwebrtc.sh" "${pair#*:}")" &&
-      cargo build --locked --profile "$profile" --target "${pair%%:*}")
+      cargo build --locked --profile "$profile" --target "${pair%%:*}" ${features[@]+"${features[@]}"})
   done
   rm -rf "$out" && mkdir -p "$out/lib/iphoneos" "$out/lib/iphonesimulator" "$out/swift" "$out/include"
   cp "$root/target/ffi/aarch64-apple-ios/$dir/libsongbird_ffi.a" "$out/lib/iphoneos/"
@@ -64,7 +75,9 @@ android)
     mv "$core_webrtc/lib/libwebrtc.a.part" "$core_webrtc/lib/libwebrtc.a"
   fi
   export LK_CUSTOM_WEBRTC_aarch64_linux_android="$core_webrtc" LK_CUSTOM_WEBRTC="$core_webrtc"
-  boltffi pack android --release --deny-skipped
+  dev_args=()
+  [ ${#features[@]} -eq 0 ] || dev_args=(--cargo-arg --features --cargo-arg dev-tls)
+  boltffi pack android --release --deny-skipped ${dev_args[@]+"${dev_args[@]}"}
   ;;
 *)
   echo "usage: scripts/build-core.sh ios [release|dev] | android" >&2

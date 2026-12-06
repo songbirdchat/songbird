@@ -28,9 +28,13 @@ class SongbirdApplication : Application() {
      * another server is onboarding's (M2).
      */
     private fun config(): CoreConfig {
+        val dataDir = File(noBackupFilesDir, "songbird").path
+        // A development build of the core carries the Mac's LAN backend and its CA (D-0221);
+        // every other build answers null.
+        SongbirdCore.devConfig(dataDir, true)?.let { return it }
         val domain = "songbird.chat"
         return CoreConfig(
-            dataDir = File(noBackupFilesDir, "songbird").path,
+            dataDir = dataDir,
             api = "https://api.$domain",
             apiName = "api.$domain",
             wsAddr = "ws.$domain:443",
@@ -38,6 +42,7 @@ class SongbirdApplication : Application() {
             billing = "https://billing.$domain",
             proxy = null,
             media = true,
+            devCa = null,
         )
     }
 }

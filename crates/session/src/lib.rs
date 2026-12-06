@@ -40,6 +40,7 @@ mod records;
 mod security;
 mod services;
 mod settings;
+mod tls;
 mod uploads;
 mod vault;
 mod views;
@@ -84,14 +85,14 @@ pub use crate::observable::{Changes, Observable};
 pub use crate::onboarding::{Found, InviteAllowance, check_username};
 pub use crate::platform::{Platform, PlatformError, VaultKey};
 pub use crate::prefs::ServerSettings;
-pub use crate::security::{ChatNotice, ChatNoticeKind, SecurityAlert};
-pub use crate::uploads::Upload;
 pub use crate::profile::{Known, MyProfile, StatusLine};
 pub use crate::profile::{MAX_ABOUT_CHARS, MAX_NAME_CHARS, MAX_STATUS_CHARS};
+pub use crate::security::{ChatNotice, ChatNoticeKind, SecurityAlert};
 pub use crate::settings::{
     Audience, Broadcast, Disappear, LockAfter, MESSAGE_TONES, RINGTONES, Settings, ThemeChoice,
     valid_link,
 };
+pub use crate::uploads::Upload;
 pub use crate::vault::VaultError;
 /// What app-core gives the app, as the core passes it on.
 pub use songbird_app_core::Error as MessengerError;

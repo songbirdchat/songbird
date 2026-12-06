@@ -88,6 +88,10 @@ pub struct CoreConfig {
     /// Calls can be joined in this process (the app); `false` without a screen (the
     /// notification extension), where calls ring but aren't joined.
     pub media: bool,
+    /// A development machine's CA (PEM or DER), pinned to this endpoint's private addresses
+    /// (D-0215, D-0221). Only a core built with `dev-tls` takes one; [`SongbirdCore::dev_config`]
+    /// gives it. `None` in every other build.
+    pub dev_ca: Option<Vec<u8>>,
 }
 
 /// Why the core couldn't start.
@@ -726,6 +730,26 @@ impl SongbirdCore {
 
 #[export]
 impl SongbirdCore {
+    /// The development backend this core was built for (`scripts/build-core.sh` with
+    /// `SONGBIRD_DEV_BACKEND`, D-0221): the Mac's LAN api and delivery, and the CA pinned to
+    /// them, with `data_dir` and `media`. `None` in every build without `dev-tls`, and in one
+    /// built without a backend.
+    #[must_use]
+    pub fn dev_config(data_dir: String, media: bool) -> Option<CoreConfig> {
+        let e = dev_endpoint()?;
+        Some(CoreConfig {
+            data_dir,
+            api: e.api,
+            api_name: e.api_name,
+            ws_addr: e.ws_addr,
+            ws_name: e.ws_name,
+            billing: e.billing,
+            proxy: e.proxy,
+            media,
+            dev_ca: e.dev_ca,
+        })
+    }
+
     /// Starts the core over the app's `platform` with `config`. It returns at once, in
     /// `Starting`; the vault key is asked for, and the vault and the account opened, on the
     /// core's threads.
@@ -755,6 +779,7 @@ impl SongbirdCore {
                     ws_name: config.ws_name,
                     billing: config.billing,
                     proxy: config.proxy,
+                    dev_ca: config.dev_ca,
                 },
                 media,
             },
@@ -937,6 +962,20 @@ impl Drop for SongbirdCore {
     }
 }
 
+/// The endpoint baked in when built (`SONGBIRD_DEV_ENDPOINT`, the JSON
+/// `scripts/dev-app-backend.sh --lan` writes), with its CA.
+#[cfg(feature = "dev-tls")]
+fn dev_endpoint() -> Option<Endpoint> {
+    let e = Endpoint::from_json(option_env!("SONGBIRD_DEV_ENDPOINT")?.as_bytes())?;
+    e.dev_ca.is_some().then_some(e)
+}
+
+/// No development backend outside a `dev-tls` build.
+#[cfg(not(feature = "dev-tls"))]
+fn dev_endpoint() -> Option<Endpoint> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -966,6 +1005,7 @@ mod tests {
             billing: "https://billing.songbird.chat".into(),
             proxy: None,
             media: false,
+            dev_ca: None,
         }
     }
 

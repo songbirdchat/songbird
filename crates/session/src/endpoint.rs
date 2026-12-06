@@ -19,6 +19,10 @@ pub struct Endpoint {
     /// A Songbird proxy (`host` or `host:port`, PROTOCOL §1.1) every request to these hosts and
     /// the delivery connection go through; `None` for direct connections.
     pub proxy: Option<String>,
+    /// A development machine's own CA (PEM or DER; D-0215, D-0221), trusted only for this
+    /// endpoint's own private addresses and for nothing else. Only a core built with the
+    /// `dev-tls` feature takes one; `None` everywhere else.
+    pub dev_ca: Option<Vec<u8>>,
 }
 
 /// Why an endpoint can't be used.
@@ -30,6 +34,28 @@ pub enum EndpointError {
     /// Plain HTTP or TCP to another machine: only this machine may be reached without TLS.
     #[error("only this computer may be reached without TLS")]
     PlainRefused,
+    /// A development CA in a build that isn't a development build, or for an endpoint that
+    /// isn't a development backend on a private network.
+    #[error("a development certificate needs a development build and a private address: {0}")]
+    DevCa(&'static str),
+}
+
+/// Whether `ip` is private or this machine's: what a development CA may vouch for (D-0221).
+#[must_use]
+pub(crate) fn is_private(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(a) => a.is_loopback() || a.is_private(),
+        std::net::IpAddr::V6(a) => a.is_loopback() || a.is_unique_local(),
+    }
+}
+
+/// `host` (brackets allowed) as a private address, if it is one.
+fn private_ip(host: &str) -> Option<std::net::IpAddr> {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()
+        .filter(|ip| is_private(*ip))
 }
 
 /// Whether `host` (no port, brackets allowed) is this machine.
@@ -116,7 +142,25 @@ impl Endpoint {
             ws_name: format!("ws.{domain}"),
             billing: format!("https://billing.{domain}"),
             proxy: None,
+            dev_ca: None,
         }
+    }
+
+    /// The addresses a development CA is trusted for: the api's, billing's and delivery's, each
+    /// when it is a private address. Empty without a development CA.
+    #[must_use]
+    pub fn dev_hosts(&self) -> Vec<std::net::IpAddr> {
+        if self.dev_ca.is_none() {
+            return Vec::new();
+        }
+        let mut hosts: Vec<std::net::IpAddr> = [&self.api, &self.billing]
+            .into_iter()
+            .filter_map(|u| parse_url(u).ok().and_then(|(_, h, ..)| private_ip(&h)))
+            .chain(private_ip(&self.ws_name))
+            .collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        hosts
     }
 
     /// Checks every address: URLs parse, plain connections go only to this machine, and a
@@ -138,13 +182,31 @@ impl Endpoint {
             // A proxy carries only TLS sessions.
             return Err(EndpointError::Invalid("a proxy needs https addresses"));
         }
+        if self.dev_ca.is_some() {
+            if !cfg!(feature = "dev-tls") {
+                return Err(EndpointError::DevCa("this isn't a development build"));
+            }
+            let (_, api_host, ..) = parse_url(&self.api)?;
+            if self.proxy.is_some()
+                || !api_tls
+                || private_ip(&api_host).is_none()
+                || private_ip(&self.ws_name).is_none()
+                || private_ip(ws_host).is_none()
+            {
+                return Err(EndpointError::DevCa(
+                    "the api and delivery must be private addresses, over TLS, with no proxy",
+                ));
+            }
+            crate::tls::client_tls(self)?;
+        }
         Ok(())
     }
 
-    /// Whether delivery is reached over TLS: always, except plain TCP to this machine.
+    /// Whether delivery is reached over TLS: always, except plain TCP to this machine without
+    /// a development CA.
     #[must_use]
     pub fn delivery_tls(&self) -> bool {
-        self.proxy.is_some() || !is_loopback(host_of_addr(&self.ws_addr))
+        self.proxy.is_some() || self.dev_ca.is_some() || !is_loopback(host_of_addr(&self.ws_addr))
     }
 
     /// Songbird's own hosts (lowercase), which the proxy carries when one is set.
@@ -163,6 +225,7 @@ impl Endpoint {
             "api": self.api, "api_name": self.api_name,
             "ws_addr": self.ws_addr, "ws_name": self.ws_name,
             "billing": self.billing, "proxy": self.proxy,
+            "dev_ca": self.dev_ca.as_deref().map(hex),
         })
         .to_string()
         .into_bytes()
@@ -180,8 +243,30 @@ impl Endpoint {
             ws_name: s("ws_name")?,
             billing: s("billing")?,
             proxy: s("proxy"),
+            dev_ca: match s("dev_ca") {
+                Some(h) => Some(unhex(&h)?),
+                None => None,
+            },
         })
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
 }
 
 #[cfg(test)]
@@ -250,5 +335,44 @@ mod tests {
         e.ws_addr = "127.0.0.1:9201".into();
         assert!(e.validate().is_ok());
         assert!(!e.delivery_tls());
+    }
+
+    #[test]
+    fn a_development_ca_is_for_private_addresses_in_development_builds_only() {
+        let mut e = Endpoint {
+            api: "https://192.168.1.20:8443".into(),
+            api_name: "api.localhost".into(),
+            ws_addr: "192.168.1.20:9201".into(),
+            ws_name: "192.168.1.20".into(),
+            billing: "https://api.songbird.chat".into(),
+            proxy: None,
+            dev_ca: Some(crate::tls::tests::ca().0),
+        };
+        assert_eq!(Endpoint::from_json(&e.to_json()), Some(e.clone()));
+        assert_eq!(
+            e.dev_hosts(),
+            ["192.168.1.20".parse::<std::net::IpAddr>().unwrap()]
+        );
+        if cfg!(feature = "dev-tls") {
+            assert_eq!(e.validate(), Ok(()));
+            for bad in [
+                |e: &mut Endpoint| e.api = "https://api.songbird.chat".into(),
+                |e: &mut Endpoint| e.ws_name = "ws.songbird.chat".into(),
+                |e: &mut Endpoint| e.ws_addr = "8.8.8.8:9201".into(),
+                |e: &mut Endpoint| e.proxy = Some("proxy.example".into()),
+                |e: &mut Endpoint| e.dev_ca = Some(b"not a certificate".to_vec()),
+            ] {
+                let mut x = e.clone();
+                bad(&mut x);
+                assert!(
+                    matches!(x.validate(), Err(EndpointError::DevCa(_))),
+                    "{x:?}"
+                );
+            }
+        } else {
+            assert!(matches!(e.validate(), Err(EndpointError::DevCa(_))));
+        }
+        e.dev_ca = None;
+        assert_eq!(e.dev_hosts(), Vec::<std::net::IpAddr>::new());
     }
 }
