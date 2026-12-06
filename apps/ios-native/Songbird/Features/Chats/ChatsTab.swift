@@ -458,10 +458,11 @@ struct SearchResults: View {
                 && !chats.contains(where: { $0.displayTitle == c.name })
         }
         if chats.isEmpty && contacts.isEmpty && results.isEmpty {
-            EmptyState(icon: .search, title: "No results", message: "Nothing matches “\(query)”. Try another word.")
+            EmptyState(icon: .search, title: "No results", message: "Try another spelling, or search for a name, a username or words from a message.")
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
         }
+        // NSH's order: the chats, then the messages, then contacts without a chat (MSG-68).
         if !chats.isEmpty {
             Section {
                 ForEach(chats, id: \.id) { chat in
@@ -471,7 +472,34 @@ struct SearchResults: View {
                         .listRowBackground(sb.bg)
                         .listRowSeparator(.hidden)
                 }
-            } header: { SectionTitle("Chats").padding(.horizontal, -16) }
+            } header: { label("Chats") }
+        }
+        if !results.isEmpty {
+            Section {
+                ForEach(results, id: \.id) { r in
+                    let chat = model.chats.first { $0.id == r.chat }
+                    Button { Nav.shared.push(.chat(r.chat)) } label: {
+                        HStack(spacing: 12) {
+                            Avatar(name: r.chatTitle, id: r.chat, size: 52, photo: chat?.avatarPhoto, group: chat?.isGroup ?? false)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(r.chatTitle).sbFont(.body, .semibold).foregroundStyle(sb.fg).lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    Text(Times.when(r.sentMs)).sbFont(.caption).foregroundStyle(sb.mutedFg).monospacedDigit()
+                                }
+                                Highlighted(text: r.text, query: query).lineLimit(2)
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .frame(minHeight: 64)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RowPress())
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(sb.bg)
+                    .listRowSeparator(.hidden)
+                }
+            } header: { label("Messages") }
         }
         if !contacts.isEmpty {
             Section {
@@ -480,40 +508,33 @@ struct SearchResults: View {
                         HStack(spacing: 12) {
                             Avatar(name: c.name, id: Data(c.username.utf8), size: 44)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(c.name).sbFont(.body, .medium).foregroundStyle(sb.fg)
-                                Text(handle(c.username)).sbFont(.small).foregroundStyle(sb.mutedFg)
+                                Highlighted(text: c.name, query: query, ink: sb.fg, size: .body).lineLimit(1)
+                                Text(handle(c.username)).sbFont(.preview).foregroundStyle(sb.mutedFg).lineLimit(1)
                             }
                             Spacer()
                         }
                         .padding(.horizontal, 16).padding(.vertical, 6)
-                    }
-                    .buttonStyle(RowPress())
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(sb.bg)
-                }
-            } header: { SectionTitle("Contacts").padding(.horizontal, -16) }
-        }
-        if !results.isEmpty {
-            Section {
-                ForEach(results, id: \.id) { r in
-                    Button { Nav.shared.push(.chat(r.chat)) } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text(r.chatTitle).sbFont(.small, .semibold).foregroundStyle(sb.fg).lineLimit(1)
-                                Spacer()
-                                Text(Times.when(r.sentMs)).sbFont(.caption).foregroundStyle(sb.mutedFg)
-                            }
-                            Highlighted(text: r.text, query: query).lineLimit(2)
-                        }
-                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .frame(minHeight: 64)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(RowPress())
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(sb.bg)
+                    .listRowSeparator(.hidden)
                 }
-            } header: { SectionTitle("Messages").padding(.horizontal, -16) }
+            } header: { label("Contacts") }
         }
+    }
+
+    /// A results section's label: 12pt medium, in sentence case (NSH's), quieter than settings'
+    /// uppercase titles.
+    private func label(_ text: String) -> some View {
+        Text(text)
+            .sbFont(.caption, .medium)
+            .foregroundStyle(sb.mutedFg)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func openContact(_ c: Contact) async {
@@ -522,22 +543,24 @@ struct SearchResults: View {
     }
 }
 
-/// Text with the matched part marked (accent fill, not colour alone: semibold).
+/// Text with the matched part marked (the highlight fill, not colour alone: semibold).
 struct Highlighted: View {
     let text: String
     let query: String
+    var ink: Color?
+    var size: SBText = .preview
     @Environment(\.sb) private var sb
 
     var body: some View {
         var attributed = AttributedString(text)
-        attributed.foregroundColor = sb.mutedFg
+        attributed.foregroundColor = ink ?? sb.mutedFg
         let q = query.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty, let range = attributed.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) {
             attributed[range].foregroundColor = sb.fg
-            attributed[range].font = .system(size: Tokens.FontSize.small, weight: .semibold)
+            attributed[range].font = .system(size: size.size, weight: .semibold)
             attributed[range].backgroundColor = sb.highlight
         }
-        return Text(attributed).sbFont(.small)
+        return Text(attributed).sbFont(size)
     }
 }
 
