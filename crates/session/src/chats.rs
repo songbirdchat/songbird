@@ -8,6 +8,7 @@
 //! - Rebuilt after anything that may change it, coalesced ([`crate::views`]).
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use songbird_app_core::store::{MessageRow, Status};
 
@@ -542,6 +543,115 @@ impl Core {
         Ok(())
     }
 
+    /// Archives every chat that isn't yet (SET-12), requests and locked chats left where they
+    /// are. Read from the store, not the list on screen, which may be a moment behind.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn archive_all(&self) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let ids = s
+            .actor
+            .with(|m| {
+                let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
+                Ok::<_, songbird_app_core::Error>(
+                    m.store
+                        .chats()?
+                        .into_iter()
+                        .filter(|r| !locked.contains(&wire::hex(&r.id)))
+                        .filter(|r| r.group || !m.is_request(&r.id).unwrap_or(false))
+                        .map(|r| r.id)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .await??;
+        let states = states(&s.records);
+        for id in ids {
+            if !states.get(&id).is_some_and(|st| st.archived) {
+                self.set_archived(id, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Clears the messages of every chat on this device (SET-12); the chats stay, empty.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn clear_all(&self) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .with(move |m| {
+                for row in m.store.chats()? {
+                    m.clear_chat(&row.id)?;
+                }
+                Ok::<_, songbird_app_core::Error>(())
+            })
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// `chat`'s messages on this device as plain text, oldest first, for "Export chat"
+    /// (SET-12): a heading, then `[YYYY-MM-DD HH:MM] Name: message` lines in the phone's time
+    /// (`utc_offset_min` east of UTC). The text leaves Songbird's protection once the user
+    /// shares it; the screen says so.
+    ///
+    /// # Errors
+    /// [`CoreError`]; [`CoreError::Invalid`] for a locked chat (it opens only after the
+    /// device's check, so it isn't exported from here).
+    pub async fn export_chat(&self, chat: [u8; 16], utc_offset_min: i32) -> Result<String, CoreError> {
+        let s = self.session()?;
+        let now_ms = wire::now_ms();
+        s.actor
+            .with(move |m| {
+                let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
+                if locked.contains(&wire::hex(&chat)) {
+                    return Ok(Err(CoreError::Invalid("a locked chat can't be exported")));
+                }
+                let me = m.local().account;
+                let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+                let group = m.store.chats()?.iter().any(|r| r.id == chat && r.group);
+                let title = if group {
+                    m.group_title(&chat).unwrap_or_default()
+                } else {
+                    profile::display_name(&names, &chat)
+                };
+                // Pages back from the newest, then oldest first.
+                let mut rows: Vec<MessageRow> = Vec::new();
+                let mut before = None;
+                loop {
+                    let page = m.store.messages(&chat, before, crate::conversation::MAX_PAGE)?;
+                    let Some(first) = page.first() else { break };
+                    before = Some(first.sent_ms);
+                    let full = u32::try_from(page.len()).unwrap_or(u32::MAX) >= crate::conversation::MAX_PAGE;
+                    rows.splice(0..0, page);
+                    if !full {
+                        break;
+                    }
+                }
+                let mut out = format!(
+                    "Songbird chat: {title}\nExported {}\n\n",
+                    date_time(now_ms, utc_offset_min)
+                );
+                for row in &rows {
+                    let who = if row.author == me {
+                        "You".to_owned()
+                    } else {
+                        profile::display_name(&names, &row.author)
+                    };
+                    let _ = writeln!(
+                        out,
+                        "[{}] {who}: {}",
+                        date_time(row.sent_ms, utc_offset_min),
+                        crate::conversation::preview_of(row)
+                    );
+                }
+                Ok::<_, songbird_app_core::Error>(Ok(out))
+            })
+            .await??
+    }
+
     /// Accepts `from`'s message request: they get this account's profile key and write as a
     /// contact; their calls ring from then on.
     ///
@@ -629,8 +739,38 @@ pub(crate) fn on_message(records: &Records, keep_archived: bool, chat: &[u8; 16]
     }
 }
 
+/// `ms` since the epoch as `YYYY-MM-DD HH:MM`, `offset_min` east of UTC (the proleptic
+/// Gregorian calendar, by Howard Hinnant's `civil_from_days`).
+fn date_time(ms: u64, offset_min: i32) -> String {
+    let secs = i64::try_from(ms / 1000).unwrap_or(i64::MAX / 2) + i64::from(offset_min) * 60;
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        rest / 3600,
+        rest % 3600 / 60
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn export_dates_are_civil_in_the_phones_time() {
+        assert_eq!(date_time(0, 0), "1970-01-01 00:00");
+        assert_eq!(date_time(1_795_000_000_000, 0), "2026-11-18 11:06");
+        assert_eq!(date_time(1_795_000_000_000, 120), "2026-11-18 13:06");
+        assert_eq!(date_time(0, -60), "1969-12-31 23:00");
+        assert_eq!(date_time(951_782_400_000, 0), "2000-02-29 00:00");
+    }
+
     use super::*;
 
     #[test]

@@ -541,7 +541,11 @@ fn media_event(ev: &Event, own: &str, media: &UnboundedSender<MediaEvent>) {
         }
         Event::Speaking(speakers) => MediaEvent::Speaking {
             identities: speakers.iter().map(|(i, _)| i.clone()).collect(),
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0 to 100")]
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "0 to 100"
+            )]
             level: speakers
                 .iter()
                 .find(|(i, _)| i == own)

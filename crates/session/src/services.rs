@@ -231,12 +231,14 @@ impl Hooks {
     }
 
     /// Fetches the files of `row` the auto-download settings allow on this link (GAP-3), off
-    /// the actor; the views show them once they are here.
+    /// the actor; the views show them once they are here. A photo or video is then offered to
+    /// the photo library when "Save to photos" is on (MSG-93).
     fn auto_download(&self, row: &MessageRow) {
-        let (actor, net, views, row) = (
+        let (actor, net, views, events, row) = (
             self.actor.clone(),
             self.net.clone(),
             Arc::clone(&self.views),
+            self.events.clone(),
             row.clone(),
         );
         tokio::spawn(async move {
@@ -249,7 +251,7 @@ impl Hooks {
                 return;
             }
             let handle = tokio::runtime::Handle::current();
-            for idx in wanted {
+            for &idx in &wanted {
                 if let Err(e) =
                     crate::media::fetch(&handle, &actor, &net, row.author, row.id, idx).await
                 {
@@ -258,6 +260,9 @@ impl Hooks {
                 }
             }
             views.touch();
+            if settings.save_to_photos {
+                save_to_photos(&actor, &events, &row, &wanted).await;
+            }
         });
     }
 
@@ -314,6 +319,40 @@ impl Hooks {
         tokio::spawn(async move {
             profile::refresh(&actor, &net, account).await;
             views.touch();
+        });
+    }
+}
+
+/// Asks the app to save the photo or video files `idxs` of `row` to the photo library, unless
+/// its chat is locked or has disappearing messages (the file must not outlive them there).
+async fn save_to_photos(
+    actor: &Actor,
+    events: &tokio::sync::broadcast::Sender<CoreEvent>,
+    row: &MessageRow,
+    idxs: &[u32],
+) {
+    let video = match crate::autoload::kind_of(&conversation::body_of(row, false)) {
+        Some(crate::autoload::Kind::Photo) => false,
+        Some(crate::autoload::Kind::Video) => true,
+        _ => return,
+    };
+    let chat = row.chat;
+    let kept = actor
+        .with(move |m| {
+            let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
+            !locked.contains(&crate::wire::hex(&chat)) && m.timer(&chat).unwrap_or(0) == 0
+        })
+        .await
+        .unwrap_or(false);
+    if !kept {
+        return;
+    }
+    for &idx in idxs {
+        let _ = events.send(CoreEvent::SaveToPhotos {
+            author: row.author,
+            id: row.id,
+            idx,
+            video,
         });
     }
 }

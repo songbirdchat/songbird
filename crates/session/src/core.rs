@@ -148,6 +148,15 @@ pub enum CoreEvent {
     Notice(crate::notify::Notice),
     /// Something about this account's security to show at once (security notices).
     Security(crate::security::SecurityAlert),
+    /// A received photo or video downloaded by itself and "Save to photos" is on (MSG-93): the
+    /// app adds file `idx` of message (`author`, `id`) to the phone's photo library. Never for a
+    /// locked chat or one with disappearing messages.
+    SaveToPhotos {
+        author: [u8; 16],
+        id: [u8; 16],
+        idx: u32,
+        video: bool,
+    },
 }
 
 /// The core's vault items.

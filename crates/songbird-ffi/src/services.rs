@@ -2103,6 +2103,30 @@ impl SongbirdCore {
             .await
     }
 
+    /// Archives every chat that isn't yet; requests and locked chats stay.
+    pub async fn archive_all(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.archive_all().await })
+            .await
+    }
+
+    /// Clears every chat's messages from this device; the chats stay, empty.
+    pub async fn clear_all(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.clear_all().await })
+            .await
+    }
+
+    /// A chat's messages on this device as plain text for "Export chat", in the phone's time
+    /// (`utc_offset_min` east of UTC). Refused for a locked chat.
+    pub async fn export_chat(
+        &self,
+        chat: Vec<u8>,
+        utc_offset_min: i32,
+    ) -> Result<String, CoreFailure> {
+        let chat = id16(&chat, "the chat")?;
+        self.on_core(move |core| async move { core.export_chat(chat, utc_offset_min).await })
+            .await
+    }
+
     /// Whether an account's chat is a message request.
     pub async fn is_request(&self, account: Vec<u8>) -> Result<bool, CoreFailure> {
         let account = id16(&account, "the account")?;

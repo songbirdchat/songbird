@@ -616,6 +616,14 @@ pub enum CoreEvent {
     Notice { notice: Notification },
     /// Something about this account's security to show at once.
     Security { alert: SecurityAlert },
+    /// Add file `idx` of message (`author`, `id`) to the photo library ("Save to photos" is on,
+    /// and its chat is neither locked nor disappearing).
+    SaveToPhotos {
+        author: Vec<u8>,
+        id: Vec<u8>,
+        idx: u32,
+        video: bool,
+    },
 }
 
 /// Something about this account's security the user should know at once.
@@ -687,6 +695,17 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
             E::Published => Self::Published,
             E::Notice(n) => Self::Notice { notice: n.into() },
             E::Security(a) => Self::Security { alert: a.into() },
+            E::SaveToPhotos {
+                author,
+                id,
+                idx,
+                video,
+            } => Self::SaveToPhotos {
+                author: author.to_vec(),
+                id: id.to_vec(),
+                idx,
+                video,
+            },
             E::Received(r) => match r {
                 Received::Message(m) => Self::Message { message: m.into() },
                 Received::Status { id, status } => Self::Status {
@@ -1149,14 +1168,18 @@ impl SongbirdCore {
     /// ([`Self::send_camera_frame`]).
     pub async fn set_camera(&self, on: bool) -> Result<(), CoreFailure> {
         let media = self.call_media_handle()?;
-        self.on_media(async move { media.set_camera(on).await }).await
+        self.on_media(async move { media.set_camera(on).await })
+            .await
     }
 
     /// Sends one NV12 camera frame into the call: `luma` rows of `luma_stride` bytes, then the
     /// interleaved `CbCr` rows of `chroma_stride` bytes, to be turned `rotation` degrees
     /// clockwise for display. `false` when the camera is off or the frame was dropped.
     #[allow(clippy::too_many_arguments, reason = "one frame's planes and geometry")]
-    #[allow(clippy::needless_pass_by_value, reason = "BoltFFI hands bytes over owned")]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "BoltFFI hands bytes over owned"
+    )]
     pub fn send_camera_frame(
         &self,
         width: u32,
