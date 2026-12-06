@@ -213,7 +213,9 @@ struct MainShell: View {
                     }
                 }
                 .tabItem {
-                    Label(tab.label, systemImage: tab.symbol)
+                    // Outlines, as UIKit draws them in the NSH app: a UIKit image, which SwiftUI's
+                    // tab bar doesn't switch to the filled variant.
+                    Label { Text(tab.label) } icon: { Image(uiImage: UIImage(systemName: tab.symbol) ?? UIImage()) }
                 }
                 .badge(badge(tab).map { Text($0) })
                 .tag(tab)
