@@ -239,7 +239,9 @@ struct FieldNote: View {
 // MARK: - Welcome
 
 private struct WelcomeStep: View {
-    let flow: Onboarding
+    let flow: Onboarding?
+    /// Replaying the welcome from Help: Done closes it, nothing else changes.
+    var done: (() -> Void)?
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -269,8 +271,12 @@ private struct WelcomeStep: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             VStack(spacing: 10) {
-                Button("Get started") { flow.go(.invite) }.buttonStyle(.sbPrimary)
-                Button("I already have an account") { flow.go(.returning) }.buttonStyle(.sb(.ghost, .medium))
+                if let done {
+                    Button("Done", action: done).buttonStyle(.sbPrimary)
+                } else if let flow {
+                    Button("Get started") { flow.go(.invite) }.buttonStyle(.sbPrimary)
+                    Button("I already have an account") { flow.go(.returning) }.buttonStyle(.sb(.ghost, .medium))
+                }
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 16)
@@ -287,6 +293,20 @@ private struct WelcomeStep: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The welcome again, from Help ("Replay welcome"): the first run's promises, read-only. The
+/// account, chats and settings stay exactly as they are.
+struct WelcomeTour: View {
+    let done: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        WelcomeStep(flow: nil, done: done)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(sb.bg.ignoresSafeArea())
     }
 }
 

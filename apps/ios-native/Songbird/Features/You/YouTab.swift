@@ -27,7 +27,7 @@ enum SettingsIndex {
         ["Account", "Privacy", "Chats", "Backups", "Appearance", "Notifications", "Storage and data"],
         ["Contacts", "Linked devices", "Lists", "Broadcast lists", "Starred messages"],
         ["Presence and nudges", "Proxy"],
-        ["Subscription", "Help", "Invite a friend", "Server connection"],
+        ["Subscription", "Help and feedback", "Invite a friend", "Server connection"],
     ]
 
     /// Every page, including the ones search alone finds.
@@ -49,6 +49,9 @@ enum SettingsIndex {
         SettingsEntry(title: "Transfer to a new phone", keywords: "backups move migrate new phone wifi", icon: .smartphone) { push(.transfer) },
         SettingsEntry(title: "Subscription", keywords: "plan plus family premium pay billing price restore purchases manage cancel app store", icon: .feather, value: { PlanName.current }) { push(.subscription) },
         SettingsEntry(title: "Manage subscription", keywords: "plan billing cancel renew app store", icon: .settings) { push(.manageSubscription) },
+        SettingsEntry(title: "Help and feedback", keywords: "help support faq articles contact us question problem bug feedback ticket", icon: .helpCircle) { push(.help) },
+        SettingsEntry(title: "Contact us", keywords: "help support message ticket bug problem logs", icon: .send) { push(.contactUs) },
+        SettingsEntry(title: "App version and licences", keywords: "about version build open source licenses licences credits", icon: .info) { push(.licences) },
         SettingsEntry(title: "Family", keywords: "plan family seats share plus invite join leave", icon: .users) { push(.family) },
         SettingsEntry(title: "Restore from a backup", keywords: "backups restore recover chats history", icon: .download) { push(.restore) },
         SettingsEntry(title: "Manage storage", keywords: "storage space files delete free largest", icon: .hardDrive) { push(.manageStorage) },

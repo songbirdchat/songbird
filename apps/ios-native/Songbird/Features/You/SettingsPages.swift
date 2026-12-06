@@ -21,6 +21,7 @@ enum SettingsPage: Hashable {
     case linkedDevices(String?)
     case backups, transfer, restore
     case subscription, manageSubscription, family
+    case help, contactUs, supportLog, ticket(SupportTicket), licences, licence(Licences.Component)
 }
 
 /// Where a settings route leads.
@@ -65,6 +66,12 @@ struct SettingsDestination: View {
         case .subscription: SubscriptionPage()
         case .manageSubscription: ManageSubscriptionPage()
         case .family: FamilyPage()
+        case .help: HelpPage()
+        case .contactUs: ContactPage()
+        case .supportLog: SupportLogPage()
+        case .ticket(let t): TicketPage(ticket: t)
+        case .licences: LicencesPage()
+        case .licence(let c): LicencePage(component: c)
         case .transfer: TransferPage()
         case .restore:
             RestoreStep(finish: { Nav.shared.pop() }, back: { Nav.shared.pop() })
