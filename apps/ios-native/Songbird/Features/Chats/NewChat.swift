@@ -1,3 +1,4 @@
+import PhotosUI
 import SongbirdCore
 import SwiftUI
 
@@ -250,8 +251,9 @@ struct NewGroupFlow: View {
     }
 }
 
-/// The new group flow, step 2: the name (at most 100 characters), disappearing messages, who
-/// may add and join; then the group is made and its invite link offered (step 3).
+/// The new group flow, step 2: a photo (optional), the name (at most 100 characters),
+/// disappearing messages, who may add and join; then the group is made and its invite link
+/// offered (step 3).
 struct NewGroupDetails: View {
     let community: Data?
     let members: [GroupCandidate]
@@ -262,6 +264,10 @@ struct NewGroupDetails: View {
     @State private var approve = true
     @State private var creating = false
     @State private var made: (id: Data, link: String?)?
+    /// The group's photo (GAP-20), made small (640 px a side) as it's picked.
+    @State private var photo: UIImage?
+    @State private var photoItem: PhotosPickerItem?
+    @State private var pickingPhoto = false
     @Environment(\.sb) private var sb
 
     static let maxName = 100
@@ -287,8 +293,11 @@ struct NewGroupDetails: View {
     private var form: some View {
         SBPage {
             SectionTitle("Group name")
-            SBField(placeholder: "Group name", text: $name, autocap: .words, limit: Self.maxName, submit: create)
-                .padding(.horizontal, 16)
+            HStack(spacing: 16) {
+                photoButton
+                SBField(placeholder: "Group name", text: $name, autocap: .words, limit: Self.maxName, submit: create)
+            }
+            .padding(.horizontal, 16)
             Footnote("\(name.count) of \(Self.maxName)")
             SectionTitle("Settings")
             SBGroup {
@@ -325,18 +334,60 @@ struct NewGroupDetails: View {
         }
     }
 
-    /// Makes the real group, then its rules, its timer, its space and its invite link. A step
-    /// after the group exists that fails says so (a toast) and the rest go on.
+    /// The group's photo: a camera on a circle until one is picked; then the photo, with a menu
+    /// to choose another or take it away.
+    private var photoButton: some View {
+        Menu {
+            Button { pickingPhoto = true } label: { Label(photo == nil ? "Choose a photo" : "Choose another photo", systemImage: "photo") }
+            if photo != nil {
+                Button(role: .destructive) { photo = nil } label: { Label("Remove photo", systemImage: "trash") }
+            }
+        } label: {
+            Group {
+                if let photo {
+                    Image(uiImage: photo).resizable().scaledToFill()
+                } else {
+                    Glyph(.camera, size: 26).foregroundStyle(sb.mutedFg)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(sb.secondary)
+                }
+            }
+            .frame(width: 64, height: 64)
+            .clipShape(Circle())
+        }
+        .accessibilityLabel(photo == nil ? "Add group photo" : "Change group photo")
+        .photosPicker(isPresented: $pickingPhoto, selection: $photoItem, matching: .images, photoLibrary: .shared())
+        .onChange(of: photoItem) { _, new in
+            guard let new else { return }
+            Task {
+                defer { photoItem = nil }
+                guard let data = try? await new.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
+                    toast("That photo couldn't be read.")
+                    return
+                }
+                photo = image.fitted(maxSide: 640)
+            }
+        }
+    }
+
+    /// Makes the real group, then its photo, its rules, its timer, its space and its invite
+    /// link. A step after the group exists that fails says so (a toast) and the rest go on.
     private func create() {
         let title = name.trimmingCharacters(in: .whitespaces)
         guard !title.isEmpty, !creating else { return }
         let accounts = members.map(\.id)
         let (add, appr, secs, space) = (membersAdd, approve, timer, community)
+        let picked = photo
+        // The photo as the core takes it: a small JPEG, like the profile photo.
+        let jpeg = picked?.jpegData(compressionQuality: 0.82)
         creating = true
         Task {
             defer { creating = false }
             let model = AppModel.shared
             guard let id = await model.ask({ try await $0.createGroup(title: title, members: accounts) }) else { return }
+            if let jpeg, await model.run({ try await $0.setGroupPhoto(group: id, image: jpeg) }) {
+                GroupPhotos.shared.set(picked, for: id)
+            }
             _ = await model.run { core in
                 var rules = try await core.groupInfo(group: id).rules
                 guard rules.adminsAdd != !add || rules.approval != appr else { return }
