@@ -98,7 +98,7 @@ struct ChatsTab: View {
                 requestsNotice
                 if !pinned.isEmpty {
                     PinnedGrid(chats: pinned)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 8, trailing: 8))
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
@@ -131,7 +131,12 @@ struct ChatsTab: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search chats and messages")
         .task(id: query) { await search() }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            // Compose and More together at the end, one glass capsule on iOS 26 (NSH's header,
+            // MSG-67).
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { Nav.shared.sheet = .newChat } label: {
+                    Glyph(.compose, size: 22).accessibilityLabel("New chat")
+                }
                 Menu {
                     Button { Nav.shared.sheet = .newGroup } label: { Label("New group", image: Icon.users.rawValue) }
                     Button { Nav.shared.push(.lists) } label: { Label("Chat lists", image: Icon.layers.rawValue) }
@@ -141,13 +146,17 @@ struct ChatsTab: View {
                             if await model.run({ try await $0.markAllRead() }) { toast("All chats marked as read") }
                         }
                     } label: { Label("Mark all as read", image: Icon.check.rawValue) }
+                    Divider()
+                    // The views: each shows in the capsule while chosen; choosing it again goes
+                    // back to All.
+                    ForEach([ChatFilter.favourites, .groups, .channels], id: \.self) { view in
+                        Toggle(isOn: Binding(
+                            get: { filter == view },
+                            set: { on in withAnimation(.snappy) { filter = on ? view : .all } }
+                        )) { Text(view.label) }
+                    }
                 } label: {
-                    Glyph(.moreHorizontal, size: 22).accessibilityLabel("More options")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { Nav.shared.sheet = .newChat } label: {
-                    Glyph(.compose, size: 22).accessibilityLabel("New chat")
+                    Glyph(.more, size: 22).accessibilityLabel("More options")
                 }
             }
         }
@@ -191,23 +200,24 @@ struct ChatsTab: View {
             }
     }
 
-    // MARK: - Filter capsule
+    // MARK: - Filter row
 
+    /// NSH's filter row (SH-9, MSG-69), in place of chips: the Unread toggle, then the Lists
+    /// capsule (All, your lists, and the menu's view while it's chosen) whose selection slides,
+    /// then + to manage the lists.
     private var capsule: some View {
         let lists = model.settings?.lists ?? []
-        let filters: [ChatFilter] = [.all, .favourites, .groups, .channels] + lists.map { .list($0) }
+        var segments: [ChatFilter] = [.all] + lists.map { .list($0) }
+        if [.favourites, .groups, .channels].contains(filter) { segments.append(filter) }
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                Chip(title: "Unread", selected: unreadOnly) { withAnimation { unreadOnly.toggle() } }
-                    .accessibilityAddTraits(unreadOnly ? .isSelected : [])
-                ForEach(filters, id: \.self) { f in
-                    Chip(title: f.label, selected: filter == f) { withAnimation { filter = f } }
-                        .accessibilityAddTraits(filter == f ? .isSelected : [])
-                }
+                UnreadToggle(on: unreadOnly) { withAnimation(.snappy) { unreadOnly.toggle() } }
+                ListsCapsule(segments: segments, chosen: filter) { f in withAnimation(.snappy) { filter = f } }
                 Button { Nav.shared.push(.lists) } label: {
-                    Glyph(.plus, size: 16).foregroundStyle(sb.mutedFg).frame(width: 34, height: 34)
+                    Glyph(.plus, size: 16).foregroundStyle(sb.mutedFg).frame(width: 40, height: 40)
                         .background(sb.secondary, in: Circle())
                 }
+                .buttonStyle(PressDim())
                 .accessibilityLabel("Manage chat lists")
             }
             .padding(.horizontal, 16)
@@ -229,7 +239,7 @@ struct ChatsTab: View {
                 HStack(spacing: 8) {
                     Glyph(.inbox, size: 16).foregroundStyle(sb.mutedFg)
                     Text(count == 1 ? "1 message request" : "\(count) message requests")
-                        .sbFont(.small, .medium).foregroundStyle(sb.fg)
+                        .sbFont(.preview, .medium).foregroundStyle(sb.fg)
                     Spacer()
                     Glyph(.chevronRight, size: 16).foregroundStyle(sb.mutedFg)
                 }
@@ -254,7 +264,7 @@ struct ChatsTab: View {
                 }
                 if !archived.isEmpty {
                     let unread = archived.filter(\.hasUnread).count
-                    quietRow(.archive, "Archived", unread > 0 ? "\(archived.count) · \(unread) unread" : "\(archived.count)") { Nav.shared.push(.archived) }
+                    quietRow(.archive, "Archived", "\(archived.count)", unread: unread) { Nav.shared.push(.archived) }
                 }
             }
             .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 24, trailing: 0))
@@ -263,20 +273,24 @@ struct ChatsTab: View {
         }
     }
 
-    private func quietRow(_ icon: Icon, _ title: String, _ count: String?, run: @escaping () -> Void) -> some View {
+    /// A quiet row under the list (NSH's): the glyph in the avatars' column, the title, its
+    /// count, and a dot when something in it is unread.
+    private func quietRow(_ icon: Icon, _ title: String, _ count: String?, unread: Int = 0, run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Glyph(icon, size: 16).foregroundStyle(sb.mutedFg).frame(width: 52)
-                Text(title).sbFont(.small, .medium).foregroundStyle(sb.mutedFg)
-                if let count { Text("· \(count)").sbFont(.small).foregroundStyle(sb.mutedFg) }
+                (Text(title).fontWeight(.medium) + Text(count.map { " · \($0)" } ?? ""))
+                    .sbFont(.preview)
+                    .foregroundStyle(sb.mutedFg)
                 Spacer()
+                if unread > 0 { Circle().fill(sb.primary).frame(width: 8, height: 8) }
             }
             .padding(.horizontal, 16)
-            .frame(height: 44)
+            .frame(height: 48)
             .contentShape(Rectangle())
         }
         .buttonStyle(RowPress())
-        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
+        .accessibilityLabel([title, count, unread > 0 ? (unread == 1 ? "1 unread chat" : "\(unread) unread chats") : nil].compactMap { $0 }.joined(separator: ", "))
     }
 
     private func search() async {
@@ -299,7 +313,7 @@ struct PinnedGrid: View {
     @State private var deleting: ChatEntry?
     @Environment(\.sb) private var sb
 
-    private static let avatar: CGFloat = 56
+    private static let avatar: CGFloat = 48
     /// The ring: 2pt wide, 2pt clear of the avatar.
     private static let ring: CGFloat = 2
     private static let gap: CGFloat = 2
@@ -315,7 +329,7 @@ struct PinnedGrid: View {
     }
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 12) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
             ForEach(chats.prefix(Self.most), id: \.id) { chat in
                 Button { Nav.shared.push(.chat(chat.id)) } label: { person(chat) }
                     .buttonStyle(PressDim())
@@ -328,7 +342,7 @@ struct PinnedGrid: View {
 
     private func person(_ chat: ChatEntry) -> some View {
         let loud = chat.hasUnread && !chat.muted
-        return VStack(spacing: 6) {
+        return VStack(spacing: 4) {
             PresenceAvatar(
                 name: chat.displayTitle,
                 id: chat.id,
@@ -354,11 +368,14 @@ struct PinnedGrid: View {
                         .offset(x: Self.pillOrigin.x, y: Self.pillOrigin.y)
                 }
             }
-            Text(firstWord(chat.displayTitle))
+            // A person by first name; a group by its whole name, emoji words left out.
+            Text(chat.isGroup ? letters(chat.displayTitle) : firstWord(chat.displayTitle))
                 .sbFont(.caption, loud ? .semibold : .regular)
                 .foregroundStyle(sb.fg)
                 .lineLimit(1)
         }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
     }
@@ -410,6 +427,12 @@ struct AnnouncementCard: View {
         .padding(16)
         .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
     }
+}
+
+/// A name without its emoji words ("🏡 Familia Pop" → "Familia Pop").
+func letters(_ name: String) -> String {
+    let kept = name.split(separator: " ").filter { $0.contains(where: { $0.isLetter || $0.isNumber }) }
+    return kept.isEmpty ? name : kept.joined(separator: " ")
 }
 
 /// The first word of a name, skipping a lone emoji ("Familia 🏡" → "Familia").
@@ -515,5 +538,71 @@ struct Highlighted: View {
             attributed[range].backgroundColor = sb.highlight
         }
         return Text(attributed).sbFont(.small)
+    }
+}
+
+/// The Unread toggle (NSH's): the filter glyph in a circle, the search field's fill when off,
+/// the selection wash with the accent ink when on. It applies over whichever list is chosen.
+struct UnreadToggle: View {
+    let on: Bool
+    let toggle: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        Button(action: toggle) {
+            Glyph(.filter, size: 16)
+                .foregroundStyle(on ? sb.primary : sb.mutedFg)
+                .frame(width: 40, height: 40)
+                .background(on ? sb.accent : sb.secondary, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressDim())
+        .padding(.horizontal, -2)
+        .accessibilityLabel("Unread")
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+    }
+}
+
+/// The Lists capsule (NSH's): one segmented track whose raised selection slides to the chosen
+/// segment. Every label has one weight, so the selection never changes a width; ink says which
+/// is chosen and the raised segment says it again in shape.
+struct ListsCapsule: View {
+    let segments: [ChatFilter]
+    let chosen: ChatFilter
+    let choose: (ChatFilter) -> Void
+    @Namespace private var slide
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(segments, id: \.self) { f in
+                let on = f == chosen
+                Button { choose(f) } label: {
+                    Text(f.label)
+                        .sbFont(.preview, .medium)
+                        .lineLimit(1)
+                        .foregroundStyle(on ? sb.fg : sb.mutedFg)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background {
+                            if on {
+                                Capsule()
+                                    .fill(sb.raised)
+                                    .overlay(Capsule().strokeBorder(sb.border, lineWidth: 1 / UIScreen.main.scale))
+                                    .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                                    .matchedGeometryEffect(id: "chosen", in: slide)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? [.isSelected] : [])
+            }
+        }
+        .padding(4)
+        .background(sb.secondary, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Lists")
     }
 }

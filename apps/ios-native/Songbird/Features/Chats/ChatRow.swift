@@ -117,6 +117,9 @@ struct ChatRow: View {
                             .monospacedDigit()
                     }
                 }
+                // A chat with nothing in it yet keeps one line, its title centred, not a title
+                // over an empty line.
+                if !emptyLine(typing: typing) {
                 HStack(alignment: .center, spacing: 4) {
                     preview(typing: typing)
                     Spacer(minLength: 4)
@@ -136,6 +139,7 @@ struct ChatRow: View {
                         CountBadge(count: Int(chat.unread), muted: chat.muted)
                     }
                 }
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -143,6 +147,11 @@ struct ChatRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibility(typing: typing))
+    }
+
+    private func emptyLine(typing: Bool) -> Bool {
+        !typing && chat.draft.isEmpty && chat.preview.isEmpty && !chat.request && chat.unread == 0
+            && chat.mentions == 0 && chat.timerSecs == 0 && !chat.muted && !chat.pinned
     }
 
     @ViewBuilder private func preview(typing: Bool) -> some View {
