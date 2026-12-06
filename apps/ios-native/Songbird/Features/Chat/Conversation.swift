@@ -250,7 +250,7 @@ struct ConversationScreen: View {
             ToolbarItem(placement: .principal) {
                 Button { Nav.shared.push(.chatInfo(chatId)) } label: {
                     HStack(spacing: 8) {
-                        PresenceAvatar(name: chat?.displayTitle ?? "", id: chatId, size: 34, photo: chat?.isGroup == true ? nil : model.photo(of: chatId), online: chat?.kind == .direct && model.contactPresence[chatId]?.state == .online, group: chat?.isGroup ?? false)
+                        PresenceAvatar(name: chat?.displayTitle ?? "", id: chatId, size: 34, photo: chat?.avatarPhoto, online: chat?.kind == .direct && model.contactPresence[chatId]?.state == .online, group: chat?.isGroup ?? false)
                         VStack(alignment: .leading, spacing: 0) {
                             HStack(spacing: 4) {
                                 Text(chat?.displayTitle ?? model.name(of: chatId)).sbFont(.body, .semibold).foregroundStyle(sb.fg).lineLimit(1)
@@ -280,7 +280,7 @@ struct ConversationScreen: View {
     }
 
     private var subtitle: String {
-        if model.isTyping(chatId) { return "typing…" }
+        if model.isTyping(chatId) { return chat?.isGroup == true ? "Someone is typing…" : "typing…" }
         guard let chat else { return "" }
         if chat.blocked { return "Blocked" }
         switch chat.kind {
@@ -544,7 +544,7 @@ struct MessageList: View {
     @State private var unseen = 0
     @Environment(\.sb) private var sb
 
-    private var typing: Bool { !group && AppModel.shared.isTyping(state.chatId) }
+    private var typing: Bool { AppModel.shared.isTyping(state.chatId) }
 
     var body: some View {
         let items = Self.items(messages)

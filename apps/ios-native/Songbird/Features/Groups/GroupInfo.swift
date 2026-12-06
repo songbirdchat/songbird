@@ -460,6 +460,7 @@ struct GroupEditSheet: View {
         let (group, bytes) = (details.id, jpeg)
         if await AppModel.shared.run({ try await $0.setGroupPhoto(group: group, image: bytes) }) {
             photo = image.map { $0.fitted(maxSide: 640) }
+            GroupPhotos.shared.refresh(group)
             saved()
         }
     }
