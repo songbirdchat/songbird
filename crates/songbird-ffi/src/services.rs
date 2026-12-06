@@ -162,6 +162,8 @@ pub struct ChatEntry {
     pub scene: Option<Vec<u8>>,
     /// The last message's sender's first name in groups, when it isn't yours; empty otherwise.
     pub last_author: String,
+    /// The last message is a voice message.
+    pub last_voice: bool,
 }
 
 impl From<core::ChatItem> for ChatEntry {
@@ -192,6 +194,7 @@ impl From<core::ChatItem> for ChatEntry {
             mentions: c.mentions,
             scene: c.state.scene.map(|p| p.to_vec()),
             last_author: c.last_author,
+            last_voice: c.last_voice,
         }
     }
 }

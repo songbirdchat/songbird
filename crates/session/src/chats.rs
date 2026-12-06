@@ -203,6 +203,8 @@ pub struct ChatItem {
     /// The last message's sender's first name, in groups when it isn't this account's (MSG-73's
     /// "Ana: text"); empty otherwise.
     pub last_author: String,
+    /// The last message is a voice message (the row shows a microphone before its length).
+    pub last_voice: bool,
 }
 
 /// The first word of a name ("Elena Rădulescu" → "Elena"), as the NSH app's chat rows show it.
@@ -258,6 +260,13 @@ pub(crate) fn build(
         };
         let last: Option<MessageRow> = m.store.messages(&row.id, None, 1)?.pop();
         let last_mine = last.as_ref().is_some_and(|l| l.author == me);
+        let last_body = last
+            .as_ref()
+            .map(|l| crate::conversation::body_of(l, false));
+        let last_voice = matches!(
+            last_body,
+            Some(crate::conversation::MessageBody::Voice { .. })
+        );
         let last_author = match &last {
             Some(l) if !last_mine && matches!(kind, ChatKind::Group | ChatKind::Announcement) => {
                 first_name(&profile::display_name(&names, &l.author))
@@ -290,9 +299,9 @@ pub(crate) fn build(
             kind,
             title,
             last_ms: row.last_ms,
-            preview: last
+            preview: last_body
                 .as_ref()
-                .map_or_else(|| row.preview.clone(), crate::conversation::preview_of),
+                .map_or_else(|| row.preview.clone(), crate::conversation::preview),
             last_mine,
             last_status: last.filter(|_| last_mine).map(|l| l.status),
             unread: row.unread,
@@ -306,6 +315,7 @@ pub(crate) fn build(
             verified: !row.group && m.store.is_verified(&row.id).unwrap_or(false),
             mentions: mentioned,
             last_author,
+            last_voice,
         });
     }
     out.sort_by(|a, b| {
