@@ -572,6 +572,9 @@ struct GroupLinkPage: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
             if details.link != nil {
+                if let t = details.linkTerms {
+                    Footnote(Self.terms(t))
+                }
                 Footnote("Changing these makes a new link. The current one stops working.")
             }
             SBGroup {
@@ -585,12 +588,32 @@ struct GroupLinkPage: View {
         }
         .navigationTitle("Invite via link")
         .navigationBarTitleDisplayMode(.inline)
+        // The live link's own settings (MSG-88), when this device made it.
+        .onAppear {
+            guard let t = details.linkTerms else { return }
+            uses = t.maxUses
+            let left = Double(t.expiresMs) / 1000 - Date().timeIntervalSince1970
+            ttl = t.expiresMs == 0 ? 0 : left > 86400 ? 7 * 86400 : 86400
+        }
         .confirmationDialog("Reset the invite link?", isPresented: $resetting, titleVisibility: .visible) {
             Button("Reset link", role: .destructive) { Task { await reset() } }
             Button("Cancel", role: .cancel) { pending = nil }
         } message: {
             Text("The current link stops working at once. Anyone who has it will need the new one.")
         }
+    }
+
+    /// What the live link was made with, in words.
+    static func terms(_ t: GroupLinkTerms) -> String {
+        let until: String
+        if t.expiresMs == 0 {
+            until = "This link never expires"
+        } else {
+            let end = Date(timeIntervalSince1970: Double(t.expiresMs) / 1000)
+            until = end < Date() ? "This link has expired" : "This link works until \(end.formatted(date: .abbreviated, time: .shortened))"
+        }
+        let who = t.maxUses == 0 ? "anyone who has it can use it" : t.maxUses == 1 ? "one person can use it" : "up to \(t.maxUses) people can use it"
+        return "\(until), and \(who)."
     }
 
     /// A limit's picker: with no link it only chooses; with a link on it asks to reset.
