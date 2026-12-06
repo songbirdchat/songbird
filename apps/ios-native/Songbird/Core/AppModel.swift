@@ -156,7 +156,9 @@ final class AppModel {
                 m.state = state
                 if state != .starting { m.restarting = false }
                 switch state {
-                case .ready: Shield.shared.coreReady()
+                case .ready:
+                    Shield.shared.coreReady()
+                    m.sendUtcOffset()
                 case .failed, .stopped: Shield.shared.noCore()
                 case .starting: break
                 }
@@ -384,10 +386,22 @@ final class AppModel {
         guard let core else { toast("Songbird is still starting."); return nil }
         do {
             return try await work(core)
+        } catch CoreFailure.explained(let message) where message == Supervision.needsApproval {
+            // A supervised child looked someone new up: their parent approves in person.
+            SettingsIndex.push(.askParent)
+            return nil
         } catch {
             toast(explain(error))
             return nil
         }
+    }
+
+    /// Tells the core this phone's offset from UTC, for a supervised child's quiet hours (the
+    /// core has no time-zone data): at start, in front, and when the zone or the clock changes.
+    func sendUtcOffset() {
+        guard let core else { return }
+        let minutes = Int32(TimeZone.current.secondsFromGMT() / 60)
+        Task { try? await core.setUtcOffset(minutes: minutes) }
     }
 
     /// A synchronous command, its failure shown.

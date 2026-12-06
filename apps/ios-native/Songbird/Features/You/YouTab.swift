@@ -26,7 +26,7 @@ enum SettingsIndex {
     static let groups: [[String]] = [
         ["Account", "Privacy", "Chats", "Backups", "Appearance", "Notifications", "Storage and data"],
         ["Contacts", "Linked devices", "Lists", "Broadcast lists", "Starred messages"],
-        ["Presence and nudges", "Proxy"],
+        ["Presence and nudges", "Parental controls", "Proxy"],
         ["Subscription", "Help and feedback", "Invite a friend", "Server connection"],
     ]
 
@@ -69,6 +69,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Broadcast lists", keywords: "broadcast send many people megaphone announce", icon: .megaphone) { push(.broadcasts) },
         SettingsEntry(title: "Crash reports", keywords: "privacy help diagnostics send crash reports", icon: .alert) { push(.privacy) },
         SettingsEntry(title: "Proxy", keywords: "privacy network blocked censorship circumvention connect ip address", icon: .globe) { push(.proxy("")) },
+        SettingsEntry(title: "Parental controls", keywords: "child children kids family supervise supervision parent safety rules approve", icon: .users) { push(.parental) },
         SettingsEntry(title: "Presence and nudges", keywords: "online away busy invisible nudge shake attention buzz", icon: .zap) { push(.presence) },
         SettingsEntry(title: "Starred messages", keywords: "saved favourite star", icon: .star) { Nav.shared.push(.starred, on: .you) },
         SettingsEntry(title: "Profile", keywords: "name photo about username link qr status", icon: .user) { push(.profile) },

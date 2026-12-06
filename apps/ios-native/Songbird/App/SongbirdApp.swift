@@ -31,9 +31,14 @@ struct RootView: View {
             .preferredColorScheme((model.settings?.theme ?? .system).scheme)
             .onChange(of: phase) { _, new in
                 model.setFocused(new == .active)
-                if new == .active { model.updateBadge() }
+                if new == .active {
+                    model.updateBadge()
+                    model.sendUtcOffset()
+                }
             }
             .onOpenURL { model.pendingLink = $0.absoluteString }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in model.sendUtcOffset() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in model.sendUtcOffset() }
             // The synced app icon, applied once the app is in front (iOS changes it only then),
             // and the main one again when Plus has ended (BE-22).
             .task(id: AppIconSync.Key(chosen: model.settings?.appIcon, plus: model.plan?.tier == .plus, ready: phase == .active && model.onboarded)) {

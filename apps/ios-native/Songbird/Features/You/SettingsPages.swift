@@ -15,6 +15,9 @@ enum SettingsPage: Hashable {
     case contacts, contact(String)
     case broadcasts
     case presence
+    /// Parental controls (DEV-5..8): the page, the parent's link, rules and approvals, the
+    /// child's link, the rules that apply to them, and "Ask your parent".
+    case parental, linkChild, childRules, approveContact, childPreview, linkParent, myRules, askParent
     /// The proxy, its link field filled from a link that opened the app (`""`: empty).
     case proxy(String)
     /// Linked devices, with a link code the shell's camera read to confirm (`nil`: none).
@@ -62,6 +65,14 @@ struct SettingsDestination: View {
         case .contact(let id): ContactEditPage(id: id)
         case .broadcasts: BroadcastsPage()
         case .presence: PresenceNudgesPage()
+        case .parental: ParentalPage()
+        case .linkChild: LinkChildPage()
+        case .childRules: ChildRulesPage()
+        case .approveContact: ApproveContactPage()
+        case .childPreview: ChildRulesViewPage(preview: true)
+        case .linkParent: LinkParentPage()
+        case .myRules: ChildRulesViewPage(preview: false)
+        case .askParent: AskParentPage()
         case .proxy(let link): ProxyPage(prefill: link)
         case .linkedDevices(let code): LinkedDevicesPage(scanned: code)
         case .backups: BackupsPage()
