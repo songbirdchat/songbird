@@ -23,6 +23,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
             return
         }
         stop()
+        if ref.removed { toast("This voice message was deleted from this device to free space."); return }
         guard let data = await MediaCache.shared.bytes(ref) else { toast("Couldn't play the voice message."); return }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
         try? AVAudioSession.sharedInstance().setActive(true)

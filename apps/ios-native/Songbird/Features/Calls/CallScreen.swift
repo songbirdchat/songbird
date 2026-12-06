@@ -294,6 +294,11 @@ struct CallScreen: View {
                 .monospacedDigit()
                 .opacity(0.8)
                 .multilineTextAlignment(.center)
+            if call.lowData && call.stage == .connected {
+                Label("Using less data", systemImage: "arrow.down.circle")
+                    .sbFont(.caption)
+                    .opacity(0.75)
+            }
             if call.stage == .lobby {
                 Text("An admin of this call link lets people in. You'll join as soon as they do.")
                     .sbFont(.small).opacity(0.7).multilineTextAlignment(.center).padding(.horizontal, 32)

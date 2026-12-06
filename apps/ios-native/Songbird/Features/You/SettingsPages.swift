@@ -10,6 +10,7 @@ enum SettingsPage: Hashable {
     case privacyCentre, helpArticle(String)
     case chats, appearance
     case notifications, ringtone, messageTone
+    case storageData, manageStorage, networkUsage, chatStorage(Data)
 }
 
 /// Where a settings route leads.
@@ -40,6 +41,10 @@ struct SettingsDestination: View {
         case .notifications: NotificationsPage()
         case .ringtone: TonePage(ring: true)
         case .messageTone: TonePage(ring: false)
+        case .storageData: StorageDataPage()
+        case .manageStorage: ManageStoragePage()
+        case .networkUsage: NetworkUsagePage()
+        case .chatStorage(let chat): ChatStoragePage(chat: chat)
         }
     }
 }

@@ -73,8 +73,11 @@ enum Times {
         }
     }
 
-    /// A file's size: "2.4 MB".
+    /// A file's size: "2.4 MB"; nothing is "0 KB" (the formatter's own word is "Zero KB").
     static func size(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowsNonnumericFormatting = false
+        return f.string(fromByteCount: Int64(clamping: bytes))
     }
 }

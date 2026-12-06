@@ -330,7 +330,7 @@ struct PhotoTile: View {
     @State private var viewing = false
 
     var body: some View {
-        Button { viewing = true } label: {
+        Button { if !ref.removed { viewing = true } } label: {
             MessageImage(ref: ref, aspect: aspect, blurhash: blurhash)
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -343,7 +343,7 @@ struct PhotoTile: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Photo")
+        .accessibilityLabel(ref.removed ? "Photo, deleted from this device to free space" : "Photo")
         .fullScreenCover(isPresented: $viewing) { MediaViewer(refs: [ref], start: 0, video: false) }
     }
 }
@@ -387,13 +387,15 @@ struct VideoTile: View {
     @State private var playing = false
 
     var body: some View {
-        Button { playing = true } label: {
+        Button { if !ref.removed { playing = true } } label: {
             MessageImage(ref: ref, aspect: 16.0 / 10.0, video: true)
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay {
-                    Image(systemName: "play.fill").font(.title).foregroundStyle(.white)
-                        .frame(width: 56, height: 56).background(.black.opacity(0.45), in: Circle())
+                    if !ref.removed {
+                        Image(systemName: "play.fill").font(.title).foregroundStyle(.white)
+                            .frame(width: 56, height: 56).background(.black.opacity(0.45), in: Circle())
+                    }
                 }
                 .overlay(alignment: .bottomLeading) {
                     Text(Times.duration(UInt64(secs))).font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.white)
@@ -418,6 +420,7 @@ struct FileCard: View {
 
     var body: some View {
         Button {
+            if ref.removed { toast("This file was deleted from this device to free space."); return }
             Task {
                 loading = true
                 url = await MediaCache.shared.temporaryFile(ref, name: name)
@@ -433,7 +436,7 @@ struct FileCard: View {
                 .frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name.isEmpty ? "File" : name).sbFont(.small, .semibold).foregroundStyle(ink).lineLimit(2)
-                    Text(Times.size(size)).sbFont(.caption).foregroundStyle(ink.opacity(0.7))
+                    Text(ref.removed ? "Deleted to free space" : Times.size(size)).sbFont(.caption).foregroundStyle(ink.opacity(0.7))
                 }
                 Spacer(minLength: 0)
             }

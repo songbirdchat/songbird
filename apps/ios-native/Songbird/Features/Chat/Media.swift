@@ -9,11 +9,14 @@ struct FileRef: Hashable, Sendable {
     let author: Data
     let id: Data
     let idx: UInt32
+    /// Deleted from this device to free space (Manage storage): it can't come back.
+    var removed = false
 
     init(_ m: MessageEntry, _ idx: UInt32 = 0) {
         author = m.author
         id = m.id
         self.idx = idx
+        removed = m.removed
     }
 }
 
@@ -27,6 +30,14 @@ final class MediaCache {
     private func key(_ r: FileRef) -> NSString { "\(r.author.hex)-\(r.id.hex)-\(r.idx)" as NSString }
 
     func cachedImage(_ r: FileRef) -> UIImage? { images.object(forKey: key(r)) }
+
+    /// Drops files deleted from this device (Manage storage), and their video posters.
+    func forget(_ refs: [FileRef]) {
+        for r in refs {
+            images.removeObject(forKey: key(r))
+            images.removeObject(forKey: key(FileRef(author: r.author, id: r.id, idx: r.idx + 10_000)))
+        }
+    }
 
     /// The file's bytes, fetched (and downloaded when it isn't yet) once.
     func bytes(_ r: FileRef) async -> Data? {
@@ -104,7 +115,18 @@ struct MessageImage: View {
 
     var body: some View {
         ZStack {
-            if let image {
+            if ref.removed {
+                if let blur = Blur.image(blurhash, aspect: aspect ?? 1) {
+                    Image(uiImage: blur).resizable().scaledToFill()
+                } else {
+                    sb.muted
+                }
+                Label("Deleted to free space", systemImage: "trash")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.black.opacity(0.5), in: Capsule())
+            } else if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let blur = Blur.image(blurhash, aspect: aspect ?? 1) {
                 Image(uiImage: blur).resizable().scaledToFill()
@@ -117,6 +139,7 @@ struct MessageImage: View {
         .aspectRatio(aspect, contentMode: .fill)
         .clipped()
         .task(id: ref) {
+            guard !ref.removed else { image = nil; return }
             image = MediaCache.shared.cachedImage(ref)
             if image == nil {
                 image = video ? await MediaCache.shared.poster(ref) : await MediaCache.shared.image(ref)

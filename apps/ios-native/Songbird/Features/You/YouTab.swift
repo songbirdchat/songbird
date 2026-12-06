@@ -22,7 +22,7 @@ enum SettingsIndex {
 
     /// The rows in WhatsApp's order, each group in turn (SET-3); only pages Songbird has.
     static let groups: [[String]] = [
-        ["Account", "Privacy", "Chats", "Appearance", "Notifications"],
+        ["Account", "Privacy", "Chats", "Appearance", "Notifications", "Storage and data"],
         ["Lists", "Starred messages"],
     ]
 
@@ -40,6 +40,9 @@ enum SettingsIndex {
         SettingsEntry(title: "Chats", keywords: "wallpaper animations reactions enter send archive save photos export clear history", icon: .chats) { push(.chats) },
         SettingsEntry(title: "Appearance", keywords: "theme dark light mode high contrast app icon text size reduce motion", icon: .palette) { push(.appearance) },
         SettingsEntry(title: "Notifications", keywords: "sounds tone ringtone reactions groups calls preview hide sender alerts", icon: .bell) { push(.notifications) },
+        SettingsEntry(title: "Storage and data", keywords: "storage space files delete network usage data mobile wifi auto-download hd upload quality less data calls", icon: .hardDrive) { push(.storageData) },
+        SettingsEntry(title: "Manage storage", keywords: "storage space files delete free largest", icon: .hardDrive) { push(.manageStorage) },
+        SettingsEntry(title: "Network usage", keywords: "data traffic sent received reset statistics", icon: .wifi) { push(.networkUsage) },
         SettingsEntry(title: "Ringtone", keywords: "notifications calls sound ring", icon: .phone) { push(.ringtone) },
         SettingsEntry(title: "Message tone", keywords: "notifications sound tone chirp", icon: .volume) { push(.messageTone) },
         SettingsEntry(title: "Lists", keywords: "custom chat lists family work filters", icon: .filter) { Nav.shared.push(.lists, on: .you) },
