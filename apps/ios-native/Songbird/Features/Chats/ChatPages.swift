@@ -149,12 +149,26 @@ struct RequestRow: View {
     }
 }
 
-/// Locked chats (MSG-7): behind the device's own check (Face ID or the passcode; D-0227),
-/// out of the list and search.
+/// Locked chats (MSG-78): out of the list and search, and open only with the app passcode, with
+/// the lock screen's waits after wrong tries (the core counts them). With "Unlock with Face ID"
+/// on, Face ID opens them too, as it opens the app. No passcode yet: "Set a passcode" (D-0241).
 struct LockedChatsPage: View {
     @State private var open = false
     @State private var deleting: ChatEntry?
+    /// Whether an app passcode is set; nil until read.
+    @State private var passcodeSet: Bool?
+    @State private var code = ""
+    @State private var wrong = false
+    @State private var waitMs: UInt64 = 0
+    @State private var checking = false
+    @State private var shakes = 0
     @Environment(\.sb) private var sb
+
+    /// Face ID (or Touch ID), when it's allowed to open the app lock and hasn't changed since.
+    private var bio: String? {
+        guard AppModel.shared.settings?.appLockBiometrics == true, DeviceAuth.biometricsUnchanged() else { return nil }
+        return DeviceAuth.biometryName
+    }
 
     var body: some View {
         let chats = AppModel.shared.chats.filter(\.locked)
@@ -178,21 +192,98 @@ struct LockedChatsPage: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-            } else {
-                EmptyState(icon: .lock, title: "Your locked chats", message: "Confirm it's you to see them.") {
-                    Button("Unlock") { Task { await unlock() } }.buttonStyle(.sb(.primary, .medium, fill: false))
+            } else if passcodeSet == false {
+                EmptyState(icon: .lock, title: "Your locked chats", message: "Locked chats open with your app passcode. Set one in Privacy → App lock.") {
+                    Button("Set a passcode") { SettingsIndex.push(.appLock) }.buttonStyle(.sb(.primary, .medium))
                 }
                 .frame(maxHeight: .infinity)
+            } else if passcodeSet == true {
+                entry
+            } else {
+                Color.clear
             }
         }
         .background(sb.bg)
         .navigationTitle("Locked chats")
-        .task { await unlock() }
+        .task { await load(tryBio: true) }
+        .task(id: waitMs > 0) {
+            while waitMs > 0, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                await load(tryBio: false)
+            }
+        }
+        .onChange(of: code) { _, v in
+            if v.count == Passcode.digits { submit(v) }
+        }
         .confirmDeleteChat($deleting)
     }
 
-    private func unlock() async {
-        open = await DeviceAuth.confirm("See your locked chats")
+    private var entry: some View {
+        VStack(spacing: 0) {
+            LockHero(icon: .lock).padding(.top, 24)
+            Text("Enter your passcode to see locked chats")
+                .sbFont(.body)
+                .foregroundStyle(sb.fg)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .padding(.top, 16)
+            Text(waitMs > 0 ? "Too many wrong tries. Wait \(LockScreen.wait(waitMs))." : wrong ? "That passcode isn't right." : " ")
+                .sbFont(.small)
+                .foregroundStyle(sb.destructive)
+                .multilineTextAlignment(.center)
+                .padding(.top, 6)
+                .accessibilityAddTraits(.updatesFrequently)
+            PasscodePad(code: $code, shakes: shakes, problem: wrong && code.isEmpty, disabled: checking || waitMs > 0) {
+                if let bio {
+                    PadTextKey(title: "Use \(bio)") { Task { await biometric() } }
+                        .disabled(checking || waitMs > 0)
+                }
+            }
+            .padding(.top, 16)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func load(tryBio: Bool) async {
+        guard let s = await AppModel.shared.ask({ try await $0.appLockStatus() }) else { return }
+        passcodeSet = s.on
+        waitMs = s.waitMs
+        if tryBio, s.on, s.waitMs == 0, bio != nil, !open { await biometric() }
+    }
+
+    private func biometric() async {
+        guard !checking else { return }
+        checking = true
+        let ok = await DeviceAuth.biometricMatch("See your locked chats")
+        checking = false
+        if ok {
+            _ = await AppModel.shared.run { try await $0.appLockOpened() }
+            open = true
+        }
+    }
+
+    private func submit(_ entered: String) {
+        guard !checking, waitMs == 0 else { return }
+        checking = true
+        Task {
+            let answer = await AppModel.shared.ask { try await $0.checkAppPasscode(code: entered) }
+            checking = false
+            code = ""
+            switch answer {
+            case .opened:
+                wrong = false
+                open = true
+            case .wrong(_, let wait):
+                wrong = true
+                waitMs = wait
+                shakes += 1
+            case .waiting(let wait):
+                waitMs = wait
+            case nil:
+                break
+            }
+        }
     }
 }
 

@@ -157,9 +157,17 @@ enum ChatActions {
         AppModel.shared.now { try $0.setChatLists(chat: chat.id, lists: lists) }
     }
 
+    /// Locks or unlocks a chat (MSG-65). Locking needs the app passcode, which is what opens
+    /// Locked chats (MSG-78): without one, nothing changes and the user is told.
     static func toggleLock(_ chat: ChatEntry) {
         Task {
-            guard await DeviceAuth.confirm(chat.locked ? "Unlock this chat" : "Lock this chat") else { return }
+            if !chat.locked {
+                guard let status = await AppModel.shared.ask({ try await $0.appLockStatus() }) else { return }
+                guard status.on else {
+                    toast("Set an app passcode first (Privacy → App lock): it opens locked chats.")
+                    return
+                }
+            }
             if await AppModel.shared.run({ try await $0.setLocked(chat: chat.id, locked: !chat.locked) }) {
                 toast(chat.locked ? "Chat unlocked" : "Chat locked. Find it in Locked chats.")
             }

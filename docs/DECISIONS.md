@@ -199,6 +199,27 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0241 — Locked chats open with the app passcode, not the phone's
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-65, MSG-78); supersedes D-0227's first point for
+  locked chats
+- Decided by: agent
+- Context: D-0227 opened Locked chats with Face ID or the phone's passcode. Anyone who knows
+  the phone's passcode, such as a partner or a family member, could then read them, and locked
+  chats exist to keep exactly those people out. The NSH app and `PHX-features.md` (MSG-65,
+  MSG-78) ask for the app passcode.
+- Decision:
+  - Locking a chat needs an app passcode. Without one, nothing changes and the user is told to
+    set one in Privacy → App lock.
+  - The Locked chats page asks for the app passcode. The core counts wrong tries and holds the
+    waits, shared with the lock screen ("Too many wrong tries. Wait N seconds.").
+  - With "Unlock with Face ID" on, Face ID opens the page too, as it opens the app. It is
+    refused if the enrolled faces or fingers have changed since it was turned on.
+  - With no passcode set, the page offers "Set a passcode".
+- Consequences: the phone's passcode alone no longer reveals locked chats. Turning off the app
+  lock leaves the chats locked until a passcode is set again.
+
 ## D-0240 — Group photos: a sealed blob in the group's own slot, the key inside the group
 
 - Date: 2026-12-06
@@ -442,7 +463,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 ## D-0227 — Locked chats and the app lock use the device's own check
 
 - Date: 2026-12-06
-- Status: accepted (M3 of `PHX-plan.md`, MSG-7, SET-10)
+- Status: accepted; superseded for locked chats by D-0241 (M3 of `PHX-plan.md`, MSG-7, SET-10)
 - Decided by: agent
 - Decision:
   - Locked chats open behind Face ID or the device passcode (`LAContext`,

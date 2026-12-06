@@ -349,7 +349,7 @@ struct ChatSettingsGroup: View {
                 SBRow("Chat scene", icon: .image, end: .value(sceneName ?? "None"))
             }
             .buttonStyle(.plain)
-            ToggleRow("Lock chat", subtitle: "Hide this chat behind your device lock", icon: .lock, isOn: Binding(get: { chat.locked }, set: { _ in ChatActions.toggleLock(chat) }))
+            ToggleRow("Lock chat", subtitle: "Hide it in Locked chats, behind your app passcode", icon: .lock, isOn: Binding(get: { chat.locked }, set: { _ in ChatActions.toggleLock(chat) }))
             // Per person (SET-20): only while nudges are allowed at all, in a direct chat.
             if chat.kind == .direct, model.settings?.nudges ?? true, let on = nudges {
                 ToggleRow("Nudges", subtitle: on ? "\(chat.displayTitle) can nudge you, and you can nudge them" : "Their nudges don't reach you, and you can't nudge them. They aren't told.", icon: .zap, isOn: Binding(get: { on }, set: setNudges))
