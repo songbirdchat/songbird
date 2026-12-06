@@ -23,7 +23,9 @@ struct SBPage<Content: View>: View {
 /// rows' text, as iOS insets it (NSH puts it on the card's edge; iOS's own is kept here).
 struct SectionTitle: View {
     let text: String
-    init(_ text: String) { self.text = text }
+    /// 32 over a card (the platform's grouped inset); 16 over plain rows on the page.
+    var inset: CGFloat = 32
+    init(_ text: String, inset: CGFloat = 32) { self.text = text; self.inset = inset }
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -31,7 +33,7 @@ struct SectionTitle: View {
             .sbFont(.small)
             .tracking(0.3)
             .foregroundStyle(sb.mutedFg)
-            .padding(.horizontal, 32)
+            .padding(.horizontal, inset)
             .padding(.top, 20)
             .padding(.bottom, 8)
             .accessibilityAddTraits(.isHeader)

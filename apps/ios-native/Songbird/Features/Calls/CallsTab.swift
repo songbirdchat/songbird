@@ -43,59 +43,79 @@ struct CallsTab: View {
 
     var body: some View {
         let calls = model.callHistory.filter { !missedOnly || $0.direction == .missed }
+        // NSH's quiet list: rows on the page itself, no separators; the link rows sit on
+        // their own cards above it. The All/Missed switch stays the system segmented control.
         List {
-            Section {
+            Group {
                 Picker("Calls", selection: $missedOnly) {
                     Text("All").tag(false)
                     Text("Missed").tag(true)
                 }
                 .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
-            }
-            Section {
-                Button { creating = true } label: {
-                    HStack(spacing: 12) {
-                        Glyph(.link, size: 20).foregroundStyle(sb.primary)
-                            .frame(width: 40, height: 40).background(sb.accent, in: Circle())
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Create call link").foregroundStyle(sb.fg)
-                            Text("Anyone with the link can join").font(.footnote).foregroundStyle(sb.mutedFg)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                SBGroup {
+                    Button { creating = true } label: {
+                        HStack(spacing: 12) {
+                            Glyph(.link, size: 20).foregroundStyle(sb.primary)
+                                .frame(width: 40, height: 40).background(sb.accent, in: Circle())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Create call link").sbFont(.body).foregroundStyle(sb.fg)
+                                Text("Anyone with the link can join").sbFont(.small).foregroundStyle(sb.mutedFg)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 60)
+                    }
+                    .buttonStyle(RowPress())
+                }
+                .padding(.top, 12)
+                if !links.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SectionTitle("Call links")
+                        SBGroup(inset: 68) {
+                            ForEach(links, id: \.url) { link in
+                                CallLinkRow(link: link) { await loadLinks() }
+                            }
                         }
                     }
                 }
-            }
-            if !links.isEmpty {
-                Section("Call links") {
-                    ForEach(links, id: \.url) { link in
-                        CallLinkRow(link: link) { await loadLinks() }
-                    }
-                }
-            }
-            Section {
+                SectionTitle(missedOnly ? "Missed" : "Recent", inset: 16)
                 if calls.isEmpty {
                     EmptyState(icon: missedOnly ? .phoneMissed : .calls,
                                title: missedOnly ? "No missed calls" : "No calls yet",
                                message: missedOnly ? "Calls you didn't answer show here." : "Start a call from a chat, or with New call.")
                         .frame(maxWidth: .infinity)
-                        .listRowBackground(Color.clear)
+                        .padding(.vertical, 32)
                 }
-                ForEach(calls, id: \.id) { c in
-                    CallRow(call: c)
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                Task { await model.run { try await $0.clearCallHistory(ids: [c.id]) } }
-                            } label: { Label("Delete", systemImage: "trash") }
-                        }
-                }
-            } header: {
-                Text(missedOnly ? "Missed" : "Recent")
-            } footer: {
-                Text("Your call history is end-to-end encrypted and synced across your devices.")
-                    .padding(.top, 8)
             }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            ForEach(calls, id: \.id) { c in
+                CallRow(call: c)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            Task { await model.run { try await $0.clearCallHistory(ids: [c.id]) } }
+                        } label: { Label("Delete", systemImage: "trash") }
+                    }
+            }
+            Footnote("Your call history is end-to-end encrypted and synced across your devices.")
+                .padding(.horizontal, -16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(sb.bg)
+        .environment(\.defaultMinListRowHeight, 0)
         .navigationTitle("Calls")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -144,9 +164,9 @@ private struct CallLinkRow: View {
                     Glyph(.link, size: 18).foregroundStyle(sb.onSecondary)
                         .frame(width: 40, height: 40).background(sb.secondary, in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(link.name).foregroundStyle(sb.fg).lineLimit(1)
+                        Text(link.name).sbFont(.body).foregroundStyle(sb.fg).lineLimit(1)
                         Text(link.lobby ? "Admins admit people" : "Anyone with the link joins")
-                            .font(.footnote).foregroundStyle(sb.mutedFg).lineLimit(1)
+                            .sbFont(.small).foregroundStyle(sb.mutedFg).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -155,6 +175,9 @@ private struct CallLinkRow: View {
             IconButton(.copy, "Copy link to \(link.name)") { copyText(link.url, done: "Link copied") }
             IconButton(.trash, "Revoke \(link.name)") { revoking = true }
         }
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .frame(minHeight: 60)
         .confirmationDialog("Revoke “\(link.name)”?", isPresented: $revoking, titleVisibility: .visible) {
             Button("Revoke", role: .destructive) {
                 Task {
@@ -179,15 +202,17 @@ private struct CallRow: View {
         let d = callDirection(call)
         let chat = AppModel.shared.chat(call.chat)
         let when = Times.when(call.atMs)
-        HStack(spacing: 12) {
+        HStack(spacing: 0) {
             Button { Nav.shared.push(.callInfo(call.id)) } label: {
                 HStack(spacing: 12) {
                     Avatar(name: call.title, id: call.chat, size: 48, photo: call.group ? nil : AppModel.shared.photo(of: call.chat), group: call.group)
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             Text(call.title).sbFont(.body, .medium).foregroundStyle(sb.fg).lineLimit(1)
                             if call.group { Tag(text: "Group") }
                         }
+                        // One line: the glyph and word (red only for a missed call), then when
+                        // and how long in tabular figures, 14 on an 18 line.
                         HStack(spacing: 4) {
                             HStack(spacing: 4) {
                                 Glyph(d.icon, size: 14)
@@ -197,13 +222,17 @@ private struct CallRow: View {
                             Text(call.secs > 0 ? "· \(when) · \(callLength(call.secs))" : "· \(when)")
                                 .monospacedDigit().foregroundStyle(sb.mutedFg).lineLimit(1)
                         }
-                        .sbFont(.small)
+                        .sbFont(.preview)
+                        .lineSpacing(1)
                     }
                     Spacer(minLength: 0)
                 }
-                .contentShape(Rectangle())
+                .padding(.leading, 16)
+                .padding(.trailing, 4)
+                .padding(.vertical, 8)
+                .frame(minHeight: 72)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RowPress())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(call.title), \(callKindLine(call)), \(when)\(call.group ? ", group call" : "")")
             .accessibilityAddTraits(.isButton)
@@ -211,6 +240,7 @@ private struct CallRow: View {
                 IconButton(call.video ? .video : .phone, "\(call.video ? "Video call" : "Voice call") \(call.title)") {
                     CallCenter.shared.call(chat, video: call.video)
                 }
+                .padding(.trailing, 8)
             }
         }
     }
