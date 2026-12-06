@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         MainActor.assumeIsolated {
             // PushKit first: a ring's push that launched the app is lost without it.
             CallCenter.shared.start()
+            TempFiles.sweep()
             Shield.shared.start()
             AppModel.shared.start()
             UNUserNotificationCenter.current().delegate = NotificationRouter.shared
@@ -98,4 +99,20 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
+}
+
+/// What the app left in its temporary folder last time: files opened to share or preview,
+/// videos picked to send, voice notes recorded, an exported recovery key or account report.
+/// They are copies, decrypted for the moment they were needed; nothing there is in use at
+/// launch, so all of it goes, in the background.
+enum TempFiles {
+    static func sweep() {
+        let tmp = FileManager.default.temporaryDirectory
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            for url in (try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? [] {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
 }
