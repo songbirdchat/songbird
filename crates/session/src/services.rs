@@ -137,7 +137,10 @@ pub(crate) async fn start(
         );
     }
     watch_calls(shared, actor, records, &views);
-    let _ = net;
+    views
+        .presence
+        .start(actor, net, &views.settings, views.focus.get())
+        .await;
 }
 
 /// An incoming call rings as a notice (the desktop shows it; the phones' call screens
@@ -214,6 +217,7 @@ impl Hooks {
     /// joined here.
     pub(crate) fn connected(&self) {
         self.records.schedule();
+        self.views.presence.connected(self.views.focus.get());
         let (actor, records, views) = (
             self.actor.clone(),
             Arc::clone(&self.records),
@@ -260,11 +264,20 @@ impl Hooks {
     /// After something arrived and was stored.
     pub(crate) fn received(&self, r: &Received) {
         match r {
+            // Presence changes nothing stored: no rebuild.
+            Received::Presence { account, presence } => {
+                self.views.presence.received(*account, presence);
+                return;
+            }
             Received::Message(row) => {
                 let keep = self.views.settings.get().keep_archived;
                 chats::on_message(&self.records, keep, &row.chat);
                 if first_sight(row.author) {
                     self.refresh_profile(row.author);
+                    // A chat with a new contact: presence may reach them once they share
+                    // their profile key.
+                    let presence = Arc::clone(&self.views.presence);
+                    tokio::spawn(async move { presence.refresh().await });
                 }
                 self.auto_download(row);
             }

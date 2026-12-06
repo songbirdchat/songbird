@@ -53,6 +53,8 @@ pub(crate) struct Views {
     pub(crate) transfer: Observable<crate::backup::TransferState>,
     /// The plan as last read (`plans.rs`).
     pub(crate) plan: Observable<crate::plans::Entitlement>,
+    /// The user's presence and their contacts' (`presence.rs`).
+    pub(crate) presence: Arc<crate::presence::Presence>,
     dirty: Notify,
 }
 
@@ -73,6 +75,7 @@ impl Views {
             backup: Observable::new(crate::backup::BackupStatus::default()),
             transfer: Observable::new(crate::backup::TransferState::default()),
             plan: Observable::new(crate::plans::Entitlement::default()),
+            presence: Arc::new(crate::presence::Presence::new()),
             dirty: Notify::new(),
         })
     }
@@ -101,5 +104,6 @@ impl Views {
         self.uploads.reset();
         self.backup.set(crate::backup::BackupStatus::default());
         self.plan.set(crate::plans::Entitlement::default());
+        self.presence.stop();
     }
 }

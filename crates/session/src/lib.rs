@@ -37,6 +37,7 @@ mod onboarding;
 mod plans;
 mod platform;
 mod prefs;
+mod presence;
 mod preview;
 mod profile;
 mod push;
@@ -98,6 +99,7 @@ pub use crate::plans::{
 };
 pub use crate::platform::{Platform, PlatformError, VaultKey};
 pub use crate::prefs::ServerSettings;
+pub use crate::presence::{PresenceChoice, Seen};
 pub use crate::profile::{Known, MyProfile, StatusLine};
 pub use crate::profile::{MAX_ABOUT_CHARS, MAX_NAME_CHARS, MAX_STATUS_CHARS};
 pub use crate::security::{ChatNotice, ChatNoticeKind, SecurityAlert};

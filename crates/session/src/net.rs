@@ -71,7 +71,7 @@ impl Api {
         &self.endpoint
     }
 
-    fn url(&self, path_or_url: &str) -> String {
+    pub(crate) fn url(&self, path_or_url: &str) -> String {
         if path_or_url.starts_with("https://") || path_or_url.starts_with("http://") {
             path_or_url.to_owned()
         } else {

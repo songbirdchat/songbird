@@ -300,7 +300,13 @@ pub(crate) fn badge(list: &[chats::ChatItem]) -> u32 {
 impl crate::core::Core {
     /// The app came to the front (`true`) or went away: a chat open in front isn't notified.
     pub fn set_app_focused(&self, focused: bool) {
-        self.shared().views.focus.set(focused);
+        let views = &self.shared().views;
+        if views.focus.get() == focused {
+            return;
+        }
+        views.focus.set(focused);
+        // The presence rules spawn on the core's runtime, never the caller's thread.
+        views.presence.set_focused(focused);
     }
 
     /// The app icon's badge: unread messages in chats that aren't muted or archived.

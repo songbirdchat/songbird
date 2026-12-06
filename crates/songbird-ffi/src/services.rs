@@ -1303,6 +1303,101 @@ pub struct SyncProblem {
     pub problem: Option<String>,
 }
 
+// ---------------------------------------------------------------------- presence
+
+/// What the user chose for themselves (SET-1's presence pills).
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresenceChoice {
+    /// Online while the app is in front.
+    Online,
+    /// Away.
+    Away,
+    /// Busy.
+    Busy,
+    /// Invisible: nothing is ever sent.
+    Invisible,
+}
+
+impl From<core::PresenceChoice> for PresenceChoice {
+    fn from(c: core::PresenceChoice) -> Self {
+        match c {
+            core::PresenceChoice::Online => Self::Online,
+            core::PresenceChoice::Away => Self::Away,
+            core::PresenceChoice::Busy => Self::Busy,
+            core::PresenceChoice::Invisible => Self::Invisible,
+        }
+    }
+}
+
+impl From<PresenceChoice> for core::PresenceChoice {
+    fn from(c: PresenceChoice) -> Self {
+        match c {
+            PresenceChoice::Online => Self::Online,
+            PresenceChoice::Away => Self::Away,
+            PresenceChoice::Busy => Self::Busy,
+            PresenceChoice::Invisible => Self::Invisible,
+        }
+    }
+}
+
+/// What a contact's presence shows.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresenceState {
+    /// Their app is in front.
+    Online,
+    /// Away.
+    Away,
+    /// Busy.
+    Busy,
+    /// Offline since `last_seen_ms`.
+    LastSeen,
+    /// Offline, when not shared.
+    Recently,
+}
+
+/// One contact's presence, as their app last said.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactPresence {
+    pub account: Vec<u8>,
+    pub state: PresenceState,
+    /// With [`PresenceState::LastSeen`]: the minute (ms); else 0.
+    pub last_seen_ms: u64,
+}
+
+/// Every contact presence has been heard from.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PresenceList {
+    pub contacts: Vec<ContactPresence>,
+}
+
+impl From<std::collections::HashMap<[u8; 16], core::Seen>> for PresenceList {
+    fn from(m: std::collections::HashMap<[u8; 16], core::Seen>) -> Self {
+        let mut contacts: Vec<ContactPresence> = m
+            .into_iter()
+            .map(|(account, seen)| {
+                let (state, last_seen_ms) = match seen {
+                    core::Seen::Online => (PresenceState::Online, 0),
+                    core::Seen::Away => (PresenceState::Away, 0),
+                    core::Seen::Busy => (PresenceState::Busy, 0),
+                    core::Seen::LastSeen(at) => (PresenceState::LastSeen, at),
+                    core::Seen::Recently => (PresenceState::Recently, 0),
+                };
+                ContactPresence {
+                    account: account.to_vec(),
+                    state,
+                    last_seen_ms,
+                }
+            })
+            .collect();
+        contacts.sort_by(|a, b| a.account.cmp(&b.account));
+        Self { contacts }
+    }
+}
+
 // ---------------------------------------------------------------------- streams
 
 /// The services' state streams.
@@ -1316,6 +1411,8 @@ pub(crate) struct Streams {
     calls: Arc<EventSubscription<CallHistory>>,
     key_log: Arc<EventSubscription<KeyLogState>>,
     uploads: Arc<EventSubscription<UploadList>>,
+    presence: Arc<EventSubscription<PresenceChoice>>,
+    contact_presence: Arc<EventSubscription<PresenceList>>,
 }
 
 impl Streams {
@@ -1330,6 +1427,8 @@ impl Streams {
             calls: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             key_log: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             uploads: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+            presence: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+            contact_presence: Arc::new(EventSubscription::new(STREAM_BUFFER)),
         }
     }
 
@@ -1369,6 +1468,18 @@ impl Streams {
             core.key_log_forked().changes(),
             &self.key_log,
             |forked| KeyLogState { forked },
+        );
+        feed(
+            core,
+            core.presence().changes(),
+            &self.presence,
+            PresenceChoice::from,
+        );
+        feed(
+            core,
+            core.contact_presence().changes(),
+            &self.contact_presence,
+            PresenceList::from,
         );
         feed(core, core.uploads().changes(), &self.uploads, |u| {
             UploadList {
@@ -1776,6 +1887,40 @@ impl SongbirdCore {
     pub async fn clear_status(&self) -> Result<(), CoreFailure> {
         self.on_core(|core| async move { core.clear_status().await })
             .await
+    }
+
+    /// What the user chose for themselves now (online, away, busy, invisible).
+    pub fn presence(&self) -> PresenceChoice {
+        self.core()
+            .map(|c| c.presence().get())
+            .unwrap_or_default()
+            .into()
+    }
+
+    /// The choice from now on.
+    #[ffi_stream(item = PresenceChoice)]
+    pub fn presence_changes(&self) -> Arc<EventSubscription<PresenceChoice>> {
+        Arc::clone(&self.views.presence)
+    }
+
+    /// Sets online, away, busy or invisible: told to the contacts the privacy settings allow,
+    /// and invisible tells nobody anything.
+    pub async fn set_presence(&self, choice: PresenceChoice) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.set_presence(choice.into()).await })
+            .await
+    }
+
+    /// The contacts' presence now, as their apps last said.
+    pub fn contact_presence(&self) -> PresenceList {
+        self.core()
+            .map(|c| c.contact_presence().get().into())
+            .unwrap_or_default()
+    }
+
+    /// The contacts' presence from now on.
+    #[ffi_stream(item = PresenceList)]
+    pub fn contact_presences(&self) -> Arc<EventSubscription<PresenceList>> {
+        Arc::clone(&self.views.contact_presence)
     }
 
     /// What this device knows about an account.
