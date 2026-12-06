@@ -21,7 +21,7 @@ enum SettingsPage: Hashable {
     case linkedDevices(String?)
     case backups, transfer, restore
     case subscription, manageSubscription, family
-    case invites, inviteFriend, serverConnection
+    case invites, inviteFriend, serverConnection, standing
     case help, contactUs, supportLog, ticket(SupportTicket), licences, licence(Licences.Component)
 }
 
@@ -70,6 +70,7 @@ struct SettingsDestination: View {
         case .invites: InvitesPage()
         case .inviteFriend: InviteFriendPage()
         case .serverConnection: ServerConnectionPage()
+        case .standing: StandingPage()
         case .help: HelpPage()
         case .contactUs: ContactPage()
         case .supportLog: SupportLogPage()

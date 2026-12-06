@@ -53,6 +53,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Invites", keywords: "invite codes beta friends joined left", icon: .gift) { push(.invites) },
         SettingsEntry(title: "Help and feedback", keywords: "help support faq articles contact us question problem bug feedback ticket", icon: .helpCircle) { push(.help) },
         SettingsEntry(title: "Contact us", keywords: "help support message ticket bug problem logs", icon: .send) { push(.contactUs) },
+        SettingsEntry(title: "Account status", keywords: "standing limited suspended restricted banned appeal moderation", icon: .shieldCheck) { push(.standing) },
         SettingsEntry(title: "Server connection", keywords: "server connection connected delivery reconnect endpoint address self-host own server account device id", icon: .server) { push(.serverConnection) },
         SettingsEntry(title: "App version and licences", keywords: "about version build open source licenses licences credits", icon: .info) { push(.licences) },
         SettingsEntry(title: "Family", keywords: "plan family seats share plus invite join leave", icon: .users) { push(.family) },

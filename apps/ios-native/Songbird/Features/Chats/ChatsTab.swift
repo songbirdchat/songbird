@@ -66,6 +66,12 @@ struct ChatsTab: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
+            if let standing = model.plan?.standing, standing != .good {
+                StandingBanner(standing: standing)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
             if let problem = model.syncProblem {
                 Banner(tone: .warning, icon: .alert, text: problem)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
