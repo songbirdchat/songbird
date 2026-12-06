@@ -90,6 +90,8 @@ struct ProfilePage: View {
                 .padding(.top, 16)
                 Footnote("Anyone with your link or QR code can start a chat with you. Reset it if it gets around.")
             }
+
+            ProfileLinks()
         }
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
@@ -337,5 +339,75 @@ struct StatusSheet: View {
     private func clear() {
         dismiss()
         Task { _ = await model.run { try await $0.clearStatus() } }
+    }
+}
+
+/// Your links (SET-5): your website and the like, on your end-to-end encrypted profile, five at
+/// most. Saved with your settings, so every device shows the same list.
+private struct ProfileLinks: View {
+    @State private var model = AppModel.shared
+    @State private var draft = ""
+    @Environment(\.sb) private var sb
+
+    /// The core's own limits (`content::MAX_LINKS`, `MAX_LINK`).
+    static let most = 5
+    static let longest = 256
+
+    private var links: [String] { model.settings?.links ?? [] }
+    private var candidate: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The core's rule: a dot, no spaces, more than 3 characters.
+    private var valid: Bool { candidate.count > 3 && candidate.contains(".") && !candidate.contains(where: \.isWhitespace) }
+    private var duplicate: Bool { links.contains { $0.caseInsensitiveCompare(candidate) == .orderedSame } }
+
+    var body: some View {
+        SectionTitle("Links")
+        if !links.isEmpty {
+            SBGroup {
+                ForEach(links, id: \.self) { l in
+                    SBRow(title: l, subtitle: nil, end: .none, danger: false, action: nil, leading: { IconTile(icon: .link) }) {
+                        Button { remove(l) } label: {
+                            Glyph(.close, size: 16).foregroundStyle(sb.mutedFg).frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(PressDim())
+                        .accessibilityLabel("Remove \(l)")
+                    }
+                }
+            }
+        }
+        if links.count < Self.most {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    SBField(placeholder: "Add a link", text: $draft, keyboard: .URL, autocap: .never, autocorrect: false, limit: Self.longest, submit: add)
+                    Button("Add", action: add)
+                        .buttonStyle(.sb(.secondary, .medium, fill: false))
+                        .disabled(!valid || duplicate)
+                }
+                Text(help).sbFont(.small).foregroundStyle(problem ? sb.destructive : sb.mutedFg)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, links.isEmpty ? 0 : 12)
+        } else {
+            Footnote("You can add up to \(Self.most) links. Remove one to add another.")
+        }
+    }
+
+    private var problem: Bool { !candidate.isEmpty && (!valid || duplicate) }
+
+    private var help: String {
+        if duplicate { return "That link is already on your profile." }
+        if !candidate.isEmpty && !valid { return "A link needs a dot and no spaces, like example.com." }
+        return "Your website or another page about you. People who can see your profile see these."
+    }
+
+    private func add() {
+        guard valid, !duplicate, links.count < Self.most else { return }
+        let l = candidate
+        model.change { $0.links.append(l) }
+        draft = ""
+    }
+
+    private func remove(_ l: String) {
+        model.change { $0.links.removeAll { $0 == l } }
     }
 }
