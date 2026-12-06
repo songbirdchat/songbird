@@ -1143,6 +1143,16 @@ pub struct BroadcastList {
     pub members: Vec<u64>,
 }
 
+/// What sending to a broadcast list did.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BroadcastSent {
+    /// The people it went to.
+    pub sent: u32,
+    /// The people it skipped: they haven't saved this account, or are blocked.
+    pub skipped: u32,
+}
+
 /// Every setting.
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2343,6 +2353,18 @@ impl SongbirdCore {
                     description: c.description,
                 })
             })
+    }
+
+    /// Sends `text` to each person on broadcast list `list` who saved this account, each in
+    /// their own chat.
+    pub async fn send_broadcast(
+        &self,
+        list: u64,
+        text: String,
+    ) -> Result<BroadcastSent, CoreFailure> {
+        self.on_core(move |core| async move { core.send_broadcast(list, text).await })
+            .await
+            .map(|(sent, skipped)| BroadcastSent { sent, skipped })
     }
 
     /// Sends a text, replying to a message when `reply_author` and `reply_id` are set: its id.

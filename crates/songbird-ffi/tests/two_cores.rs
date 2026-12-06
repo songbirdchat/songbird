@@ -29,8 +29,8 @@ use std::time::Duration;
 
 use songbird_ffi::media::{AudioInput, LiveKitMedia};
 use songbird_session::{
-    Account, CallDirection, CallError, CallPhase, CallState, Config, Core, CoreError, CoreEvent,
-    EndReason, Endpoint, Lifecycle, Link, MessengerError, Received, Status,
+    Account, Broadcast, CallDirection, CallError, CallPhase, CallState, Config, Core, CoreError,
+    CoreEvent, EndReason, Endpoint, Lifecycle, Link, MessengerError, Received, Status,
 };
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -370,6 +370,54 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
     assert_eq!(
         (busy_call.direction, busy_call.secs),
         (CallDirection::Outgoing, 0)
+    );
+
+    // --- A broadcast list reaches only the members who saved the sender (SET-18).
+    let ui_id = |id: [u8; 16]| {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&id[..8]);
+        u64::from_be_bytes(b) | (1 << 63)
+    };
+    let mut settings = carol.core().settings().get();
+    settings.broadcasts.push(Broadcast {
+        id: 7,
+        name: "Everyone".into(),
+        members: vec![ui_id(a.id), ui_id(b.id)],
+    });
+    carol.core().set_settings(settings).await.unwrap();
+    // Bob accepted carol, which shared his key; carol has no chat with alice, so no key.
+    assert_eq!(
+        carol
+            .core()
+            .send_broadcast(7, "carol's news".into())
+            .await
+            .unwrap(),
+        (1, 1)
+    );
+    bob.receives(c.id, "carol's news").await;
+    let mut settings = bob.core().settings().get();
+    settings.broadcasts.push(Broadcast {
+        id: 8,
+        name: "Friends".into(),
+        members: vec![ui_id(a.id), ui_id(c.id)],
+    });
+    bob.core().set_settings(settings).await.unwrap();
+    // Alice and carol both wrote to bob, which shares their keys.
+    assert_eq!(
+        bob.core()
+            .send_broadcast(8, "bob's news".into())
+            .await
+            .unwrap(),
+        (2, 0)
+    );
+    alice.receives(b.id, "bob's news").await;
+    carol.receives(b.id, "bob's news").await;
+    assert!(
+        bob.core()
+            .send_broadcast(99, "nobody".into())
+            .await
+            .is_err(),
+        "a list that isn't there was sent to"
     );
 
     // --- A restarted core keeps its account, its keys and its messages.

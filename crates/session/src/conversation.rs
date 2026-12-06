@@ -783,6 +783,57 @@ impl Core {
         Ok(id)
     }
 
+    /// Sends `text` to everyone on broadcast list `list`, each in their own chat, as if written
+    /// to them alone. Only people who saved this account (shared their profile key) get it, and
+    /// never someone blocked; the answer is how many it went to and how many it skipped (a member
+    /// with no chat here can't have saved this account either).
+    ///
+    /// # Errors
+    /// [`CoreError`]: the list is gone, or the text is not sendable.
+    pub async fn send_broadcast(&self, list: u64, text: String) -> Result<(u32, u32), CoreError> {
+        check_text(&text)?;
+        let members = self
+            .settings()
+            .get()
+            .broadcasts
+            .iter()
+            .find(|b| b.id == list)
+            .map(|b| b.members.clone())
+            .ok_or(CoreError::Invalid("that broadcast list is gone"))?;
+        let members_len = members.len();
+        let s = self.session()?;
+        // Each member is kept by its NSH chat id; find their direct chats, and who saved us.
+        let targets = s
+            .actor
+            .with(
+                move |m| -> songbird_app_core::Result<Vec<([u8; 16], bool)>> {
+                    let mut out = Vec::new();
+                    for row in m.store.chats()? {
+                        if row.group || !members.contains(&ui_id(&row.id)) {
+                            continue;
+                        }
+                        let reachable = !m.store.is_blocked(&row.id)?
+                            && m.store.profile_key(&row.id)?.is_some();
+                        out.push((row.id, reachable));
+                    }
+                    Ok(out)
+                },
+            )
+            .await??;
+        let mut sent = 0u32;
+        let mut skipped =
+            u32::try_from(members_len.saturating_sub(targets.len())).unwrap_or(u32::MAX);
+        for (chat, reachable) in targets {
+            if reachable {
+                self.send_text(chat, text.clone(), None).await?;
+                sent += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        Ok((sent, skipped))
+    }
+
     /// Sends a text to `chat`, replying to `reply_to` (its author and id) when set; the answer
     /// is the message's id. Stored at once as sending; without a connection it waits queued.
     ///
