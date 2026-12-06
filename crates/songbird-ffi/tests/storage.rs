@@ -149,7 +149,7 @@ async fn storage_lists_and_frees_files_and_usage_counts_the_traffic() {
         Err(CoreError::Invalid(_))
     ));
     // The sender's own copy is untouched.
-    assert_eq!(ana.core.file(b.id, id, 0).await.unwrap().len(), 30_000);
+    assert_eq!(ana.core.file(a.id, id, 0).await.unwrap().len(), 30_000);
 
     // --- Reset starts again from zero.
     ben.core.reset_network_usage().await.unwrap();
