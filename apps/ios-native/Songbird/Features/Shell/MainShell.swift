@@ -39,6 +39,7 @@ enum Route: Hashable {
     case community(Data)
     case callInfo(Data)
     case newCall
+    case settings(SettingsPage)
 }
 
 /// Where the app is: the tab, and each tab's stack of pages.
@@ -197,6 +198,7 @@ struct MainShell: View {
         case .community(let id): CommunityScreen(communityId: id)
         case .callInfo(let id): CallInfoPage(callId: id)
         case .newCall: NewCallPage()
+        case .settings(let page): SettingsDestination(page: page)
         }
     }
 }
