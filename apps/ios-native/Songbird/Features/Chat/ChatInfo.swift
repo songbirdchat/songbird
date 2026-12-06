@@ -422,6 +422,9 @@ struct SafetyNumberSheet: View {
     @State private var scanning = false
     /// What the last scan found: the numbers match (`true`) or not.
     @State private var scanned: Bool?
+    /// Their safety key changed since this device pinned it (DEV-4).
+    @State private var keyChanged = false
+    @State private var accepting = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sb) private var sb
 
@@ -447,6 +450,17 @@ struct SafetyNumberSheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
                 .padding(.top, 24)
+
+                if keyChanged {
+                    VStack(spacing: 12) {
+                        Banner(tone: .info, icon: .info, text: "\(first)'s safety number changed. This usually means they reinstalled Songbird or got a new phone. Compare the new number to be sure.")
+                        Button(accepting ? "Accepting…" : "Accept the new safety number", action: accept)
+                            .buttonStyle(.sb(.secondary, .medium))
+                            .disabled(accepting)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                }
 
                 if let number {
                     let groups = OnboardingRules.groups(number.digits.filter(\.isNumber), of: 5)
@@ -495,7 +509,10 @@ struct SafetyNumberSheet: View {
             .navigationTitle("Safety number")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task { number = try? await model.core?.safetyNumber(account: account) }
+            .task {
+                number = try? await model.core?.safetyNumber(account: account)
+                keyChanged = (try? await model.core?.identityChanged(account: account)) ?? false
+            }
             .sheet(isPresented: $scanning) {
                 ScannerSheet(title: "Scan code") { text in
                     scanning = false
@@ -515,6 +532,21 @@ struct SafetyNumberSheet: View {
             } message: {
                 Text("This is not \(first)'s current code. Make sure you scan the code on their screen now, in person.")
             }
+        }
+    }
+
+    /// Takes their new key (DEV-4): the chat goes on, unverified, with the new number shown.
+    private func accept() {
+        accepting = true
+        Task {
+            defer { accepting = false }
+            guard await AppModel.shared.run({ try await $0.acceptIdentityChange(account: account) }) else { return }
+            keyChanged = false
+            if let fresh = try? await AppModel.shared.core?.safetyNumber(account: account) {
+                number = fresh
+                changed(fresh)
+            }
+            toast("New safety number accepted. Compare it with \(firstWord(name)) to verify again.")
         }
     }
 
