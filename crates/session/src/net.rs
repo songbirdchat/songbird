@@ -1,0 +1,380 @@
+//! The network as app-core's `Messenger` needs it ([`CoreNet`]): the api over the core's HTTP
+//! client, signed by this device, and the delivery connection. Carried over from the NSH app's
+//! `AppNet` (`apps/ui/src/backend/chat.rs`), with its lessons: reads sent as POSTs go once more
+//! when a dead connection runs them out of time, and a send the server doesn't answer reconnects.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use aws_lc_rs::signature::Ed25519KeyPair;
+use songbird_app_core::messenger::{DeviceIdBytes, Net};
+use songbird_app_core::{Error as CoreError, Result as CoreResult};
+use songbird_proto::frame::{Recipient, SendHints, SendPayload, SendStatus};
+use songbird_types::DeviceId;
+
+use crate::delivery::Delivery;
+use crate::endpoint::Endpoint;
+use crate::http::{Http, HttpError, Request, Response};
+use crate::wire;
+
+/// app-core's calls that only read, though sent as POSTs (D-0187): a second try after a dead
+/// connection wastes at most a fetched key, which is refilled.
+const POST_READS: &[&str] = &[
+    "/v1/communities/state",
+    "/v1/devices/identity",
+    "/v1/devices/list/fetch",
+    "/v1/groups/ds",
+    "/v1/groups/log",
+    "/v1/groups/state",
+    "/v1/keypackages/fetch",
+    "/v1/keys/fetch",
+    "/v1/kt/audit",
+    "/v1/kt/lookup",
+    "/v1/kt/roots",
+];
+
+/// How long a send over delivery waits for the server's answer before the connection is taken
+/// for dead and made again. What wasn't confirmed stays queued and goes again with its key.
+pub(crate) const SEND_DEADLINE: Duration = Duration::from_secs(15);
+
+/// How long an API call may take: 20 s, and its body's time at a slow 32 KiB/s (the NSH app's
+/// rule, found on an iPhone: a lookup over a dead connection spun for the system's minute).
+#[must_use]
+pub(crate) fn api_deadline(body_len: usize) -> Duration {
+    Duration::from_secs(20 + u64::try_from(body_len / (32 << 10)).unwrap_or(u64::MAX / 2))
+}
+
+/// How long an attachment's upload or download may take: a minute, and its body's time at a
+/// slow 16 KiB/s. Downloads don't know their size first, so they get the most an attachment
+/// may be ([`crate::http::MAX_BODY`]) at that rate.
+fn transfer_deadline(body_len: usize) -> Duration {
+    Duration::from_secs(60 + u64::try_from(body_len / (16 << 10)).unwrap_or(u64::MAX / 2))
+}
+
+/// The api as this core reaches it: unsigned (registration, downloads) or signed by a device.
+#[derive(Debug, Clone)]
+pub struct Api {
+    http: Http,
+    endpoint: Arc<Endpoint>,
+}
+
+impl Api {
+    /// The api of `endpoint`, over `http`.
+    #[must_use]
+    pub fn new(http: Http, endpoint: Arc<Endpoint>) -> Self {
+        Self { http, endpoint }
+    }
+
+    /// The endpoint.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    fn url(&self, path_or_url: &str) -> String {
+        if path_or_url.starts_with("https://") || path_or_url.starts_with("http://") {
+            path_or_url.to_owned()
+        } else {
+            format!("{}{path_or_url}", self.endpoint.api)
+        }
+    }
+
+    /// An unsigned request; a `GET` that runs out of time goes once more (the one that hung
+    /// closed its dead connection, so the second gets a fresh one).
+    ///
+    /// # Errors
+    /// [`HttpError`].
+    pub async fn unsigned(
+        &self,
+        method: &str,
+        path_or_url: &str,
+        body: Option<(&str, Vec<u8>)>,
+        deadline: Duration,
+    ) -> Result<Response, HttpError> {
+        let mut req = Request::new(method, self.url(path_or_url));
+        if let Some((content_type, body)) = body {
+            req = req.header("content-type", content_type).body(body);
+        }
+        let again = (method == "GET").then(|| req.clone());
+        match self.http.send(req, deadline).await {
+            Err(HttpError::Timeout) if again.is_some() => match again {
+                Some(r) => self.http.send(r, deadline).await,
+                None => Err(HttpError::Timeout),
+            },
+            r => r,
+        }
+    }
+}
+
+/// This device's request-signing key.
+pub struct Signer {
+    device: [u8; 16],
+    key: Ed25519KeyPair,
+}
+
+impl std::fmt::Debug for Signer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Signer").finish_non_exhaustive()
+    }
+}
+
+impl Signer {
+    /// From the device's id and its Ed25519 seed; `None` if the seed is refused.
+    #[must_use]
+    pub fn new(device: [u8; 16], seed: &[u8; 32]) -> Option<Self> {
+        Some(Self {
+            device,
+            key: wire::ed25519(seed)?,
+        })
+    }
+}
+
+/// The network the core's `Messenger` runs on.
+#[derive(Debug, Clone)]
+pub struct CoreNet {
+    api: Api,
+    signer: Arc<Signer>,
+    delivery: Delivery,
+}
+
+impl CoreNet {
+    /// Over `api`, signed by `signer`, sending through `delivery`.
+    #[must_use]
+    pub fn new(api: Api, signer: Arc<Signer>, delivery: Delivery) -> Self {
+        Self {
+            api,
+            signer,
+            delivery,
+        }
+    }
+
+    /// The api.
+    #[must_use]
+    pub fn api(&self) -> &Api {
+        &self.api
+    }
+
+    /// A request signed afresh (the server takes each signature once).
+    fn signed_request(&self, method: &str, path: &str, body: Option<Vec<u8>>) -> Request {
+        let (auth, digest) = wire::sign_request(
+            &self.signer.key,
+            &self.signer.device,
+            &self.api.endpoint.api_name,
+            method,
+            path,
+            wire::now_ms(),
+            body.as_deref(),
+        );
+        let mut req = Request::new(method, self.api.url(path)).header("authorization", auth);
+        if let Some(d) = digest {
+            req = req.header("x-songbird-content-sha256", d);
+        }
+        if let Some(body) = body {
+            let json = body.first() == Some(&b'{');
+            req = req
+                .header(
+                    "content-type",
+                    if json {
+                        "application/json"
+                    } else {
+                        "application/octet-stream"
+                    },
+                )
+                .body(body);
+        }
+        req
+    }
+
+    /// A signed api request. A read (a `GET`, or a POST in [`POST_READS`]) that runs out of time
+    /// goes once more, signed afresh; a write never does (it may not be safe to do twice).
+    ///
+    /// # Errors
+    /// [`HttpError`].
+    pub async fn signed(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<Response, HttpError> {
+        let read = method == "GET" || (method == "POST" && POST_READS.contains(&path));
+        let deadline = api_deadline(body.as_ref().map_or(0, Vec::len));
+        let again = read.then(|| body.clone());
+        match self
+            .api
+            .http
+            .send(self.signed_request(method, path, body), deadline)
+            .await
+        {
+            Err(HttpError::Timeout) if again.is_some() => {
+                let body = again.flatten();
+                self.api
+                    .http
+                    .send(self.signed_request(method, path, body), deadline)
+                    .await
+            }
+            r => r,
+        }
+    }
+
+    /// `send` over delivery, or a network failure when the server hasn't answered within
+    /// [`SEND_DEADLINE`]: then the connection is made again.
+    async fn answered<T>(
+        &self,
+        send: impl Future<Output = Result<T, songbird_client::ClientError>>,
+    ) -> CoreResult<T> {
+        let Ok(r) = tokio::time::timeout(SEND_DEADLINE, send).await else {
+            self.delivery.reconnect();
+            return Err(CoreError::Network);
+        };
+        r.map_err(|_| CoreError::Network)
+    }
+}
+
+/// Which call, never whose: a path without its ids (hex segments go), for the log.
+fn call_of(path: &str) -> String {
+    path.split(['/', '?'])
+        .filter(|seg| seg.len() < 16 || !seg.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn network(method: &str, path: &str, e: &HttpError) -> CoreError {
+    log::info!("{method} {} failed: {e}", call_of(path));
+    CoreError::Network
+}
+
+impl Net for CoreNet {
+    async fn api(&self, method: &str, path: &str, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
+        let body = (!body.is_empty()).then_some(body);
+        let r = self
+            .signed(method, path, body)
+            .await
+            .map_err(|e| network(method, path, &e))?;
+        if r.status >= 400 {
+            log::info!("{method} {} answered {}", call_of(path), r.status);
+        }
+        Ok((r.status, r.body))
+    }
+
+    async fn upload(&self, method: &str, path: &str, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
+        // The body is the client's own ciphertext, held only to its length (§7.2): unsigned.
+        let (auth, _) = wire::sign_request(
+            &self.signer.key,
+            &self.signer.device,
+            &self.api.endpoint.api_name,
+            method,
+            path,
+            wire::now_ms(),
+            None,
+        );
+        let deadline = transfer_deadline(body.len());
+        let req = Request::new(method, self.api.url(path))
+            .header("authorization", auth)
+            .header("content-type", "application/octet-stream")
+            .body(body);
+        let r = self
+            .api
+            .http
+            .send(req, deadline)
+            .await
+            .map_err(|e| network(method, path, &e))?;
+        Ok((r.status, r.body))
+    }
+
+    async fn fetch(&self, path_or_url: &str) -> CoreResult<(u16, Vec<u8>, Option<String>)> {
+        let r = self
+            .api
+            .unsigned(
+                "GET",
+                path_or_url,
+                None,
+                transfer_deadline(crate::http::MAX_BODY),
+            )
+            .await
+            .map_err(|e| network("GET", path_or_url, &e))?;
+        let location = r.header("location").map(str::to_owned);
+        Ok((r.status, r.body, location))
+    }
+
+    async fn fetch_post(&self, path: &str) -> CoreResult<u16> {
+        let r = self
+            .api
+            .unsigned("POST", path, None, api_deadline(0))
+            .await
+            .map_err(|e| network("POST", path, &e))?;
+        Ok(r.status)
+    }
+
+    async fn ephemeral(&self, device: DeviceIdBytes, payload: Vec<u8>) -> CoreResult<()> {
+        let client = self.delivery.client().ok_or(CoreError::Network)?;
+        client
+            .ephemeral(DeviceId::from_bytes(device), payload.into())
+            .await
+            .map_err(|_| CoreError::Network)
+    }
+
+    async fn attention(&self, device: DeviceIdBytes, payload: Vec<u8>) -> CoreResult<()> {
+        let client = self.delivery.client().ok_or(CoreError::Network)?;
+        client
+            .attention(DeviceId::from_bytes(device), payload.into())
+            .await
+            .map_err(|_| CoreError::Network)
+    }
+
+    async fn send_group(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        body: Vec<u8>,
+    ) -> CoreResult<SendStatus> {
+        let client = self.delivery.client().ok_or(CoreError::Network)?;
+        self.answered(client.send_with(
+            idempotency_key,
+            hints,
+            SendPayload::Shared {
+                devices: Vec::new(),
+                body: body.into(),
+            },
+        ))
+        .await
+    }
+
+    async fn send(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
+    ) -> CoreResult<SendStatus> {
+        let client = self.delivery.client().ok_or(CoreError::Network)?;
+        let r = recipients
+            .into_iter()
+            .map(|(d, e)| Recipient {
+                device: DeviceId::from_bytes(d),
+                envelope: e.into(),
+            })
+            .collect();
+        self.answered(client.send_hinted(idempotency_key, hints, r))
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logs_name_the_call_never_an_id() {
+        assert_eq!(
+            call_of("/v1/devices/list/0123456789abcdef0123456789abcdef"),
+            "/v1/devices/list"
+        );
+        assert_eq!(call_of("/v1/keys"), "/v1/keys");
+    }
+
+    #[test]
+    fn deadlines_grow_with_the_body() {
+        assert_eq!(api_deadline(0), Duration::from_secs(20));
+        assert_eq!(api_deadline(320 << 10), Duration::from_secs(30));
+        assert!(transfer_deadline(crate::http::MAX_BODY) > Duration::from_secs(60));
+    }
+}

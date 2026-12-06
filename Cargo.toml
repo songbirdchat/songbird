@@ -32,7 +32,6 @@ members = [
     "crates/aws-lc-ext",
     "crates/design-tokens",
     "crates/session",
-    "crates/songbird-ffi",
     "services/delivery",
     "services/api",
     "services/push",
@@ -49,7 +48,14 @@ members = [
     "xtask",
 ]
 # Fuzz targets need nightly and libFuzzer; they live outside the workspace (see fuzz/README.md).
-exclude = ["fuzz", "tools/libsignal-vectors", "tools/openmls-vectors", "tools/calls-harness"]
+# The phones' core links call media (libwebrtc): its own workspace, as apps/calls-media (D-0194).
+exclude = [
+    "fuzz",
+    "tools/libsignal-vectors",
+    "tools/openmls-vectors",
+    "tools/calls-harness",
+    "crates/songbird-ffi",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -116,8 +122,6 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
-# The FFI to SwiftUI and Compose, chosen by benchmark (D-0191).
-boltffi = "=0.32.1"
 # Apache Iggy client SDK (owner decision D-0030); pinned with the server image (0.10.0).
 iggy = "=0.12.0"
 secrecy = "0.10"

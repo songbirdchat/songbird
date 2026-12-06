@@ -6,6 +6,9 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- The core (M1): the api over HTTPS and the delivery connection. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".SongbirdApplication"
         android:label="Songbird"

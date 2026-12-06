@@ -199,6 +199,249 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0201 — The Android core: one `JNI_OnLoad`, and the C++ runtime linked in
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: with call media in the phones' core (D-0194), `boltffi pack android` failed twice:
+  - **A duplicate `JNI_OnLoad`.** BoltFFI's JNI glue defines it, and so does libwebrtc's
+    `jni_onload.o`. BoltFFI links the core's archive whole, so both are pulled in.
+  - **`dlopen` failed on the emulator** (`__vmi_class_type_info`). BoltFFI links the `.so` with
+    the C driver and only `-lm -llog -ldl`. The static library can't carry webrtc-sys's
+    `c++_static`, `c++abi`, `EGL` and `OpenSLES` into that link.
+- Options considered (the clash):
+  - `-Wl,--allow-multiple-definition`: it would also hide any other duplicate.
+  - Patching BoltFFI's glue.
+  - Removing the one object from a copy of the archive. Chosen.
+- Decision:
+  - `scripts/build-core.sh android` builds the core against
+    `target/libwebrtc/android-arm64-release-core`. It is the verified archive (checked by
+    `fetch-libwebrtc.sh`) with `jni_onload.o` deleted (`llvm-ar d`), and everything else
+    symlinked. The NSH app's build still uses the original.
+  - BoltFFI's `JNI_OnLoad` is the one that runs. libwebrtc's JNI setup (`webrtc::InitAndroid`,
+    through webrtc-sys's `android.cpp`) is called when the first call is joined: M4, with the
+    call screens.
+  - `crates/songbird-ffi/boltffi.toml` passes `-lc++_static -lc++abi -lEGL -lOpenSLES`
+    (`[targets.android.link] extra_args`). The C++ runtime is linked in, not shipped as
+    `libc++_shared.so`.
+  - The NDK's clang for API 26 is named for cc-rs (`CC_`/`CXX_`/`AR_aarch64_linux_android`), as
+    D-0175 did for NSH.
+- Evidence:
+  - The `.so` needs only `libm`, `liblog`, `libdl`, `libEGL`, `libOpenSLES` and `libc`.
+  - Only libc's `__cxa_atexit` and `__cxa_finalize` stay undefined.
+  - The shell reaches Ready on the `songbird-pixel` emulator (Android 16, arm64).
+- Consequences: an Android call fails until M4 calls libwebrtc's JNI setup. Joining a call
+  before that is a known gap, not a crash at load.
+
+## D-0200 — The phones' core ignores curve25519-dalek's AVX-512 advisory
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: RUSTSEC-2026-0620 (published after M0): curve25519-dalek's AVX-512 backend can
+  miscompute a scalar multiplication on an attacker-chosen point, in 1.1.0 to 5.0.0. The
+  phones' core has two copies. 5.0.0 moves to the fixed 5.1.0. 4.1.3 has no fixed 4.x release,
+  and arrives through `akd_core` and `ed25519-dalek` 2.x. The same lock refresh took the fixed
+  `url` 2.5.9 (RUSTSEC-2026-0592) and `pin-project-lite` 0.2.19 (0.2.17 was yanked).
+- Options considered: wait for akd to move to dalek 5; patch akd; ignore with a reason.
+- Evidence: only the AVX-512 backend is affected. On 4.x it is built only with the nightly-only
+  cfg `curve25519_dalek_backend="unstable_avx512"`; on 5.x only with `avx512` or AVX-512 target
+  features. No manifest, `.cargo/config.toml` or build in the repository sets either. The
+  serial and AVX2 backends are fine.
+- Decision: `crates/songbird-ffi/deny.toml` ignores RUSTSEC-2026-0620 with that reason; review
+  by 2027-03-06 or at akd's next release.
+- Consequences: the root workspace's `cargo deny check` fails on the same three findings today
+  (pre-existing, not from M1). It needs the same lock refresh and ignore, as its own change.
+
+## D-0199 — The M1 gate: two cores against the real servers, as processes, in cluster mode
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`: "two cores exchange messages and a call with no UI")
+- Decided by: agent
+- Context: the gate must show the whole core working with no UI against the test stack.
+- Options considered:
+  - The api and delivery in the test process, like `tests/e2e`. Rejected: their crates are
+    the server workspace's. And a test that builds servers from inside the phones' workspace
+    would pull the whole server graph into its lock.
+  - The servers as processes: the real `songbird-api` and `songbird-delivery` binaries, built
+    from the root workspace, started by the test with generated configs. Chosen.
+- Decision (`crates/songbird-ffi/tests/two_cores.rs`):
+  - Three `songbird_session::Core`s (alice, bob, carol), each with its own data directory and
+    vault key, and LiveKit media fed PCM (`AudioInput::Pcm`; there is no sound card in CI).
+  - Fresh secrets per run (files mode 0600), and a SurrealDB database and Iggy stream of its
+    own per run: the stack's database pins other secrets (registry pins), as the services' own
+    live tests found.
+  - Delivery runs as a **one-node cluster on Iggy** with node links over mTLS (a test CA from
+    `rcgen`), and the api has `[api.send]`. That's the deployed shape. The api's 1:1 call route
+    needs the send path for its contact check, and answers 503 without it, so
+    `scripts/dev-app-backend.sh` can't place 1:1 calls.
+  - The api starts first, then delivery: both define the new database's schema, which
+    conflicts when done at once.
+  - Covered:
+    - registration with proof of work, and key publication;
+    - a message with Delivered and Read receipts, and message requests;
+    - a stranger's call, refused by the server (no contact proof) and never ringing;
+    - a 1:1 call: ringing, answer, hellos verified to the other account on both sides, equal
+      codes, and a 440 Hz tone heard both ways through the encrypted media;
+    - busy, then hang-up ending the call on both sides;
+    - a restart over the same vault keeping the account, messages and keys.
+  - The settings come from the environment, named as the compose job names them. Without them
+    the test skips, and `SONGBIRD_REQUIRE_STACK` makes a skip fail.
+  - New dev-dependency: `rcgen` 0.14.10 (already in the root graph).
+- Evidence: passes on this Mac (Apple silicon, the compose stack under Podman) in 8–10 s; four
+  runs in a row all passed.
+- Consequences:
+  - A `core` job in `ci.yml` runs it on Ubuntu, with libwebrtc for linux-x64, after the ffi
+    workspace's fmt, clippy and deny.
+  - libwebrtc has never been built on Linux in CI before. That job is unverified until its
+    first run, and its apt packages (GLib and libva headers) may need adding to.
+
+## D-0198 — Calls: one controller in the core, media behind a trait
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the NSH app's `backend/calls.rs` mixed the call's policy with its UI and with LiveKit.
+  The core must run calls without a screen (ringing from a push, M3) and in tests without a
+  sound card.
+- Options considered: link `songbird-calls-media` into `songbird-session`; or a `CallMedia` and
+  `Room` trait in the session, implemented in `songbird-ffi`. Chosen: the trait.
+- Decision:
+  - `songbird_session::Calls` keeps one call at a time and its policy, carried over from NSH:
+    - a ring only from an accepted 1:1 chat or a group;
+    - never your own offer, and never an expired one;
+    - busy while another call goes on;
+    - ring timeouts (`RING_MS` calling out, the offer's own deadline coming in);
+    - signed hellos checked against the account's device list (in 1:1, only the peer or our
+      own account);
+    - group epochs rekeying the room, with the new key used 1 s later.
+  - Its state is an `Observable<Option<CallState>>`.
+  - Media is `CallMedia::join(url, token, identity, keys)` returning a `Room` and its events.
+    `songbird-ffi::media::LiveKitMedia` implements it over `songbird-calls-media`, with the
+    microphone (platform audio) or PCM the process feeds.
+  - A core without media (the notification extension, `CoreConfig.media = false`) still rings
+    but can't join.
+- Consequences:
+  - `songbird-session` doesn't link libwebrtc, so the root workspace stays free of it (D-0194).
+  - Android's libwebrtc needs its JNI setup before a call is joined. It's not done yet (M3,
+    with the call screens): reaching Ready doesn't touch it.
+
+## D-0197 — The core's HTTP client: hyper over rustls on aws-lc-rs, with deadlines
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`; LOCK-plan.md question 2)
+- Decided by: agent
+- Context: the NSH app used `NSURLSession` on Apple and its own stack elsewhere. Two code paths,
+  and Apple's `URLCache` had to be turned off by hand (D-0188).
+- Options considered:
+  - `reqwest`: it brings its own TLS feature matrix and pulls in `hyper` anyway.
+  - The platforms' clients through the FFI: two paths, with system caches.
+  - `hyper` 1.x with `hyper-util` and `tokio-rustls` on aws-lc-rs: the stack the api already
+    uses. Chosen.
+- Decision (`crates/session/src/http.rs`, `net.rs`):
+  - One client on every platform: Mozilla's roots (`songbird_client::web_tls`), never OpenSSL,
+    and plain HTTP only to this machine.
+  - Up to 4 kept connections per origin, for 30 s. A request that never left on a connection
+    the server had closed is sent again on a new one.
+  - Requests to Songbird's own hosts go through the proxy when one is set (D-0164).
+  - Every request runs on the core's runtime, with a deadline:
+    - API calls: 20 s plus the body at 32 KiB/s;
+    - transfers: 60 s plus the body at 16 KiB/s;
+    - a delivery send unanswered in 15 s reconnects.
+  - Reads sent as POSTs are retried once (signed afresh) when they time out.
+  - New `songbird-session` dependencies, all already in the root graph:
+    - `hyper` (client), `hyper-util`, `http-body-util`, `tokio-rustls` and `bytes`;
+    - `log` 0.4, as app-core uses;
+    - dev: `rcgen`.
+- Consequences: the phones and desktop share one network path with no system cache.
+  Certificate pinning, if ever wanted, goes in one place.
+
+## D-0196 — The vault: one sealed file under the platform's key
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: NSH kept `storage.json` with each secret sealed on its own (D-0172), and everything
+  else in the clear beside it. The core needs the account, the device and its seeds, the store's
+  SQLCipher key and the endpoint before anything else opens.
+- Options considered: each item in the Keychain or Keystore (two implementations, and Android's
+  Keystore doesn't hold arbitrary secrets well); SQLCipher alone (its key must come from
+  somewhere); one file sealed under a single platform key. Chosen: the file.
+- Decision (`crates/session/src/vault.rs`):
+  - `songbird-vault.bin` is `SBV1` | nonce | AES-256-GCM(vault key, items), with fixed AAD. The
+    whole file is one box: not even the item count reads without the key.
+  - The 32-byte vault key comes from the platform (`Platform::vault_key`):
+    - iOS: the Keychain, AfterFirstUnlockThisDeviceOnly;
+    - Android: a Keystore-wrapped key in no-backup files.
+  - Changes go to a temporary file, flushed and renamed over the old one.
+  - A file that doesn't open under the key is never overwritten: the key may be the wrong one
+    for now (another key store, a restore).
+  - The data directory is created owner-only (0700) on first launch.
+  - Items:
+    - `endpoint`, `account`, `device`;
+    - `identity_seed` and `device_seed`;
+    - `store_key`, the random SQLCipher key of `songbird.db`;
+    - `published`.
+- Consequences: one platform secret per app. The store's key never touches the platform's
+  key store. Moving to another device is the backup's job (D-0120), not the vault's.
+
+## D-0195 — The core's shape: one `Messenger` on its own thread, a two-worker runtime
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: app-core's `Net` uses `async fn` in a trait through generics, so `Messenger` futures
+  aren't `Send`. A multi-threaded runtime can't run them, and the FFI calls in from any thread.
+- Options considered:
+  - Make app-core's futures `Send`: a rewrite of app-core, and every store access behind a lock.
+  - A `Mutex<Messenger>` with `block_on` per call: blocks FFI threads, and deadlocks if a
+    callback reenters.
+  - An actor: the `Messenger` on a thread of its own, with a current-thread runtime, taking
+    jobs in order. Chosen.
+- Decision:
+  - The actor (`actor.rs`) runs on the `songbird-messenger` thread. Every store change happens
+    in order there, and nothing else touches the store.
+  - Its jobs' network work runs on the core's runtime (`Http::send` and the delivery client
+    spawn there), so the thread mostly waits.
+  - The core's runtime has 2 worker threads: a phone wants few wake-ups, not a thread per core.
+  - The core is one per process (`Core::start`; the FFI refuses a second start). It starts at
+    launch with or without a screen, and reports its life as an `Observable<Lifecycle>`:
+    Starting, Ready, Failed (platform, vault, store) or Stopped.
+  - State (account, delivery link, call) is in `Observable`s, as M0 found BoltFFI's streams
+    refuse when full. Events go on a broadcast channel of 256, with `Lagged` telling screens
+    to read again.
+- Consequences: no lock around the store, and no reentrancy. A slow job delays the next one,
+  so long work (proof of work, uploads) runs off the actor.
+
+## D-0194 — `songbird-ffi` is a workspace of its own
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the phones' core links call media, and with it libwebrtc. That needs the vendored,
+  patched `webrtc-sys-build` (`[patch.crates-io]`, D-0175), a `-ObjC` link flag for Apple
+  targets, and a verified libwebrtc per target. In the root workspace that would put libwebrtc
+  and its licence exceptions in every server build, and make every `cargo build --workspace`
+  need `LK_CUSTOM_WEBRTC`.
+- Options considered: keep it a root member (libwebrtc everywhere); split it out, as
+  `apps/calls-media` and `apps/ui` already are. Chosen: split out.
+- Decision:
+  - `crates/songbird-ffi` has its own `[workspace]`, `Cargo.lock`, `deny.toml` (the root's
+    policy plus call media's licence exception) and `rust-toolchain.toml` (the root's, 1.99.1).
+  - Its `.cargo/config.toml` sets `-ObjC` and `target-dir = "../../target/ffi"`. Cargo reads
+    that file from where it runs, so `scripts/build-core.sh` builds from the crate's directory.
+  - The root lists it in `exclude`. `boltffi` left the root's workspace dependencies.
+  - `scripts/build-core.sh` fetches the pinned libwebrtc per target (iOS device, iOS
+    simulator, Android) and, for Android, builds AWS-LC's libcrypto for SQLCipher from the
+    ffi lock's `aws-lc-sys` (`AWS_LC_LOCK`).
+  - New dependency: `songbird-calls-media` (path).
+- Consequences:
+  - D-0193's "songbird-ffi in `cargo xtask ci fast`" no longer holds: the root's quality bar
+    covers `songbird-session`, and the new `core` CI job runs the ffi workspace's fmt, clippy,
+    deny and tests (D-0199).
+  - Shared dependencies are resolved twice. Keep their versions in step when the root moves.
+
 ## D-0193 — CI builds the native apps; one macOS job
 
 - Date: 2026-12-05

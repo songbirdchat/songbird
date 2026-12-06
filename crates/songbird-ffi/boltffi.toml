@@ -23,6 +23,12 @@ min_sdk = 26
 # arm64 only, as the NSH app (D-0175): every supported phone, and the emulator on Apple silicon.
 architectures = ["arm64"]
 
+# What the static library can't carry into BoltFFI's link of the .so: the system libraries
+# webrtc-sys names for Android (call media, D-0194), with LLVM's C++ runtime linked in rather
+# than shipped as libc++_shared.so.
+[targets.android.link]
+extra_args = ["-lc++_static", "-lc++abi", "-lEGL", "-lOpenSLES"]
+
 [targets.android.kotlin]
 package = "chat.songbird.core"
 

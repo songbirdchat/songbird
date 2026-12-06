@@ -1,6 +1,6 @@
 [package]
 name = "songbird-session"
-description = "The client core every app runs on (D-0190): its runtime, its state as snapshots and streams, and what it asks of the platform"
+description = "The client core every app runs on (D-0190): its runtime, the store and the vault, HTTP, delivery, the one Messenger as an actor, the call controller, and what it asks of the platform"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,35 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# What carries over unchanged (PHX-plan.md): the store, the Messenger, MLS, the ratchets and the
+# calls key schedule; the delivery client; the registration wire format and its proof of work.
+songbird-app-core.workspace = true
+songbird-client.workspace = true
+songbird-content.workspace = true
+songbird-pow.workspace = true
+songbird-proto.workspace = true
+songbird-types.workspace = true
+aws-lc-rs.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util.workspace = true
+# app-core reports why it dropped something through `log` (D-0184); the core does the same.
+log = "0.4"
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros"] }
+tokio-rustls.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+rcgen.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros", "io-util"] }
 
 [lints]
 workspace = true

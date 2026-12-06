@@ -22,7 +22,7 @@ final class CoreModel {
     func start() {
         guard core == nil, startFailure == nil else { return }
         do {
-            let core = try SongbirdCore(start: KeychainVault())
+            let core = try SongbirdCore(start: KeychainVault(), config: Self.config())
             self.core = core
             state = core.state()
             watching = Task { [weak self] in
@@ -33,5 +33,30 @@ final class CoreModel {
         } catch {
             startFailure = String(describing: error)
         }
+    }
+
+    /// Songbird's public servers, the vault and the store in Application Support (never
+    /// backed up to iCloud: a restore elsewhere can't open them without this phone's Keychain
+    /// key). Choosing another server is onboarding's (M2); the app group's container, shared
+    /// with the notification extension, comes with it (M3).
+    private static func config() throws -> CoreConfig {
+        var dir = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent("Songbird", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dir.setResourceValues(values)
+        let domain = "songbird.chat"
+        return CoreConfig(
+            dataDir: dir.path,
+            api: "https://api.\(domain)",
+            apiName: "api.\(domain)",
+            wsAddr: "ws.\(domain):443",
+            wsName: "ws.\(domain)",
+            billing: "https://billing.\(domain)",
+            proxy: nil,
+            media: true
+        )
     }
 }

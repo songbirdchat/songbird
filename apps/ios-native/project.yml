@@ -62,8 +62,16 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Night Paper Lavender
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
-        # The core: the C module and the static library for the SDK being built.
+        # The core: the C module and the static library for the SDK being built. Call media
+        # (libwebrtc, D-0194) brings Objective-C categories (-ObjC) and the system frameworks
+        # webrtc-sys names for iOS, which a static library can't carry itself.
         SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
         HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
-        "OTHER_LDFLAGS[sdk=iphoneos*]": $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphoneos/libsongbird_ffi.a
-        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphonesimulator/libsongbird_ffi.a
+        CORE_LDFLAGS: >-
+          -ObjC -lc++
+          -framework AVFoundation -framework AudioToolbox -framework CoreAudio
+          -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework GLKit
+          -framework Metal -framework MetalKit -framework Network -framework OpenGLES
+          -framework QuartzCore -framework Security -framework VideoToolbox
+        "OTHER_LDFLAGS[sdk=iphoneos*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphoneos/libsongbird_ffi.a
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphonesimulator/libsongbird_ffi.a
