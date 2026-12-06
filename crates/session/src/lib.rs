@@ -15,6 +15,7 @@ mod account;
 mod actor;
 mod answers;
 mod applock;
+mod applog;
 mod autoload;
 mod backup;
 mod calls;
@@ -58,6 +59,7 @@ mod wire;
 pub use crate::account::RegisterError;
 pub use crate::actor::{Actor, Stopped};
 pub use crate::applock::{FREE_TRIES, LockStatus, PASSCODE_DIGITS, Unlock};
+pub use crate::applog::{install_app_log, support_log};
 pub use crate::backup::{
     BackupConfig, BackupDestination, BackupDone, BackupFrequency, BackupProgress, BackupStatus,
     NextcloudAccount, RestoreSummary, S3Account, TransferState,

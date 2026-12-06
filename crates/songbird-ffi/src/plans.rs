@@ -238,6 +238,13 @@ impl SongbirdCore {
         core::help_article(&id).map(HelpArticle::from)
     }
 
+    /// Exactly what a support request attaches with "Include redacted logs": this run's
+    /// technical events (in memory only, the last 24 hours, at most 2,000 lines), every line
+    /// scrubbed on this device. Empty when nothing was logged yet.
+    pub fn support_log(&self) -> String {
+        core::support_log()
+    }
+
     /// The plan as last read.
     pub fn plan(&self) -> PlanInfo {
         PlanInfo::from(self.core().map(|c| c.plan().get()).unwrap_or_default())

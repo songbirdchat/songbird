@@ -950,6 +950,8 @@ impl SongbirdCore {
         if RUNNING.swap(true, Ordering::SeqCst) {
             return Err(StartFailure::AlreadyRunning);
         }
+        // The in-memory log a support request may attach, scrubbed and with consent (PL-11).
+        songbird_session::install_app_log();
         let livekit = config
             .media
             .then(|| Arc::new(LiveKitMedia::new(AudioInput::Microphone)));
