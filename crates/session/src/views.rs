@@ -45,6 +45,8 @@ pub(crate) struct Views {
     pub(crate) metered: crate::autoload::Metered,
     /// The key log contradicted itself this session (security notices).
     pub(crate) key_log_forked: Observable<bool>,
+    /// File messages on their way (GAP-24).
+    pub(crate) uploads: crate::uploads::Uploads,
     dirty: Notify,
 }
 
@@ -61,6 +63,7 @@ impl Views {
             focus: crate::notify::Focus::default(),
             metered: crate::autoload::Metered::default(),
             key_log_forked: Observable::new(false),
+            uploads: crate::uploads::Uploads::default(),
             dirty: Notify::new(),
         })
     }
@@ -86,5 +89,6 @@ impl Views {
         self.conversation.set(Conversation::default());
         self.calls.set(Vec::new());
         self.key_log_forked.set(false);
+        self.uploads.reset();
     }
 }

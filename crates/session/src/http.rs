@@ -13,13 +13,15 @@
 //!   through it (TLS to the proxy, the server's own TLS inside), never around it.
 //! - **Every request runs on the core's runtime** and has a deadline, so a connection that died
 //!   without a word can't hold a caller for the system's idle limit.
+//! - **Bodies go in frames** of [`FRAME`] bytes, so an upload can say how much has gone
+//!   ([`Request::on_progress`], GAP-24).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::{BodyExt as _, Limited};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
 use songbird_client::https::{ProxyHttpError, Tunnel};
@@ -33,6 +35,11 @@ use crate::endpoint::{EndpointError, parse_url};
 pub(crate) const IDLE: Duration = Duration::from_secs(30);
 /// Kept connections per origin.
 const KEEP_PER_ORIGIN: usize = 4;
+/// The most of a body handed to the connection at once.
+const FRAME: usize = 64 * 1024;
+
+/// Told how many of a request body's bytes have gone, as they go.
+pub(crate) type Progress = Arc<dyn Fn(u64) + Send + Sync>;
 /// The most a response body may hold (an attachment's largest padded ciphertext and then some).
 pub(crate) const MAX_BODY: usize = songbird_client::https::MAX_BODY;
 /// TCP connect and TLS handshake.
@@ -49,6 +56,8 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     /// The body (empty for none).
     pub body: Vec<u8>,
+    /// Told as the body goes ([`Self::on_progress`]).
+    pub(crate) progress: Option<Progress>,
 }
 
 impl std::fmt::Debug for Request {
@@ -86,6 +95,53 @@ impl Request {
             .push(("content-length".into(), body.len().to_string()));
         self.body = body;
         self
+    }
+
+    /// Tells `progress` how many of the body's bytes have gone to the connection, as they go
+    /// (through a proxy: all of them once the answer is in).
+    #[must_use]
+    pub(crate) fn on_progress(mut self, progress: Progress) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+}
+
+/// A request body handed over in frames of [`FRAME`], counted as each goes.
+struct Counted {
+    data: Bytes,
+    at: usize,
+    progress: Option<Progress>,
+}
+
+impl hyper::body::Body for Counted {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+        let this = self.get_mut();
+        if this.at >= this.data.len() {
+            return std::task::Poll::Ready(None);
+        }
+        let end = (this.at + FRAME).min(this.data.len());
+        let frame = this.data.slice(this.at..end);
+        this.at = end;
+        if let Some(p) = &this.progress {
+            p(u64::try_from(end).unwrap_or(u64::MAX));
+        }
+        std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(frame))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.at >= self.data.len()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        hyper::body::SizeHint::with_exact(
+            u64::try_from(self.data.len() - self.at).unwrap_or(u64::MAX),
+        )
     }
 }
 
@@ -149,7 +205,7 @@ pub enum HttpError {
     Stopped,
 }
 
-type Sender = SendRequest<Full<Bytes>>;
+type Sender = SendRequest<Counted>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Origin {
@@ -260,10 +316,14 @@ impl Inner {
         if let Some((tunnel, own)) = &self.proxy
             && own.contains(&host)
         {
+            let len = u64::try_from(req.body.len()).unwrap_or(u64::MAX);
             let r = tunnel
                 .request(&req.method, &req.url, &req.headers, req.body, false)
                 .await
                 .map_err(HttpError::Proxy)?;
+            if let Some(p) = &req.progress {
+                p(len);
+            }
             return Ok(Response {
                 status: r.status,
                 headers: r.headers,
@@ -353,7 +413,11 @@ impl Inner {
             }
         }
         let request = builder
-            .body(Full::new(Bytes::from(req.body.clone())))
+            .body(Counted {
+                data: Bytes::from(req.body.clone()),
+                at: 0,
+                progress: req.progress.clone(),
+            })
             .map_err(|_| Exchange::Failed(HttpError::Request))?;
         let res = match sender.send_request(request).await {
             Ok(res) => res,
@@ -415,6 +479,7 @@ mod tests {
     use std::convert::Infallible;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use http_body_util::Full;
     use hyper::server::conn::http1 as server;
     use hyper::service::service_fn;
     use tokio::net::TcpListener;
@@ -499,6 +564,33 @@ mod tests {
 
     fn web() -> Arc<rustls::ClientConfig> {
         http_tls(&songbird_client::web_tls().unwrap())
+    }
+
+    #[test]
+    fn a_body_tells_how_much_has_gone_as_it_goes() {
+        let rt = rt();
+        let (addr, _) = rt.block_on(echo(None, Duration::ZERO));
+        let http = Http::new(rt.handle().clone(), web(), None);
+        let body = vec![3u8; 3 * FRAME + 100];
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&told);
+        let progress: Progress = Arc::new(move |n| seen.lock().unwrap().push(n));
+        let r = rt
+            .block_on(
+                http.send(
+                    Request::new("PUT", format!("http://{addr}/up"))
+                        .body(body.clone())
+                        .on_progress(progress),
+                    Duration::from_secs(5),
+                ),
+            )
+            .unwrap();
+        assert!(r.body.ends_with(&body));
+        let frame = u64::try_from(FRAME).unwrap();
+        assert_eq!(
+            *told.lock().unwrap(),
+            [frame, 2 * frame, 3 * frame, 3 * frame + 100]
+        );
     }
 
     #[test]

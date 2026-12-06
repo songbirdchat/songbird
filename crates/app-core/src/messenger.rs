@@ -53,6 +53,9 @@ pub const ONE_TIME_TARGET: usize = 100;
 pub const REFILL_BELOW: usize = 10;
 const LIST_CONTEXT: &[u8] = b"songbird.v1/device-list\0";
 
+/// Told how many bytes of an upload have gone, as they go.
+pub type Progress = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
+
 /// The network, as the pipeline needs it. Requests to `api` are signed by the implementor with
 /// this device's authentication key (`services/api/src/auth.rs`).
 #[allow(
@@ -65,6 +68,18 @@ pub trait Net {
     /// A signed `api` request whose body is not covered by the signature (attachment uploads:
     /// the client's own ciphertext, held only to its length, PROTOCOL §7.2).
     async fn upload(&self, method: &str, path: &str, body: Vec<u8>) -> Result<(u16, Vec<u8>)>;
+    /// [`Self::upload`], telling `progress` how many of the body's bytes have gone, as they go
+    /// (GAP-24). A host that can't tell uploads without telling.
+    async fn upload_progress(
+        &self,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        progress: Progress,
+    ) -> Result<(u16, Vec<u8>)> {
+        let _ = progress;
+        self.upload(method, path, body).await
+    }
     /// An unsigned `GET` of an `api` path or a URL the api gave (downloads carry no account,
     /// §7.3): the status, body and any `Location`.
     async fn fetch(&self, path_or_url: &str) -> Result<(u16, Vec<u8>, Option<String>)>;
@@ -225,6 +240,7 @@ pub enum Received {
 pub struct UploadJob {
     id: [u8; 16],
     index: usize,
+    files: usize,
     pointer: schema::AttachmentPointer,
     ciphertext: Vec<u8>,
     fetches: usize,
@@ -237,9 +253,32 @@ impl UploadJob {
         self.id
     }
 
+    /// Which of the message's files it is (from 0).
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// How many files the message has.
+    #[must_use]
+    pub const fn files(&self) -> usize {
+        self.files
+    }
+
+    /// The bytes to upload.
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        u64::try_from(self.ciphertext.len()).unwrap_or(u64::MAX)
+    }
+
     /// Uploads it through `net`: the stored object's id.
     pub async fn upload<N: Net>(&self, net: &N) -> Result<[u8; 32]> {
         crate::attachments::upload(net, &self.ciphertext, self.fetches).await
+    }
+
+    /// [`Self::upload`], telling `progress` how many of [`Self::size`] have gone, as they go.
+    pub async fn upload_with<N: Net>(&self, net: &N, progress: Progress) -> Result<[u8; 32]> {
+        crate::attachments::upload_with(net, &self.ciphertext, self.fetches, Some(progress)).await
     }
 }
 
@@ -1078,6 +1117,7 @@ impl<N: Net> Messenger<N> {
         Ok(Some(UploadJob {
             id: *id,
             index,
+            files: m.attachments.len(),
             pointer,
             ciphertext,
             fetches,

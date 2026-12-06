@@ -498,6 +498,45 @@ impl From<core::ChatNotice> for SecurityLine {
     }
 }
 
+/// How far one file message's upload has gone.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadEntry {
+    /// The message (16 bytes, this account's).
+    pub message: Vec<u8>,
+    /// The file going now (from 0); the ones before it are uploaded.
+    pub file: u32,
+    /// How many files the message has.
+    pub files: u32,
+    /// The bytes of this file gone so far.
+    pub sent: u64,
+    /// This file's bytes.
+    pub size: u64,
+    /// Stopped for want of a connection; it goes on after the next connect or
+    /// `resume_uploads`.
+    pub paused: bool,
+}
+
+impl From<core::Upload> for UploadEntry {
+    fn from(u: core::Upload) -> Self {
+        Self {
+            message: u.message.to_vec(),
+            file: u.file,
+            files: u.files,
+            sent: u.sent,
+            size: u.size,
+            paused: u.paused,
+        }
+    }
+}
+
+/// The file messages on their way, as their stream says it.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadList {
+    pub uploads: Vec<UploadEntry>,
+}
+
 /// Whether the key log contradicted itself this session, as its stream says it.
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1243,6 +1282,7 @@ pub(crate) struct Streams {
     sync: Arc<EventSubscription<SyncProblem>>,
     calls: Arc<EventSubscription<CallHistory>>,
     key_log: Arc<EventSubscription<KeyLogState>>,
+    uploads: Arc<EventSubscription<UploadList>>,
 }
 
 impl Streams {
@@ -1256,6 +1296,7 @@ impl Streams {
             sync: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             calls: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             key_log: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+            uploads: Arc::new(EventSubscription::new(STREAM_BUFFER)),
         }
     }
 
@@ -1296,6 +1337,11 @@ impl Streams {
             &self.key_log,
             |forked| KeyLogState { forked },
         );
+        feed(core, core.uploads().changes(), &self.uploads, |u| {
+            UploadList {
+                uploads: u.into_iter().map(UploadEntry::from).collect(),
+            }
+        });
     }
 }
 
@@ -2561,6 +2607,33 @@ impl SongbirdCore {
     pub fn set_metered(&self, metered: bool) -> Result<(), CoreFailure> {
         self.core()?.set_metered(metered);
         Ok(())
+    }
+
+    /// The file messages on their way now, and how far each has gone.
+    pub fn uploads(&self) -> UploadList {
+        UploadList {
+            uploads: self
+                .core()
+                .map(|c| {
+                    c.uploads()
+                        .get()
+                        .into_iter()
+                        .map(UploadEntry::from)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The uploads from now on.
+    #[ffi_stream(item = UploadList)]
+    pub fn upload_lists(&self) -> Arc<EventSubscription<UploadList>> {
+        Arc::clone(&self.views.uploads)
+    }
+
+    /// Starts every paused upload again (they also go on after the next connect).
+    pub async fn resume_uploads(&self) -> Result<(), CoreFailure> {
+        Ok(self.core()?.resume_uploads().await?)
     }
 
     /// The app icon's badge: unread messages in chats that aren't muted or archived.

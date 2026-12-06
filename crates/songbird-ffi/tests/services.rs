@@ -18,7 +18,7 @@
 mod common;
 
 use common::phone::{Phone, text};
-use common::{listed, random_key, servers};
+use common::{listed, random_key, servers, until};
 use songbird_session::{
     Audience, CoreError, CoreEvent, Found, MessageBody, MessageItem, NoticeKind, OutgoingFile,
     Received, Rsvp, SavedContact,
@@ -444,8 +444,17 @@ async fn the_services_work_end_to_end_with_no_ui() {
     // Not discoverable: nobody finds her by username any more.
     assert!(ben.core.find(ana_name.clone()).await.is_err());
 
-    // --- Files: a photo goes up off the actor and comes down on the other side.
-    let photo = vec![7u8; 40_000];
+    // --- Files: a photo goes up off the actor and comes down on the other side. Its upload
+    // shows in `uploads` while it goes (GAP-24) and leaves the list once sent.
+    let photo = vec![7u8; 400_000];
+    let mut ups = ana.core.uploads().changes();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = std::sync::Arc::clone(&seen);
+    let watching = tokio::spawn(async move {
+        while let Some(list) = ups.next().await {
+            record.lock().unwrap().extend(list);
+        }
+    });
     let ids = ana
         .core
         .send_files(
@@ -466,6 +475,18 @@ async fn the_services_work_end_to_end_with_no_ui() {
         _ => None,
     })
     .await;
+    until(&mut ana.core.uploads().changes(), 30, |l| {
+        l.is_empty().then_some(())
+    })
+    .await;
+    watching.abort();
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|u| u.message == got && u.files == 1 && u.size > 400_000 && !u.paused),
+        "the upload never showed: {seen:?}"
+    );
+    assert!(seen.iter().all(|u| u.sent <= u.size));
     // A document on Wi-Fi downloads by itself (the default setting, GAP-3): no tap needed.
     timeout(Duration::from_secs(30), async {
         loop {
@@ -488,7 +509,7 @@ async fn the_services_work_end_to_end_with_no_ui() {
     assert_eq!(file, photo);
     let shown = ben.core.message(a.id, got).await.unwrap().unwrap();
     assert!(
-        matches!(&shown.body, MessageBody::File { name, size, .. } if name == "notes.bin" && *size == 40_000)
+        matches!(&shown.body, MessageBody::File { name, size, .. } if name == "notes.bin" && *size == 400_000)
     );
 
     // On a metered link, documents wait for a tap (the default): fetched only when asked.

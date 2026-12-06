@@ -243,21 +243,16 @@ fn network(method: &str, path: &str, e: &HttpError) -> CoreError {
     CoreError::Network
 }
 
-impl Net for CoreNet {
-    async fn api(&self, method: &str, path: &str, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
-        let body = (!body.is_empty()).then_some(body);
-        let r = self
-            .signed(method, path, body)
-            .await
-            .map_err(|e| network(method, path, &e))?;
-        if r.status >= 400 {
-            log::info!("{method} {} answered {}", call_of(path), r.status);
-        }
-        Ok((r.status, r.body))
-    }
-
-    async fn upload(&self, method: &str, path: &str, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
-        // The body is the client's own ciphertext, held only to its length (§7.2): unsigned.
+impl CoreNet {
+    /// An attachment upload: the body is the client's own ciphertext, held only to its length
+    /// (§7.2), so unsigned; `progress` is told as it goes.
+    async fn put_ciphertext(
+        &self,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        progress: Option<songbird_app_core::messenger::Progress>,
+    ) -> CoreResult<(u16, Vec<u8>)> {
         let (auth, _) = wire::sign_request(
             &self.signer.key,
             &self.signer.device,
@@ -272,6 +267,10 @@ impl Net for CoreNet {
             .header("authorization", auth)
             .header("content-type", "application/octet-stream")
             .body(body);
+        let req = match progress {
+            Some(p) => req.on_progress(p),
+            None => req,
+        };
         let r = self
             .api
             .http
@@ -279,6 +278,35 @@ impl Net for CoreNet {
             .await
             .map_err(|e| network(method, path, &e))?;
         Ok((r.status, r.body))
+    }
+}
+
+impl Net for CoreNet {
+    async fn api(&self, method: &str, path: &str, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
+        let body = (!body.is_empty()).then_some(body);
+        let r = self
+            .signed(method, path, body)
+            .await
+            .map_err(|e| network(method, path, &e))?;
+        if r.status >= 400 {
+            log::info!("{method} {} answered {}", call_of(path), r.status);
+        }
+        Ok((r.status, r.body))
+    }
+
+    async fn upload(&self, method: &str, path: &str, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
+        self.put_ciphertext(method, path, body, None).await
+    }
+
+    async fn upload_progress(
+        &self,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        progress: songbird_app_core::messenger::Progress,
+    ) -> CoreResult<(u16, Vec<u8>)> {
+        self.put_ciphertext(method, path, body, Some(progress))
+            .await
     }
 
     async fn fetch(&self, path_or_url: &str) -> CoreResult<(u16, Vec<u8>, Option<String>)> {

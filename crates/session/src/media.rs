@@ -1,8 +1,9 @@
 //! Media (MED-1..MED-12): photos, videos, voice messages and files, sent and fetched without
 //! holding the actor while bytes move (D-0187). Sending stores the message and this device's
 //! copy on the actor (no network), then each file is encrypted, uploaded off the actor and
-//! recorded, and the message goes; a failure for want of a connection leaves it Sending, and
-//! the outbox finishes it after the next connect with the same id. Fetching reads the file
+//! recorded, and the message goes; a failure for want of a connection leaves it Sending, paused
+//! where it stopped, and it goes on after the next connect with the same id (`uploads.rs`,
+//! which also shows how far each upload has gone). Fetching reads the file
 //! here, or downloads and verifies it off the actor and keeps it.
 //!
 //! Several photos and videos sent together go as an album (D-0186): each its own message,
@@ -67,14 +68,16 @@ impl OutgoingFile {
     }
 }
 
-/// Uploads pending message `id`'s files, then sends it. Ends Sending when offline (the outbox
-/// finishes it later).
+/// Uploads pending message `id`'s files, telling `views` how far they go, then sends it.
+/// Answers `true` when it stopped for want of a connection (the message stays Sending and goes
+/// on later).
 pub(crate) async fn finish(
     handle: &tokio::runtime::Handle,
     actor: &Actor,
     net: &CoreNet,
+    views: &std::sync::Arc<crate::views::Views>,
     id: [u8; 16],
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     loop {
         let job = actor
             .run(move |m| Box::pin(async move { m.next_upload(&id).await }))
@@ -82,18 +85,27 @@ pub(crate) async fn finish(
         let job = match job {
             Ok(Some(job)) => job,
             Ok(None) => break,
-            Err(songbird_app_core::Error::Network) => return Ok(()),
+            Err(songbird_app_core::Error::Network) => return Ok(true),
             Err(e) => return Err(e.into()),
         };
+        let tell = crate::uploads::progress(
+            views,
+            id,
+            u32::try_from(job.index()).unwrap_or(u32::MAX),
+            u32::try_from(job.files()).unwrap_or(u32::MAX),
+            job.size(),
+        );
         let net2 = net.clone();
         let h = handle.clone();
         let uploaded = handle
-            .spawn_blocking(move || h.block_on(async move { (job.upload(&net2).await, job) }))
+            .spawn_blocking(move || {
+                h.block_on(async move { (job.upload_with(&net2, tell).await, job) })
+            })
             .await
             .map_err(|_| CoreError::Stopped(crate::actor::Stopped))?;
         match uploaded {
             (Ok(object), job) => actor.with(move |m| m.uploaded(job, object)).await??,
-            (Err(songbird_app_core::Error::Network), _) => return Ok(()),
+            (Err(songbird_app_core::Error::Network), _) => return Ok(true),
             (Err(e), _) => {
                 let _ = actor.with(move |m| m.abandon_media(&id)).await;
                 return Err(e.into());
@@ -104,7 +116,8 @@ pub(crate) async fn finish(
         .run(move |m| Box::pin(async move { m.finish_media(&id).await }))
         .await?
     {
-        Ok(()) | Err(songbird_app_core::Error::Network) => Ok(()),
+        Ok(()) => Ok(false),
+        Err(songbird_app_core::Error::Network) => Ok(true),
         Err(e) => {
             let _ = actor.with(move |m| m.abandon_media(&id)).await;
             Err(e.into())
@@ -222,10 +235,9 @@ impl Core {
         let pending = ids.clone();
         self.handle().spawn(async move {
             for id in pending {
-                if let Err(e) = finish(&handle, &actor, &net, id).await {
+                if let Err(e) = crate::uploads::run(&handle, &actor, &net, &views, id).await {
                     log::warn!("a file message wasn't sent: {e}");
                 }
-                views.touch();
             }
         });
         Ok(ids)

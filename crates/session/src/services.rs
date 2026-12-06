@@ -200,6 +200,12 @@ fn first_sight(account: [u8; 16]) -> bool {
 }
 
 impl Hooks {
+    /// Starts the pending file messages' uploads again (after a connect).
+    pub(crate) async fn resume_uploads(&self, actor: &Actor) {
+        let handle = tokio::runtime::Handle::current();
+        crate::uploads::resume(&handle, actor, &self.net, &self.views).await;
+    }
+
     /// After the delivery connection is made: the records sync and the account's groups are
     /// joined here.
     pub(crate) fn connected(&self) {

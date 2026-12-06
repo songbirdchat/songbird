@@ -927,6 +927,8 @@ impl Inbox for CoreInbox {
                     })
                 })
                 .await;
+            // File messages waiting go on, off the actor, from where they stopped.
+            hooks.resume_uploads(&actor).await;
         })
     }
 

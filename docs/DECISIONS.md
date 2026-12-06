@@ -199,6 +199,35 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0219 — Uploads show how far they've gone, and go on after a reconnect (GAP-24)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: owner (direction: every §15 gap implemented), agent (design)
+- Context: GAP-24. The NSH app's upload ring (Sending %, Paused, Resume) was never fed. The PHX
+  core also had a bug the ring would have shown. A file message sent without a connection
+  stayed in app-core's pending media, and on reconnect the core flushed only texts and group
+  messages (`flush_queued`). Such a message stayed "Sending" for good. `media.rs` claimed the
+  outbox finished it.
+- Decision:
+  - **Counting bytes.** The core's HTTP client hands a request body to hyper in 64 KiB frames
+    and counts each frame as it goes (`Request::on_progress`). Through the proxy the count
+    comes once, when the answer is in.
+  - **app-core.** `Net::upload_progress` defaults to the plain upload, so the NSH app's host is
+    unchanged. `attachments::upload_with` adds the parts already sent. `UploadJob` tells its
+    file's index, the message's file count and its size.
+  - **The session.** `uploads` is an Observable of `Upload` (message, file, files, sent, size,
+    paused), changed once per percent. A file message enters when its upload starts. It
+    leaves when the message is sent or fails. Without a connection it stays, paused.
+  - **Resume.** Every connect starts the pending file messages again, off the actor, each from
+    the file it stopped at. `resume_uploads` does the same at once. A message already uploading
+    isn't started twice.
+- Consequences: the FFI has `uploads`/`upload_lists` and `resume_uploads`. Cancelling an upload
+  isn't offered: deleting the message is the way to stop one, which app-core already does. A
+  unit test checks the byte count against a local server. `services.rs` checks a 400 KB file
+  showing in `uploads` and leaving it once sent. The paused path is unit-tested only: the stack
+  test has no way to drop one device's connection.
+
 ## D-0218 — Security notices: chat lines kept on the device, account alerts always (GAP-3)
 
 - Date: 2026-12-06
