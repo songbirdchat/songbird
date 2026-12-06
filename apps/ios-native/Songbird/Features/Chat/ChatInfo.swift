@@ -14,14 +14,16 @@ struct ChatInfoScreen: View {
     }
 }
 
-/// A person (CO-3): their name, username and about, quick actions, the chat's settings, safety.
+/// A person (CO-3, MSG-61..66): their name, username and about, quick actions, what the chat
+/// shared, its settings, safety, groups in common, and the danger zone.
 struct PersonScreen: View {
     let account: Data
     @State private var safety: SafetyNumber?
     @State private var verifying = false
-    @State private var saving = false
-    @State private var mute = false
-    @State private var deleting: ChatEntry?
+    @State private var searching = false
+    @State private var exported: URL?
+    @State private var common: [GroupDetails] = []
+    @State private var commonLoaded = false
     @Environment(\.sb) private var sb
 
     private var model: AppModel { AppModel.shared }
@@ -33,9 +35,9 @@ struct PersonScreen: View {
         let saved = person.flatMap { p in model.contacts.first { !p.username.isEmpty && $0.username == p.username } }
         SBPage {
             VStack(spacing: 10) {
-                Avatar(name: name, id: account, size: 104, photo: model.photo(of: account))
+                Avatar(name: name, id: account, size: 112, photo: model.photo(of: account))
                 HStack(spacing: 6) {
-                    Text(name).sbFont(.heading, .bold).foregroundStyle(sb.fg)
+                    Text(name).sbFont(.heading, .bold).foregroundStyle(sb.fg).accessibilityAddTraits(.isHeader)
                     if safety?.verified == true { Glyph(.shieldCheck, size: 18).foregroundStyle(sb.success).accessibilityLabel("Verified") }
                 }
                 if let u = person?.username, !u.isEmpty {
@@ -50,10 +52,15 @@ struct PersonScreen: View {
                         .background(sb.secondary, in: Capsule())
                 }
                 HStack(spacing: 12) {
-                    quick(.phone, "Audio") { Task { await CallCenter.shared.place(chat: account, group: false, name: name, video: false) } }
-                    quick(.video, "Video") { Task { await CallCenter.shared.place(chat: account, group: false, name: name, video: true) } }
-                    quick(.chats, "Message") { Nav.shared.open(chat: account) }
+                    InfoTile(icon: .phone, title: "Audio") { Task { await CallCenter.shared.place(chat: account, group: false, name: name, video: false) } }
+                    InfoTile(icon: .video, title: "Video") { Task { await CallCenter.shared.place(chat: account, group: false, name: name, video: true) } }
+                    if chat != nil {
+                        InfoTile(icon: .search, title: "Search") { searching = true }
+                    } else {
+                        InfoTile(icon: .chats, title: "Message") { Nav.shared.open(chat: account) }
+                    }
                 }
+                .padding(.horizontal, 16)
                 .padding(.top, 8)
             }
             .frame(maxWidth: .infinity)
@@ -65,17 +72,10 @@ struct PersonScreen: View {
             }
 
             if let chat {
-                SBGroup {
-                    SBRow("Media, links and docs", icon: .image, end: .chevron) { Nav.shared.push(.media(account)) }
-                    SBRow("Starred messages", icon: .star, end: .chevron) { Nav.shared.push(.starred) }
-                }
-                .padding(.top, 20)
-                ChatSettingsGroup(chat: chat)
+                ChatShelfCard(chatId: chat.id).padding(.top, 20)
             }
 
-            SectionTitle("Privacy and safety")
             SBGroup {
-                SBRow("Encryption", icon: .lock, subtitle: "Messages and calls are end-to-end encrypted. Tap to verify.", end: .chevron) { verifying = true }
                 if saved != nil {
                     SBRow("In your contacts", icon: .contact, subtitle: saved?.notes.isEmpty == false ? saved?.notes : nil, end: .chevron) {
                         if let id = saved?.id { Nav.shared.push(.settings(.contact(id))) }
@@ -83,23 +83,47 @@ struct PersonScreen: View {
                 } else if let p = person, !p.username.isEmpty {
                     SBRow("Save to contacts", icon: .userPlus, subtitle: "Add notes and groups. Encrypted, and synced to your devices.") {
                         model.now { _ = try $0.saveContact(contact: Contact(id: "", name: p.name.isEmpty ? p.username : p.name, username: p.username, notes: "", groups: [])) }
-                        toast("Saved to contacts")
+                        toast("\(p.name.isEmpty ? p.username : p.name) saved to your contacts")
+                    }
+                }
+            }
+            .padding(.top, 20)
+
+            if let chat {
+                ChatSettingsGroup(chat: chat)
+            }
+
+            SBGroup {
+                SBRow("Encryption", icon: .lock, subtitle: "Messages and calls are end-to-end encrypted. Tap to verify.", end: .chevron) { verifying = true }
+            }
+            .padding(.top, 20)
+
+            SectionTitle(common.count == 1 ? "1 group in common" : "\(common.count) groups in common")
+            if commonLoaded && common.isEmpty {
+                Footnote("No groups in common.").padding(.top, -8)
+            } else {
+                SBGroup(inset: 64) {
+                    ForEach(common, id: \.id) { g in
+                        SBRow(title: g.title, subtitle: g.members.count == 1 ? "1 member" : "\(g.members.count) members", end: .chevron, action: { Nav.shared.push(.chat(g.id)) }) {
+                            Avatar(name: g.title, id: g.id, size: 36, group: true)
+                        } trailing: { EmptyView() }
                     }
                 }
             }
 
             if let chat {
                 SBGroup {
+                    SBRow("Export chat", icon: .upload) { export(chat) }
                     DangerRow(title: "Clear chat", icon: .trash, confirm: ("Clear this chat?", "Messages will be removed from this device.", "Clear chat")) {
                         Task { if await model.run({ try await $0.clearChat(chat: chat.id) }) { toast("Chat cleared") } }
                     }
                     if chat.blocked {
                         SBRow("Unblock \(firstWord(name))", icon: .ban) {
-                            Task { if await model.run({ try await $0.unblock(account: account) }) { toast("Unblocked") } }
+                            Task { if await model.run({ try await $0.unblock(account: account) }) { toast("\(name) unblocked") } }
                         }
                     } else {
                         DangerRow(title: "Block \(firstWord(name))", icon: .ban, confirm: ("Block \(name)?", "Blocked contacts can't call you or send you messages. They won't be told you blocked them.", "Block")) {
-                            Task { if await model.run({ try await $0.block(account: account) }) { toast("Blocked") } }
+                            Task { if await model.run({ try await $0.block(account: account) }) { toast("\(name) blocked") } }
                         }
                     }
                     DangerRow(title: "Report \(firstWord(name))", icon: .flag, confirm: ("Report this contact?", "The last five messages are sent to Songbird so we can look into it. They won't be told.", "Report")) {
@@ -110,27 +134,156 @@ struct PersonScreen: View {
                     DangerRow(title: "Delete chat", icon: .trash, confirm: ("Delete chat with \(chat.displayTitle)?", "Its messages are deleted from this device. Others in the chat keep their copy.", "Delete chat")) { ChatActions.delete(chat); Nav.shared.pop() }
                 }
                 .padding(.top, 20)
+                Footnote("An exported chat is a file on this device. Once you share it, it's no longer protected by Songbird.")
             }
         }
         .navigationTitle("Contact info")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $searching) { ChatSearchPage(chatId: account) }
         .task {
             model.refreshPerson(account)
             safety = try? await model.core?.safetyNumber(account: account)
         }
+        .task(id: model.chats.filter(\.isGroup).map(\.id)) {
+            common = await GroupsInCommon.with(account)
+            commonLoaded = true
+        }
         .sheet(isPresented: $verifying) { SafetyNumberSheet(account: account, name: name) { safety = $0 } }
+        .sheet(item: $exported) { url in
+            ActivitySheet(items: [url]).onDisappear { try? FileManager.default.removeItem(at: url) }
+        }
     }
 
-    private func quick(_ icon: Icon, _ title: String, run: @escaping () -> Void) -> some View {
+    /// The chat as a text file on this device (MSG-66), offered to share. It leaves Songbird's
+    /// encryption once shared: the person decides where it goes.
+    private func export(_ chat: ChatEntry) {
+        Task {
+            let offset = Int32(TimeZone.current.secondsFromGMT() / 60)
+            guard let text = await model.ask({ try await $0.exportChat(chat: chat.id, utcOffsetMin: offset) }) else { return }
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("open", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("songbird-chat.txt")
+            do {
+                try Data(text.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+                exported = url
+            } catch {
+                toast("The export couldn't be written.")
+            }
+        }
+    }
+}
+
+/// The groups this account shares with someone (MSG-65): read from each group's members.
+enum GroupsInCommon {
+    @MainActor static func with(_ account: Data) async -> [GroupDetails] {
+        guard let core = AppModel.shared.core else { return [] }
+        var out: [GroupDetails] = []
+        for chat in AppModel.shared.chats where chat.kind == .group || chat.kind == .announcement {
+            guard let d = try? await core.groupInfo(group: chat.id), !d.channel else { continue }
+            if d.members.contains(where: { $0.account == account && !$0.me }) { out.append(d) }
+        }
+        return out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+}
+
+/// One of the round actions under an info page's name: Audio, Video, Search, Add.
+struct InfoTile: View {
+    let icon: Icon
+    let title: String
+    let run: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
         Button(action: run) {
             VStack(spacing: 6) {
                 Glyph(icon, size: 22).foregroundStyle(sb.primary)
                 Text(title).sbFont(.caption, .medium).foregroundStyle(sb.fg)
             }
-            .frame(width: 92, height: 64)
+            .frame(maxWidth: 92)
+            .frame(maxWidth: .infinity)
+            .frame(height: 64)
             .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
         }
         .buttonStyle(PressDim())
+    }
+}
+
+/// "Media, links and docs" with its count and a strip of the newest eight (MSG-62), and
+/// "Starred messages" with this chat's count (MSG-63); each opens its page.
+struct ChatShelfCard: View {
+    let chatId: Data
+    @State private var count = 0
+    @State private var strip: [MessageEntry] = []
+    @State private var starred = 0
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SBRow("Media, links and docs", icon: .image, end: .value("\(count)")) { Nav.shared.push(.media(chatId)) }
+            if !strip.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(strip, id: \.id) { m in
+                            Button { Nav.shared.push(.media(chatId)) } label: { tile(m) }
+                                .buttonStyle(PressDim())
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
+            }
+            Rectangle().fill(sb.border).frame(height: 1 / UIScreen.main.scale).padding(.leading, 60)
+            NavigationLink { StarredPage(chat: chatId) } label: {
+                SBRow("Starred messages", icon: .star, end: .value(starred == 0 ? "None" : "\(starred)"))
+            }
+            .buttonStyle(RowPress())
+        }
+        .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+        .padding(.horizontal, 16)
+        .task(id: AppModel.shared.chat(chatId)?.lastMs) {
+            let all = await ChatShelf.messages(chatId)
+            count = all.filter { ChatShelf.isMedia($0) || ChatShelf.isDoc($0) || ChatShelf.isLink($0) }.count
+            strip = ChatShelf.strip(all)
+            starred = ((try? await AppModel.shared.core?.starred()) ?? []).filter { $0.chat == chatId }.count
+        }
+    }
+
+    @ViewBuilder private func tile(_ m: MessageEntry) -> some View {
+        switch m.body {
+        case .image:
+            MessageImage(ref: FileRef(m), aspect: 1, blurhash: m.blurhash)
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
+                .accessibilityLabel("Photo")
+        case .video(_, let secs):
+            MessageImage(ref: FileRef(m), aspect: 1, video: true)
+                .frame(width: 72, height: 72)
+                .overlay { Glyph(.play, size: 18).foregroundStyle(.white).shadow(radius: 2) }
+                .clipShape(RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
+                .accessibilityLabel("Video, \(Times.duration(UInt64(secs)))")
+        case .file(let name, _, _):
+            doc(.file, name, label: "File: \(name)")
+        case .text(_, let url, let title, _):
+            let site = URL(string: url ?? "")?.host() ?? (url ?? "")
+            doc(.link, title.isEmpty ? site : title, label: "Link: \(title.isEmpty ? site : title)")
+        default:
+            EmptyView()
+        }
+    }
+
+    /// A document or link: its glyph and a short name on the accent, so the strip shows
+    /// everything the count says.
+    private func doc(_ icon: Icon, _ name: String, label: String) -> some View {
+        VStack(spacing: 4) {
+            Glyph(icon, size: 20).foregroundStyle(sb.primary)
+            Text(name).font(.system(size: 10)).lineLimit(2).multilineTextAlignment(.center).foregroundStyle(sb.fg)
+        }
+        .padding(6)
+        .frame(width: 72, height: 72)
+        .background(sb.accent, in: RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
     }
 }
 
@@ -261,66 +414,118 @@ struct ChatThemePage: View {
     }
 }
 
-/// The safety number (CO-4): the digits and a code to scan, and Verified.
+/// The safety number (CO-4, DEV-4): both people, the digits and a code to scan, Copy, Mark as
+/// verified, and what it means.
 struct SafetyNumberSheet: View {
     let account: Data
     let name: String
     let changed: (SafetyNumber) -> Void
     @State private var number: SafetyNumber?
     @State private var scanning = false
+    /// What the last scan found: the numbers match (`true`) or not.
+    @State private var scanned: Bool?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sb) private var sb
 
     var body: some View {
+        let model = AppModel.shared
+        let first = firstWord(name)
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    Text("To check your chat with \(firstWord(name)) is end-to-end encrypted, compare these numbers with theirs, or scan their code.")
-                        .sbFont(.small).foregroundStyle(sb.mutedFg).multilineTextAlignment(.center)
-                    if let number {
-                        QRCode(data: number.qr, size: 200)
-                        let groups = OnboardingRules.groups(number.digits.filter(\.isNumber), of: 5)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 10) {
+            SBPage {
+                VStack(spacing: 16) {
+                    HStack(spacing: 12) {
+                        Avatar(name: model.profile.name, id: model.me ?? Data(), size: 56, photo: model.myPhoto)
+                        Glyph(.lock, size: 16).foregroundStyle(sb.primary)
+                            .frame(width: 32, height: 32)
+                            .background(sb.accent, in: Circle())
+                            .accessibilityHidden(true)
+                        Avatar(name: name, id: account, size: 56, photo: model.photo(of: account))
+                    }
+                    Text("Verify end\u{2011}to\u{2011}end encryption with \(name)")
+                        .sbFont(.heading, .semibold).foregroundStyle(sb.fg)
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.top, 24)
+
+                if let number {
+                    let groups = OnboardingRules.groups(number.digits.filter(\.isNumber), of: 5)
+                    VStack(spacing: 20) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(64)), count: 4), spacing: 8) {
                             ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
-                                Text(g).font(.system(.title3, design: .monospaced))
+                                Text(g).font(.system(.title3, design: .monospaced)).monospacedDigit().foregroundStyle(sb.fg)
                             }
                         }
                         .accessibilityElement()
                         .accessibilityLabel("Safety number: " + groups.joined(separator: ", "))
-                        Button(number.verified ? "Mark as not verified" : "Mark as verified") { setVerified(!number.verified) }
-                            .buttonStyle(.sb(number.verified ? .secondary : .primary))
-                        Button("Scan their code") { scanning = true }.buttonStyle(.sb(.ghost, .medium))
-                    } else {
-                        ProgressView()
+                        QRCode(data: number.qr, size: 168)
+                            .accessibilityElement()
+                            .accessibilityLabel("Code for \(first) to scan")
+                        HStack(spacing: 8) {
+                            Button { scanned = nil; scanning = true } label: { Label { Text("Scan code") } icon: { Glyph(.scan, size: 18) } }
+                                .buttonStyle(.sb(.secondary, .medium, fill: false))
+                            Button { copyText(groups.joined(separator: " "), done: "Safety number copied") } label: { Label { Text("Copy") } icon: { Glyph(.copy, size: 18) } }
+                                .buttonStyle(.sb(.ghost, .medium, fill: false))
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 20)
+                    .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 20)
+
+                    SBGroup {
+                        ToggleRow("Mark as verified", subtitle: "Turn on after the numbers match. You'll see a shield next to their name.", isOn: Binding(get: { number.verified }, set: { on in
+                            setVerified(on, toast: on ? "\(first) is verified" : nil)
+                        }))
+                    }
+                    .padding(.top, 20)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                 }
-                .padding(24)
+
+                Footnote("To check that no one is listening in, compare these numbers with \(first) in person or on a call, or scan each other's code. If they match, your messages and calls are end\u{2011}to\u{2011}end encrypted with \(first) and no one else.")
+                    .padding(.top, 12)
+                NavigationLink { HelpArticlePage(id: "safety-numbers") } label: {
+                    Text("Learn more").sbFont(.small, .semibold).foregroundStyle(sb.link)
+                }
+                .padding(.horizontal, 32)
+                .padding(.top, 8)
             }
             .navigationTitle("Safety number")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task { number = try? await AppModel.shared.core?.safetyNumber(account: account) }
+            .task { number = try? await model.core?.safetyNumber(account: account) }
             .sheet(isPresented: $scanning) {
-                ScannerSheet(title: "Scan their code") { text in
+                ScannerSheet(title: "Scan code") { text in
                     scanning = false
                     guard let number else { return }
-                    let same = Data(text.utf8) == number.qr || text.filter(\.isNumber) == number.digits.filter(\.isNumber)
-                    if same {
-                        setVerified(true)
-                        toast("The numbers match. \(firstWord(name)) is verified.")
-                    } else {
-                        toast("These numbers don't match. Check you scanned \(firstWord(name))'s code.")
-                    }
+                    scanned = Data(text.utf8) == number.qr || text.filter(\.isNumber) == number.digits.filter(\.isNumber)
                 }
+            }
+            .alert("The numbers match", isPresented: Binding(get: { scanned == true && !scanning }, set: { if !$0 { scanned = nil } })) {
+                Button("Not now", role: .cancel) {}
+                Button("Mark as verified") { setVerified(true, toast: "Verified") }
+            } message: {
+                Text("Your chat is end\u{2011}to\u{2011}end encrypted. Mark it as verified?")
+            }
+            .alert("The numbers don't match", isPresented: Binding(get: { scanned == false && !scanning }, set: { if !$0 { scanned = nil } })) {
+                Button("Cancel", role: .cancel) {}
+                Button("Scan again") { scanned = nil; scanning = true }
+            } message: {
+                Text("This is not \(first)'s current code. Make sure you scan the code on their screen now, in person.")
             }
         }
     }
 
-    private func setVerified(_ on: Bool) {
+    private func setVerified(_ on: Bool, toast done: String?) {
         Task {
             if await AppModel.shared.run({ try await $0.setVerified(account: account, verified: on) }) {
                 number?.verified = on
                 if let number { changed(number) }
+                if let done { toast(done) }
             }
         }
     }

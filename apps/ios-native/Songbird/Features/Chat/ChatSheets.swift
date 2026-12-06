@@ -191,47 +191,139 @@ struct ForwardPicker: View {
     }
 }
 
-/// Message info (MSG-35): when it was sent, and who received, read or played it.
+/// Message info (MSG-26): the message on the chat's own canvas, then when it was sent and who
+/// it reached, read or played, each with its time ("Earlier" when the receipt came without one).
+/// In a group, the members it hasn't reached yet too.
 struct MessageInfoSheet: View {
     let m: MessageEntry
     let group: Bool
     @State private var receipts: [Receipt] = []
+    @State private var members: [GroupMember] = []
+    @State private var loaded = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sb) private var sb
 
     var body: some View {
+        let ink = BubbleInk.of(theme: AppModel.shared.chat(m.chat)?.theme ?? 0, sb: sb)
         NavigationStack {
-            List {
-                Section { LabeledContent("Sent", value: Times.sentAt(m.sentMs)) }
-                let read = receipts.filter { $0.readMs != nil }
-                let delivered = receipts.filter { $0.readMs == nil && $0.deliveredMs != nil }
-                let played = receipts.filter { $0.playedMs != nil }
-                if !played.isEmpty { section("Played", played) { $0.playedMs } }
-                if !read.isEmpty { section("Read", read) { $0.readMs } }
-                if !delivered.isEmpty { section("Delivered", delivered) { $0.deliveredMs } }
-                if receipts.isEmpty {
-                    Section { Text(group ? "No one has received it yet." : "Not delivered yet.").foregroundStyle(sb.mutedFg) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    MessageBubble(item: MessageItem(m: m), group: group, ink: ink, latestMine: false, onReply: { _ in }, onJump: { _ in })
+                        .allowsHitTesting(false)
+                        .padding(.vertical, 24)
+                        .frame(maxWidth: .infinity)
+                        .background(ink.canvas)
+                        .overlay(alignment: .bottom) { Rectangle().fill(sb.border).frame(height: 1 / UIScreen.main.scale) }
+                    if loaded {
+                        if group { groupReceipts } else { directReceipts.padding(.top, 16) }
+                    }
                 }
+                .padding(.bottom, 32)
             }
+            .background(sb.bg.ignoresSafeArea())
             .navigationTitle("Message info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task { receipts = (try? await AppModel.shared.core?.receipts(author: m.author, id: m.id)) ?? [] }
+            .task {
+                let core = AppModel.shared.core
+                receipts = (try? await core?.receipts(author: m.author, id: m.id)) ?? []
+                if group { members = (try? await core?.groupInfo(group: m.chat))?.members ?? [] }
+                loaded = true
+            }
         }
         .presentationDetents([.medium, .large])
     }
 
-    private func section(_ title: String, _ list: [Receipt], at: @escaping (Receipt) -> UInt64?) -> some View {
-        Section(title) {
-            ForEach(list, id: \.account) { r in
-                HStack(spacing: 10) {
-                    Avatar(name: AppModel.shared.name(of: r.account), id: r.account, size: 32, photo: AppModel.shared.photo(of: r.account))
-                    Text(AppModel.shared.name(of: r.account))
-                    Spacer()
-                    if let t = at(r) { Text(Times.sentAt(t)).font(.footnote).foregroundStyle(.secondary) }
+    /// A direct chat: Played, Read, Delivered and Sent, or "Not sent".
+    @ViewBuilder private var directReceipts: some View {
+        if m.status == .failed {
+            SBGroup(inset: 58) {
+                SBRow(title: "Not sent", subtitle: "Tap the message to try again") { mark(.failed) } trailing: { EmptyView() }
+            }
+        } else {
+            let r = receipts.first
+            let played = MessageInfoBook.time(r?.playedMs, reached: m.status == .played)
+            SBGroup(inset: 58) {
+                if let played { row("Played", .played, played) }
+                row("Read", .read, MessageInfoBook.time(r?.readMs, reached: m.status.rawValue >= MessageStatus.read.rawValue) ?? "Not yet")
+                row("Delivered", .delivered, MessageInfoBook.time(r?.deliveredMs, reached: m.status.rawValue >= MessageStatus.delivered.rawValue) ?? "Not yet")
+                row("Sent", .sent, m.status == .sending ? "Not yet" : Times.sentAt(m.sentMs))
+            }
+        }
+    }
+
+    /// A group: Sent, then Read by, Delivered to and Not delivered yet, each person with a time.
+    @ViewBuilder private var groupReceipts: some View {
+        let lists = MessageInfoBook.lists(receipts, members: members)
+        SBGroup(inset: 58) { row("Sent", .sent, m.status == .sending ? "Not yet" : Times.sentAt(m.sentMs)) }
+            .padding(.top, 16)
+        if !lists.played.isEmpty {
+            SectionTitle("Played by")
+            people(lists.played)
+        }
+        SectionTitle("Read by")
+        if lists.read.isEmpty { Footnote("Nobody has read it yet.").padding(.top, -8) } else { people(lists.read) }
+        SectionTitle("Delivered to")
+        if lists.delivered.isEmpty {
+            Footnote(lists.read.isEmpty ? "It hasn't reached anyone yet." : "Everyone who received it has read it.").padding(.top, -8)
+        } else {
+            people(lists.delivered)
+        }
+        if !lists.waiting.isEmpty {
+            SectionTitle("Not delivered yet")
+            SBGroup(inset: 64) {
+                ForEach(lists.waiting, id: \.account) { p in
+                    SBRow(title: p.name, subtitle: "Their phone may be off") {
+                        Avatar(name: p.name, id: p.account, size: 36, photo: AppModel.shared.photo(of: p.account))
+                    } trailing: { EmptyView() }
                 }
             }
         }
+    }
+
+    private func people(_ list: [(account: Data, at: String)]) -> some View {
+        SBGroup(inset: 64) {
+            ForEach(list, id: \.account) { p in
+                let name = AppModel.shared.name(of: p.account)
+                SBRow(title: name, end: .value(p.at)) {
+                    Avatar(name: name, id: p.account, size: 36, photo: AppModel.shared.photo(of: p.account))
+                } trailing: { EmptyView() }
+            }
+        }
+    }
+
+    private func row(_ title: String, _ tick: Tick, _ value: String) -> some View {
+        SBRow(title: title, end: .value(value)) { mark(tick) } trailing: { EmptyView() }
+    }
+
+    /// The tick in an icon tile's width, so the titles line up with every other card's.
+    private func mark(_ tick: Tick) -> some View {
+        TickMark(tick: tick, size: 18, meta: tick == .failed ? sb.destructive : sb.primary).frame(width: 30)
+    }
+}
+
+/// How Message info reads a message's receipts.
+enum MessageInfoBook {
+    /// A receipt's time; "Earlier" when the level was reached but its time isn't known; `nil`
+    /// when it wasn't reached.
+    static func time(_ ms: UInt64?, reached: Bool) -> String? {
+        if let ms { return Times.sentAt(ms) }
+        return reached ? "Earlier" : nil
+    }
+
+    /// A group message's people: who played, read and only received it (a receipt from them is
+    /// a delivery even without its time), and the other members it hasn't reached yet.
+    static func lists(_ receipts: [Receipt], members: [GroupMember]) -> (played: [(account: Data, at: String)], read: [(account: Data, at: String)], delivered: [(account: Data, at: String)], waiting: [GroupMember]) {
+        let played = receipts.compactMap { r in r.playedMs.map { (account: r.account, at: Times.sentAt($0)) } }
+        // Playing a voice note reads it.
+        let readers = receipts.filter { $0.readMs != nil || $0.playedMs != nil }
+        let read = readers.map { r in (account: r.account, at: time(r.readMs, reached: true) ?? "Earlier") }
+        let delivered = receipts.filter { $0.readMs == nil && $0.playedMs == nil }
+            .map { r in (account: r.account, at: time(r.deliveredMs, reached: true) ?? "Earlier") }
+        let answered = Set(receipts.map(\.account))
+        let waiting = members.filter { !$0.me && !answered.contains($0.account) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return (played, read, delivered, waiting)
     }
 }
 
@@ -349,67 +441,164 @@ enum StarredBook {
     }
 }
 
-/// A chat's photos, videos and files (MSG-38).
+/// What a chat has shared (MSG-62): its photos and videos, documents and links, newest first.
+enum ChatShelf {
+    static func isMedia(_ m: MessageEntry) -> Bool {
+        switch m.body {
+        case .image, .video: true
+        default: false
+        }
+    }
+
+    static func isDoc(_ m: MessageEntry) -> Bool {
+        if case .file = m.body { return true }
+        return false
+    }
+
+    static func isLink(_ m: MessageEntry) -> Bool {
+        if case .text(_, let url, _, _) = m.body { return url?.isEmpty == false }
+        return false
+    }
+
+    /// The chat's messages on this device, newest first (up to 2,000, read in pages).
+    static func messages(_ chat: Data) async -> [MessageEntry] {
+        var all: [MessageEntry] = []
+        var before: UInt64?
+        for _ in 0..<10 {
+            let page = (try? await AppModel.shared.core?.messages(chat: chat, beforeMs: before, limit: 200)) ?? []
+            all = page + all
+            guard page.count == 200, let first = page.first else { break }
+            before = first.sentMs
+        }
+        return all.reversed()
+    }
+
+    /// What the info page's strip shows, as the count counts: photos and videos first, then
+    /// documents, then links; eight at most.
+    static func strip(_ messages: [MessageEntry]) -> [MessageEntry] {
+        Array((messages.filter(isMedia) + messages.filter(isDoc) + messages.filter(isLink)).prefix(8))
+    }
+}
+
+/// A chat's media, documents and links (MSG-62), each tab with its empty state.
 struct ChatMediaPage: View {
     let chatId: Data
     @State private var messages: [MessageEntry] = []
+    @State private var loaded = false
     @State private var kind = 0
+    @Environment(\.sb) private var sb
 
     var body: some View {
-        let media = messages.filter { if case .image = $0.body { return true }; if case .video = $0.body { return true }; return false }
-        let files = messages.filter { if case .file = $0.body { return true }; return false }
-        let links = messages.filter { if case .text(_, let url, _, _) = $0.body { return url?.isEmpty == false }; return false }
+        let media = messages.filter(ChatShelf.isMedia)
+        let docs = messages.filter(ChatShelf.isDoc)
+        let links = messages.filter(ChatShelf.isLink)
         VStack(spacing: 0) {
             Picker("Show", selection: $kind) {
                 Text("Media").tag(0)
-                Text("Files").tag(1)
+                Text("Docs").tag(1)
                 Text("Links").tag(2)
             }
             .pickerStyle(.segmented)
             .padding(12)
             ScrollView {
-                switch kind {
-                case 0:
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
-                        ForEach(media, id: \.id) { m in
-                            if case .video(_, let secs) = m.body {
-                                VideoTile(ref: FileRef(m), secs: secs).aspectRatio(1, contentMode: .fill)
-                            } else {
-                                PhotoTile(ref: FileRef(m), aspect: 1)
+                if loaded {
+                    switch kind {
+                    case 0:
+                        if media.isEmpty {
+                            EmptyState(icon: .image, title: "No media", message: "Photos and videos you share in this chat show here.")
+                        } else {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
+                                ForEach(media, id: \.id) { m in
+                                    if case .video(_, let secs) = m.body {
+                                        VideoTile(ref: FileRef(m), secs: secs).aspectRatio(1, contentMode: .fill)
+                                    } else {
+                                        PhotoTile(ref: FileRef(m), aspect: 1)
+                                    }
+                                }
                             }
                         }
-                    }
-                case 1:
-                    LazyVStack(alignment: .leading) {
-                        ForEach(files, id: \.id) { m in
-                            if case .file(let name, let size, _) = m.body {
-                                FileCard(ref: FileRef(m), name: name, size: size, ink: .primary).padding(.horizontal, 16).padding(.vertical, 4)
+                    case 1:
+                        if docs.isEmpty {
+                            EmptyState(icon: .file, title: "No documents", message: "Documents you share in this chat show here.")
+                        } else {
+                            LazyVStack(alignment: .leading) {
+                                ForEach(docs, id: \.id) { m in
+                                    if case .file(let name, let size, _) = m.body {
+                                        FileCard(ref: FileRef(m), name: name, size: size, ink: sb.fg).padding(.horizontal, 16).padding(.vertical, 4)
+                                    }
+                                }
                             }
                         }
-                    }
-                default:
-                    LazyVStack(alignment: .leading) {
-                        ForEach(links, id: \.id) { m in
-                            if case .text(_, let url, let title, let description) = m.body, let url {
-                                LinkCard(url: url, title: title, description: description, ink: .primary).padding(.horizontal, 16).padding(.vertical, 4)
+                    default:
+                        if links.isEmpty {
+                            EmptyState(icon: .link, title: "No links", message: "Links you share in this chat show here.")
+                        } else {
+                            LazyVStack(alignment: .leading) {
+                                ForEach(links, id: \.id) { m in
+                                    if case .text(_, let url, let title, let description) = m.body, let url {
+                                        LinkCard(url: url, title: title, description: description, ink: sb.fg).padding(.horizontal, 16).padding(.vertical, 4)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        .navigationTitle("Media, links and files")
+        .background(sb.bg.ignoresSafeArea())
+        .navigationTitle("Media, links and docs")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            var all: [MessageEntry] = []
-            var before: UInt64?
-            for _ in 0..<10 {
-                let page = (try? await AppModel.shared.core?.messages(chat: chatId, beforeMs: before, limit: 200)) ?? []
-                all = page + all
-                guard page.count == 200, let first = page.first else { break }
-                before = first.sentMs
+            messages = await ChatShelf.messages(chatId)
+            loaded = true
+        }
+    }
+}
+
+/// Searches one chat's messages (MSG-84's group search page, MSG-61's Search): two characters
+/// at least; case and accents don't matter (the core's index folds them). A match opens the
+/// chat at that message.
+struct ChatSearchPage: View {
+    let chatId: Data
+    @State private var query = ""
+    @State private var hits: [SearchResult] = []
+    @State private var searched = ""
+    @FocusState private var focused: Bool
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        SBPage {
+            SBSearchField(placeholder: "Search messages", text: $query, focused: $focused)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            if q.count < 2 {
+                Footnote("Type at least two letters to search this chat.").padding(.top, 8)
+            } else if hits.isEmpty {
+                if searched == q { Footnote("No messages match.").padding(.top, 8) }
+            } else {
+                SBGroup(inset: 16) {
+                    ForEach(hits, id: \.id) { h in
+                        SBRow(h.text, subtitle: "\(AppModel.shared.name(of: h.author)) · \(Times.when(h.sentMs))", end: .chevron) {
+                            Nav.shared.push(chat: chatId, at: h.id)
+                        }
+                    }
+                }
+                .padding(.top, 16)
+                Footnote(hits.count == 1 ? "1 message" : "\(hits.count) messages")
             }
-            messages = all.reversed()
+        }
+        .navigationTitle("Search")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { focused = true }
+        .task(id: q) {
+            guard q.count >= 2 else { hits = []; return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let all = (try? await AppModel.shared.core?.search(query: q, limit: 500)) ?? []
+            guard !Task.isCancelled else { return }
+            hits = all.filter { $0.chat == chatId }.sorted { $0.sentMs > $1.sentMs }
+            searched = q
         }
     }
 }
