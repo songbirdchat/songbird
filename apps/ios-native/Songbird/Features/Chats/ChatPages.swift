@@ -196,26 +196,38 @@ struct LockedChatsPage: View {
     }
 }
 
-/// Chat lists (MSG-2): the user's own, made and deleted here; chats join them from their menu.
+/// Chat lists (MSG-2, SET-17): the user's own, in their order. Made, renamed, moved and deleted
+/// here; chats join them from their menu. A list's name is 1 to 24 characters, one of a kind.
 struct ChatListsPage: View {
     @State private var draft = ""
     @State private var deleting: String?
+    @State private var renaming: String?
+    @State private var renameTo = ""
     @Environment(\.sb) private var sb
+
+    static let maxName = 24
 
     var body: some View {
         let lists = AppModel.shared.settings?.lists ?? []
         SBPage {
             SectionTitle("Your lists")
             if lists.isEmpty {
-                Footnote("You have no lists yet.")
+                EmptyState(icon: .filter, title: "No lists yet", message: "Make one for Family, Work or anything you like.")
             } else {
                 SBGroup(inset: 16) {
-                    ForEach(lists, id: \.self) { name in
+                    ForEach(Array(lists.enumerated()), id: \.element) { i, name in
                         let count = AppModel.shared.chats.filter { $0.lists.contains(name) }.count
                         SBRow(title: name, subtitle: count == 1 ? "1 chat" : "\(count) chats") {
                             EmptyView()
                         } trailing: {
-                            IconButton(.trash, "Delete list \(name)", size: 18, tint: sb.destructive) { deleting = name }
+                            HStack(spacing: 2) {
+                                IconButton(.chevronUp, "Move \(name) up", size: 18) { move(name, by: -1) }
+                                    .disabled(i == 0).opacity(i == 0 ? 0.3 : 1)
+                                IconButton(.chevronDown, "Move \(name) down", size: 18) { move(name, by: 1) }
+                                    .disabled(i == lists.count - 1).opacity(i == lists.count - 1 ? 0.3 : 1)
+                                IconButton(.edit, "Rename \(name)", size: 18) { renameTo = name; renaming = name }
+                                IconButton(.trash, "Delete \(name)", size: 18, tint: sb.destructive) { deleting = name }
+                            }
                         }
                     }
                 }
@@ -223,32 +235,73 @@ struct ChatListsPage: View {
             SectionTitle("New list")
             SBCard {
                 HStack(spacing: 10) {
-                    SBField(placeholder: "List name, like Neighbours", text: $draft, autocap: .words, limit: 30, submit: create)
+                    SBField(placeholder: "New list name", text: $draft, autocap: .words, limit: Self.maxName, submit: create)
                     Button("Create", action: create).buttonStyle(.sb(.primary, .medium, fill: false))
                         .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            Footnote("Your lists show above your chats, beside All. Only you see them.")
+            Footnote("Your lists sit beside All at the top of Chats. Add a chat to a list from its menu. Only you see them.")
         }
-        .navigationTitle("Chat lists")
-        .confirmationDialog("Delete the list \(deleting ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-            Button("Delete list", role: .destructive) {
-                if let gone = deleting { Settings.change { $0.lists.removeAll { $0 == gone } } }
-            }
-        } message: { Text("The chats in it stay in your chat list.") }
+        .navigationTitle("Lists")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Delete the list \u{201C}\(deleting ?? "")\u{201D}?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { if let gone = deleting { delete(gone) } }
+        } message: { Text("The chats stay in Chats. Only the list goes.") }
+        .alert("Rename list", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("List name", text: $renameTo)
+                .textInputAutocapitalization(.words)
+                .onChange(of: renameTo) { _, new in if new.count > Self.maxName { renameTo = String(new.prefix(Self.maxName)) } }
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { if let from = renaming { rename(from, to: renameTo) } }
+        }
+    }
+
+    private func taken(_ name: String, except: String? = nil) -> Bool {
+        (AppModel.shared.settings?.lists ?? []).contains { $0 != except && $0.caseInsensitiveCompare(name) == .orderedSame }
     }
 
     private func create() {
         let name = draft.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
-        let lists = AppModel.shared.settings?.lists ?? []
-        if lists.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
-            toast("You already have a list called \(name)")
-            return
-        }
+        if taken(name) { toast("That list already exists"); return }
         Settings.change { $0.lists.append(name) }
         draft = ""
         toast("List \(name) created. Add chats to it from a chat's menu.")
+    }
+
+    private func move(_ name: String, by step: Int) {
+        Settings.change { s in
+            guard let i = s.lists.firstIndex(of: name) else { return }
+            let j = i + step
+            guard s.lists.indices.contains(j) else { return }
+            s.lists.swapAt(i, j)
+        }
+    }
+
+    /// Renames the list and moves its chats with it.
+    private func rename(_ from: String, to raw: String) {
+        let to = raw.trimmingCharacters(in: .whitespaces)
+        guard !to.isEmpty, to != from else { return }
+        if taken(to, except: from) { toast("That list already exists"); return }
+        Settings.change { s in
+            if let i = s.lists.firstIndex(of: from) { s.lists[i] = to }
+        }
+        relabel(from, to: to)
+    }
+
+    /// Deletes the list; its chats leave it (they stay in Chats).
+    private func delete(_ name: String) {
+        Settings.change { $0.lists.removeAll { $0 == name } }
+        relabel(name, to: nil)
+    }
+
+    /// Each chat in `from` is in `to` instead (or in neither).
+    private func relabel(_ from: String, to: String?) {
+        for chat in AppModel.shared.chats where chat.lists.contains(from) {
+            var lists = chat.lists.filter { $0 != from }
+            if let to, !lists.contains(to) { lists.append(to) }
+            AppModel.shared.now { try $0.setChatLists(chat: chat.id, lists: lists) }
+        }
     }
 }
 
