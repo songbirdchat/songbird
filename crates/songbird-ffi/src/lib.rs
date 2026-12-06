@@ -396,7 +396,9 @@ impl From<EndReason> for CallEnd {
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallStage {
-    /// Calling out.
+    /// Calling out: setting up and reaching the other side.
+    Calling,
+    /// Calling out: their devices ring.
     Ringing,
     /// Ringing here.
     Incoming,
@@ -413,6 +415,7 @@ pub enum CallStage {
 impl From<CallPhase> for CallStage {
     fn from(p: CallPhase) -> Self {
         match p {
+            CallPhase::Calling => Self::Calling,
             CallPhase::Ringing => Self::Ringing,
             CallPhase::Incoming => Self::Incoming,
             CallPhase::Lobby => Self::Lobby,

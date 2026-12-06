@@ -148,7 +148,9 @@ pub trait CallMedia: Send + Sync + 'static {
 /// Where a call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallPhase {
-    /// Calling out: the other side's devices ring.
+    /// Calling out: setting the call up and reaching the other side (CL-1).
+    Calling,
+    /// Calling out: the offer is sent, and the other side's devices ring.
     Ringing,
     /// Ringing here.
     Incoming,
@@ -611,7 +613,7 @@ impl Calls {
                 group,
                 video,
                 phase: if peer.is_some() {
-                    CallPhase::Ringing
+                    CallPhase::Calling
                 } else {
                     CallPhase::Connecting
                 },
@@ -679,6 +681,10 @@ impl Calls {
             Some(s) if s.id == pending => {
                 s.id = call;
                 s.code = code;
+                // The offer is out: the callee's devices ring.
+                if s.phase == CallPhase::Calling {
+                    s.phase = CallPhase::Ringing;
+                }
                 true
             }
             _ => false,
@@ -955,7 +961,7 @@ impl Calls {
         let reason = match state.phase {
             CallPhase::Ended(_) => return Err(CallError::NoCall),
             CallPhase::Incoming => EndReason::Declined,
-            CallPhase::Ringing => EndReason::NoAnswer,
+            CallPhase::Calling | CallPhase::Ringing => EndReason::NoAnswer,
             CallPhase::Lobby | CallPhase::Connecting | CallPhase::Connected => EndReason::Hangup,
         };
         self.end(&state.id, reason, true);
