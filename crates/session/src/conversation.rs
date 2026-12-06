@@ -66,6 +66,8 @@ pub enum MessageBody {
         height: u32,
         /// A GIF.
         gif: bool,
+        /// Its blurred stand-in while the photo loads (empty when the sender sent none).
+        blurhash: String,
     },
     /// A video.
     Video {
@@ -80,6 +82,9 @@ pub enum MessageBody {
         secs: u32,
         /// Played here (incoming) or by them (outgoing).
         played: bool,
+        /// Its loudness over time as the sender measured it, 0 to 255 a sample (empty when
+        /// the sender sent none).
+        waveform: Vec<u8>,
     },
     /// A file.
     File {
@@ -295,6 +300,7 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
             return MessageBody::Voice {
                 secs: p.duration_ms.div_ceil(1000).max(1),
                 played: row.status == Status::Played,
+                waveform: p.waveform,
             };
         }
         let caption = if row.text == attachment_label(&p) {
@@ -315,6 +321,7 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
                 width: p.width.max(1),
                 height: p.height.max(1),
                 gif: p.flags & 4 != 0,
+                blurhash: p.blurhash,
             }
         } else {
             MessageBody::File {

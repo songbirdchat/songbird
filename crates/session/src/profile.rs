@@ -494,6 +494,120 @@ pub(crate) async fn refresh(actor: &crate::actor::Actor, net: &CoreNet, account:
     }
 }
 
+// ---------------------------------------------------------------------- the photo
+
+/// The largest sealed photo the server takes.
+const AVATAR_MAX: usize = 512 * 1024;
+/// Where opened photos are kept on this device, by object id: they never change (a new photo is
+/// a new object), so a kept one is never stale.
+const AVATAR_DIR: &str = "avatars";
+
+impl Core {
+    /// Sets the profile photo (SET-5, BE-12): `image` (a JPEG the app made small, at most 640
+    /// pixels a side) is sealed under a fresh key, uploaded, and named in the profile, which
+    /// contacts fetch with the profile key.
+    ///
+    /// # Errors
+    /// [`CoreError::Refused`] for a photo too large; the upload's.
+    pub async fn set_avatar(&self, image: Vec<u8>) -> Result<(), CoreError> {
+        use songbird_app_core::blob::{AVATAR, seal_blob};
+        let s = self.session()?;
+        if image.is_empty() {
+            return Err(CoreError::Invalid("that photo is empty"));
+        }
+        let key: [u8; 32] = wire::random();
+        let blob = seal_blob(AVATAR, &key, &image)
+            .map_err(|_| CoreError::Refused("The photo couldn't be encrypted.".into()))?;
+        if blob.len() > AVATAR_MAX {
+            return Err(CoreError::Refused(
+                "That photo is too large. Pick a smaller one.".into(),
+            ));
+        }
+        let r = crate::answers::call(&s.net, "PUT", "/v1/profile/avatar", Some(blob)).await?;
+        let v = crate::answers::ok_json(&r)?;
+        let id = v
+            .get("avatar")
+            .and_then(serde_json::Value::as_str)
+            .and_then(wire::unhex_array::<32>)
+            .ok_or_else(crate::answers::incomplete)?;
+        self.keep_avatar(&id, &image);
+        self.change_profile(move |p| p.avatar = Some((id, key)))
+            .await
+    }
+
+    /// Takes the profile photo away.
+    ///
+    /// # Errors
+    /// The upload's.
+    pub async fn remove_avatar(&self) -> Result<(), CoreError> {
+        self.change_profile(|p| p.avatar = None).await
+    }
+
+    /// The photo of `account` (this account's own too), opened; `None` when they have none or
+    /// haven't shared it. Fetched once and kept on this device.
+    ///
+    /// # Errors
+    /// The fetch's, or [`CoreError::Refused`] when it doesn't open.
+    pub async fn avatar(&self, account: [u8; 16]) -> Result<Option<Vec<u8>>, CoreError> {
+        use songbird_app_core::blob::{AVATAR, open_blob};
+        let s = self.session()?;
+        let mine = self.account().get().is_some_and(|a| a.id == account);
+        let found: Option<(Vec<u8>, Vec<u8>)> = if mine {
+            self.profile()
+                .get()
+                .avatar
+                .map(|(id, key)| (id.to_vec(), key.to_vec()))
+        } else {
+            self.known(account).await?.avatar
+        };
+        let Some((id, key)) = found else {
+            return Ok(None);
+        };
+        let (Ok(id), Ok(key)) = (
+            <[u8; 32]>::try_from(id.as_slice()),
+            <[u8; 32]>::try_from(key.as_slice()),
+        ) else {
+            return Ok(None);
+        };
+        if let Some(kept) = self.kept_avatar(&id) {
+            return Ok(Some(kept));
+        }
+        let path = format!("/v1/profile/avatar/{}", wire::hex(&id));
+        let r = crate::answers::call(&s.net, "GET", &path, None).await?;
+        if r.status == 404 {
+            return Ok(None);
+        }
+        if r.status != 200 {
+            return Err(crate::answers::explain(r.status, &r.body));
+        }
+        let image = open_blob(AVATAR, &key, &r.body)
+            .map_err(|_| CoreError::Refused("A photo couldn't be opened.".into()))?;
+        self.keep_avatar(&id, &image);
+        Ok(Some(image))
+    }
+
+    fn avatar_path(&self, id: &[u8; 32]) -> std::path::PathBuf {
+        self.shared()
+            .data_dir()
+            .join(AVATAR_DIR)
+            .join(wire::hex(id))
+    }
+
+    fn kept_avatar(&self, id: &[u8; 32]) -> Option<Vec<u8>> {
+        std::fs::read(self.avatar_path(id)).ok()
+    }
+
+    fn keep_avatar(&self, id: &[u8; 32], image: &[u8]) {
+        let path = self.avatar_path(id);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&path, image) {
+            log::info!("a photo wasn't kept: {e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

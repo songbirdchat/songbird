@@ -207,11 +207,17 @@ pub enum MessageBody {
         width: u32,
         height: u32,
         gif: bool,
+        /// Its blurred stand-in while it loads; draw it with `blurhash_pixels`.
+        blurhash: String,
     },
     /// A video.
     Video { caption: String, secs: u32 },
-    /// A voice message.
-    Voice { secs: u32, played: bool },
+    /// A voice message, with its loudness over time (0 to 255 a sample; empty if none came).
+    Voice {
+        secs: u32,
+        played: bool,
+        waveform: Vec<u8>,
+    },
     /// A file.
     File {
         name: String,
@@ -288,15 +294,25 @@ impl From<core::MessageBody> for MessageBody {
                 width,
                 height,
                 gif,
+                blurhash,
             } => Self::Image {
                 caption,
                 name,
                 width,
                 height,
                 gif,
+                blurhash,
             },
             B::Video { caption, secs } => Self::Video { caption, secs },
-            B::Voice { secs, played } => Self::Voice { secs, played },
+            B::Voice {
+                secs,
+                played,
+                waveform,
+            } => Self::Voice {
+                secs,
+                played,
+                waveform,
+            },
             B::File { name, size, mime } => Self::File { name, size, mime },
             B::Poll {
                 question,
@@ -670,6 +686,9 @@ pub struct Profile {
     pub status_expires_ms: u64,
     /// The username, once claimed.
     pub username: Option<String>,
+    /// The photo's object (32 bytes), empty without one: a new photo is a new object, so the
+    /// app asks for it again ([`SongbirdCore::avatar`]) when this changes.
+    pub photo: Vec<u8>,
 }
 
 impl From<core::MyProfile> for Profile {
@@ -682,6 +701,7 @@ impl From<core::MyProfile> for Profile {
             status_emoji: status.emoji,
             status_expires_ms: status.expires_ms,
             username: p.username,
+            photo: p.avatar.map(|(id, _)| id.to_vec()).unwrap_or_default(),
         }
     }
 }
@@ -702,6 +722,8 @@ pub struct Person {
     pub status_emoji: String,
     /// When it clears (ms; 0 never).
     pub status_expires_ms: u64,
+    /// Their photo's object, empty without one (as [`Profile::photo`]).
+    pub photo: Vec<u8>,
 }
 
 impl From<core::Known> for Person {
@@ -714,6 +736,7 @@ impl From<core::Known> for Person {
             status: status.text,
             status_emoji: status.emoji,
             status_expires_ms: status.expires_ms,
+            photo: k.avatar.map(|(id, _)| id).unwrap_or_default(),
         }
     }
 }
@@ -1607,6 +1630,21 @@ impl SongbirdCore {
         Arc::clone(&self.views.key_log)
     }
 
+    // ---------------------------------------------------------------- media helpers
+
+    /// A photo's blurred stand-in (D-0186), from the photo drawn small: `rgb` is 3 bytes a
+    /// pixel, rows top to bottom, at most 32 pixels a side. Empty when it can't be made (the
+    /// photo is still sent without one).
+    pub fn blurhash(&self, rgb: Vec<u8>, width: u32, height: u32) -> String {
+        core::blurhash_of_pixels(&rgb, width, height)
+    }
+
+    /// The picture a stand-in describes, `width` × `height` pixels of opaque RGBA (at most 64
+    /// a side); none for a hash that isn't one.
+    pub fn blurhash_pixels(&self, hash: String, width: u32, height: u32) -> Option<Vec<u8>> {
+        core::blurhash_pixels(&hash, width, height)
+    }
+
     // ---------------------------------------------------------------- onboarding
 
     /// Why a username isn't one, in words; none when it is.
@@ -1677,6 +1715,49 @@ impl SongbirdCore {
     /// Sets the name and about, and uploads the profile.
     pub async fn set_profile(&self, name: String, about: String) -> Result<(), CoreFailure> {
         self.on_core(move |core| async move { core.set_profile(name, about).await })
+            .await
+    }
+
+    /// Sets the profile photo: a small JPEG (at most 640 pixels a side), sealed and uploaded.
+    pub async fn set_avatar(&self, image: Vec<u8>) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.set_avatar(image).await })
+            .await
+    }
+
+    /// Takes the profile photo away.
+    pub async fn remove_avatar(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.remove_avatar().await })
+            .await
+    }
+
+    /// An account's photo (this account's own too), opened; none when there is none.
+    pub async fn avatar(&self, account: Vec<u8>) -> Result<Option<Vec<u8>>, CoreFailure> {
+        let account = id16(&account, "account")?;
+        self.on_core(move |core| async move { core.avatar(account).await })
+            .await
+    }
+
+    // ---------------------------------------------------------------- push
+
+    /// Registers this device's APNs tokens (the alert token, and PushKit's VoIP token).
+    pub async fn set_apns_tokens(
+        &self,
+        alert: Vec<u8>,
+        voip: Option<Vec<u8>>,
+    ) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.set_apns_tokens(alert, voip).await })
+            .await
+    }
+
+    /// Registers this device's FCM token.
+    pub async fn set_fcm_token(&self, token: String) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.set_fcm_token(token).await })
+            .await
+    }
+
+    /// Stops pushes to this device.
+    pub async fn clear_push(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.clear_push().await })
             .await
     }
 

@@ -321,3 +321,49 @@ impl Core {
         Ok(ids)
     }
 }
+
+/// A photo's blurred stand-in (D-0186) from the photo drawn small: `rgb` is 3 bytes a pixel,
+/// rows top to bottom, at most 64 pixels a side (32 suits). Empty when it can't be made; the
+/// photo is still sent without one. The apps draw the photo small with their own decoders.
+#[must_use]
+pub fn blurhash_of_pixels(rgb: &[u8], width: u32, height: u32) -> String {
+    if width == 0 || height == 0 || width > 64 || height > 64 {
+        return String::new();
+    }
+    let (x, y) = if width >= height { (4, 3) } else { (3, 4) };
+    songbird_app_core::blurhash::encode(x, y, width, height, rgb).unwrap_or_default()
+}
+
+/// The picture a stand-in describes: `width` × `height` pixels of opaque RGBA, at most 64 a
+/// side. `None` for a hash that isn't one.
+#[must_use]
+pub fn blurhash_pixels(hash: &str, width: u32, height: u32) -> Option<Vec<u8>> {
+    songbird_app_core::blurhash::decode(hash, width, height)
+}
+
+#[cfg(test)]
+mod blurhash_tests {
+    use super::{blurhash_of_pixels, blurhash_pixels};
+
+    #[test]
+    fn a_photo_drawn_small_round_trips() {
+        let (w, h) = (32u32, 24u32);
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let x = u8::try_from(i % w * 8).unwrap_or(255);
+                [x, 128, 255 - x]
+            })
+            .collect();
+        let hash = blurhash_of_pixels(&rgb, w, h);
+        assert!(!hash.is_empty() && hash.len() <= 128);
+        let px = blurhash_pixels(&hash, 8, 6).expect("decodes");
+        assert_eq!(px.len(), 8 * 6 * 4);
+    }
+
+    #[test]
+    fn nonsense_makes_none() {
+        assert_eq!(blurhash_of_pixels(&[], 0, 0), "");
+        assert_eq!(blurhash_of_pixels(&[0; 3], 100, 1), "");
+        assert!(blurhash_pixels("nope", 8, 8).is_none());
+    }
+}

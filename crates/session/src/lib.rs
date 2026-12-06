@@ -39,6 +39,7 @@ mod platform;
 mod prefs;
 mod preview;
 mod profile;
+mod push;
 mod records;
 mod security;
 mod services;
@@ -87,7 +88,7 @@ pub use crate::link::{
     DeviceInfo, LINK_SCHEME, LinkStep, MAX_DEVICE_NAME_CHARS, PasskeyAssertion, PasskeyChallenge,
     link_code, parse_link_code,
 };
-pub use crate::media::{MAX_ALBUM, MAX_FILE, OutgoingFile};
+pub use crate::media::{MAX_ALBUM, MAX_FILE, OutgoingFile, blurhash_of_pixels, blurhash_pixels};
 pub use crate::notify::{Notice, NoticeKind, PRIVATE_TITLE};
 pub use crate::observable::{Changes, Observable};
 pub use crate::onboarding::{Found, InviteAllowance, check_username};
