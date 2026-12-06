@@ -5,20 +5,25 @@ through `crates/songbird-ffi`. The FFI follows BoltFFI's fast paths: ids cross a
 lives in Observables, events go on the broadcast. Behaviour follows the NSH app (`apps/ui`, the
 frozen reference).
 
-**Result: onboarding, chats and conversation are ready, so M3 can start.** The same holds for
-groups, contacts, settings sync, media, notification rules, call history and call links, the
-account's PIN, report and deletion, and devices and linking. Each is tested headless against the
-compose stack, and the tests run in CI's `core` job. Both phone shells reach Ready on the new
-core: the iOS simulator, the owner's iPhone and the Android emulator.
+**Result: M2 is done. Every service of the NSH app's backend now runs in the core.** That is:
 
-**The core's gaps from `PHX-features.md` §15 are closed where the core can close them alone:**
-GAP-16, GAP-18, GAP-21, GAP-22 and GAP-24 in full, and GAP-3. The
-section "The §15 gaps" lists each gap ID: closed here, left for M3 or later, or waiting on an
-owner decision, and why.
+- onboarding, chats and conversation;
+- groups, contacts and settings sync;
+- media, notification rules, call history and call links (joining their calls included);
+- the account's PIN, report and deletion;
+- devices and linking;
+- backups, restore, account recovery and the transfer to a new phone;
+- plans, Family seats, support and invites;
+- link previews through Songbird's content relay.
 
-**Still open in M2: backups, plans and development TLS.** The plan lets M2 continue beside M3,
-so this is a checkpoint, not the end of M2. The section "Still open in M2" says where each
-stands.
+Each is tested headless against the compose stack, and the tests run in CI's `core` job. Phones
+test against the Mac's backend over development TLS (D-0215, D-0221). Both phone shells reach
+Ready on the finished core: the iOS simulator, the owner's iPhone and the Android emulator.
+
+**The core's gaps from `PHX-features.md` §15 are closed where the core can close them:**
+GAP-2, GAP-3, GAP-8, GAP-16, GAP-18, GAP-21, GAP-22 and GAP-24. GAP-7 is closed for Nextcloud
+and S3; the cloud drives wait for Songbird's own sign-in with each service. The section "The
+§15 gaps" lists each gap ID: closed here, or left for M3 or later, and why.
 
 The tests found these bugs, all now fixed:
 
@@ -31,8 +36,11 @@ The tests found these bugs, all now fixed:
   devices never learned of it (D-0218). They sent only to the devices they had stored, and
   never refreshed after a device mismatch.
 - Deleting a message or a chat left its event answers behind (D-0218).
+- A leave's commit was tried once and its error dropped (D-0220).
+- A Family seat made before the first payment answered 404, in the NSH app too, so its member
+  read "This seat is no longer in the family" (D-0225).
 
-Decisions D-0203 to D-0219.
+Decisions D-0203 to D-0225.
 
 ## What was done
 
@@ -58,6 +66,11 @@ a desktop on the NSH app and a phone on the native app agree.
 | Call history and links | `calls_log.rs` | the core records each call as it ends, with the NSH app's direction rules (D-0211); call links can be made, listed, described and revoked |
 | Devices and linking | `link.rs` | see below (D-0208) |
 | The account | `leaving.rs` | two-step PIN, the account report, delete the account, log this device out (D-0212) |
+| Call links' calls | `core.rs`, the call controller | join a link's call; the lobby, admitting people, per-device link keys, the link's name, raised hands (D-0223) |
+| Link previews | `preview.rs` | the composer's card and the sent card, fetched through Songbird's content relay with the device's own TLS to the site (GAP-2, D-0222) |
+| Backups | `backup.rs`, `tokens.rs` | the recovery key; Songbird's vault (blinded passes), a folder, Nextcloud, S3; scheduled runs; restore; account recovery as the main phone; the transfer to a new phone (D-0224) |
+| Plans | `plans.rs` | the entitlement and standing; checkout, renewal and store purchases; Family seats; support tickets; invite links and codes; Plus for chat themes (GAP-8, D-0225) |
+| Development TLS | `tls.rs` | a development build trusts the machine's CA for the LAN backend's private addresses only (D-0221) |
 
 **Linking (the owner's direction).** The desktop doesn't register. It shows a
 `SONGBIRD:LINK:` code; the phone reads it and links it, as WhatsApp does (PROTOCOL §4.6):
@@ -110,6 +123,20 @@ New in this milestone, beyond M1's surface:
   `key_log`/`key_log_states`.
 - Uploads (GAP-24): `uploads`/`upload_lists` (message, file, files, sent, size, paused) and
   `resume_uploads`.
+- Development TLS (D-0221): `CoreConfig.dev_ca`, taken only by a `dev-tls` build;
+  `SongbirdCore.devConfig` in the shells.
+- Previews (GAP-2): `link_preview(text)`, `CoreConfig.content_relay`.
+- Link calls (D-0223): `start_group_call`, `join_call_link`, `admit`, `set_hand`, the lobby
+  stage, the `NotAdmitted` end, `CallInfo.link` and `hand`.
+- Backups (D-0224): `recovery_key`, `backup_settings`/`set_backup_settings` (`BackupPlace`,
+  `BackupEvery`, Nextcloud and S3 logins), `backup_place_unavailable`, `backup_state`/
+  `backup_states`, `back_up_now`, `delete_backup`, `restore_backup`, and the transfer's
+  `transfer_listen`, `transfer_connect`, `transfer_confirm`, `transfer_send` with
+  `transfer_stage`/`transfer_stages`.
+- Plans (D-0225): `plan`/`plan_states`, `refresh_plan`, `checkout`, `subscription`,
+  `set_renewal`, `use_store_purchase`, `renew`; `family_seats`, `family_invite`,
+  `family_remove`, `join_family`, `has_seat`, `claim_seat`, `leave_family`; `open_ticket`,
+  `tickets`, `read_ticket`, `close_ticket`; `my_invite_link`, `invite_codes`.
 
 ### 3. Tests against the stack (`crates/songbird-ffi/tests`)
 
@@ -157,6 +184,28 @@ These are real cores in one process, with no UI, against the real `songbird-api`
   11. The account is deleted, and the core stays up with no account.
 - **`two_cores.rs`.** M1's gate, plus call history: the callee records Incoming, the caller
   Outgoing, and a busy callee's caller Outgoing with 0 s.
+- **`dev_tls.rs`** (`--features dev-tls`). The api and delivery over TLS with a development CA:
+  two cores register and exchange a text and a file; a core without the CA is refused.
+- **`call_links.rs`.** With real LiveKit: the maker joins straight in; a stranger waits in the
+  lobby and is let in; each names the other by the account whose device sent the key; audio
+  decrypts both ways; a raised hand and the link's name arrive; someone turned away ends
+  `NotAdmitted`; a revoked link is `LinkGone`.
+- **`backups.rs`.** Backups to the vault (blinded passes), a folder and an S3 bucket on
+  `RustFS`. A mistyped key is refused. A new phone restores from the vault: the account is
+  recovered as its main phone, the chat, messages and profile come back, and it writes to and
+  hears from a contact. The folder's and bucket's backups open too. The transfer moves the
+  account to another new phone once both show the same digits.
+- **`plans.rs`.** The real api, delivery and billing, with no payment provider configured:
+  - the plan reads Free, and themes beyond the default are refused;
+  - checkout and renewal are refused in plain words;
+  - a seat is made, joined, read as "nothing yet", removed, and read as gone;
+  - a seat filled with a plan token issued as billing issues one is claimed: Plus at once,
+    the server's own read agrees within its poll, a retried claim is no error, and a theme is
+    allowed;
+  - support tickets open (with and without the account), read and close;
+  - the invite link and codes.
+- The content relay and previews are tested in `services/proxy/tests/content.rs` and the
+  session's `preview.rs` (D-0222).
 - `tests/common` holds what the tests share: a small `Phone` helper, the waits, and `listed`,
   the retry for the api's directory window (below).
 
@@ -172,27 +221,27 @@ These are real cores in one process, with no UI, against the real `songbird-api`
 
 CI's `core` job already runs `cargo test --locked` in `crates/songbird-ffi` with
 `SONGBIRD_REQUIRE_STACK=1`, so the new tests run there with no skipping. The step is renamed to
-say so.
+say so. It now builds `songbird-billing` beside the api and delivery for `plans.rs`, and runs
+clippy and the tests with `--features dev-tls` too.
 
 ## Checks run for this commit
 
 | Check | Result |
 | --- | --- |
-| `cargo test --tests --no-fail-fast` in `crates/songbird-ffi` against the compose stack (this Mac) | all pass: unit 3, `group_admin` 13.5 s, `linking` 14.2 s, `services` 6.6 s, `two_cores` 8.6 s |
-| `group_admin` repeated | 10 passes in a row after the retry for the directory window (below) |
-| `linking` repeated | 7 passes in a row. One earlier run timed out on a 30 s wait while an `xcodebuild` loaded the Mac, so those two waits are now 60 s |
-| `cargo test` in `crates/session`, `crates/app-core` | 66 and 61 passed |
-| `cargo clippy --all-targets -D warnings` in `crates/songbird-ffi` | clean |
-| `cargo clippy -p songbird-session -p songbird-app-core --all-targets -D warnings` | clean |
-| `cargo fmt --check` (session, ffi, tests) | clean on every file this branch touches |
-| `cargo deny check` in `crates/songbird-ffi` | advisories, bans, licences and sources ok |
-| `scripts/build-core.sh ios`, `xcodebuild` for the simulator | built |
-| iOS simulator (iPhone 18 Pro), rebuilt on 5442d90 | **Ready**: `PHX-M2/ios-simulator-core.png` |
-| `xcodebuild` for the iPhone (signed, team 69QGT49729), rebuilt on 5442d90 | built; installed and launched on the iPhone 18 Pro Max through VMPal; no crash reports |
-| The owner's iPhone 18 Pro Max (iOS 27.2.1), through VMPal | **Ready**: `PHX-M2/iphone-core.jpg`, read from the screen's tree and a screenshot |
-| `scripts/build-core.sh android`, `gradle assembleDebug` | built |
-| Android emulator `songbird-pixel`, rebuilt on 5442d90 | **Ready**, no crash in logcat: `PHX-M2/android-emulator-core.png` |
-| `apps/ui` (NSH) | unchanged; `cargo check --locked` passes against the changed app-core |
+| `cargo test` in `crates/songbird-ffi` against the compose stack (this Mac), on 93382de | all pass: unit 3, `backups` 4.3 s, `call_links` 12.6 s, `group_admin` 12.5 s, `linking` 14.5 s, `plans` 5.0 s, `services` 6.9 s, `two_cores` 9.3 s |
+| `cargo test --features dev-tls --test dev_tls` | 2 pass: the stack over TLS with a pinned CA, and a core reaching the running LAN backend (`scripts/dev-app-backend.sh --lan`) |
+| `cargo test -p songbird-session` | 88 passed |
+| `cargo clippy --all-targets -D warnings` in `crates/songbird-ffi`, with and without `dev-tls` | clean |
+| `cargo clippy -p songbird-session --all-targets -D warnings` | clean |
+| `cargo fmt` (session, ffi, tests) | clean on every file this branch touches |
+| `boltffi generate swift` | generates; the plans, family, support and invite calls are there |
+| `SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh ios dev`, `xcodebuild` for the simulator and for the iPhone (signed, team 69QGT49729) | built |
+| iOS simulator (iPhone 18 Pro) | **Ready**: `PHX-M2/ios-simulator-core.png` |
+| The owner's iPhone 16 Pro Max (iOS 27.2), through VMPal | **Ready**, read from the screen's tree; no crash reports: `PHX-M2/iphone-core.jpg` |
+| The owner's iPhone 18 Pro Max, through VMPal | installed and launched, no crash reports; VMPal's screen runner stopped answering, so the screen wasn't read. The owner asked for the other iPhone instead |
+| `SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh android`, `gradle assembleDebug` | built |
+| Android emulator `songbird-pixel` | **Ready**, no crash in logcat: `PHX-M2/android-emulator-core.png` |
+| `apps/ui` (NSH) | unchanged; `cargo check` passes |
 
 ## Not verified, and why
 
@@ -218,30 +267,18 @@ say so.
   opens app-core with no system key, so `DeviceListChanged` and "key packages low" are dropped.
   Linked devices still notice new devices through messages and device mismatches (D-0218).
   Pinning that key belongs with the release keys (GAP-10).
+- **The payment providers' own paths** (Mollie, the App Store, Google Play) aren't run on the
+  stack. They need sandbox accounts, and their webhooks need public URLs. `plans.rs` covers
+  everything after a payment: tokens issued as billing issues them, redeemed and sealed into
+  seats.
+- **The transfer on phones.** `backups.rs` runs it between cores on this Mac. On an iPhone it
+  needs the local-network usage description first (M3).
+- **A records edit made right after registration** can wait for the 30-second sync period
+  before it reaches the server. Backups sync first, so they don't depend on it. Syncing on the
+  first edit is a follow-up.
 - **Passkey linking** is built (`link_passkey_challenge`, `link_with_passkey`), but the stack
   test covers only the PIN. A passkey needs a platform authenticator, so M3 tests it on the
   phone.
-
-## Still open in M2
-
-- **Backups.** The NSH module is about 2,000 lines, and app-core has `backup_chats`,
-  `backup_messages` and `restore_*`. It covers:
-  - the recovery key;
-  - the destinations (a folder, the server; GAP-7's cloud drives wait for the owner's OAuth
-    apps);
-  - snapshot and restore of the account, settings, contacts and every chat and message, with
-    media when chosen;
-  - scheduled runs;
-  - account recovery;
-  - the LAN transfer to a new phone.
-
-  It needs its own stack test (back up, erase, restore, read the messages again).
-- **Plans.** Plus, entitlements and the store's receipts (about 1,000 lines in NSH). GAP-8
-  (themes gated by Plus) goes with it.
-- **Development TLS on the LAN (D-0215).** The CA and certificate scripts, TLS on the api and
-  delivery, and the development builds' pinned CA.
-- **Joining a call link's room.** Links are made, listed and revoked. Joining one is the call
-  controller's work (lobby, admitting people), next to group calls.
 
 ## The §15 gaps: closed in M2, left, and why
 
@@ -258,19 +295,10 @@ really implemented, never mocked. M2 closed the ones the core can close by itsel
 | GAP-22 | moderators and above delete others' group messages for everyone; recipients check the role | app-core, D-0216 |
 | GAP-3 | auto-download for photos, audio, video and documents, by Wi-Fi or metered link; Security notifications, with the lines that can't be switched off | `autoload.rs`, `security.rs`, D-0218; the IP setting dropped per D-0177, D-0220 |
 | GAP-24 | upload progress per file message, paused offline, resumed on reconnect or on request | `uploads.rs`, D-0219 |
+| GAP-2 | link previews fetched through Songbird's content relay (the owner's choice), TLS end to end with the site; recipients never fetch | `preview.rs`, `songbird-proxy` content mode, D-0222 |
+| GAP-8 | chat themes beyond the default need Plus, checked against the plan the core last read | `chats.rs`, `plans.rs`, D-0225 |
+| GAP-7 (part) | backups to Nextcloud (`WebDAV`) and any S3 bucket, beside Songbird's vault and a folder | `backup.rs`, D-0224 |
 
-**Waiting on an owner decision** (the core can't pick one without changing what users are
-told):
-
-- **GAP-2, link previews.** PROTOCOL §5 keeps previews off the server ("apps build them"), and
-  `songbird-proxy` relays only to Songbird's own hosts. No privacy proxy exists to fetch a
-  page through. The choices:
-  - the sender's device fetches the page directly, as WhatsApp does. The linked site sees the
-    sender's IP, so this could sit behind the existing "Link previews" switch, with its
-    explanation;
-  - Songbird runs a CONNECT-only content proxy, as Signal does. TLS goes end to end with the
-    site, so the proxy sees only the host. This is a new service and a PROTOCOL change;
-  - keep cards made from the URL alone.
 **Left for M3 and later, and why:**
 
 - **GAP-4, decrypting in the NotificationService.** A push is one constant wake-up with no
@@ -288,8 +316,9 @@ told):
   - GAP-12: entitlements (M3);
   - GAP-13: Android's `ConnectionService` (M4);
   - GAP-5 and GAP-14: the desktop (M5).
-- **GAP-7** (cloud backups) waits for the owner's OAuth apps, with backups. **GAP-8** (themes
-  gated by Plus) goes with plans. Both are still open in M2.
+- **GAP-7's cloud drives** (iCloud Drive, Google Drive, `OneDrive`, Dropbox) need Songbird's
+  own sign-in with each service: the owner's OAuth apps, and iCloud's container in the App
+  Group (GAP-12). The core lists them with that reason (`backup_place_unavailable`).
 - **Product and release questions, not code:** GAP-1, GAP-6, GAP-9 and GAP-10.
 - **Already done or not PHX's:** GAP-15 was fixed in M1's call controller. GAP-23 is the NSH
   demo's alone.
@@ -323,14 +352,23 @@ told):
   `Failed(Server 429)`. Such a screen should space its changes or retry after a moment.
   `group_admin.rs` waits for the budget twice.
 - **`Device.current`.** The field is `current`, not `this_device`; the name follows the lint.
-- **Phones reach a LAN backend over development TLS (D-0215, the owner's choice).** The design:
-  - a per-machine development CA in `target/`, never committed;
-  - a certificate for the Mac's LAN IP;
-  - the api and delivery serving TLS;
-  - development builds trusting that CA only for that endpoint;
-  - no plaintext path in any build.
-
-  It isn't built yet; it's part of what remains in M2. Until it is, phone testing uses
-  Songbird's servers or a machine-local backend.
+- **Phones reach the Mac's backend over development TLS (D-0221).** Run
+  `scripts/dev-app-backend.sh --lan`, then build with
+  `SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh ios|android`. The shells take
+  `SongbirdCore.devConfig(...)` before Songbird's servers; a build without `dev-tls` answers
+  `nil`. The CA stays in `target/dev-tls`, never committed, and certificates last 30 days.
+- **Previews.** The composer calls `link_preview(text)` as the text changes and shows the card;
+  `send_text` sends the same card. Nothing is fetched with "Link previews" off or a censorship
+  proxy set.
+- **Backups and the transfer.** The settings screen reads and writes `backup_settings`, shows
+  `backup_states`, and greys out the places `backup_place_unavailable` names, with its reason.
+  Onboarding offers "Restore from a backup" (`restore_backup` with the recovery key) and
+  "Transfer from your old phone" (`transfer_listen`, then the digits from `transfer_stages`).
+  **The iPhone shell needs `NSLocalNetworkUsageDescription`** before the transfer runs there:
+  the new phone listens on the local network and its code carries the address.
+- **Plans.** Show `plan_states`. A theme picker offers themes beyond the default only on Plus;
+  the core refuses them otherwise ("Chat themes come with Plus."). The store screens hand the
+  core StoreKit 2's signed transaction or Play Billing's purchase token
+  (`use_store_purchase`); desktop opens `checkout`'s page in the browser, then `renew`.
 - **Build:** `scripts/build-core.sh ios|android`. After changing any FFI type or export, run
   `boltffi generate swift` (and kotlin), or the build stops on a stale descriptor.
