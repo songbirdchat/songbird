@@ -37,6 +37,7 @@ struct GroupInfoScreen: View {
     @State private var editing = false
     @State private var adding = false
     @State private var encryption = false
+    @State private var polling = false
     @State private var member: GroupMember?
     @State private var query = ""
     /// The group's photo (GAP-20), read from the core.
@@ -61,8 +62,13 @@ struct GroupInfoScreen: View {
                         InfoTile(icon: .phone, title: "Audio") { call(video: false) }
                         InfoTile(icon: .video, title: "Video") { call(video: true) }
                         InfoTile(icon: .userPlus, title: "Add") { add() }
-                    } else if let link = details?.link {
-                        InfoTile(icon: .share, title: "Share link") { Nav.shared.sheet = .share(link) }
+                    } else {
+                        if let chat {
+                            InfoTile(icon: .bellOff, title: chat.muted ? "Unmute" : "Mute") { ChatActions.setMuted(chat, for: chat.muted ? nil : UInt64.max) }
+                        }
+                        if let link = details?.link {
+                            InfoTile(icon: .share, title: "Share link") { Nav.shared.sheet = .share(link) }
+                        }
                     }
                     InfoTile(icon: .search, title: "Search") { Nav.shared.search(chat: chatId) }
                 }
@@ -83,6 +89,20 @@ struct GroupInfoScreen: View {
                 SBRow("Encryption", icon: .shieldCheck, subtitle: "Messages and calls are end-to-end encrypted. Tap to learn more.", end: .chevron) { encryption = true }
             }
             .padding(.top, 20)
+
+            // Admins' posting tools (MSG-91).
+            if let d = details, d.channel, d.myRole.isAdmin {
+                SectionTitle("Posting tools")
+                SBGroup {
+                    SBRow("New post", icon: .edit) { openChat() }
+                    SBRow("Poll", icon: .poll) { polling = true }
+                    NavigationLink { ChannelAdminsPage(groupId: chatId) } label: {
+                        SBRow("Channel admins", icon: .shield, end: .chevron)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Footnote("Posts go to every follower. Followers can react but not reply.")
+            }
 
             if let d = details {
                 SectionTitle("Admin")
@@ -159,6 +179,13 @@ struct GroupInfoScreen: View {
         }
         .sheet(isPresented: $adding) { AddMembersSheet(groupId: chatId, existing: Set(details?.members.map(\.account) ?? [])) { Task { await load() } } }
         .sheet(isPresented: $encryption) { GroupEncryptionSheet(members: details?.members.count ?? 0) }
+        .sheet(isPresented: $polling) {
+            NavigationStack {
+                PollComposer(chatId: chatId) { polling = false }
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { polling = false } } }
+            }
+        }
         .sheet(item: Binding(get: { member.map { IdentifiedMember(m: $0) } }, set: { member = $0?.m })) { item in
             MemberSheet(groupId: chatId, member: item.m, myRole: details?.myRole ?? .member) { Task { await load() } }
                 .presentationDetents([.medium])
@@ -172,6 +199,14 @@ struct GroupInfoScreen: View {
             return
         }
         Task { await CallCenter.shared.place(chat: chatId, group: true, name: model.chat(chatId)?.displayTitle ?? "Group call", video: video) }
+    }
+
+    /// Opens the channel's conversation to write a post: back to it when it's just below the
+    /// info, else the conversation anew.
+    private func openChat() {
+        let nav = Nav.shared
+        let p = nav.paths[nav.tab] ?? []
+        if p.count >= 2, p[p.count - 2] == .chat(chatId) { nav.pop() } else { nav.push(.chat(chatId)) }
     }
 
     private func add() {
@@ -206,6 +241,45 @@ struct GroupInfoScreen: View {
         let bytes = (try? await model.core?.groupPhoto(group: chatId)) ?? nil
         photo = bytes.flatMap { UIImage(data: $0) }
         if details?.mayModerate == true { requests = (try? await model.core?.joinRequests(group: chatId)) ?? [] }
+    }
+}
+
+/// A channel's owner and admins (MSG-91), from its member list; each opens like a member.
+struct ChannelAdminsPage: View {
+    let groupId: Data
+    @State private var details: GroupDetails?
+    @State private var member: GroupMember?
+
+    var body: some View {
+        let admins = (details?.members ?? [])
+            .filter { $0.role.isAdmin }
+            .sorted { a, b in
+                if a.role != b.role { return a.role == .owner }
+                if a.me != b.me { return a.me }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
+        SBPage {
+            SectionTitle(admins.count == 1 ? "1 admin" : "\(admins.count) admins")
+            SBGroup {
+                ForEach(admins, id: \.account) { m in
+                    SBRow(title: m.me ? "You" : m.name, subtitle: m.role.label, action: m.me ? nil : { member = m }) {
+                        Avatar(name: m.name, id: m.account, size: 36, photo: AppModel.shared.photo(of: m.account))
+                    } trailing: { EmptyView() }
+                }
+            }
+            Footnote("Only the channel's admins can post.")
+        }
+        .navigationTitle("Channel admins")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .sheet(item: Binding(get: { member.map { IdentifiedMember(m: $0) } }, set: { member = $0?.m })) { item in
+            MemberSheet(groupId: groupId, member: item.m, myRole: details?.myRole ?? .member) { Task { await load() } }
+                .presentationDetents([.medium])
+        }
+    }
+
+    private func load() async {
+        details = try? await AppModel.shared.core?.groupInfo(group: groupId)
     }
 }
 
