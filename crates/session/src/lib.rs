@@ -21,6 +21,7 @@ mod backup;
 mod calls;
 mod calls_log;
 mod chats;
+mod codes;
 mod contacts;
 mod conversation;
 mod core;
@@ -51,6 +52,7 @@ mod security;
 mod services;
 mod settings;
 mod stickers;
+mod supervision;
 mod tls;
 mod tokens;
 mod uploads;
@@ -122,6 +124,12 @@ pub use crate::settings::{
 pub use crate::stickers::{
     BUILTIN_PACK_NAME, BUILTIN_STICKERS, Gif, GifPage, MAX_GIF_QUERY, PackInfo, PackItem, PackKind,
 };
+pub use crate::supervision::{
+    APPROVAL_TRIES, CHILD_AGES, ChildCode, ChildContact, ContactApproval, FirstPolicy,
+    MAX_CHILD_NAME_CHARS, MyRules, NEEDS_APPROVAL, ParentalRules, PendingContact, RevealedRules,
+    RulesInForce, SupervisedChild, supervision_date_label,
+};
+pub use crate::codes::{Scanned as ScannedCode, parse as parse_code, safety_code, safety_matches};
 pub use crate::uploads::Upload;
 pub use crate::usage::{NetworkUsage, StoredFile, StoredKind, Traffic};
 pub use crate::vault::VaultError;

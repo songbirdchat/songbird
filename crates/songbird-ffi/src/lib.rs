@@ -26,6 +26,7 @@ pub mod media;
 mod plans;
 mod services;
 mod stickers;
+mod supervision;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};

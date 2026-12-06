@@ -825,6 +825,7 @@ pub(crate) async fn open_session(
     shared.account.set(Some(account));
     crate::backup::schedule(shared);
     crate::plans::schedule(shared);
+    crate::supervision::schedule(shared);
     crate::crash::schedule(shared);
     Ok(())
 }
@@ -1145,6 +1146,12 @@ impl Inbox for CoreInbox {
                 // Nudges off, for everyone or for them: nothing shows.
                 && !matches!(&r, Received::Nudge { account }
                     if !crate::conversation::nudges_on(&hooks.views, &hooks.records, account))
+                // A supervised child's "nudges off" (D-0166): none shows either.
+                && !(matches!(r, Received::Nudge { .. })
+                    && actor
+                        .with(|m| crate::supervision::nudges_off(&m.store))
+                        .await
+                        .unwrap_or(false))
             {
                 hooks.received(&r);
                 let _ = events.send(CoreEvent::Received(r));

@@ -230,6 +230,17 @@ impl Core {
         };
         let account = self.lookup(&username, link).await?;
         let s = self.session()?;
+        // A supervised child's new contact waits for the parent's approval (D-0166).
+        let name = username.clone();
+        if !s
+            .actor
+            .with(move |m| crate::supervision::may_start(&m.store, &account, &name))
+            .await?
+        {
+            return Err(CoreError::Refused(
+                crate::supervision::NEEDS_APPROVAL.into(),
+            ));
+        }
         let known = username.clone();
         s.actor
             .run(move |m| {

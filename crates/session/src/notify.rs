@@ -265,6 +265,14 @@ async fn notice(
     sender: [u8; 16],
     event: Event,
 ) -> Option<Notice> {
+    // A supervised child's quiet hours (D-0166): nothing notifies, calls included.
+    let quiet = actor
+        .with(|m| crate::supervision::quiet_at(&m.store, wire::now_ms()))
+        .await
+        .unwrap_or(false);
+    if quiet {
+        return None;
+    }
     let muted = chats::states(records)
         .get(&chat)
         .is_some_and(|s| s.muted_at(chats::now_ms()));

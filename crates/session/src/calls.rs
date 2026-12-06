@@ -829,6 +829,22 @@ impl Calls {
             log::info!("a call from a chat that can't ring was ignored");
             return;
         }
+        // A supervised child's "calls only from contacts" (D-0166): answered busy.
+        if group.is_none()
+            && self
+                .inner
+                .actor
+                .with(move |m| crate::supervision::blocks_call(&m.store, &from))
+                .await
+                .unwrap_or(false)
+        {
+            let _ = self
+                .inner
+                .actor
+                .run(move |m| Box::pin(async move { m.busy_call(&from, &call).await }))
+                .await;
+            return;
+        }
         let mut live = Self::new_live(call, group.is_none().then_some(from), group);
         live.offered = (!secret.is_empty()).then(|| Zeroizing::new(secret));
         live.ringer = group.is_some().then_some(from);

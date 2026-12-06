@@ -1418,6 +1418,13 @@ impl Core {
         if !nudges_on(&self.shared().views, &s.records, &account) {
             return Err(CoreError::Invalid("nudges are off"));
         }
+        // A supervised child's "nudges off" (D-0166).
+        if s.actor
+            .with(|m| crate::supervision::nudges_off(&m.store))
+            .await?
+        {
+            return Err(CoreError::Invalid("Nudges are off by your parent's rules."));
+        }
         let n = s
             .actor
             .run(move |m| Box::pin(async move { m.nudge(&account).await }))
