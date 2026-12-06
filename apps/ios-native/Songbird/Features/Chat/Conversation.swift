@@ -90,6 +90,11 @@ struct ConversationScreen: View {
             try? await model.core?.openChat(chat: chatId, window: 80)
             try? await model.core?.markRead(chat: chatId)
             await state.refreshDetails(group: chat?.isGroup ?? false)
+            // Opened at a message (Starred messages): scroll to it once the window is in.
+            if let target = Nav.shared.takeJump(for: chatId) {
+                try? await Task.sleep(for: .milliseconds(350))
+                state.jumpTo = target
+            }
         }
         .onDisappear { try? model.core?.closeChat() }
         .onChange(of: live.last?.id) { _, _ in

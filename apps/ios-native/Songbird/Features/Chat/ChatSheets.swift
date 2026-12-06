@@ -308,45 +308,83 @@ struct ChatPeek: View {
 
 /// Starred messages (MSG-32), across chats or in one.
 struct StarredPage: View {
+    /// One chat's stars only (from its info), or `nil` for all of them (SET-19).
     let chat: Data?
     @State private var messages: [MessageEntry] = []
     @State private var loaded = false
     @Environment(\.sb) private var sb
 
     var body: some View {
-        List {
+        let groups = StarredBook.byChat(messages)
+        SBPage {
             if loaded && messages.isEmpty {
-                EmptyState(icon: .star, title: "No starred messages", message: "Star a message from its menu to find it here.")
-                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                EmptyState(icon: .star, title: "No starred messages", message: "Open a message's menu and choose Star to keep it here.")
             }
-            ForEach(messages, id: \.id) { m in
-                Button { Nav.shared.push(.chat(m.chat)) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(AppModel.shared.name(of: m.author)).sbFont(.small, .semibold)
-                            Text("·").foregroundStyle(sb.mutedFg)
-                            Text(AppModel.shared.chat(m.chat)?.displayTitle ?? "").sbFont(.small).foregroundStyle(sb.mutedFg)
-                            Spacer()
-                            Text(Times.when(m.sentMs)).sbFont(.caption).foregroundStyle(sb.mutedFg)
+            ForEach(groups, id: \.chat) { group in
+                if chat == nil { SectionTitle(AppModel.shared.chat(group.chat)?.displayTitle ?? "Chat") }
+                SBGroup(inset: 44) {
+                    ForEach(group.messages, id: \.id) { m in
+                        SBRow(title: StarredBook.preview(m), subtitle: "\(AppModel.shared.name(of: m.author)) · \(Times.when(m.sentMs))", end: .chevron, action: {
+                            Nav.shared.push(chat: m.chat, at: m.id)
+                        }) {
+                            Glyph(.star, size: 16).foregroundStyle(sb.primary)
+                        } trailing: {
+                            EmptyView()
                         }
-                        Text(m.copyText.isEmpty ? "Attachment" : m.copyText).sbFont(.body).foregroundStyle(sb.fg).lineLimit(4)
+                        .contextMenu {
+                            Button { unstar(m) } label: { Label("Unstar", systemImage: "star.slash") }
+                        }
+                        .accessibilityAction(named: "Unstar") { unstar(m) }
                     }
                 }
-                .swipeActions {
-                    Button("Unstar") {
-                        AppModel.shared.now { try $0.setStarred(chat: m.chat, author: m.author, id: m.id, starred: false) }
-                        messages.removeAll { $0.id == m.id }
-                    }
-                    .tint(sb.warning)
-                }
+                .padding(.top, chat == nil ? 0 : 12)
+            }
+            if !messages.isEmpty {
+                Footnote("Stars are encrypted and sync to your devices. Touch and hold one to unstar it.")
             }
         }
-        .listStyle(.plain)
         .navigationTitle("Starred messages")
+        .navigationBarTitleDisplayMode(.inline)
         .task {
             let all = (try? await AppModel.shared.core?.starred()) ?? []
             messages = chat.map { c in all.filter { $0.chat == c } } ?? all
             loaded = true
+        }
+    }
+
+    private func unstar(_ m: MessageEntry) {
+        AppModel.shared.now { try $0.setStarred(chat: m.chat, author: m.author, id: m.id, starred: false) }
+        withAnimation { messages.removeAll { $0.id == m.id && $0.author == m.author } }
+        toast("Unstarred")
+    }
+}
+
+/// How Starred messages reads the stars.
+enum StarredBook {
+    /// The stars by chat: the chat with the newest star first, each chat's newest first.
+    static func byChat(_ all: [MessageEntry]) -> [(chat: Data, messages: [MessageEntry])] {
+        Dictionary(grouping: all, by: \.chat)
+            .map { (chat: $0.key, messages: $0.value.sorted { $0.sentMs > $1.sentMs }) }
+            .sorted { ($0.messages.first?.sentMs ?? 0) > ($1.messages.first?.sentMs ?? 0) }
+    }
+
+    /// A star's line: its text, else what it is.
+    static func preview(_ m: MessageEntry) -> String {
+        let text = m.copyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty { return text }
+        switch m.body {
+        case .image(_, _, _, _, let gif, _): return gif ? "GIF" : "Photo"
+        case .video: return "Video"
+        case .voice: return "Voice message"
+        case .file(let name, _, _): return name.isEmpty ? "File" : name
+        case .poll(let question, _, _, _, _): return "Poll: \(question)"
+        case .event(let title, _, _, _, _, _, _, _, _): return "Event: \(title)"
+        case .contact(let name, _, _): return "Contact: \(name)"
+        case .location(let label, _, _): return label.isEmpty ? "Location" : label
+        case .sticker(let emoji, _): return "\(emoji) Sticker"
+        case .viewOnce(let photo, _): return photo ? "View-once photo" : "View-once video"
+        case .deleted: return "Deleted message"
+        case .text: return "Message"
         }
     }
 }

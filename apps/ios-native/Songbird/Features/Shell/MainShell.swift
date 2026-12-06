@@ -53,6 +53,21 @@ final class Nav {
     var paths: [Tab: [Route]] = [:]
     /// A sheet over everything (new chat, scanner, a link's answer).
     var sheet: Sheet?
+    /// A message the next opened chat scrolls to and highlights.
+    @ObservationIgnored private var jump: (chat: Data, message: Data)?
+
+    /// Pushes `chat` on the current tab, scrolled to `message`.
+    func push(chat: Data, at message: Data) {
+        jump = (chat, message)
+        push(.chat(chat))
+    }
+
+    /// The message `chat` was opened at, once.
+    func takeJump(for chat: Data) -> Data? {
+        guard let j = jump, j.chat == chat else { return nil }
+        jump = nil
+        return j.message
+    }
 
     enum Sheet: Identifiable, Hashable {
         case newChat, newGroup, scan, share(String)
