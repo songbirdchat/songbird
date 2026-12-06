@@ -20,6 +20,7 @@
 )]
 
 mod backup;
+mod crash;
 pub mod media;
 mod plans;
 mod services;

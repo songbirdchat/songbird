@@ -258,6 +258,7 @@ impl Core {
     /// [`StartError`]: no threads, or an endpoint this core may not use.
     pub fn start(platform: Arc<dyn Platform>, config: Config) -> Result<Self, StartError> {
         config.endpoint.validate()?;
+        crate::crash::install(&config.data_dir);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(WORKERS)
             .thread_name("songbird-core")
@@ -824,6 +825,7 @@ pub(crate) async fn open_session(
     shared.account.set(Some(account));
     crate::backup::schedule(shared);
     crate::plans::schedule(shared);
+    crate::crash::schedule(shared);
     Ok(())
 }
 

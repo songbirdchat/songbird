@@ -586,7 +586,7 @@ fn ticket_message(text: &str, logs: Option<&str>) -> Vec<u8> {
 }
 
 /// The support key: the shipped one, or in a development build the first one seen (pinned).
-async fn support_key(s: &Session) -> Result<[u8; 32], CoreError> {
+pub(crate) async fn support_key(s: &Session) -> Result<[u8; 32], CoreError> {
     if let Some(k) = SHIPPED_SUPPORT_KEY {
         return wire::unhex_array(k).ok_or_else(|| refused("This build's support key is damaged."));
     }

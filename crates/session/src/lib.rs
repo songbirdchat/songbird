@@ -24,6 +24,7 @@ mod chats;
 mod contacts;
 mod conversation;
 mod core;
+mod crash;
 mod delivery;
 mod endpoint;
 mod groups;
