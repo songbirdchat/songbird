@@ -46,7 +46,6 @@ enum ChatFilter: Hashable {
 /// rows for locked and archived chats.
 struct ChatsTab: View {
     @State private var query = ""
-    @State private var filter: ChatFilter = .all
     @State private var unreadOnly = false
     @State private var deleting: ChatEntry?
     @State private var results: [SearchResult] = []
@@ -54,11 +53,19 @@ struct ChatsTab: View {
 
     private var model: AppModel { AppModel.shared }
 
+    /// The view or list showing: kept on `Nav`, so the Lists page can open one (MSG-79).
+    private var filter: ChatFilter {
+        get { Nav.shared.chatsFilter }
+        nonmutating set { Nav.shared.chatsFilter = newValue }
+    }
+
     var body: some View {
         let inbox = model.chats.filter { !$0.archived && !$0.request && !$0.locked && !$0.blocked }
         let shown = inbox.filter { filter.admits($0) && (!unreadOnly || $0.hasUnread) }
-        let pinned = filter == .all && !unreadOnly ? shown.filter(\.pinned) : []
-        let rest = filter == .all && !unreadOnly ? shown.filter { !$0.pinned } : shown
+        let everyPin = filter == .all && !unreadOnly ? shown.filter(\.pinned) : []
+        // Eight pinned people above the list; further pins stay in it, first (MSG-70).
+        let pinned = Array(everyPin.prefix(PinnedGrid.most))
+        let rest = filter == .all && !unreadOnly ? Array(everyPin.dropFirst(PinnedGrid.most)) + shown.filter { !$0.pinned } : shown
         List {
             if offline {
                 Banner(tone: .warning, icon: .wifiOff, text: "You're offline. Messages you send will go out when you're back online.")
@@ -277,13 +284,15 @@ struct ChatsTab: View {
 /// Pinned people before the list (`REDESIGN.md`, "People before lists"): up to two rows of four
 /// avatars with their first names.
 struct PinnedGrid: View {
+    /// The most pinned people above the list (two rows of four).
+    static let most = 8
     let chats: [ChatEntry]
     @State private var deleting: ChatEntry?
     @Environment(\.sb) private var sb
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 12) {
-            ForEach(chats.prefix(8), id: \.id) { chat in
+            ForEach(chats.prefix(Self.most), id: \.id) { chat in
                 Button { Nav.shared.push(.chat(chat.id)) } label: {
                     VStack(spacing: 6) {
                         PresenceAvatar(name: chat.displayTitle, id: chat.id, size: 60, photo: chat.isGroup ? nil : AppModel.shared.photo(of: chat.id), group: chat.isGroup)
@@ -321,7 +330,10 @@ struct SearchResults: View {
     var body: some View {
         let model = AppModel.shared
         let q = query.trimmingCharacters(in: .whitespaces).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-        let chats = model.chats.filter { $0.displayTitle.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).contains(q) }
+        // Locked chats and requests stay out of search (MSG-68).
+        let hidden = Set(model.chats.filter { $0.locked || $0.request }.map(\.id))
+        let chats = model.chats.filter { !hidden.contains($0.id) && $0.displayTitle.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).contains(q) }
+        let results = self.results.filter { !hidden.contains($0.chat) }
         let contacts = model.contacts.filter { c in
             (c.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).contains(q) || c.username.lowercased().contains(q))
                 && !chats.contains(where: { $0.displayTitle == c.name })

@@ -7,8 +7,8 @@ extension ChatEntry {
     var displayTitle: String { title.isEmpty ? (isGroup ? "Group" : "Someone") : title }
 }
 
-/// One chat in the list (MSG-1): the avatar, the title and the time, the preview line with its
-/// status mark, and the unread count. Who's typing replaces the preview; a draft leads it.
+/// One chat in the list (MSG-73): the avatar, the title and the time, the preview line with its
+/// status mark, the timer, mute and pin marks, and the unread dot or count. Who's typing replaces the preview; a draft leads it.
 struct ChatRow: View {
     let chat: ChatEntry
     @Environment(\.sb) private var sb
@@ -42,13 +42,14 @@ struct ChatRow: View {
                 HStack(alignment: .center, spacing: 4) {
                     preview(typing: typing)
                     Spacer(minLength: 4)
+                    if chat.timerSecs > 0 { Glyph(.timer, size: 14).foregroundStyle(sb.mutedFg) }
                     if chat.muted { Glyph(.bellOff, size: 14).foregroundStyle(sb.mutedFg) }
                     if chat.pinned && !chat.hasUnread { Glyph(.pin, size: 14).foregroundStyle(sb.mutedFg) }
-                    if chat.unread > 0 {
+                    // The count only when it says more than the dot does (MSG-73).
+                    if chat.unread > 1 {
                         CountBadge(count: Int(chat.unread), muted: chat.muted)
-                    } else if chat.markedUnread {
+                    } else if chat.hasUnread {
                         Circle().fill(chat.muted ? sb.mutedFg : sb.primary).frame(width: 10, height: 10)
-                            .accessibilityLabel("Marked as unread")
                     }
                 }
             }

@@ -217,9 +217,21 @@ struct ChatListsPage: View {
                 SBGroup(inset: 16) {
                     ForEach(Array(lists.enumerated()), id: \.element) { i, name in
                         let count = AppModel.shared.chats.filter { $0.lists.contains(name) }.count
-                        SBRow(title: name, subtitle: count == 1 ? "1 chat" : "\(count) chats") {
-                            EmptyView()
-                        } trailing: {
+                        HStack(spacing: 4) {
+                            // The list's chats: Chats, showing this list (MSG-79).
+                            Button { Nav.shared.show(list: name) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(name).sbFont(.body).foregroundStyle(sb.fg).lineLimit(2)
+                                    Text(count == 1 ? "1 chat" : "\(count) chats").sbFont(.small).foregroundStyle(sb.mutedFg)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                                .padding(.leading, 16)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(RowPress())
+                            .accessibilityLabel(count == 1 ? "\(name), 1 chat" : "\(name), \(count) chats")
+                            .accessibilityHint("Shows the chats in this list")
                             HStack(spacing: 2) {
                                 IconButton(.chevronUp, "Move \(name) up", size: 18) { move(name, by: -1) }
                                     .disabled(i == 0).opacity(i == 0 ? 0.3 : 1)
@@ -228,6 +240,7 @@ struct ChatListsPage: View {
                                 IconButton(.edit, "Rename \(name)", size: 18) { renameTo = name; renaming = name }
                                 IconButton(.trash, "Delete \(name)", size: 18, tint: sb.destructive) { deleting = name }
                             }
+                            .padding(.trailing, 12)
                         }
                     }
                 }
@@ -240,7 +253,7 @@ struct ChatListsPage: View {
                         .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            Footnote("Your lists sit beside All at the top of Chats. Add a chat to a list from its menu. Only you see them.")
+            Footnote("Your lists sit beside All at the top of Chats. Tap one to see its chats; add a chat to a list from its menu. Only you see them.")
         }
         .navigationTitle("Lists")
         .navigationBarTitleDisplayMode(.inline)
