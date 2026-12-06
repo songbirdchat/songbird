@@ -199,6 +199,21 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0244 — iPhone voice notes are AAC, not WAV
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, BE-25)
+- Decided by: agent
+- Context: the NSH app records voice notes as 16 kHz mono WAV (`audio/wav`). The iOS app
+  records AAC in `.m4a` (`audio/mp4`, mono, 24 kHz).
+- Decision: keep AAC. A minute of 16 kHz WAV is about 1.9 MB; the same minute in AAC is about
+  0.2 MB, which is less to upload, store and download on mobile data. Every receiver plays it:
+  the NSH app plays voice notes through each platform's player (AVPlayer, Android's
+  MediaPlayer, Media Foundation), and they all decode AAC. iOS plays NSH's WAV notes the same
+  way.
+- Consequences: voice notes from an iPhone are about a tenth the size. The waveform and length
+  travel in the attachment's metadata, as before.
+
 ## D-0243 — The native app doesn't claim channel followers can't see each other
 
 - Date: 2026-12-06
