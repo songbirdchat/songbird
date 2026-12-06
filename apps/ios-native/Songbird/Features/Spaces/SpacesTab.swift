@@ -1,12 +1,15 @@
 import SongbirdCore
 import SwiftUI
 
-/// The Spaces tab (GR-12..15): spaces (a community around its announcement group, with its
-/// groups) and the channels followed.
+/// The Spaces tab (MSG-82, GR-12..15): spaces as blocks with their groups (a community around
+/// its announcement group), and the channels followed with "Find channels".
 struct SpacesTab: View {
     @State private var spaces: [Data: [Data]] = [:]
     @State private var creating: GroupComposer.Kind?
     @Environment(\.sb) private var sb
+
+    /// Groups a space's block lists before "View all".
+    static let blockGroups = 4
 
     var body: some View {
         let model = AppModel.shared
@@ -19,6 +22,7 @@ struct SpacesTab: View {
                     Glyph(.communities, size: 28).foregroundStyle(sb.primary)
                         .frame(width: 64, height: 64).background(sb.accent, in: Circle())
                     Text("Bring your groups together").sbFont(.title, .semibold).foregroundStyle(sb.fg)
+                        .accessibilityAddTraits(.isHeader)
                     Text("A space keeps related groups in one place, with an announcement group to reach everyone at once.")
                         .sbFont(.small).foregroundStyle(sb.mutedFg).multilineTextAlignment(.center)
                     Button("New space") { creating = .community }.buttonStyle(.sb(.primary, .medium, fill: false))
@@ -26,40 +30,29 @@ struct SpacesTab: View {
                 .padding(32)
                 .frame(maxWidth: .infinity)
             } else {
-                SectionTitle("Your spaces")
                 SBGroup(inset: 76) {
-                    ForEach(communities, id: \.id) { c in
-                        let groups = spaces[c.id] ?? []
-                        SBRow(title: c.displayTitle, subtitle: groups.count == 1 ? "1 group" : "\(groups.count) groups", end: .chevron, action: { Nav.shared.push(.community(c.id)) }) {
-                            Avatar(name: c.displayTitle, id: c.id, size: 48, group: true)
-                        } trailing: {
-                            let unread = ([c.id] + groups).compactMap { model.chat($0) }.reduce(0) { $0 + Int($1.unread) }
-                            if unread > 0 { CountBadge(count: unread) }
-                        }
-                    }
+                    SBRow("New space", icon: .plus) { creating = .community }
+                }
+                .padding(.top, 12)
+                ForEach(communities, id: \.id) { c in
+                    block(c, groups: spaces[c.id] ?? [])
+                        .padding(.top, 16)
                 }
             }
 
             SectionTitle("Channels")
-            if channels.isEmpty {
-                Footnote("Channels are one-way: admins post, followers read. Followers can't see each other.")
-            } else {
-                SBGroup(inset: 76) {
-                    ForEach(channels, id: \.id) { c in
-                        SBRow(title: c.displayTitle, subtitle: c.preview.isEmpty ? "No messages yet" : c.preview, action: { Nav.shared.push(.chat(c.id)) }) {
-                            Avatar(name: c.displayTitle, id: c.id, size: 48, group: true)
-                        } trailing: {
-                            if c.unread > 0 { CountBadge(count: Int(c.unread), muted: c.muted) }
-                        }
+            SBGroup(inset: 76) {
+                ForEach(channels, id: \.id) { c in
+                    SBRow(title: c.displayTitle, subtitle: c.preview.isEmpty ? "No messages yet" : c.preview, action: { Nav.shared.push(.chat(c.id)) }) {
+                        Avatar(name: c.displayTitle, id: c.id, size: 48, group: true)
+                    } trailing: {
+                        if c.unread > 0 { CountBadge(count: Int(c.unread), muted: c.muted) }
                     }
                 }
+                SBRow("Find channels", icon: .search, end: .chevron) { Nav.shared.push(.findChannels) }
+                SBRow("New channel", icon: .megaphone) { creating = .channel }
             }
-            HStack(spacing: 10) {
-                Button("New channel") { creating = .channel }.buttonStyle(.sb(.secondary, .medium, fill: false))
-                Button("Find a channel") { Nav.shared.sheet = .scan }.buttonStyle(.sb(.ghost, .medium, fill: false))
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+            Footnote("Channels are one-way: admins post, followers read. Followers can't see each other.")
         }
         .navigationTitle("Spaces")
         .toolbar {
@@ -82,6 +75,39 @@ struct SpacesTab: View {
             }
         }
     }
+
+    /// One space: its header, its first groups, and View all.
+    private func block(_ c: ChatEntry, groups: [Data]) -> some View {
+        let model = AppModel.shared
+        let mine = groups.compactMap { model.chat($0) }
+        return SBGroup(inset: 76) {
+            SBRow(title: c.displayTitle, subtitle: groups.count == 1 ? "1 group" : "\(groups.count) groups", end: .chevron, action: { Nav.shared.push(.community(c.id)) }) {
+                Avatar(name: c.displayTitle, id: c.id, size: 48, group: true)
+            } trailing: {
+                let unread = ([c] + mine).filter { !$0.muted }.reduce(0) { $0 + Int($1.unread) }
+                if unread > 0 { CountBadge(count: unread) }
+            }
+            ForEach(mine.prefix(Self.blockGroups), id: \.id) { g in
+                SpaceGroupRow(chat: g)
+            }
+            if groups.count > Self.blockGroups || mine.count < groups.count {
+                SBRow("View all", end: .chevron) { Nav.shared.push(.community(c.id)) }
+            }
+        }
+    }
+}
+
+/// A group inside a space: its last line and unread count; opens the chat.
+struct SpaceGroupRow: View {
+    let chat: ChatEntry
+
+    var body: some View {
+        SBRow(title: chat.displayTitle, subtitle: chat.preview.isEmpty ? "No messages yet" : chat.preview, action: { Nav.shared.push(.chat(chat.id)) }) {
+            Avatar(name: chat.displayTitle, id: chat.id, size: 44, group: true)
+        } trailing: {
+            if chat.unread > 0 { CountBadge(count: Int(chat.unread), muted: chat.muted) }
+        }
+    }
 }
 
 struct KindBox: Identifiable {
@@ -89,48 +115,95 @@ struct KindBox: Identifiable {
     var id: String { "\(kind)" }
 }
 
-/// A space (GR-12): its announcement group and its groups, and adding a group to it.
+/// A space's home (MSG-90): its name, members and description; Announcements; its groups and,
+/// for admins, Add group (a new one, or one you admin); invite members by link; Members;
+/// Leave space.
 struct CommunityScreen: View {
     let communityId: Data
     @State private var groups: [Data] = []
+    @State private var details: GroupDetails?
     @State private var adding = false
+    @State private var creatingGroup = false
+    @State private var leaving = false
     @Environment(\.sb) private var sb
 
     var body: some View {
         let model = AppModel.shared
         let community = model.chat(communityId)
+        let title = details?.title ?? community?.displayTitle ?? ""
+        let admin = details?.myRole.isAdmin == true
         SBPage {
             VStack(spacing: 8) {
-                Avatar(name: community?.displayTitle ?? "", id: communityId, size: 88, group: true)
-                Text(community?.displayTitle ?? "").sbFont(.heading, .bold)
-                Text(groups.count == 1 ? "Space · 1 group" : "Space · \(groups.count) groups").sbFont(.small).foregroundStyle(sb.mutedFg)
+                Avatar(name: title, id: communityId, size: 88, group: true)
+                Text(title).sbFont(.heading, .bold).foregroundStyle(sb.fg).multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                Text(summary).sbFont(.small).foregroundStyle(sb.mutedFg)
+                if let about = details?.about, !about.isEmpty {
+                    Text(about).sbFont(.body).foregroundStyle(sb.fg).multilineTextAlignment(.center)
+                        .textSelection(.enabled)
+                        .padding(.top, 4)
+                }
             }
             .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
             .padding(.top, 16)
+
             SectionTitle("Announcements")
             SBGroup(inset: 76) {
                 if let community {
                     SBRow(title: "Announcements", subtitle: community.preview.isEmpty ? "Reach everyone in the space at once" : community.preview, action: { Nav.shared.push(.chat(communityId)) }) {
                         IconTile(icon: .megaphone)
                     } trailing: {
-                        if community.unread > 0 { CountBadge(count: Int(community.unread)) }
+                        if community.unread > 0 { CountBadge(count: Int(community.unread), muted: community.muted) }
                     }
                 }
             }
-            SectionTitle("Groups")
+            Footnote("Everyone in the space gets announcements. Only admins post.")
+
+            SectionTitle("Groups in this space")
+            if groups.isEmpty && !admin {
+                Footnote("No other groups yet.")
+            } else {
+                SBGroup(inset: 76) {
+                    ForEach(groups, id: \.self) { g in
+                        if let chat = model.chat(g) {
+                            SpaceGroupRow(chat: chat)
+                        } else {
+                            SBRow(title: "A group you're not in", subtitle: "Ask one of its admins to add you") {
+                                Avatar(name: "", id: g, size: 44, group: true)
+                            } trailing: { EmptyView() }
+                        }
+                    }
+                    if admin {
+                        SBRow("Add group", icon: .plus, subtitle: "Create a new group or add one you admin") { adding = true }
+                    }
+                }
+            }
+
             SBGroup(inset: 76) {
-                ForEach(groups, id: \.self) { g in
-                    let chat = model.chat(g)
-                    SBRow(title: chat?.displayTitle ?? "A group you're not in", subtitle: chat?.preview, end: .chevron, action: chat == nil ? nil : { Nav.shared.push(.chat(g)) }) {
-                        Avatar(name: chat?.displayTitle ?? "", id: g, size: 44, group: true)
-                    } trailing: {
-                        if let chat, chat.unread > 0 { CountBadge(count: Int(chat.unread)) }
+                if let d = details {
+                    if d.mayManageLinks {
+                        NavigationLink {
+                            GroupLinkPage(groupId: communityId, details: d) { details = $0 }
+                        } label: {
+                            SBRow("Invite members", icon: .link, subtitle: "Share a link to the space", end: .chevron)
+                        }
+                        .buttonStyle(.plain)
+                    } else if let link = d.link {
+                        SBRow("Invite members", icon: .link, subtitle: "Share a link to the space", end: .chevron) { Nav.shared.sheet = .share(link) }
                     }
+                    SBRow("Members", icon: .users, end: .value("\(d.members.count)")) { Nav.shared.push(.spaceMembers(communityId)) }
                 }
-                SBRow("Add a group", icon: .plus) { adding = true }
             }
+            .padding(.top, 20)
+
+            SBGroup(inset: 76) {
+                SBRow("Leave space", icon: .logOut, danger: true) { leaving = true }
+            }
+            .padding(.top, 20)
+            Footnote("The space's name and its list of groups are end-to-end encrypted. Members of one group can't see the messages of another.")
         }
-        .navigationTitle(community?.displayTitle ?? "Space")
+        .navigationTitle(title.isEmpty ? "Space" : title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -138,16 +211,223 @@ struct CommunityScreen: View {
             }
         }
         .task { await load() }
-        .confirmationDialog("Add a group to this space", isPresented: $adding, titleVisibility: .visible) {
-            ForEach(model.chats.filter { $0.kind == .group && !groups.contains($0.id) }, id: \.id) { g in
-                Button(g.displayTitle) {
-                    Task { if await model.run({ try await $0.communityAddGroup(community: communityId, group: g.id) }) { await load() } }
+        .sheet(isPresented: $adding) {
+            AddGroupSheet(communityId: communityId, inSpace: groups) {
+                adding = false
+                Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    creatingGroup = true
                 }
+            } added: {
+                adding = false
+                Task { await load() }
             }
+        }
+        .sheet(isPresented: $creatingGroup, onDismiss: { Task { await load() } }) {
+            NavigationStack {
+                NewGroupFlow(community: communityId) { creatingGroup = false }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { creatingGroup = false } } }
+            }
+        }
+        .confirmationDialog("Leave “\(title)”?", isPresented: $leaving, titleVisibility: .visible) {
+            Button("Leave space", role: .destructive) { leave() }
+        } message: {
+            Text("You'll leave the space and every group in it you're in. Members will see that you left.")
         }
     }
 
+    private var summary: String {
+        let g = groups.count == 1 ? "1 group" : "\(groups.count) groups"
+        guard let n = details?.members.count else { return "Space · \(g)" }
+        return "Space · \(n == 1 ? "1 member" : "\(n) members") · \(g)"
+    }
+
     private func load() async {
-        groups = (try? await AppModel.shared.core?.communityGroups(community: communityId)) ?? []
+        guard let core = AppModel.shared.core else { return }
+        groups = (try? await core.communityGroups(community: communityId)) ?? []
+        details = try? await core.groupInfo(group: communityId)
+    }
+
+    /// Leaves each of the space's groups the user is in, then the space.
+    private func leave() {
+        let model = AppModel.shared
+        let mine = groups.filter { model.chat($0) != nil }
+        Task {
+            for g in mine {
+                guard await model.run({ try await $0.leaveGroup(group: g) }) else { return }
+            }
+            guard await model.run({ try await $0.leaveGroup(group: communityId) }) else { return }
+            toast("You left the space")
+            Nav.shared.pop()
+        }
+    }
+}
+
+/// Add group (MSG-90): create a new group in the space, or add a group the user admins that
+/// isn't in a space yet.
+private struct AddGroupSheet: View {
+    let communityId: Data
+    let inSpace: [Data]
+    let create: () -> Void
+    let added: () -> Void
+    @State private var candidates: [ChatEntry]?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        NavigationStack {
+            SBPage {
+                SBGroup(inset: 76) {
+                    SBRow("Create new group", icon: .plus, action: create)
+                }
+                .padding(.top, 12)
+                SectionTitle("Groups you admin")
+                if let candidates {
+                    if candidates.isEmpty {
+                        Footnote("Groups you admin that aren't in a space show here.")
+                    } else {
+                        SBGroup(inset: 76) {
+                            ForEach(candidates, id: \.id) { g in
+                                SBRow(title: g.displayTitle, action: { add(g) }) {
+                                    Avatar(name: g.displayTitle, id: g.id, size: 44, group: true)
+                                } trailing: { EmptyView() }
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView().frame(maxWidth: .infinity).padding(24)
+                }
+                Footnote("A group's messages stay within the group. Members of the space see its name in the space.")
+            }
+            .navigationTitle("Add group")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .task { await load() }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    /// Groups the user admins, in no space (this one or another).
+    private func load() async {
+        let model = AppModel.shared
+        guard let core = model.core else { candidates = []; return }
+        var taken = Set(inSpace)
+        for a in model.chats where a.kind == .announcement {
+            for g in (try? await core.communityGroups(community: a.id)) ?? [] { taken.insert(g) }
+        }
+        var found: [ChatEntry] = []
+        for g in model.chats where g.kind == .group && !taken.contains(g.id) {
+            if let d = try? await core.groupInfo(group: g.id), d.myRole.isAdmin { found.append(g) }
+        }
+        candidates = found
+    }
+
+    private func add(_ g: ChatEntry) {
+        Task {
+            if await AppModel.shared.run({ try await $0.communityAddGroup(community: communityId, group: g.id) }) {
+                toast("Group added")
+                added()
+            }
+        }
+    }
+}
+
+/// A space's members (MSG-90), you first, then by role and name.
+struct SpaceMembersPage: View {
+    let communityId: Data
+    @State private var details: GroupDetails?
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        SBPage {
+            if let d = details {
+                SectionTitle(d.members.count == 1 ? "1 member" : "\(d.members.count) members")
+                SBGroup(inset: 64) {
+                    ForEach(sorted(d.members), id: \.account) { m in
+                        SBRow(title: m.me ? "You" : m.name, action: m.me ? nil : { Nav.shared.push(.person(m.account)) }) {
+                            Avatar(name: m.name, id: m.account, size: 36, photo: AppModel.shared.photo(of: m.account))
+                        } trailing: {
+                            if m.role != .member { Tag(text: m.role.label) }
+                        }
+                    }
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(32)
+            }
+        }
+        .navigationTitle("Members")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { details = try? await AppModel.shared.core?.groupInfo(group: communityId) }
+    }
+
+    private func sorted(_ members: [GroupMember]) -> [GroupMember] {
+        members.sorted { a, b in
+            if a.me != b.me { return a.me }
+            if a.role.rawValue != b.role.rawValue { return a.role.rawValue > b.role.rawValue }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+}
+
+/// Find channels (MSG-91): there's no channel directory (GAP-23), so a channel is followed by
+/// the link its admin shared, pasted here.
+struct FindChannelsPage: View {
+    @State private var link = ""
+    @State private var following = false
+    @Environment(\.sb) private var sb
+
+    private var trimmed: String { link.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var ours: Bool { trimmed.hasPrefix("https://songbird.chat/g#") }
+    private var invalid: Bool { !trimmed.isEmpty && !ours }
+
+    var body: some View {
+        SBPage {
+            Footnote("There's no channel directory yet. To follow a channel, open the link its admin shared, or paste it here.")
+                .padding(.top, 8)
+            SectionTitle("Channel link")
+            SBField(placeholder: "https://songbird.chat/g#…", text: $link, keyboard: .URL, autocap: .never, autocorrect: false, submit: follow)
+                .padding(.horizontal, 16)
+            Text(invalid ? "That isn't a Songbird channel link." : "Links to channels and groups start with songbird.chat/g#")
+                .sbFont(.small)
+                .foregroundStyle(invalid ? sb.destructive : sb.mutedFg)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+            HStack(spacing: 12) {
+                Button(action: follow) {
+                    if following { ProgressView() } else { Text("Follow") }
+                }
+                .buttonStyle(.sb(.primary, .medium, fill: false))
+                .disabled(!ours || following)
+                if UIPasteboard.general.hasStrings {
+                    PasteButton(payloadType: String.self) { items in
+                        if let first = items.first { link = first }
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .tint(sb.primary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+        }
+        .navigationTitle("Find channels")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func follow() {
+        guard ours, !following else { return }
+        let url = trimmed
+        following = true
+        Task {
+            defer { following = false }
+            guard let found = await AppModel.shared.ask({ try await $0.find(input: url) }) else { return }
+            switch found {
+            case .group(let id), .account(let id, _):
+                link = ""
+                Nav.shared.open(chat: id)
+            case .waitingForApproval:
+                link = ""
+                toast("You asked to join. An admin will let you in.")
+            }
+        }
     }
 }
