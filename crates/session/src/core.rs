@@ -1137,6 +1137,9 @@ impl Inbox for CoreInbox {
                 .run(move |m| Box::pin(async move { m.receive_attention(&payload).await }))
                 .await
                 && r != Received::Nothing
+                // Nudges off, for everyone or for them: nothing shows.
+                && !matches!(&r, Received::Nudge { account }
+                    if !crate::conversation::nudges_on(&hooks.views, &hooks.records, account))
             {
                 hooks.received(&r);
                 let _ = events.send(CoreEvent::Received(r));

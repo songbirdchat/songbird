@@ -460,6 +460,17 @@ pub(crate) fn ui_id(chat: &[u8; 16]) -> u64 {
     u64::from_be_bytes(b) | (1 << 63)
 }
 
+/// Whether nudges go both ways with `account`: on for this account ("Allow nudges") and not
+/// turned off for them. A nudge from someone it's off for is dropped as it arrives (MSG-8).
+pub(crate) fn nudges_on(
+    views: &crate::views::Views,
+    records: &Records,
+    account: &[u8; 16],
+) -> bool {
+    views.settings.get().nudges
+        && records.get(&chat_record(account, "nudges")).as_deref() != Some("off")
+}
+
 /// A per-chat record's key, as NSH writes it.
 #[must_use]
 pub(crate) fn chat_record(chat: &[u8; 16], name: &str) -> String {
@@ -1381,9 +1392,7 @@ impl Core {
     /// [`CoreError::Invalid`] when nudges are off.
     pub async fn nudge(&self, account: [u8; 16]) -> Result<u32, CoreError> {
         let s = self.session()?;
-        if !self.shared().views.settings.get().nudges
-            || s.records.get(&chat_record(&account, "nudges")).as_deref() == Some("off")
-        {
+        if !nudges_on(&self.shared().views, &s.records, &account) {
             return Err(CoreError::Invalid("nudges are off"));
         }
         let n = s
@@ -1391,6 +1400,30 @@ impl Core {
             .run(move |m| Box::pin(async move { m.nudge(&account).await }))
             .await??;
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// The people this account turned nudges off for (their direct chats), in the chat
+    /// list's order.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn nudges_off(&self) -> Result<Vec<[u8; 16]>, CoreError> {
+        let s = self.session()?;
+        let direct = s
+            .actor
+            .with(|m| -> songbird_app_core::Result<Vec<[u8; 16]>> {
+                Ok(m.store
+                    .chats()?
+                    .into_iter()
+                    .filter(|r| !r.group)
+                    .map(|r| r.id)
+                    .collect())
+            })
+            .await??;
+        Ok(direct
+            .into_iter()
+            .filter(|id| s.records.get(&chat_record(id, "nudges")).as_deref() == Some("off"))
+            .collect())
     }
 
     /// Turns nudges in `chat` on or off (synced).

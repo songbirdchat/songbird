@@ -2637,6 +2637,13 @@ impl SongbirdCore {
             .await
     }
 
+    /// The people nudges are off for.
+    pub async fn nudges_off(&self) -> Result<Vec<Vec<u8>>, CoreFailure> {
+        self.on_core(|core| async move { core.nudges_off().await })
+            .await
+            .map(|ids| ids.into_iter().map(|id| id.to_vec()).collect())
+    }
+
     /// Turns nudges in a chat on or off.
     pub fn set_chat_nudges(&self, chat: Vec<u8>, on: bool) -> Result<(), CoreFailure> {
         Ok(self.core()?.set_chat_nudges(id16(&chat, "the chat")?, on)?)

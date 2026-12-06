@@ -420,6 +420,41 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
         "a list that isn't there was sent to"
     );
 
+    // --- Nudges: bob turned them off for carol, so hers never show; alice's do (SET-20).
+    bob.core().set_chat_nudges(c.id, false).unwrap();
+    assert_eq!(bob.core().nudges_off().await.unwrap(), vec![c.id]);
+    carol.core().nudge(b.id).await.unwrap();
+    alice.core().nudge(b.id).await.unwrap();
+    let from = bob
+        .event(30, |e| match e {
+            CoreEvent::Received(Received::Nudge { account }) => Some(*account),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        from, a.id,
+        "carol's nudge got through with nudges off for her"
+    );
+    let late = timeout(
+        Duration::from_secs(3),
+        bob.event(10, |e| match e {
+            CoreEvent::Received(Received::Nudge { account }) if *account == c.id => Some(()),
+            _ => None,
+        }),
+    )
+    .await;
+    assert!(
+        late.is_err(),
+        "carol's nudge got through with nudges off for her"
+    );
+    // And bob can't nudge someone he turned them off for.
+    assert!(bob.core().nudge(c.id).await.is_err());
+    bob.core().set_chat_nudges(c.id, true).unwrap();
+    assert_eq!(
+        bob.core().nudges_off().await.unwrap(),
+        Vec::<[u8; 16]>::new()
+    );
+
     // --- A restarted core keeps its account, its keys and its messages.
     alice.restart().await;
     assert_eq!(alice.core().account().get(), Some(a));

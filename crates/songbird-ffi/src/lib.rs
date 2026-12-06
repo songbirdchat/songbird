@@ -619,6 +619,8 @@ pub enum CoreEvent {
     Notice { notice: Notification },
     /// Something about this account's security to show at once.
     Security { alert: SecurityAlert },
+    /// A contact nudged this account (nudges are on for them): shake their chat.
+    Nudged { account: Vec<u8> },
     /// Add file `idx` of message (`author`, `id`) to the photo library ("Save to photos" is on,
     /// and its chat is neither locked nor disappearing).
     SaveToPhotos {
@@ -729,9 +731,10 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
                 Received::TimerChanged { chat: c, .. }
                 | Received::Pinned { chat: c, .. }
                 | Received::RsvpChanged { chat: c, .. } => chat(c),
-                Received::Nudge { account } | Received::RequestAnswered { account, .. } => {
-                    chat(account)
-                }
+                Received::Nudge { account } => Self::Nudged {
+                    account: account.to_vec(),
+                },
+                Received::RequestAnswered { account, .. } => chat(account),
                 _ => Self::Changed,
             },
         }
