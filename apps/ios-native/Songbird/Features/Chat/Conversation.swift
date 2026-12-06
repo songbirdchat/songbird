@@ -16,6 +16,8 @@ final class ConversationState {
     var loadingOlder = false
     var details: GroupDetails?
     var pinned: [MessageEntry] = []
+    /// The group's member changes (MSG-7), shown among the messages.
+    var changes: [GroupChange] = []
     var jumpTo: Data?
     var highlight: Data?
     var searching = false
@@ -89,7 +91,11 @@ final class ConversationState {
 
     func refreshDetails(group: Bool) async {
         guard let core = AppModel.shared.core else { return }
-        if group { details = try? await core.groupInfo(group: chatId) }
+        if group {
+            details = try? await core.groupInfo(group: chatId)
+            // Member changes, shown among the messages (MSG-7), from the group's change log.
+            changes = (try? await core.changeLog(group: chatId)) ?? []
+        }
         pinned = (try? await core.pinned(chat: chatId)) ?? []
     }
 }
@@ -137,6 +143,7 @@ struct ConversationScreen: View {
                 state: state,
                 messages: all,
                 security: model.conversation.chat == chatId ? model.conversation.security : [],
+                changes: state.changes,
                 group: chat?.isGroup ?? false,
                 ink: ink,
                 onAction: act,
@@ -506,6 +513,8 @@ struct MessageList: View {
     let state: ConversationState
     let messages: [MessageEntry]
     let security: [SecurityLine]
+    /// The group's member changes (MSG-7), placed by time like the security lines.
+    var changes: [GroupChange] = []
     let group: Bool
     let ink: BubbleInk
     let onAction: (MessageAction, [MessageEntry]) -> Void
@@ -544,8 +553,19 @@ struct MessageList: View {
                         ForEach(security.filter { line in isBetween(line.atMs, before: item.m, in: items) }, id: \.atMs) { line in
                             SecurityNotice(line: line, chat: state.chatId, onVerify: onSafety)
                         }
+                        ForEach(changes.filter { isBetween($0.atMs, before: item.m, in: items) }, id: \.self) { change in
+                            ChangeNotice(text: change.text)
+                        }
                         row(item, latestMine: latestMine)
                             .id(item.id)
+                    }
+                    // Lines newer than the last message (a nudge, a timer, a member change).
+                    let after = items.last?.m.sentMs ?? 0
+                    ForEach(security.filter { $0.atMs > after }, id: \.atMs) { line in
+                        SecurityNotice(line: line, chat: state.chatId, onVerify: onSafety)
+                    }
+                    ForEach(changes.filter { $0.atMs > after }, id: \.self) { change in
+                        ChangeNotice(text: change.text)
                     }
                     if typing { TypingBubble(ink: ink).id("typing") }
                     Color.clear.frame(height: 8).id("bottom")
@@ -836,7 +856,19 @@ struct SecurityNotice: View {
     @Environment(\.sb) private var sb
 
     var body: some View {
-        if line.kind == .nudgeSent || line.kind == .nudgeReceived {
+        if case .timerChanged(let secs, let mine) = line.kind {
+            HStack(spacing: 6) {
+                Glyph(.timer, size: 13)
+                Text(Self.timer(secs: secs, by: mine ? nil : (line.who.isEmpty ? AppModel.shared.name(of: chat) : line.who)))
+            }
+            .sbFont(.caption)
+            .foregroundStyle(sb.mutedFg)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .combine)
+        } else if line.kind == .nudgeSent || line.kind == .nudgeReceived {
             HStack(spacing: 6) {
                 Glyph(.zap, size: 13)
                 Text(line.kind == .nudgeSent ? "You sent a nudge" : "\(AppModel.shared.name(of: chat)) sent you a nudge")
@@ -874,8 +906,41 @@ struct SecurityNotice: View {
         switch line.kind {
         case .newDevices(let count): count == 1 ? "\(AppModel.shared.name(of: chat)) added a device. Tap to check." : "\(AppModel.shared.name(of: chat)) added \(count) devices. Tap to check."
         case .keyLogMismatch: "Songbird couldn't confirm this person's keys. Tap to learn more."
-        case .nudgeSent, .nudgeReceived: ""
+        case .nudgeSent, .nudgeReceived, .timerChanged: ""
         }
+    }
+
+    /// A timer change in words (`by` nil: this account).
+    static func timer(secs: UInt32, by: String?) -> String {
+        let who = by ?? "You"
+        guard secs > 0 else { return "\(who) turned off disappearing messages" }
+        let span: String = switch secs {
+        case 86_400: "1 day"
+        case 604_800: "1 week"
+        case 2_419_200: "4 weeks"
+        default: secs % 86_400 == 0 ? "\(secs / 86_400) days" : secs % 3600 == 0 ? "\(secs / 3600) hours" : "\(secs / 60) minutes"
+        }
+        return "\(who) set messages to disappear after \(span)"
+    }
+}
+
+/// A member change in a group (MSG-7): "Ana added Ben", from the group's change log.
+struct ChangeNotice: View {
+    let text: String
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Glyph(.users, size: 13)
+            Text(text)
+        }
+        .sbFont(.caption)
+        .foregroundStyle(sb.mutedFg)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
     }
 }
 
