@@ -242,7 +242,7 @@ struct ConversationScreen: View {
             }
             .background(.bar)
             .accessibilityLabel("You blocked this contact. Tap to unblock.")
-        } else if let chat, chat.kind == .announcement || chat.kind == .channel, let d = state.details, d.myRole == .member {
+        } else if let d = state.details, d.myRole == .readOnly || (d.myRole == .member && (d.rules.adminsSend || chat?.kind == .announcement || chat?.kind == .channel)) {
             HStack(spacing: 8) {
                 Glyph(.megaphone, size: 16)
                 Text("Only admins can send messages")
