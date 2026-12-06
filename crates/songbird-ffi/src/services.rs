@@ -154,6 +154,10 @@ pub struct ChatEntry {
     pub draft: String,
     /// The disappearing-messages timer (s; 0 off).
     pub timer_secs: u32,
+    /// The peer's safety number is verified (direct chats).
+    pub verified: bool,
+    /// Unread messages mentioning this account's `@username` (groups).
+    pub mentions: u32,
 }
 
 impl From<core::ChatItem> for ChatEntry {
@@ -180,6 +184,8 @@ impl From<core::ChatItem> for ChatEntry {
             locked: c.locked,
             draft: c.draft,
             timer_secs: c.timer_secs,
+            verified: c.verified,
+            mentions: c.mentions,
         }
     }
 }
@@ -965,6 +971,18 @@ impl From<GroupRules> for core::GroupPolicy {
     }
 }
 
+/// What a group's invite link was made with.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupLinkTerms {
+    /// Joins wait for an admin.
+    pub approval: bool,
+    /// When it stops working (ms; 0 never).
+    pub expires_ms: u64,
+    /// How many joins it allows (0 any).
+    pub max_uses: u32,
+}
+
 /// A group's info screen.
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -985,6 +1003,8 @@ pub struct GroupDetails {
     pub rules: GroupRules,
     /// The invite link this device made.
     pub link: Option<String>,
+    /// What that link was made with, when this device knows (MSG-88).
+    pub link_terms: Option<GroupLinkTerms>,
     /// This account may edit the info.
     pub may_edit: bool,
     /// This account may manage links.
@@ -1013,6 +1033,11 @@ impl From<core::GroupInfo> for GroupDetails {
                 .collect(),
             rules: g.policy.into(),
             link: g.link,
+            link_terms: g.link_terms.map(|t| GroupLinkTerms {
+                approval: t.approval,
+                expires_ms: t.expires_ms,
+                max_uses: t.max_uses,
+            }),
             may_edit: g.may_edit,
             may_manage_links: g.may_manage_links,
             may_moderate: g.may_moderate,
@@ -2795,6 +2820,13 @@ impl SongbirdCore {
     pub async fn accept_identity_change(&self, account: Vec<u8>) -> Result<(), CoreFailure> {
         let account = id16(&account, "the account")?;
         self.on_core(move |core| async move { core.accept_identity_change(account).await })
+            .await
+    }
+
+    /// Whether an account's safety key changed since this device pinned it (DEV-4).
+    pub async fn identity_changed(&self, account: Vec<u8>) -> Result<bool, CoreFailure> {
+        let account = id16(&account, "the account")?;
+        self.on_core(move |core| async move { core.identity_changed(account).await })
             .await
     }
 

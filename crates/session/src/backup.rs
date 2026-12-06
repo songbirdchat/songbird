@@ -234,6 +234,20 @@ pub struct BackupStatus {
     pub last_bytes: u64,
     /// Why the last one failed, in words (`None` once one passes).
     pub problem: Option<String>,
+    /// What kind of failure that was (BK-2), for the fix the screen offers.
+    pub problem_kind: BackupProblemKind,
+}
+
+/// What kind of failure a backup's was (BK-2): each has its own fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackupProblemKind {
+    /// Anything else: try again.
+    #[default]
+    Other,
+    /// The backup place is full: free up space there, or choose another place.
+    StorageFull,
+    /// The backup place refused this device's sign-in: sign in again.
+    SignedOut,
 }
 
 /// What a backup did.
@@ -1157,6 +1171,7 @@ async fn run_backup(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<Back
             return false;
         }
         s.running = Some(BackupProgress { done: 0, total: 0 });
+        s.problem_kind = BackupProblemKind::Other;
         claimed = true;
         true
     });
@@ -1243,6 +1258,15 @@ async fn back_up(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<BackupD
         }
         Err(e) => {
             log::info!("a backup failed: {e}");
+            let kind = match &e {
+                RunError::Store(StoreError::Full) => BackupProblemKind::StorageFull,
+                RunError::Store(StoreError::Unauthorized) => BackupProblemKind::SignedOut,
+                _ => BackupProblemKind::Other,
+            };
+            shared.views.backup.update(|s| {
+                s.problem_kind = kind;
+                true
+            });
             Err(explain(&e))
         }
     }

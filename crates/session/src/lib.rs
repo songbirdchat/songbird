@@ -62,8 +62,8 @@ pub use crate::actor::{Actor, Stopped};
 pub use crate::applock::{FREE_TRIES, LockStatus, PASSCODE_DIGITS, Unlock};
 pub use crate::applog::{install_app_log, support_log};
 pub use crate::backup::{
-    BackupConfig, BackupDestination, BackupDone, BackupFrequency, BackupProgress, BackupStatus,
-    NextcloudAccount, RestoreSummary, S3Account, TransferState,
+    BackupConfig, BackupDestination, BackupDone, BackupFrequency, BackupProblemKind,
+    BackupProgress, BackupStatus, NextcloudAccount, RestoreSummary, S3Account, TransferState,
 };
 pub use crate::calls::{
     CallError, CallMedia, CallPhase, CallState, Calls, EndReason, KeySource, LinkCall, LobbyGuest,

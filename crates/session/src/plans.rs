@@ -83,6 +83,10 @@ pub struct Entitlement {
     /// The last UTC day the level holds (`None` on Free).
     pub last_day: Option<u32>,
     pub standing: Standing,
+    /// How many devices the plan lets the account link besides the main phone (DEV-1); 0 until
+    /// the server has said.
+    #[serde(default)]
+    pub linked_devices: u32,
 }
 
 fn parse_entitlement(v: &Value) -> Entitlement {
@@ -102,6 +106,11 @@ fn parse_entitlement(v: &Value) -> Entitlement {
             Some("suspended") => Standing::Suspended,
             _ => Standing::Good,
         },
+        linked_devices: v
+            .pointer("/limits/linked_devices")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0),
     }
 }
 
@@ -1263,8 +1272,10 @@ mod tests {
     fn the_entitlement_reads_as_the_server_says_it() {
         let e = parse_entitlement(&json!({
             "level": "plus", "last_day": 20_800, "standing": "limited",
+            "limits": { "linked_devices": 10 },
         }));
         assert_eq!(e.level, PlanLevel::Plus);
+        assert_eq!(e.linked_devices, 10);
         assert_eq!(e.last_day, Some(20_800));
         assert_eq!(e.standing, Standing::Limited);
         assert_eq!(parse_entitlement(&json!({})), Entitlement::default());

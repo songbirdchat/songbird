@@ -57,6 +57,22 @@ pub struct GroupPolicy {
 }
 
 /// A group as its info screen shows it.
+/// What an invite link was made with (MSG-88): kept by the device that made it, so the info
+/// screen shows the live link's settings rather than the next one's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct LinkTerms {
+    /// Joins wait for an admin.
+    pub approval: bool,
+    /// When it stops working (ms; 0 never).
+    pub expires_ms: u64,
+    /// How many joins it allows (0 any).
+    pub max_uses: u32,
+}
+
+fn link_terms_key(gid: &[u8; 16]) -> String {
+    format!("app.group_link_terms.{}", wire::hex(gid))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -79,6 +95,8 @@ pub struct GroupInfo {
     pub policy: GroupPolicy,
     /// The invite link this device made, if any.
     pub link: Option<String>,
+    /// What that link was made with (MSG-88), when this device made it with them.
+    pub link_terms: Option<LinkTerms>,
     /// This account may edit the info.
     pub may_edit: bool,
     /// This account may manage links.
@@ -349,6 +367,9 @@ impl Core {
                         admins_call: p.call >= Role::Admin,
                         approval: p.flags & FLAG_APPROVAL != 0,
                     },
+                    link_terms: m
+                        .group_link(&gid)?
+                        .and_then(|_| kv::get::<LinkTerms>(&m.store, &link_terms_key(&gid))),
                     link: m.group_link(&gid)?,
                     may_edit: roles.may_edit_info(&my),
                     may_manage_links: roles.may_manage_links(&my),
@@ -573,7 +594,20 @@ impl Core {
         let s = self.session()?;
         Ok(s.actor
             .run(move |m| {
-                Box::pin(async move { m.create_link_with(&gid, approval, ttl_s, max_uses).await })
+                Box::pin(async move {
+                    let url = m.create_link_with(&gid, approval, ttl_s, max_uses).await?;
+                    let terms = LinkTerms {
+                        approval,
+                        expires_ms: if ttl_s == 0 {
+                            0
+                        } else {
+                            wire::now_ms().saturating_add(ttl_s.saturating_mul(1000))
+                        },
+                        max_uses,
+                    };
+                    kv::put(&m.store, &link_terms_key(&gid), &terms)?;
+                    Ok::<_, songbird_app_core::Error>(url)
+                })
             })
             .await??)
     }
@@ -588,7 +622,10 @@ impl Core {
             .run(move |m| {
                 Box::pin(async move {
                     match m.group_link(&gid)? {
-                        Some(url) => m.revoke_link(&gid, &url).await,
+                        Some(url) => {
+                            m.revoke_link(&gid, &url).await?;
+                            kv::clear(&m.store, &link_terms_key(&gid))
+                        }
                         None => Ok(()),
                     }
                 })

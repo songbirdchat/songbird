@@ -189,6 +189,22 @@ pub struct ChatItem {
     pub draft: String,
     /// The disappearing-messages timer (seconds; 0 off).
     pub timer_secs: u32,
+    /// The peer's safety number is verified (direct chats).
+    pub verified: bool,
+    /// Unread messages that mention this account's `@username` (groups; MSG-73's "@" badge).
+    pub mentions: u32,
+}
+
+/// Whether `text` mentions `handle` (`@name`, lowercase): case aside, and not inside a longer
+/// name (`@ana` isn't in `@anabel`).
+fn mentions(text: &str, handle: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.match_indices(handle).any(|(at, _)| {
+        let before = lower[..at].chars().next_back();
+        let after = lower[at + handle.len()..].chars().next();
+        before.is_none_or(|c| !c.is_alphanumeric() && c != '_')
+            && after.is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '.')
+    })
 }
 
 /// Builds the chat list on the actor: pinned first, then most recent.
@@ -201,6 +217,11 @@ pub(crate) fn build(
     let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
     let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
     let drafts: HashMap<String, String> = kv::get_or_default(&m.store, kv::key::DRAFTS);
+    let mine: profile::MyProfile = kv::get_or_default(&m.store, kv::key::PROFILE);
+    let handle = mine
+        .username
+        .filter(|u| !u.is_empty())
+        .map(|u| format!("@{}", u.to_lowercase()));
     let mut out = Vec::new();
     for row in m.store.chats()? {
         let hex = wire::hex(&row.id);
@@ -223,6 +244,26 @@ pub(crate) fn build(
         let last: Option<MessageRow> = m.store.messages(&row.id, None, 1)?.pop();
         let last_mine = last.as_ref().is_some_and(|l| l.author == me);
         let state = states.get(&row.id).cloned().unwrap_or_default();
+        // Only the unread ones are read again, at most 99.
+        let mentioned = match &handle {
+            Some(h) if row.group && row.unread > 0 => {
+                let n = row.unread.min(99);
+                let hits = m
+                    .store
+                    .messages(&row.id, None, n)?
+                    .iter()
+                    .filter(|r| r.author != me)
+                    .filter(|r| {
+                        matches!(
+                            crate::conversation::body_of(r, false),
+                            crate::conversation::MessageBody::Text { text, .. } if mentions(&text, h)
+                        )
+                    })
+                    .count();
+                u32::try_from(hits).unwrap_or(u32::MAX)
+            }
+            _ => 0,
+        };
         out.push(ChatItem {
             id: row.id,
             kind,
@@ -241,6 +282,8 @@ pub(crate) fn build(
             locked: locked.contains(&hex),
             draft: drafts.get(&hex).cloned().unwrap_or_default(),
             timer_secs: m.timer(&row.id).unwrap_or(0),
+            verified: !row.group && m.store.is_verified(&row.id).unwrap_or(false),
+            mentions: mentioned,
         });
     }
     out.sort_by(|a, b| {
@@ -762,6 +805,18 @@ fn date_time(ms: u64, offset_min: i32) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mention_is_the_whole_handle_case_aside() {
+        let h = "@ana";
+        assert!(super::mentions("@ana can you look?", h));
+        assert!(super::mentions("Thanks, @Ana!", h));
+        assert!(super::mentions("(@ANA)", h));
+        assert!(!super::mentions("@anabel can you look?", h));
+        assert!(!super::mentions("mail me at x@ana.example", h));
+        assert!(!super::mentions("@ana_b is here", h));
+        assert!(!super::mentions("no handle here", h));
+    }
+
     #[test]
     fn export_dates_are_civil_in_the_phones_time() {
         assert_eq!(date_time(0, 0), "1970-01-01 00:00");

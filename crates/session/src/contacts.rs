@@ -352,6 +352,19 @@ impl Core {
             .run(move |m| Box::pin(async move { m.accept_identity_change(&account).await }))
             .await??)
     }
+
+    /// Whether `account`'s safety key on the server differs from the one this device pinned
+    /// (DEV-4's "safety number changed" banner): they reinstalled, or someone sits in between.
+    /// `false` for an account this device never pinned.
+    ///
+    /// # Errors
+    /// The key lookup's.
+    pub async fn identity_changed(&self, account: [u8; 16]) -> Result<bool, CoreError> {
+        let s = self.session()?;
+        Ok(s.actor
+            .run(move |m| Box::pin(async move { m.identity_changed(&account).await }))
+            .await??)
+    }
 }
 
 #[cfg(test)]

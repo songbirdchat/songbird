@@ -64,6 +64,9 @@ pub struct PlanInfo {
     /// The last UTC day the plan holds (none on Free).
     pub last_day: Option<u32>,
     pub standing: AccountStanding,
+    /// How many devices the plan lets the account link besides the main phone; 0 until the
+    /// server has said (DEV-1).
+    pub linked_devices: u32,
 }
 
 impl From<core::Entitlement> for PlanInfo {
@@ -79,6 +82,7 @@ impl From<core::Entitlement> for PlanInfo {
                 core::Standing::Limited => AccountStanding::Limited,
                 core::Standing::Suspended => AccountStanding::Suspended,
             },
+            linked_devices: e.linked_devices,
         }
     }
 }

@@ -200,6 +200,21 @@ pub struct BackupState {
     pub last_bytes: u64,
     /// Why the last one failed, in words.
     pub problem: Option<String>,
+    /// What kind of failure that was, for its fix (BK-2).
+    pub problem_kind: BackupProblemKind,
+}
+
+/// What kind of failure a backup's was (BK-2).
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackupProblemKind {
+    /// Anything else: try again.
+    #[default]
+    Other,
+    /// The backup place is full: free up space there, or choose another place.
+    StorageFull,
+    /// The backup place refused this device's sign-in: sign in again.
+    SignedOut,
 }
 
 impl From<core::BackupStatus> for BackupState {
@@ -211,6 +226,11 @@ impl From<core::BackupStatus> for BackupState {
             last_ms: s.last_ms,
             last_bytes: s.last_bytes,
             problem: s.problem,
+            problem_kind: match s.problem_kind {
+                core::BackupProblemKind::Other => BackupProblemKind::Other,
+                core::BackupProblemKind::StorageFull => BackupProblemKind::StorageFull,
+                core::BackupProblemKind::SignedOut => BackupProblemKind::SignedOut,
+            },
         }
     }
 }
