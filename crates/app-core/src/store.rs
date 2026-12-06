@@ -62,7 +62,7 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
 }
 
 /// The schema version this code writes.
-pub const SCHEMA: i64 = 12;
+pub const SCHEMA: i64 = 13;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -193,6 +193,9 @@ pub type VoteHead = ([u8; 16], u64);
 pub type VoteRow = ([u8; 16], u64, Vec<u32>);
 /// An outbox entry: idempotency key, chat, message ID, content.
 pub type OutboxEntry = ([u8; 16], [u8; 16], [u8; 16], Vec<u8>);
+
+/// A security line as stored: (`at_ms`, kind, count, who).
+pub type ChatNoticeRow = (u64, u8, u32, Vec<u8>);
 
 /// A pending photo or file message (D-0186): its chat, whether that is a group, its content and
 /// its preview.
@@ -463,7 +466,21 @@ impl Store {
             ))?;
             db(tx.commit())?;
         }
+        if v < 13 {
+            self.migrate_13()?;
+        }
         Ok(())
+    }
+
+    /// Who a security line is about (a timer change's setter, MSG-7); empty for the older
+    /// kinds.
+    fn migrate_13(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "ALTER TABLE chat_notices ADD COLUMN who BLOB NOT NULL DEFAULT X'';
+             PRAGMA user_version = 13;",
+        ))?;
+        db(tx.commit())
     }
 
     /// Keeps an installed pack (its key, its manifest's encoding and every asset); installing
@@ -1112,10 +1129,22 @@ impl Store {
     /// Keeps a security line for `chat` (GAP-3): `kind` and `count` as the session reads them.
     /// The newest 100 of a chat are kept.
     pub fn add_chat_notice(&self, chat: &[u8; 16], at_ms: u64, kind: u8, count: u32) -> Result<()> {
+        self.add_chat_notice_by(chat, at_ms, kind, count, &[])
+    }
+
+    /// [`Store::add_chat_notice`] naming who it is about (an account, 16 bytes).
+    pub fn add_chat_notice_by(
+        &self,
+        chat: &[u8; 16],
+        at_ms: u64,
+        kind: u8,
+        count: u32,
+        who: &[u8],
+    ) -> Result<()> {
         let at = i64::try_from(at_ms).unwrap_or(i64::MAX);
         db(self.db.execute(
-            "INSERT INTO chat_notices (chat, at_ms, kind, count) VALUES (?1, ?2, ?3, ?4)",
-            params![&chat[..], at, kind, count],
+            "INSERT INTO chat_notices (chat, at_ms, kind, count, who) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&chat[..], at, kind, count, who],
         ))?;
         db(self.db.execute(
             "DELETE FROM chat_notices WHERE chat = ?1 AND rowid NOT IN
@@ -1125,19 +1154,24 @@ impl Store {
         Ok(())
     }
 
-    /// `chat`'s security lines since `since_ms`, oldest first: (`at_ms`, kind, count).
-    pub fn chat_notices(&self, chat: &[u8; 16], since_ms: u64) -> Result<Vec<(u64, u8, u32)>> {
+    /// `chat`'s security lines since `since_ms`, oldest first: (`at_ms`, kind, count, who).
+    pub fn chat_notices(&self, chat: &[u8; 16], since_ms: u64) -> Result<Vec<ChatNoticeRow>> {
         let since = i64::try_from(since_ms).unwrap_or(i64::MAX);
         let mut st = db(self.db.prepare(
-            "SELECT at_ms, kind, count FROM chat_notices WHERE chat = ?1 AND at_ms >= ?2
+            "SELECT at_ms, kind, count, who FROM chat_notices WHERE chat = ?1 AND at_ms >= ?2
              ORDER BY at_ms",
         ))?;
         let rows = db(st.query_map(params![&chat[..], since], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, u8>(1)?, r.get::<_, u32>(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, u8>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
         }))?;
         rows.map(|r| {
-            let (at, kind, count) = db(r)?;
-            Ok((u64::try_from(at).unwrap_or(0), kind, count))
+            let (at, kind, count, who) = db(r)?;
+            Ok((u64::try_from(at).unwrap_or(0), kind, count, who))
         })
         .collect()
     }
@@ -2098,8 +2132,17 @@ mod tests {
         s.add_chat_notice(&chat, 10, 1, 2).unwrap();
         s.add_chat_notice(&chat, 20, 2, 0).unwrap();
         s.add_chat_notice(&other, 15, 1, 1).unwrap();
-        assert_eq!(s.chat_notices(&chat, 0).unwrap(), [(10, 1, 2), (20, 2, 0)]);
-        assert_eq!(s.chat_notices(&chat, 11).unwrap(), [(20, 2, 0)]);
+        assert_eq!(
+            s.chat_notices(&chat, 0).unwrap(),
+            [(10, 1, 2, Vec::new()), (20, 2, 0, Vec::new())]
+        );
+        assert_eq!(s.chat_notices(&chat, 11).unwrap(), [(20, 2, 0, Vec::new())]);
+        s.add_chat_notice_by(&chat, 30, 5, 86_400, &[7; 16])
+            .unwrap();
+        assert_eq!(
+            s.chat_notices(&chat, 25).unwrap(),
+            [(30, 5, 86_400, vec![7; 16])]
+        );
         // The newest 100 stay.
         for at in 100..250 {
             s.add_chat_notice(&chat, at, 1, 1).unwrap();

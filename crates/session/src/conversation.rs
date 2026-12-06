@@ -1150,6 +1150,13 @@ impl Core {
         s.actor
             .run(move |m| Box::pin(async move { m.set_timer(&chat, secs).await }))
             .await??;
+        // "You set messages to disappear …" (MSG-7).
+        s.actor
+            .with(move |m| {
+                let me = m.local().account;
+                crate::security::keep_timer(m, &chat, &me, secs)
+            })
+            .await??;
         self.shared().views.touch();
         Ok(())
     }

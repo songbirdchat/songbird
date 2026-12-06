@@ -571,16 +571,22 @@ pub enum SecurityLineKind {
     NudgeSent,
     /// They nudged this account.
     NudgeReceived,
+    /// The disappearing-messages timer was set (`secs` 0: off), by this account (`mine`) or by
+    /// the line's `who` (MSG-7).
+    TimerChanged { secs: u32, mine: bool },
 }
 
-/// A line in a chat this device keeps (its own, never sent): a security notice or a nudge.
+/// A line in a chat this device keeps (its own, never sent): a security notice, a nudge or a
+/// timer change.
 #[data]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecurityLine {
     /// When this device noticed it (ms).
     pub at_ms: u64,
     /// What it says.
     pub kind: SecurityLineKind,
+    /// The name of whoever it is about (a timer's setter); empty when none or this account.
+    pub who: String,
 }
 
 impl From<core::ChatNotice> for SecurityLine {
@@ -594,7 +600,11 @@ impl From<core::ChatNotice> for SecurityLine {
                 core::ChatNoticeKind::KeyLogMismatch => SecurityLineKind::KeyLogMismatch,
                 core::ChatNoticeKind::NudgeSent => SecurityLineKind::NudgeSent,
                 core::ChatNoticeKind::NudgeReceived => SecurityLineKind::NudgeReceived,
+                core::ChatNoticeKind::TimerChanged { secs, mine } => {
+                    SecurityLineKind::TimerChanged { secs, mine }
+                }
             },
+            who: n.who,
         }
     }
 }

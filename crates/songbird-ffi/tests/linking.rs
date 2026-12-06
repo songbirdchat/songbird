@@ -200,7 +200,7 @@ async fn the_phone_links_a_desktop_that_never_registers() {
         .unwrap();
     assert_eq!(ben.receives(a.id).await, fresh);
     let line = until(&mut ben.core.conversation().changes(), 90, |c| {
-        c.notices.first().copied()
+        c.notices.first().cloned()
     })
     .await;
     assert_eq!(line.kind, ChatNoticeKind::NewDevices { count: 1 });

@@ -25,6 +25,7 @@ const NEW_DEVICES: u8 = 1;
 const NOT_IN_LOG: u8 = 2;
 const NUDGE_SENT: u8 = 3;
 const NUDGE_RECEIVED: u8 = 4;
+const TIMER_SET: u8 = 5;
 
 /// What a security line in a chat says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,15 +42,25 @@ pub enum ChatNoticeKind {
     NudgeSent,
     /// They nudged this account.
     NudgeReceived,
+    /// The disappearing-messages timer was set (`secs` 0: off), by this account (`mine`) or by
+    /// [`ChatNotice::who`] (MSG-7).
+    TimerChanged {
+        /// The new timer (seconds; 0 off).
+        secs: u32,
+        /// This account set it.
+        mine: bool,
+    },
 }
 
 /// A line in a chat, placed among its messages by time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatNotice {
     /// When this device noticed it (ms).
     pub at_ms: u64,
     /// What it says.
     pub kind: ChatNoticeKind,
+    /// The name of whoever it is about (a timer's setter), empty when none or this account.
+    pub who: String,
 }
 
 /// Something about this account the user should know at once.
@@ -67,16 +78,38 @@ pub enum SecurityAlert {
 }
 
 impl ChatNotice {
-    fn from_row((at_ms, kind, count): (u64, u8, u32)) -> Option<Self> {
+    fn from_row(
+        (at_ms, kind, count, who): songbird_app_core::store::ChatNoticeRow,
+        me: &[u8; 16],
+        names: &crate::profile::Names,
+    ) -> Option<Self> {
+        let account = <[u8; 16]>::try_from(who.as_slice()).ok();
+        let mine = account.as_ref() == Some(me);
         let kind = match kind {
             NEW_DEVICES => ChatNoticeKind::NewDevices { count },
             NOT_IN_LOG => ChatNoticeKind::KeyLogMismatch,
             NUDGE_SENT => ChatNoticeKind::NudgeSent,
             NUDGE_RECEIVED => ChatNoticeKind::NudgeReceived,
+            TIMER_SET => ChatNoticeKind::TimerChanged { secs: count, mine },
             _ => return None,
         };
-        Some(Self { at_ms, kind })
+        let who = match account {
+            Some(a) if !mine => crate::profile::display_name(names, &a),
+            _ => String::new(),
+        };
+        Some(Self { at_ms, kind, who })
     }
+}
+
+/// Keeps the line a timer change leaves in `chat` (MSG-7): set by `by` to `secs`.
+pub(crate) fn keep_timer(
+    m: &crate::actor::Core,
+    chat: &[u8; 16],
+    by: &[u8; 16],
+    secs: u32,
+) -> songbird_app_core::Result<()> {
+    m.store
+        .add_chat_notice_by(chat, crate::chats::now_ms(), TIMER_SET, secs, by)
 }
 
 /// Keeps the line a nudge leaves in the direct chat with `account` (`sent`: this account
@@ -97,10 +130,12 @@ pub(crate) fn lines(
     chat: &[u8; 16],
     since_ms: u64,
 ) -> songbird_app_core::Result<Vec<ChatNotice>> {
+    let me = m.local().account;
+    let names: crate::profile::Names = crate::kv::get_or_default(&m.store, crate::kv::key::NAMES);
     Ok(m.store
         .chat_notices(chat, since_ms)?
         .into_iter()
-        .filter_map(ChatNotice::from_row)
+        .filter_map(|row| ChatNotice::from_row(row, &me, &names))
         .collect())
 }
 
@@ -181,25 +216,59 @@ mod tests {
 
     #[test]
     fn rows_read_back_as_lines() {
+        let (me, them) = ([1; 16], [2; 16]);
+        let mut names = crate::profile::Names::new();
+        names.insert(
+            crate::wire::hex(&them),
+            crate::profile::Known {
+                name: "Ana".into(),
+                ..Default::default()
+            },
+        );
+        let read = |row: (u64, u8, u32, Vec<u8>)| ChatNotice::from_row(row, &me, &names);
         assert_eq!(
-            ChatNotice::from_row((5, NEW_DEVICES, 2)),
+            read((5, NEW_DEVICES, 2, Vec::new())),
             Some(ChatNotice {
                 at_ms: 5,
-                kind: ChatNoticeKind::NewDevices { count: 2 }
+                kind: ChatNoticeKind::NewDevices { count: 2 },
+                who: String::new(),
             })
         );
         assert_eq!(
-            ChatNotice::from_row((6, NOT_IN_LOG, 0)).map(|n| n.kind),
+            read((6, NOT_IN_LOG, 0, Vec::new())).map(|n| n.kind),
             Some(ChatNoticeKind::KeyLogMismatch)
         );
         assert_eq!(
-            ChatNotice::from_row((8, NUDGE_SENT, 0)).map(|n| n.kind),
+            read((8, NUDGE_SENT, 0, Vec::new())).map(|n| n.kind),
             Some(ChatNoticeKind::NudgeSent)
         );
         assert_eq!(
-            ChatNotice::from_row((9, NUDGE_RECEIVED, 0)).map(|n| n.kind),
+            read((9, NUDGE_RECEIVED, 0, Vec::new())).map(|n| n.kind),
             Some(ChatNoticeKind::NudgeReceived)
         );
-        assert_eq!(ChatNotice::from_row((7, 9, 0)), None);
+        // A timer: this account's, or someone's by name.
+        assert_eq!(
+            read((10, TIMER_SET, 86_400, me.to_vec())),
+            Some(ChatNotice {
+                at_ms: 10,
+                kind: ChatNoticeKind::TimerChanged {
+                    secs: 86_400,
+                    mine: true
+                },
+                who: String::new(),
+            })
+        );
+        let theirs = read((11, TIMER_SET, 0, them.to_vec())).unwrap();
+        assert_eq!(
+            (theirs.kind, theirs.who.as_str()),
+            (
+                ChatNoticeKind::TimerChanged {
+                    secs: 0,
+                    mine: false
+                },
+                "Ana"
+            )
+        );
+        assert_eq!(read((7, 9, 0, Vec::new())), None);
     }
 }

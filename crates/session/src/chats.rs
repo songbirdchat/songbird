@@ -808,13 +808,13 @@ mod tests {
     #[test]
     fn a_mention_is_the_whole_handle_case_aside() {
         let h = "@ana";
-        assert!(super::mentions("@ana can you look?", h));
-        assert!(super::mentions("Thanks, @Ana!", h));
-        assert!(super::mentions("(@ANA)", h));
-        assert!(!super::mentions("@anabel can you look?", h));
-        assert!(!super::mentions("mail me at x@ana.example", h));
-        assert!(!super::mentions("@ana_b is here", h));
-        assert!(!super::mentions("no handle here", h));
+        assert!(mentions("@ana can you look?", h));
+        assert!(mentions("Thanks, @Ana!", h));
+        assert!(mentions("(@ANA)", h));
+        assert!(!mentions("@anabel can you look?", h));
+        assert!(!mentions("mail me at x@ana.example", h));
+        assert!(!mentions("@ana_b is here", h));
+        assert!(!mentions("no handle here", h));
     }
 
     #[test]
