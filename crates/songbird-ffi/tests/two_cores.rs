@@ -466,7 +466,8 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
         .into_iter()
         .map(text_of)
         .collect();
-    assert_eq!(texts, ["hello bob", "hi alice"]);
+    // The broadcast arrived in alice's chat with bob like any message.
+    assert_eq!(texts, ["hello bob", "hi alice", "bob's news"]);
     until(&mut alice.core().link().changes(), 30, |l| {
         (*l == Link::Connected).then_some(())
     })
