@@ -205,7 +205,7 @@ struct MessageContent: View {
             }
         case .image(let caption, let name, let width, let height, let gif, let blurhash):
             VStack(alignment: .leading, spacing: 0) {
-                PhotoTile(ref: FileRef(m), aspect: aspect(width, height), label: gif ? "GIF" : nil, name: name, blurhash: blurhash, message: m)
+                PhotoTile(ref: FileRef(m), aspect: aspect(width, height), label: gif ? "GIF" : Self.isHD(width, height) ? "HD" : nil, name: name, blurhash: blurhash, message: m)
                 if !caption.isEmpty {
                     RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 8)
                 }
@@ -251,6 +251,10 @@ struct MessageContent: View {
             .padding(.vertical, 8)
         }
     }
+
+    /// A photo sent in HD (GAP-23): larger than the standard 1600px a side, which only HD
+    /// uploads keep (MSG-49), whoever sent it.
+    static func isHD(_ w: UInt32, _ h: UInt32) -> Bool { max(w, h) > 1600 }
 
     private func aspect(_ w: UInt32, _ h: UInt32) -> CGFloat? {
         guard w > 0, h > 0 else { return 4.0 / 3.0 }
@@ -418,7 +422,7 @@ struct PhotoTile: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(ref.removed ? "Photo, deleted from this device to free space" : "Photo")
+        .accessibilityLabel(ref.removed ? "Photo, deleted from this device to free space" : label == "HD" ? "HD photo" : label == "GIF" ? "GIF" : "Photo")
         .fullScreenCover(isPresented: $viewing) {
             if let message { MediaViewer(messages: [message], start: 0) } else { MediaViewer(refs: [ref], start: 0, video: false) }
         }
