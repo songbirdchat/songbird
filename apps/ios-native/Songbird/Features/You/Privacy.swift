@@ -78,6 +78,7 @@ struct PrivacyPage: View {
                 // Every call's media goes through Songbird's call server (D-0177): the other
                 // person never sees your IP address, so there is nothing to turn on.
                 SBRow("IP address in calls", icon: .shield, subtitle: "Calls always go through Songbird's servers, so the people you call never see your IP address.")
+                SBRow("Proxy", icon: .globe, end: .value(ProxySetting.address == nil ? "Off" : "On")) { SettingsIndex.push(.proxy("")) }
             }
         }
         .navigationTitle("Privacy")

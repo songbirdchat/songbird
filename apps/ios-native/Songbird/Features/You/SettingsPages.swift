@@ -15,6 +15,8 @@ enum SettingsPage: Hashable {
     case contacts, contact(String)
     case broadcasts
     case presence
+    /// The proxy, its link field filled from a link that opened the app (`""`: empty).
+    case proxy(String)
 }
 
 /// Where a settings route leads.
@@ -53,6 +55,7 @@ struct SettingsDestination: View {
         case .contact(let id): ContactEditPage(id: id)
         case .broadcasts: BroadcastsPage()
         case .presence: PresenceNudgesPage()
+        case .proxy(let link): ProxyPage(prefill: link)
         }
     }
 }

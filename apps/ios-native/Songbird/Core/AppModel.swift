@@ -34,6 +34,8 @@ final class AppModel {
     // The core's state.
     private(set) var state: CoreState = .starting
     private(set) var startFailure: String?
+    /// The core is starting again (`restart`): the screens stay while it does.
+    private(set) var restarting = false
     private(set) var account: AccountInfo?
     private(set) var link: LinkState = .off
     private(set) var call: CallInfo?
@@ -79,7 +81,7 @@ final class AppModel {
     @ObservationIgnored private var readers: [Task<Void, Never>] = []
     @ObservationIgnored private var asking: Set<Data> = []
     @ObservationIgnored private var fetchingPhoto: Set<Data> = []
-    @ObservationIgnored private let path = NWPathMonitor()
+    @ObservationIgnored private var path = NWPathMonitor()
 
     private init() {}
 
@@ -90,13 +92,66 @@ final class AppModel {
     func start() {
         guard core == nil, startFailure == nil else { return }
         do {
+            try boot()
+        } catch {
+            startFailure = String(describing: error)
+        }
+    }
+
+    /// Starts the core again, so a change to how it connects (the proxy) takes effect. Never
+    /// during a call, which would drop. Throws what stopped the new core starting; the screens
+    /// stay, with no core, until the caller starts one that works.
+    func restart() async throws {
+        guard call == nil else { throw StartFailure.config(reason: "a call is on") }
+        readers.forEach { $0.cancel() }
+        readers = []
+        path.cancel()
+        path = NWPathMonitor()
+        CallVideo.shared.stop()
+        restarting = true
+        core?.stop()
+        core = nil
+        // A command still finishing holds the old core for a moment; the new one starts once
+        // that one lets go.
+        var attempt = 0
+        while true {
+            do {
+                return try boot()
+            } catch StartFailure.alreadyRunning where attempt < 8 {
+                attempt += 1
+                try? await Task.sleep(for: .milliseconds(250))
+            } catch {
+                throw error
+            }
+        }
+    }
+
+    /// The core couldn't start through the proxy: connect directly instead, as the person
+    /// chose on the screen that said so.
+    func startWithoutProxy() {
+        ProxySetting.set(nil)
+        startFailure = nil
+        restarting = false
+        start()
+    }
+
+    /// No core could start again: the failure screen says why.
+    func failedToStart(_ error: Error) {
+        restarting = false
+        startFailure = String(describing: error)
+    }
+
+    private func boot() throws {
+        do {
             let core = try SongbirdCore(start: KeychainVault(), config: Self.config())
             self.core = core
             state = core.state()
-            account = core.account()
+            let known = core.account()
+            if known != nil || !restarting { account = known }
             link = core.link()
             read(core.states()) { m, state in
                 m.state = state
+                if state != .starting { m.restarting = false }
                 switch state {
                 case .ready: Shield.shared.coreReady()
                 case .failed, .stopped: Shield.shared.noCore()
@@ -104,6 +159,8 @@ final class AppModel {
                 }
             }
             read(core.accounts()) { m, a in
+                // Starting again, the account reads as none until the store is open.
+                guard a.account != nil || !m.restarting else { return }
                 m.account = a.account
                 if a.account != nil { Push.send() }
             }
@@ -139,8 +196,6 @@ final class AppModel {
             }
             read(core.events()) { $0.handle($1) }
             watchNetwork(core)
-        } catch {
-            startFailure = String(describing: error)
         }
     }
 
@@ -361,9 +416,15 @@ final class AppModel {
         return dir
     }
 
+    /// This build talks to the development server on the Mac (`SONGBIRD_DEV_BACKEND`).
+    private(set) static var devBackend = false
+
     private static func config() throws -> CoreConfig {
         let dir = try dataDir()
         if let dev = SongbirdCore.devConfig(dataDir: dir.path, media: true) {
+            // The development server's pinned certificate never goes through a proxy (D-0221).
+            devBackend = true
+            ProxySetting.set(nil)
             return dev
         }
         let domain = "songbird.chat"
@@ -374,7 +435,7 @@ final class AppModel {
             wsAddr: "ws.\(domain):443",
             wsName: "ws.\(domain)",
             billing: "https://billing.\(domain)",
-            proxy: nil,
+            proxy: ProxySetting.address,
             contentRelay: "content.\(domain)",
             media: true,
             devCa: nil

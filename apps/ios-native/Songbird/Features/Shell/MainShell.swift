@@ -106,6 +106,11 @@ final class Nav {
         guard !text.isEmpty else { return }
         Task {
             let model = AppModel.shared
+            // A proxy link only fills the Proxy page: the person connects through it themselves.
+            if ProxySetting.parse(text) != nil {
+                SettingsIndex.push(.proxy(text))
+                return
+            }
             if text.hasPrefix("songbird-link:") || text.contains("/link#") {
                 if await model.run({ try await $0.linkDevice(code: text) }) { toast("Device linked") }
                 return

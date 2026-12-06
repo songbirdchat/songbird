@@ -61,6 +61,11 @@ targets:
         # Backups written to a folder land in Files under On My iPhone › Songbird (D-0229).
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # songbird:// links (a proxy's, PROTOCOL §1.1) open the app; what they lead to is
+        # always confirmed in it first.
+        CFBundleURLTypes:
+          - CFBundleURLName: chat.songbird.app
+            CFBundleURLSchemes: [songbird]
     settings:
       base:
         # The app's real id, the NSH app's (D-0202): installing it replaces the NSH app.

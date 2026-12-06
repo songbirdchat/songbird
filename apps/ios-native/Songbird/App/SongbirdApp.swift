@@ -38,10 +38,11 @@ struct RootView: View {
             StartFailure(reason: failure)
         } else if case .failed(let reason) = model.state {
             StartFailure(reason: reason)
-        } else if model.state == .starting || (model.onboarded && Shield.shared.checking) {
+        } else if (model.state == .starting && !model.restarting) || (model.onboarded && Shield.shared.checking) {
             // Until the core said whether the app lock is on, nothing of the account shows.
             Color.clear
-        } else if model.onboarded {
+        } else if model.onboarded || model.restarting {
+            // The same branch while the core starts again, so the screens keep their state.
             MainShell()
         } else {
             OnboardingView()
@@ -55,7 +56,15 @@ private struct StartFailure: View {
     @Environment(\.sb) private var sb
 
     var body: some View {
-        EmptyState(icon: .alert, title: "Songbird couldn't start", message: "Your messages are safe on this device. Restart Songbird; if this keeps happening, contact support.\n\n\(reason)")
+        EmptyState(icon: .alert, title: "Songbird couldn't start", message: "Your messages are safe on this device. Restart Songbird; if this keeps happening, contact support.\n\n\(reason)") {
+            // Never a silent fallback: where Songbird is blocked, connecting directly is the
+            // person's call.
+            if let proxy = ProxySetting.address {
+                Button("Connect without the proxy") { AppModel.shared.startWithoutProxy() }
+                    .buttonStyle(.sb(.secondary, .medium))
+                    .accessibilityHint("Stops using \(proxy) and connects to Songbird directly")
+            }
+        }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(sb.bg.ignoresSafeArea())
     }

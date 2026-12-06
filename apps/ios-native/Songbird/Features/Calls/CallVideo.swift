@@ -69,6 +69,12 @@ final class CallVideo {
         }
     }
 
+    /// Stops reading the core's call media (the core is starting again).
+    func stop() {
+        reader?.cancel()
+        reader = nil
+    }
+
     /// The core's call changed: the camera opens with a video call once it connects, and
     /// everything stops with the call.
     func observe(_ call: CallInfo?) {

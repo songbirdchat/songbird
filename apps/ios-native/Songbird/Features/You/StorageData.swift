@@ -21,9 +21,12 @@ struct StorageDataPage: View {
             }
             .padding(.top, 16)
 
-            SectionTitle("Calls")
+            SectionTitle("Calls and connection")
             SBGroup {
                 ToggleRow("Use less data for calls", subtitle: "Calls use less data, at a slightly lower quality.", icon: .phone, isOn: model.setting(\.lowDataCalls, false))
+                SBRow("Proxy", icon: .globe, subtitle: ProxySetting.address.map { "Going through \($0)" } ?? "Connecting directly", end: .chevron) {
+                    SettingsIndex.push(.proxy(""))
+                }
             }
 
             SectionTitle("Media auto-download")
