@@ -17,6 +17,8 @@ enum SettingsPage: Hashable {
     case presence
     /// The proxy, its link field filled from a link that opened the app (`""`: empty).
     case proxy(String)
+    /// Linked devices, with a link code the shell's camera read to confirm (`nil`: none).
+    case linkedDevices(String?)
 }
 
 /// Where a settings route leads.
@@ -56,6 +58,7 @@ struct SettingsDestination: View {
         case .broadcasts: BroadcastsPage()
         case .presence: PresenceNudgesPage()
         case .proxy(let link): ProxyPage(prefill: link)
+        case .linkedDevices(let code): LinkedDevicesPage(scanned: code)
         }
     }
 }

@@ -23,7 +23,7 @@ enum SettingsIndex {
     /// The rows in WhatsApp's order, each group in turn (SET-3); only pages Songbird has.
     static let groups: [[String]] = [
         ["Account", "Privacy", "Chats", "Appearance", "Notifications", "Storage and data"],
-        ["Contacts", "Lists", "Broadcast lists", "Starred messages"],
+        ["Contacts", "Linked devices", "Lists", "Broadcast lists", "Starred messages"],
         ["Presence and nudges"],
     ]
 
@@ -47,6 +47,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Ringtone", keywords: "notifications calls sound ring", icon: .phone) { push(.ringtone) },
         SettingsEntry(title: "Message tone", keywords: "notifications sound tone chirp", icon: .volume) { push(.messageTone) },
         SettingsEntry(title: "Contacts", keywords: "people address book save buddy groups notes friends work", icon: .contact) { push(.contacts) },
+        SettingsEntry(title: "Linked devices", keywords: "devices computer tablet laptop ipad link log out desktop", icon: .laptop) { push(.linkedDevices(nil)) },
         SettingsEntry(title: "Lists", keywords: "custom chat lists family work filters", icon: .filter) { Nav.shared.push(.lists, on: .you) },
         SettingsEntry(title: "Broadcast lists", keywords: "broadcast send many people megaphone announce", icon: .megaphone) { push(.broadcasts) },
         SettingsEntry(title: "Proxy", keywords: "privacy network blocked censorship circumvention connect ip address", icon: .globe) { push(.proxy("")) },

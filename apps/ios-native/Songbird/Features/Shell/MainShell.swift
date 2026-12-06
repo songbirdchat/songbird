@@ -101,7 +101,9 @@ final class Nav {
 
     /// Follows a Songbird link or a scanned code: a person's (opens the chat), a group's
     /// (joins or asks to), a device to link, a call link.
-    func follow(_ link: String) {
+    /// Opens what a link or a scanned code leads to. `camera`: read just now by this device's
+    /// camera, the only way a device link code is taken (D-0110).
+    func follow(_ link: String, camera: Bool = false) {
         let text = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         Task {
@@ -111,8 +113,14 @@ final class Nav {
                 SettingsIndex.push(.proxy(text))
                 return
             }
-            if text.hasPrefix("songbird-link:") || text.contains("/link#") {
-                if await model.run({ try await $0.linkDevice(code: text) }) { toast("Device linked") }
+            // A device link code links nothing by itself: read by the camera, it asks first on
+            // Linked devices; from anywhere else (a link, a paste) it's refused.
+            if LinkCode.matches(text) {
+                if camera {
+                    SettingsIndex.push(.linkedDevices(text))
+                } else {
+                    toast("Scan link codes with your camera, in You › Linked devices.")
+                }
                 return
             }
             if ((try? await model.core?.describeCallLink(url: text)) ?? nil) != nil {
@@ -160,7 +168,7 @@ struct MainShell: View {
             case .scan:
                 ScannerSheet { text in
                     nav.sheet = nil
-                    nav.follow(text)
+                    nav.follow(text, camera: true)
                 }
             case .share(let text): ActivitySheet(items: [text])
             }
