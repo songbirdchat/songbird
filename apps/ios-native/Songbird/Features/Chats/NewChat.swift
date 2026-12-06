@@ -199,50 +199,75 @@ struct GroupComposer: View {
     }
 }
 
-/// A broadcast list (MSG-41): one message, each person their own chat.
+/// A new broadcast list (MSG-41, SET-18): a name and at least two people; each later message
+/// goes to every one of them in their own chat.
 struct BroadcastComposer: View {
+    /// Opened from You → Broadcast lists, so the toast needn't say where to find it.
+    var fromList = false
     @State private var name = ""
     @State private var picked: [Data] = []
+    @State private var query = ""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sb) private var sb
 
+    static let maxName = 30
+
+    private var ready: Bool { picked.count >= 2 && !name.trimmingCharacters(in: .whitespaces).isEmpty }
+
     var body: some View {
         let people = AppModel.shared.chats.filter { $0.kind == .direct && !$0.blocked && !$0.request }
-        Form {
-            Section {
-                TextField("List name", text: $name)
-            } footer: {
-                Text("Your message goes to each person as a separate chat. They don't see who else got it.")
-            }
-            Section("People") {
-                ForEach(people, id: \.id) { p in
-                    let on = picked.contains(p.id)
-                    Button {
-                        if on { picked.removeAll { $0 == p.id } } else { picked.append(p.id) }
-                    } label: {
-                        HStack(spacing: 12) {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let shown = q.isEmpty ? people : people.filter { $0.displayTitle.localizedCaseInsensitiveContains(q) }
+        SBPage {
+            SectionTitle("Name")
+            SBField(placeholder: "List name", text: $name, autocap: .words, limit: Self.maxName)
+                .padding(.horizontal, 16)
+            Footnote("Only you see the name. Your message goes to each person as a separate chat; they don't see who else got it.")
+            SectionTitle(picked.isEmpty ? "People" : "People · \(picked.count) chosen")
+            if people.isEmpty {
+                EmptyState(icon: .users, title: "No one to add yet", message: "Start a chat with someone first; then you can add them to a broadcast list.")
+            } else {
+                SBSearchField(placeholder: "Search", text: $query)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+                SBGroup(inset: 64) {
+                    ForEach(shown, id: \.id) { p in
+                        let on = picked.contains(p.id)
+                        SBRow(title: p.displayTitle, end: .check(on), action: {
+                            if on { picked.removeAll { $0 == p.id } } else { picked.append(p.id) }
+                        }) {
                             Avatar(name: p.displayTitle, id: p.id, size: 36, photo: AppModel.shared.photo(of: p.id))
-                            Text(p.displayTitle).foregroundStyle(sb.fg)
-                            Spacer()
-                            RadioMark(selected: on)
+                        } trailing: {
+                            EmptyView()
                         }
+                        .accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
             }
-        }
-        .navigationTitle("New broadcast list")
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(picked.count < 2 ? "Create" : "Create (\(picked.count))") {
-                    let list = BroadcastList(id: UInt64.random(in: 1...UInt64.max), name: name.trimmingCharacters(in: .whitespaces), members: picked.map(uiId))
-                    Settings.change { $0.broadcasts.append(list) }
-                    toast("Broadcast list created with \(picked.count) people. Send to it from You → Broadcast lists.")
-                    Nav.shared.sheet = nil
-                    dismiss()
-                }
-                .disabled(picked.count < 2 || name.trimmingCharacters(in: .whitespaces).isEmpty)
+            if !people.isEmpty {
+                Button(picked.count < 2 ? "Choose at least 2 people" : "Create with \(picked.count) people", action: create)
+                    .buttonStyle(.sb(.primary, .large))
+                    .disabled(!ready)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 24)
             }
         }
+        .navigationTitle("New broadcast list")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if fromList {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+    }
+
+    private func create() {
+        guard ready else { return }
+        let list = BroadcastList(id: UInt64.random(in: 1...UInt64.max), name: name.trimmingCharacters(in: .whitespaces), members: picked.map(uiId))
+        Settings.change { $0.broadcasts.append(list) }
+        toast(fromList ? "Broadcast list created with \(picked.count) people" : "Broadcast list created with \(picked.count) people. Send to it from You → Broadcast lists.")
+        if !fromList { Nav.shared.sheet = nil }
+        dismiss()
     }
 }
 

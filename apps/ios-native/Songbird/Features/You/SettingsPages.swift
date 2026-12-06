@@ -13,6 +13,7 @@ enum SettingsPage: Hashable {
     case storageData, manageStorage, networkUsage, chatStorage(Data)
     /// Contacts, and one contact to edit (`""`: a new one).
     case contacts, contact(String)
+    case broadcasts
 }
 
 /// Where a settings route leads.
@@ -49,6 +50,7 @@ struct SettingsDestination: View {
         case .chatStorage(let chat): ChatStoragePage(chat: chat)
         case .contacts: ContactsPage()
         case .contact(let id): ContactEditPage(id: id)
+        case .broadcasts: BroadcastsPage()
         }
     }
 }
