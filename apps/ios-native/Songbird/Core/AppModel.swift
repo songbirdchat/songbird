@@ -421,24 +421,29 @@ final class AppModel {
     /// This build talks to the development server on the Mac (`SONGBIRD_DEV_BACKEND`).
     private(set) static var devBackend = false
 
+    /// The addresses the running core connects to (the development server's in a dev build).
+    private(set) static var endpoints = ServerSetting.current
+
     private static func config() throws -> CoreConfig {
         let dir = try dataDir()
         if let dev = SongbirdCore.devConfig(dataDir: dir.path, media: true) {
             // The development server's pinned certificate never goes through a proxy (D-0221).
             devBackend = true
             ProxySetting.set(nil)
+            endpoints = ServerSetting.Endpoints(api: dev.api, apiName: dev.apiName, wsAddr: dev.wsAddr, wsName: dev.wsName, billing: dev.billing, contentRelay: dev.contentRelay)
             return dev
         }
-        let domain = "songbird.chat"
+        let ep = ServerSetting.current
+        endpoints = ep
         return CoreConfig(
             dataDir: dir.path,
-            api: "https://api.\(domain)",
-            apiName: "api.\(domain)",
-            wsAddr: "ws.\(domain):443",
-            wsName: "ws.\(domain)",
-            billing: "https://billing.\(domain)",
+            api: ep.api,
+            apiName: ep.apiName,
+            wsAddr: ep.wsAddr,
+            wsName: ep.wsName,
+            billing: ep.billing,
             proxy: ProxySetting.address,
-            contentRelay: "content.\(domain)",
+            contentRelay: ep.contentRelay,
             media: true,
             devCa: nil
         )

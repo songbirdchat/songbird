@@ -7,6 +7,7 @@ enum OnboardingStep: Hashable {
     case welcome, invite, username, creating, claimUsername, profile, recovery, backupOffer, backupSetup
     case notifications, connect
     case returning, restore, transfer, linkDevice, lostKey
+    case server
 
     /// Where the progress bar stands (six segments for a new account; none otherwise).
     var progress: Int? {
@@ -173,6 +174,7 @@ struct OnboardingView: View {
         case .transfer: TransferReceiveStep(flow: flow)
         case .linkDevice: LinkDeviceStep(flow: flow)
         case .lostKey: LostKeyStep(flow: flow)
+        case .server: ServerChoiceStep(done: { flow.back() })
         }
     }
 }
@@ -276,6 +278,13 @@ private struct WelcomeStep: View {
                 } else if let flow {
                     Button("Get started") { flow.go(.invite) }.buttonStyle(.sbPrimary)
                     Button("I already have an account") { flow.go(.returning) }.buttonStyle(.sb(.ghost, .medium))
+                    // A server of your own is chosen before any account exists (BE-1); the
+                    // development build only ever talks to the Mac's.
+                    if !AppModel.devBackend {
+                        Button("Server: \(ServerSetting.current.domain ?? ServerSetting.current.apiName) · Change") { flow.go(.server) }
+                            .buttonStyle(.sb(.ghost, .small))
+                            .accessibilityLabel("Server, \(ServerSetting.current.domain ?? ServerSetting.current.apiName). Change")
+                    }
                 }
             }
             .padding(.horizontal, 24)
