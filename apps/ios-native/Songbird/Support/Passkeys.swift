@@ -20,6 +20,32 @@ enum Passkeys {
         )
     }
 
+    /// Makes a passkey for this account with the platform authenticator (SET-8): the system's
+    /// sheet, then what the server registers. Needs the app to be associated with the relying
+    /// party's domain (`webcredentials:`, GAP-12); without it the system refuses.
+    static func create(_ r: PasskeyRegistration) async throws -> (clientDataJson: Data, attestationObject: Data) {
+        let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: r.rpId)
+        let request = provider.createCredentialRegistrationRequest(challenge: r.challenge, name: r.userName, userID: r.userId)
+        let credential = try await Run(request).perform()
+        guard let c = credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration, let attestation = c.rawAttestationObject else {
+            throw CancellationError()
+        }
+        return (c.rawClientDataJSON, attestation)
+    }
+
+    /// In words, a failure of the system's passkey sheet (as the NSH app says it).
+    static func explain(_ error: Error) -> String? {
+        if error is CancellationError { return nil }
+        let e = error as NSError
+        guard e.domain == ASAuthorizationError.errorDomain else { return nil }
+        switch ASAuthorizationError.Code(rawValue: e.code) {
+        case .canceled: return nil
+        case .notHandled, .failed, .invalidResponse:
+            return "The system refused the passkey. This version of Songbird may not be set up for passkeys yet."
+        default: return "This device can't make or use passkeys."
+        }
+    }
+
     /// One authorization request, answered once.
     private final class Run: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
         let request: ASAuthorizationRequest

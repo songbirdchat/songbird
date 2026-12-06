@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SongbirdCore
 import SwiftUI
 
@@ -18,10 +19,11 @@ struct AccountPage: View {
                 ToggleRow("Security notifications", subtitle: "Tell me in the chat when a contact's safety number changes, for example after they get a new phone.", icon: .shieldCheck, isOn: model.setting(\.securityNotifications, true))
                 if main {
                     SBRow("Two-step PIN", icon: .key, end: .value(pinValue)) { SettingsIndex.push(.accountSecurity) }
+                    SBRow("Passkeys", icon: .shieldCheck, end: .value(factors.map { $0.passkeys == 0 ? "Add" : "\($0.passkeys)" } ?? "")) { SettingsIndex.push(.accountSecurity) }
                 }
                 SBRow("Linked devices", icon: .laptop, end: .chevron) { SettingsIndex.push(.linkedDevices(nil)) }
             }
-            Footnote("Linking a new device or recovering your account needs your PIN, so a stolen code isn't enough.")
+            Footnote("Linking a new device or recovering your account needs your PIN or a passkey, so a stolen code isn't enough.")
 
             SectionTitle("Your data")
             SBGroup {
@@ -74,6 +76,10 @@ struct AccountSecurityPage: View {
     @State private var deleting = false
     @State private var report: String?
     @State private var preparing = false
+    /// The account's passkeys (hex IDs), as the server lists them; nil until read.
+    @State private var passkeys: [String]?
+    @State private var addingPasskey = false
+    @State private var removingPasskey: String?
     @Environment(\.sb) private var sb
 
     private var username: String? {
@@ -111,6 +117,21 @@ struct AccountSecurityPage: View {
             }
             Footnote("6 to 12 digits. Songbird's server keeps only a salted hash of it, never the PIN itself. If you forget it, you can set a new one here.")
 
+            if main {
+                SectionTitle("Passkeys")
+                SBGroup {
+                    ForEach(passkeys ?? [], id: \.self) { id in
+                        SBRow(title: "Passkey \(id.prefix(8).uppercased())", subtitle: nil, leading: { IconTile(icon: .key) }, trailing: {
+                            IconButton(.trash, "Remove passkey", size: 18) { removingPasskey = id }
+                                .foregroundStyle(sb.destructive)
+                        })
+                    }
+                    SBRow(addingPasskey ? "Waiting for your device…" : "Add a passkey", icon: .plus) { addPasskey() }
+                        .disabled(addingPasskey || passkeys == nil)
+                }
+                Footnote("Sign in on a new device with your face, fingerprint or screen lock instead of your PIN.")
+            }
+
             SectionTitle("Accounts")
             SBGroup {
                 SBRow(title: model.profile.name.isEmpty ? "You" : model.profile.name, subtitle: username.map { "@\($0) · Using now" } ?? "Using now", leading: {
@@ -142,6 +163,11 @@ struct AccountSecurityPage: View {
         .task { await load() }
         .sheet(isPresented: $settingPin) { PinSheet(changing: factors?.pin == true) { Task { await load() } } }
         .sheet(isPresented: $deleting) { DeleteAccountSheet() }
+        .confirmationDialog("Remove this passkey?", isPresented: Binding(get: { removingPasskey != nil }, set: { if !$0 { removingPasskey = nil } }), titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { if let id = removingPasskey { removePasskey(id) } }
+        } message: {
+            Text("You can't sign in with it any more.")
+        }
         .confirmationDialog("Turn off your PIN?", isPresented: $confirmOff, titleVisibility: .visible) {
             Button("Turn off", role: .destructive) {
                 Task {
@@ -216,8 +242,40 @@ struct AccountSecurityPage: View {
     private func load() async {
         main = (try? model.core?.isMainDevice()) ?? true
         factors = await model.ask { try await $0.factors() }
+        if main { passkeys = await model.ask { try await $0.passkeys() } }
         if username != nil, let kept = await model.ask({ try await $0.usernameLink() }) {
             link = kept
+        }
+    }
+
+    /// The system's passkey sheet, then the server (D-0177).
+    private func addPasskey() {
+        guard !addingPasskey, let core = model.core else { return }
+        addingPasskey = true
+        Task {
+            defer { addingPasskey = false }
+            do {
+                let reg = try await core.passkeyRegistration()
+                let made = try await Passkeys.create(reg)
+                try await core.addPasskey(clientDataJson: made.clientDataJson, attestationObject: made.attestationObject)
+                passkeys = (try? await core.passkeys()) ?? passkeys
+                toast("Passkey added")
+            } catch {
+                if let said = Passkeys.explain(error) {
+                    toast(said)
+                } else if !(error is CancellationError), (error as NSError).domain != ASAuthorizationError.errorDomain {
+                    toast(explain(error))
+                }
+            }
+        }
+    }
+
+    private func removePasskey(_ id: String) {
+        Task {
+            if await model.run({ try await $0.removePasskey(id: id) }) {
+                passkeys = await model.ask { try await $0.passkeys() } ?? passkeys?.filter { $0 != id }
+                toast("Passkey removed")
+            }
         }
     }
 
