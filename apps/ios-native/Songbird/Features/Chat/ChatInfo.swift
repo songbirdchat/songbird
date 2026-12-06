@@ -160,6 +160,9 @@ struct DangerRow: View {
 /// A chat's own settings: mute, disappearing messages, theme, lock, nudges.
 struct ChatSettingsGroup: View {
     let chat: ChatEntry
+    @State private var model = AppModel.shared
+    /// Whether nudges are on with them (read from the core; `nil` until read).
+    @State private var nudges: Bool?
 
     var body: some View {
         SBGroup {
@@ -190,8 +193,26 @@ struct ChatSettingsGroup: View {
             }
             .buttonStyle(.plain)
             ToggleRow("Lock chat", subtitle: "Hide this chat behind your device lock", icon: .lock, isOn: Binding(get: { chat.locked }, set: { _ in ChatActions.toggleLock(chat) }))
+            // Per person (SET-20): only while nudges are allowed at all, in a direct chat.
+            if chat.kind == .direct, model.settings?.nudges ?? true, let on = nudges {
+                ToggleRow("Nudges", subtitle: on ? "\(chat.displayTitle) can nudge you, and you can nudge them" : "Their nudges don't reach you, and you can't nudge them. They aren't told.", icon: .zap, isOn: Binding(get: { on }, set: setNudges))
+            }
         }
         .padding(.top, 20)
+        .task(id: chat.id) {
+            guard chat.kind == .direct, let off = try? await model.core?.nudgesOff() else { return }
+            nudges = !off.contains(chat.id)
+        }
+    }
+
+    private func setNudges(_ on: Bool) {
+        guard let core = model.core else { return }
+        do {
+            try core.setChatNudges(chat: chat.id, on: on)
+            nudges = on
+        } catch {
+            toast(explain(error))
+        }
     }
 }
 

@@ -553,13 +553,31 @@ struct EncryptionNote: View {
     }
 }
 
-/// A security line in the conversation (MSG-37): a new device, or a key-log mismatch.
+/// A line the core keeps in the conversation: a new device or a key-log mismatch (MSG-37),
+/// tapping through to the chat's info, or a nudge (MSG-8), as quiet as the other notices.
 struct SecurityNotice: View {
     let line: SecurityLine
     let chat: Data
     @Environment(\.sb) private var sb
 
     var body: some View {
+        if line.kind == .nudgeSent || line.kind == .nudgeReceived {
+            HStack(spacing: 6) {
+                Glyph(.zap, size: 13)
+                Text(line.kind == .nudgeSent ? "You sent a nudge" : "\(AppModel.shared.name(of: chat)) sent you a nudge")
+            }
+            .sbFont(.caption)
+            .foregroundStyle(sb.mutedFg)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .combine)
+        } else {
+            securityLine
+        }
+    }
+
+    private var securityLine: some View {
         Button { Nav.shared.push(.chatInfo(chat)) } label: {
             HStack(spacing: 6) {
                 Glyph(line.kind == .keyLogMismatch ? .alert : .shield, size: 13)
@@ -578,6 +596,7 @@ struct SecurityNotice: View {
         switch line.kind {
         case .newDevices(let count): count == 1 ? "\(AppModel.shared.name(of: chat)) added a device. Tap to check." : "\(AppModel.shared.name(of: chat)) added \(count) devices. Tap to check."
         case .keyLogMismatch: "Songbird couldn't confirm this person's keys. Tap to learn more."
+        case .nudgeSent, .nudgeReceived: ""
         }
     }
 }
