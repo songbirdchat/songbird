@@ -8,7 +8,7 @@ enum SettingsPage: Hashable {
     case appLock, setPasscode, turnOffAppLock
     case privacy, lastSeen, audience(ProfilePart), groupsAdd, messageRequests, defaultTimer, blocked
     case privacyCentre, helpArticle(String)
-    case chats, appearance
+    case chats, appearance, packs
     case notifications, ringtone, messageTone
     case storageData, manageStorage, networkUsage, chatStorage(Data)
     /// Contacts, and one contact to edit (`""`: a new one).
@@ -50,6 +50,7 @@ struct SettingsDestination: View {
         case .helpArticle(let id): HelpArticlePage(id: id)
         case .chats: ChatsSettingsPage()
         case .appearance: AppearancePage()
+        case .packs: PacksPage()
         case .notifications: NotificationsPage()
         case .ringtone: TonePage(ring: true)
         case .messageTone: TonePage(ring: false)

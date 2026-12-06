@@ -371,7 +371,7 @@ struct AttachSheet: View {
     @State private var sending = false
     @Environment(\.sb) private var sb
 
-    enum Page: Hashable { case poll, event, contact, location }
+    enum Page: Hashable { case poll, event, contact, location, sticker }
 
     var body: some View {
         NavigationStack {
@@ -388,6 +388,7 @@ struct AttachSheet: View {
                         tile(.contact, "Contact") { page = .contact }
                         tile(.poll, "Poll") { page = .poll }
                         tile(.calendar, "Event") { page = .event }
+                        tile(.sticker, "Sticker") { page = .sticker }
                     }
                     .padding(20)
                     Spacer()
@@ -402,6 +403,7 @@ struct AttachSheet: View {
                 case .event: EventComposer(chatId: chatId, done: done)
                 case .contact: ContactPicker(chatId: chatId, done: done)
                 case .location: LocationShare(chatId: chatId, done: done)
+                case .sticker: StickerPicker(chatId: chatId, done: done)
                 }
             }
         }

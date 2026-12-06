@@ -40,6 +40,7 @@ struct ChatsSettingsPage: View {
                 ToggleRow("Enter is send", subtitle: "The return key sends your message. Turn it off to write on several lines.", icon: .keyboard, isOn: model.setting(\.enterSends, true))
                 ToggleRow("Keep chats archived", subtitle: "Archived chats stay archived when a new message arrives.", icon: .archive, isOn: model.setting(\.keepArchived, true))
                 ToggleRow("Save to photos", subtitle: "Save photos and videos you receive to your Photos. Never from locked or disappearing chats.", icon: .image, isOn: saveToPhotos)
+                SBRow("Stickers and packs", icon: .sticker, subtitle: "Packs you added, and GIF search", end: .chevron) { SettingsIndex.push(.packs) }
             }
 
             SectionTitle("Chat history")
