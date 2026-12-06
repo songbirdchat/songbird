@@ -160,6 +160,8 @@ pub struct ChatEntry {
     pub mentions: u32,
     /// The chat scene: an installed Scene pack's id (16 bytes), drawn behind the messages.
     pub scene: Option<Vec<u8>>,
+    /// The last message's sender's first name in groups, when it isn't yours; empty otherwise.
+    pub last_author: String,
 }
 
 impl From<core::ChatItem> for ChatEntry {
@@ -189,6 +191,7 @@ impl From<core::ChatItem> for ChatEntry {
             verified: c.verified,
             mentions: c.mentions,
             scene: c.state.scene.map(|p| p.to_vec()),
+            last_author: c.last_author,
         }
     }
 }

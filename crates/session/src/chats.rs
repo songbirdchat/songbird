@@ -200,6 +200,14 @@ pub struct ChatItem {
     pub verified: bool,
     /// Unread messages that mention this account's `@username` (groups; MSG-73's "@" badge).
     pub mentions: u32,
+    /// The last message's sender's first name, in groups when it isn't this account's (MSG-73's
+    /// "Ana: text"); empty otherwise.
+    pub last_author: String,
+}
+
+/// The first word of a name ("Elena Rădulescu" → "Elena"), as the NSH app's chat rows show it.
+fn first_name(name: &str) -> String {
+    name.split_whitespace().next().unwrap_or(name).to_owned()
 }
 
 /// Whether `text` mentions `handle` (`@name`, lowercase): case aside, and not inside a longer
@@ -250,6 +258,12 @@ pub(crate) fn build(
         };
         let last: Option<MessageRow> = m.store.messages(&row.id, None, 1)?.pop();
         let last_mine = last.as_ref().is_some_and(|l| l.author == me);
+        let last_author = match &last {
+            Some(l) if !last_mine && matches!(kind, ChatKind::Group | ChatKind::Announcement) => {
+                first_name(&profile::display_name(&names, &l.author))
+            }
+            _ => String::new(),
+        };
         let state = states.get(&row.id).cloned().unwrap_or_default();
         // Only the unread ones are read again, at most 99.
         let mentioned = match &handle {
@@ -291,6 +305,7 @@ pub(crate) fn build(
             timer_secs: m.timer(&row.id).unwrap_or(0),
             verified: !row.group && m.store.is_verified(&row.id).unwrap_or(false),
             mentions: mentioned,
+            last_author,
         });
     }
     out.sort_by(|a, b| {
@@ -847,6 +862,14 @@ mod tests {
         assert!(!mentions("mail me at x@ana.example", h));
         assert!(!mentions("@ana_b is here", h));
         assert!(!mentions("no handle here", h));
+    }
+
+    #[test]
+    fn a_group_row_names_the_sender_by_first_name() {
+        assert_eq!(first_name("Elena Rădulescu"), "Elena");
+        assert_eq!(first_name("  Ana  "), "Ana");
+        assert_eq!(first_name("@ben"), "@ben");
+        assert_eq!(first_name(""), "");
     }
 
     #[test]
