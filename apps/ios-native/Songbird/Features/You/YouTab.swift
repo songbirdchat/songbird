@@ -22,7 +22,7 @@ enum SettingsIndex {
 
     /// The rows in WhatsApp's order, each group in turn (SET-3); only pages Songbird has.
     static let groups: [[String]] = [
-        ["Account"],
+        ["Account", "Privacy"],
         ["Lists", "Starred messages"],
     ]
 
@@ -31,6 +31,10 @@ enum SettingsIndex {
         SettingsEntry(title: "Account", keywords: "security notifications two-step pin delete request info report inactivity", icon: .key) { push(.account) },
         SettingsEntry(title: "Two-step PIN", keywords: "account security pin", icon: .key) { push(.accountSecurity) },
         SettingsEntry(title: "Request account info", keywords: "account report data gdpr export", icon: .file) { push(.accountInfo) },
+        SettingsEntry(title: "Privacy", keywords: "last seen online profile photo about status read receipts typing groups requests username blocked timer disappearing app lock screenshots switcher link previews ip", icon: .lock) { push(.privacy) },
+        SettingsEntry(title: "Last seen and online", keywords: "privacy presence invisible", icon: .eye) { push(.lastSeen) },
+        SettingsEntry(title: "Blocked contacts", keywords: "privacy block unblock", icon: .ban) { push(.blocked) },
+        SettingsEntry(title: "Default message timer", keywords: "privacy disappearing messages timer", icon: .timer) { push(.defaultTimer) },
         SettingsEntry(title: "App lock", keywords: "passcode face id touch id lock privacy", icon: .lock) { push(.appLock) },
         SettingsEntry(title: "Lists", keywords: "custom chat lists family work filters", icon: .filter) { Nav.shared.push(.lists, on: .you) },
         SettingsEntry(title: "Starred messages", keywords: "saved favourite star", icon: .star) { Nav.shared.push(.starred, on: .you) },
@@ -76,7 +80,7 @@ struct YouTab: View {
     @ViewBuilder private var home: some View {
         profileCard
         presenceBar
-        if SettingsIndex.entry("What Songbird can see") != nil { callout.padding(.top, 24) }
+        if SettingsIndex.entry("What Songbird can see") != nil { PrivacyCallout().padding(.top, 24) }
         ForEach(SettingsIndex.groups, id: \.self) { titles in
             SBGroup {
                 ForEach(titles.compactMap(SettingsIndex.entry)) { e in
@@ -156,30 +160,6 @@ struct YouTab: View {
             guard await model.run({ try await $0.setPresence(choice: c) }) else { return }
             if c == .invisible { toast("You're invisible. You can still chat.") }
         }
-    }
-
-    private var callout: some View {
-        Button { SettingsIndex.entry("What Songbird can see")?.open() } label: {
-            HStack(spacing: 14) {
-                Glyph(.shieldCheck, size: 22)
-                    .foregroundStyle(sb.primary)
-                    .frame(width: 44, height: 44)
-                    .background(sb.accent, in: RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("What Songbird can see").sbFont(.body, .semibold).foregroundStyle(sb.fg)
-                    Text("Exactly what our servers know, and what they never see.")
-                        .sbFont(.small).foregroundStyle(sb.mutedFg)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Glyph(.chevronRight, size: 18).foregroundStyle(sb.mutedFg)
-            }
-            .padding(16)
-            .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(RowPress())
-        .padding(.horizontal, 16)
     }
 
     // MARK: Search
