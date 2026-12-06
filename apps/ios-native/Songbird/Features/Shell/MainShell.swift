@@ -15,6 +15,16 @@ enum Tab: Hashable, CaseIterable {
         }
     }
 
+    /// The tab bar's glyph: iOS's own, as the NSH app's system tab bar shows (SH-5, IC-3).
+    var symbol: String {
+        switch self {
+        case .chats: "bubble.left.and.bubble.right"
+        case .calls: "phone"
+        case .spaces: "circle.grid.2x2"
+        case .you: "person.crop.circle"
+        }
+    }
+
     var icon: Icon {
         switch self {
         case .chats: .chats
@@ -203,7 +213,7 @@ struct MainShell: View {
                     }
                 }
                 .tabItem {
-                    Label { Text(tab.label) } icon: { Image(tab.icon.rawValue).renderingMode(.template) }
+                    Label(tab.label, systemImage: tab.symbol)
                 }
                 .badge(badge(tab).map { Text($0) })
                 .tag(tab)
