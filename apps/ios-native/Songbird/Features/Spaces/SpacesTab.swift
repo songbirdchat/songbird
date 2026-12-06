@@ -18,20 +18,29 @@ struct SpacesTab: View {
         let channels = model.chats.filter { $0.kind == .channel }
         SBPage {
             if communities.isEmpty {
+                // NSH's intro, on a card: the space's rounded-square tile, the pitch, one button.
                 VStack(spacing: 12) {
-                    Glyph(.communities, size: 28).foregroundStyle(sb.primary)
-                        .frame(width: 64, height: 64).background(sb.accent, in: Circle())
+                    Glyph(.spaces, size: 28).foregroundStyle(sb.primary)
+                        .frame(width: 56, height: 56)
+                        .background(sb.accent, in: RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
+                        .accessibilityHidden(true)
                     Text("Bring your groups together").sbFont(.title, .semibold).foregroundStyle(sb.fg)
+                        .multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
                     Text("A space keeps related groups in one place, with an announcement group to reach everyone at once.")
-                        .sbFont(.small).foregroundStyle(sb.mutedFg).multilineTextAlignment(.center)
+                        .sbFont(.preview).lineSpacing(3).foregroundStyle(sb.mutedFg).multilineTextAlignment(.center)
+                        .frame(maxWidth: 320)
                     Button("New space") { creating = .community }.buttonStyle(.sb(.primary, .medium, fill: false))
                 }
-                .padding(32)
+                .padding(.vertical, 24)
+                .padding(.horizontal, 16)
                 .frame(maxWidth: .infinity)
+                .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
             } else {
-                SBGroup(inset: 76) {
-                    SBRow("New space", icon: .plus) { creating = .community }
+                SBGroup(inset: 68) {
+                    SpaceRow(title: "New space", action: { creating = .community }) { SquareTile(icon: .plus) }
                 }
                 .padding(.top, 12)
                 ForEach(communities, id: \.id) { c in
@@ -41,18 +50,20 @@ struct SpacesTab: View {
             }
 
             SectionTitle("Channels")
-            SBGroup(inset: 76) {
+            SBGroup(inset: 68) {
                 ForEach(channels, id: \.id) { c in
-                    SBRow(title: c.displayTitle, subtitle: c.preview.isEmpty ? "No messages yet" : c.preview, action: { Nav.shared.push(.chat(c.id)) }) {
-                        Avatar(name: c.displayTitle, id: c.id, size: 48, group: true)
+                    SpaceRow(title: c.displayTitle, subtitle: c.preview.isEmpty ? "No messages yet" : c.preview, action: { Nav.shared.push(.chat(c.id)) }) {
+                        Avatar(name: c.displayTitle, id: c.id, size: 40, group: true)
                     } trailing: {
-                        if c.unread > 0 { CountBadge(count: Int(c.unread), muted: c.muted) }
+                        if c.unread > 0 { CountBadge(count: Int(c.unread), muted: c.muted) } else { RowChevron() }
                     }
                 }
-                SBRow("Find channels", icon: .search, end: .chevron) { Nav.shared.push(.findChannels) }
-                SBRow("New channel", icon: .megaphone) { creating = .channel }
+                SpaceRow(title: "Find channels", action: { Nav.shared.push(.findChannels) }) {
+                    SquareTile(icon: .search)
+                } trailing: { RowChevron() }
             }
             Footnote("Channels are one-way: admins post, followers read.")
+                .padding(.bottom, 24)
         }
         .navigationTitle("Spaces")
         .toolbar {
@@ -80,19 +91,14 @@ struct SpacesTab: View {
     private func block(_ c: ChatEntry, groups: [Data]) -> some View {
         let model = AppModel.shared
         let mine = groups.compactMap { model.chat($0) }
-        return SBGroup(inset: 76) {
-            SBRow(title: c.displayTitle, subtitle: groups.count == 1 ? "1 group" : "\(groups.count) groups", end: .chevron, action: { Nav.shared.push(.community(c.id)) }) {
-                Avatar(name: c.displayTitle, id: c.id, size: 48, group: true)
-            } trailing: {
-                let unread = ([c] + mine).filter { !$0.muted }.reduce(0) { $0 + Int($1.unread) }
-                if unread > 0 { CountBadge(count: unread) }
-            }
+        return SBGroup(inset: 68) {
+            SpaceRow(title: c.displayTitle, subtitle: groups.count == 1 ? "1 group" : "\(groups.count) groups", action: { Nav.shared.push(.community(c.id)) }) {
+                SpaceMark(name: c.displayTitle, id: c.id)
+            } trailing: { RowChevron() }
             ForEach(mine.prefix(Self.blockGroups), id: \.id) { g in
                 SpaceGroupRow(chat: g)
             }
-            if groups.count > Self.blockGroups || mine.count < groups.count {
-                SBRow("View all", end: .chevron) { Nav.shared.push(.community(c.id)) }
-            }
+            ViewAllRow { Nav.shared.push(.community(c.id)) }
         }
     }
 }
@@ -102,11 +108,125 @@ struct SpaceGroupRow: View {
     let chat: ChatEntry
 
     var body: some View {
-        SBRow(title: chat.displayTitle, subtitle: chat.preview.isEmpty ? "No messages yet" : chat.preview, action: { Nav.shared.push(.chat(chat.id)) }) {
-            Avatar(name: chat.displayTitle, id: chat.id, size: 44, group: true)
+        SpaceRow(title: chat.displayTitle, subtitle: chat.preview.isEmpty ? "No messages yet" : chat.preview, action: { Nav.shared.push(.chat(chat.id)) }) {
+            Avatar(name: chat.displayTitle, id: chat.id, size: 40, group: true)
         } trailing: {
             if chat.unread > 0 { CountBadge(count: Int(chat.unread), muted: chat.muted) }
         }
+    }
+}
+
+/// One row of the Spaces tab (NSH's list_row): a 40pt lane, a one-line title and a one-line
+/// subtitle, so every row keeps one height (72 on phones).
+struct SpaceRow<Leading: View, Trailing: View>: View {
+    let title: String
+    var subtitle: String?
+    let action: () -> Void
+    @ViewBuilder let leading: Leading
+    @ViewBuilder let trailing: Trailing
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                leading
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).sbFont(.body).foregroundStyle(sb.fg).lineLimit(1)
+                    if let subtitle {
+                        Text(subtitle).sbFont(.preview).lineSpacing(1).foregroundStyle(sb.mutedFg).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                trailing
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(minHeight: 72)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension SpaceRow where Trailing == EmptyView {
+    init(title: String, subtitle: String? = nil, action: @escaping () -> Void, @ViewBuilder leading: () -> Leading) {
+        self.init(title: title, subtitle: subtitle, action: action, leading: leading, trailing: { EmptyView() })
+    }
+}
+
+/// The tab's actions: a 40pt rounded square in the accent (rounded squares are spaces and
+/// actions; circles are people, groups and channels).
+struct SquareTile: View {
+    let icon: Icon
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        Glyph(icon, size: 20).foregroundStyle(sb.primary)
+            .frame(width: 40, height: 40)
+            .background(sb.accent, in: RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+/// A space's mark (NSH's community_mark): its colour in a rounded square with the small
+/// Spaces badge the chat list puts on groups, ringed in the surface it sits on.
+struct SpaceMark: View {
+    let name: String
+    let id: Data
+    var size: CGFloat = 40
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        let disc = max(16, (size * 0.4 / 2).rounded() * 2)
+        let shape = RoundedRectangle(cornerRadius: size >= 64 ? sb.r.sheet : sb.r.control, style: .continuous)
+        ZStack {
+            sb.avatar(id)
+            Text(initials(name))
+                .font(.system(size: max(11, size * 0.4), weight: .semibold))
+                .foregroundStyle(sb.p.avatarForeground.color)
+        }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(sb.border.opacity(0.6), lineWidth: 1))
+        .overlay(alignment: .bottomTrailing) {
+            Glyph(.spaces, size: (disc * 0.6 / 2).rounded() * 2)
+                .foregroundStyle(sb.mutedFg)
+                .frame(width: disc, height: disc)
+                .background(sb.secondary, in: Circle())
+                .padding(2)
+                .background(sb.card, in: Circle())
+                .offset(x: 2, y: 2)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A trailing chevron in the muted ink.
+struct RowChevron: View {
+    @Environment(\.sb) private var sb
+    var body: some View { Glyph(.chevronRight, size: 18).foregroundStyle(sb.mutedFg) }
+}
+
+/// "View all" under a space's groups: a short row on the text column in the primary ink, so it
+/// reads as a link to the space rather than another group.
+struct ViewAllRow: View {
+    let action: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Text("View all").sbFont(.body, .medium).frame(maxWidth: .infinity, alignment: .leading)
+                Glyph(.chevronRight, size: 18)
+            }
+            .foregroundStyle(sb.primary)
+            .padding(.leading, 68)
+            .padding(.trailing, 16)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
     }
 }
 

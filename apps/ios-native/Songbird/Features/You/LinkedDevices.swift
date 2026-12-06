@@ -21,21 +21,22 @@ struct LinkedDevicesPage: View {
     var body: some View {
         SBPage {
             VStack(spacing: 12) {
-                Glyph(.laptop, size: 28)
+                Glyph(.laptop, size: 32)
                     .foregroundStyle(sb.primary)
-                    .frame(width: 64, height: 64)
+                    .frame(width: 72, height: 72)
                     .background(sb.accent, in: Circle())
                     .accessibilityHidden(true)
                 Text("Use Songbird on your computers and tablets, even when your phone is off.")
-                    .sbFont(.body)
+                    .sbFont(.preview)
+                    .lineSpacing(3)
                     .foregroundStyle(sb.mutedFg)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
+                    .frame(maxWidth: 360)
                 if main {
                     Button { scanning = true } label: {
                         Label { Text("Link a device") } icon: { Glyph(.qrCode, size: 16) }
                     }
-                    .buttonStyle(.sb(.primary, .medium))
+                    .buttonStyle(.sb(.primary, .medium, fill: false))
                     .disabled(linking || full)
                     if full, let limit {
                         Text("You've linked \(limit) devices. Log one out to link another.")
@@ -55,7 +56,7 @@ struct LinkedDevicesPage: View {
 
             SectionTitle("Devices")
             if let devices {
-                SBGroup(inset: 64) {
+                SBGroup {
                     ForEach(devices, id: \.id) { d in
                         SBRow(title: d.name, subtitle: Self.subtitle(d), end: d.current ? .none : .chevron, action: { selected = d }) {
                             IconTile(icon: Self.icon(d))
