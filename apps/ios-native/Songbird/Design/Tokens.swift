@@ -1465,4 +1465,6 @@ enum Tokens {
     ]
 
     static let wallpaperOpacity: Double = 0.22
+    /// A chat scene's artwork behind the messages: faint, so text over it stays readable.
+    static let sceneOpacity: Double = 0.14
 }

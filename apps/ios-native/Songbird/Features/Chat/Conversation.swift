@@ -153,7 +153,7 @@ struct ConversationScreen: View {
             bottom
         }
         .environment(\.messageActions, actions)
-        .background(ChatWallpaper(ink: ink).ignoresSafeArea())
+        .background(ChatWallpaper(ink: ink, themed: (chat?.theme ?? 0) != 0, scene: chat?.scene).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar { header }
@@ -944,19 +944,43 @@ struct ChangeNotice: View {
     }
 }
 
-/// The chat's background: the theme's canvas or the app's, with the chosen wallpaper's wash.
+/// The chat's background (MSG-13): the theme's canvas or the app's; the Settings → Chats
+/// wallpaper's wash while the chat keeps the default theme; and the chat's scene, faint artwork
+/// from an installed Scene pack, over both.
 struct ChatWallpaper: View {
     let ink: BubbleInk
+    var themed = false
+    var scene: Data?
+    @State private var art: UIImage?
     @Environment(\.sb) private var sb
 
     var body: some View {
         let index = Int(AppModel.shared.settings?.chatWallpaper ?? 0)
         ZStack {
             ink.canvas
-            if index > 0 {
+            if index > 0, !themed {
                 sb.avatarHue(index - 1).opacity(Tokens.wallpaperOpacity)
             }
+            if scene != nil, let art {
+                Image(uiImage: art)
+                    .resizable()
+                    .scaledToFill()
+                    .opacity(Tokens.sceneOpacity)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
+        .clipped()
+        .task(id: scene) { art = await Self.artwork(scene) }
+    }
+
+    /// The scene pack's first artwork, or nil for no scene (or one no longer installed).
+    static func artwork(_ scene: Data?) async -> UIImage? {
+        guard let scene, let core = AppModel.shared.core,
+              let pack = try? await core.packs().first(where: { $0.id == scene && $0.kind == .scene }),
+              let first = pack.items.first,
+              let data = try? await core.packItem(pack: scene, object: first.object) else { return nil }
+        return UIImage(data: data)
     }
 }
 
