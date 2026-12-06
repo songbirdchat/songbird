@@ -47,8 +47,8 @@ struct PersonScreen: View {
                         .background(sb.secondary, in: Capsule())
                 }
                 HStack(spacing: 12) {
-                    quick(.phone, "Audio") { Task { await model.run { _ = try await $0.startCall(peer: account, video: false) } } }
-                    quick(.video, "Video") { Task { await model.run { _ = try await $0.startCall(peer: account, video: true) } } }
+                    quick(.phone, "Audio") { Task { await CallCenter.shared.place(chat: account, group: false, name: name, video: false) } }
+                    quick(.video, "Video") { Task { await CallCenter.shared.place(chat: account, group: false, name: name, video: true) } }
                     quick(.chats, "Message") { Nav.shared.open(chat: account) }
                 }
                 .padding(.top, 8)

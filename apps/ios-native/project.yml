@@ -43,6 +43,17 @@ targets:
       - path: Songbird
     dependencies:
       - target: SongbirdCore
+    # Keys the generated Info.plist can't carry (arrays), merged with the INFOPLIST_KEY_ ones
+    # below. xcodegen writes the file; it is not committed.
+    info:
+      path: Songbird/Info.plist
+      properties:
+        # Calls ring and go on with the phone locked (PushKit, CallKit), voice notes keep
+        # playing, and a push wakes the app to fetch what waits (NT-2, CL-1).
+        UIBackgroundModes: [voip, audio, remote-notification]
+        # Backups written to a folder land in Files under On My iPhone › Songbird (D-0229).
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
     settings:
       base:
         # The app's real id, the NSH app's (D-0202): installing it replaces the NSH app.
@@ -60,9 +71,6 @@ targets:
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Songbird uses your location only when you choose to send where you are, and only once. It goes only to the person you send it to, end-to-end encrypted."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Songbird saves the photos and videos you choose to your library. It can't see what else is there."
         INFOPLIST_KEY_NSFaceIDUsageDescription: "Songbird uses Face ID to open the app when you turn on unlock with Face ID. Your face data never leaves your device."
-        # Backups written to a folder land in Files under On My iPhone › Songbird (D-0229).
-        INFOPLIST_KEY_UIFileSharingEnabled: YES
-        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight

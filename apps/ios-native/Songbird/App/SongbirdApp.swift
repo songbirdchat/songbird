@@ -67,6 +67,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         MainActor.assumeIsolated {
+            // PushKit first: a ring's push that launched the app is lost without it.
+            CallCenter.shared.start()
             AppModel.shared.start()
             UNUserNotificationCenter.current().delegate = NotificationRouter.shared
             Task {

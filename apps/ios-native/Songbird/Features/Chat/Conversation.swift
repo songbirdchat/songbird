@@ -206,14 +206,8 @@ struct ConversationScreen: View {
     }
 
     private func call(video: Bool) {
-        Task {
-            guard let chat else { return }
-            if chat.kind == .direct {
-                await model.run { _ = try await $0.startCall(peer: chat.id, video: video) }
-            } else {
-                await model.run { _ = try await $0.startGroupCall(group: chat.id, video: video) }
-            }
-        }
+        guard let chat else { return }
+        CallCenter.shared.call(chat, video: video)
     }
 
     // MARK: Bottom

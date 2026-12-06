@@ -28,12 +28,19 @@ enum Tones {
     }
 
     @MainActor static func stop() { player?.stop() }
+
+    /// The ringtone CallKit plays (SET-14), from the person's choice.
+    @MainActor static func ringtoneFile() -> String? {
+        file(AppModel.shared.settings?.ringtone ?? "Songbird")
+    }
 }
 
 /// Shows the core's notices as local notifications (NT-1, MSG-95): the core decided each one
 /// under the notification rules; this only draws it. One per chat, a newer replacing the older.
 enum Notices {
-    static func show(_ notice: Notification) {
+    @MainActor static func show(_ notice: Notification) {
+        // A ring shows through CallKit, not as a notification.
+        if notice.kind == .call, AppModel.shared.call?.stage == .incoming { return }
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.body = notice.body

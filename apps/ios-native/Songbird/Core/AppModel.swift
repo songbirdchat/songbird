@@ -95,10 +95,15 @@ final class AppModel {
                 if a.account != nil { Push.send() }
             }
             read(core.links()) { $0.link = $1 }
-            read(core.calls()) { $0.call = $1.call }
+            read(core.calls()) { m, u in m.call = u.call; CallCenter.shared.observe(u.call) }
             read(core.chatLists()) { m, l in m.chats = l.chats; m.updateBadge() }
             read(core.conversations()) { $0.conversation = $1 }
-            read(core.settingsChanges()) { m, s in m.settings = s; Notices.mirror(s) }
+            read(core.settingsChanges()) { m, s in
+                let ringtone = m.settings?.ringtone
+                m.settings = s
+                Notices.mirror(s)
+                if ringtone != s.ringtone { CallCenter.shared.ringtoneChanged() }
+            }
             read(core.profiles()) { m, p in
                 if let me = m.me, p.photo != m.profile.photo, let kept = m.photos[me], kept.id.isEmpty {
                     m.photos[me] = (p.photo, kept.image)

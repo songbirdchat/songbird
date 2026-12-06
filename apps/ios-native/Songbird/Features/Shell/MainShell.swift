@@ -4,11 +4,12 @@ import SwiftUI
 
 /// The four destinations (SH-1).
 enum Tab: Hashable, CaseIterable {
-    case chats, spaces
+    case chats, calls, spaces
 
     var label: String {
         switch self {
         case .chats: "Chats"
+        case .calls: "Calls"
         case .spaces: "Spaces"
         }
     }
@@ -16,6 +17,7 @@ enum Tab: Hashable, CaseIterable {
     var icon: Icon {
         switch self {
         case .chats: .chats
+        case .calls: .calls
         case .spaces: .spaces
         }
     }
@@ -35,6 +37,8 @@ enum Route: Hashable {
     case newGroup
     case media(Data)
     case community(Data)
+    case callInfo(Data)
+    case newCall
 }
 
 /// Where the app is: the tab, and each tab's stack of pages.
@@ -88,6 +92,10 @@ final class Nav {
                 if await model.run({ try await $0.linkDevice(code: text) }) { toast("Device linked") }
                 return
             }
+            if ((try? await model.core?.describeCallLink(url: text)) ?? nil) != nil {
+                await CallCenter.shared.join(link: text)
+                return
+            }
             guard let found = await model.ask({ try await $0.find(input: text) }) else { return }
             switch found {
             case .account(let account, _):
@@ -134,7 +142,11 @@ struct MainShell: View {
             case .share(let text): ActivitySheet(items: [text])
             }
         }
+        .overlay { CallLayer() }
         .overlay { SecurityAlertLayer() }
+        .onChange(of: nav.tab) { _, tab in
+            if tab == .calls { UserDefaults.standard.set(Date().timeIntervalSince1970 * 1000, forKey: "callsSeenMs") }
+        }
         .onChange(of: model.openRequest) { _, chat in
             if let chat { nav.open(chat: chat); model.openRequest = nil }
         }
@@ -147,9 +159,16 @@ struct MainShell: View {
         }
     }
 
+    /// Calls missed since the Calls tab was last opened (CL-7).
+    private var missedCalls: Int {
+        let seen = UInt64(UserDefaults.standard.double(forKey: "callsSeenMs"))
+        return model.callHistory.filter { $0.direction == .missed && $0.atMs > seen }.count
+    }
+
     private func badge(_ tab: Tab) -> Int {
         switch tab {
         case .chats: model.chats.filter { !$0.archived && !$0.muted && ($0.unread > 0 || $0.markedUnread) }.count
+        case .calls: missedCalls
         default: 0
         }
     }
@@ -157,6 +176,7 @@ struct MainShell: View {
     @ViewBuilder private func root(_ tab: Tab) -> some View {
         switch tab {
         case .chats: ChatsTab()
+        case .calls: CallsTab()
         case .spaces: SpacesTab()
         }
     }
@@ -175,6 +195,8 @@ struct MainShell: View {
         case .newGroup: NewGroupSheet()
         case .media(let id): ChatMediaPage(chatId: id)
         case .community(let id): CommunityScreen(communityId: id)
+        case .callInfo(let id): CallInfoPage(callId: id)
+        case .newCall: NewCallPage()
         }
     }
 }

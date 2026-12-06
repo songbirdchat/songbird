@@ -40,8 +40,8 @@ struct GroupInfoScreen: View {
                 }
                 HStack(spacing: 12) {
                     if details?.channel != true {
-                        tile(.phone, "Audio") { Task { await model.run { _ = try await $0.startGroupCall(group: chatId, video: false) } } }
-                        tile(.video, "Video") { Task { await model.run { _ = try await $0.startGroupCall(group: chatId, video: true) } } }
+                        tile(.phone, "Audio") { Task { await CallCenter.shared.place(chat: chatId, group: true, name: model.chat(chatId)?.displayTitle ?? "Group call", video: false) } }
+                        tile(.video, "Video") { Task { await CallCenter.shared.place(chat: chatId, group: true, name: model.chat(chatId)?.displayTitle ?? "Group call", video: true) } }
                     }
                     if let link = details?.link {
                         tile(.share, "Share link") { Nav.shared.sheet = .share(link) }
