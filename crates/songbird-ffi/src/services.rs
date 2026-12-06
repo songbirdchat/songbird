@@ -2692,6 +2692,19 @@ impl SongbirdCore {
             .map(|v| v.into_iter().map(|i| i.to_vec()).collect())
     }
 
+    /// Sends one photo or video to be viewed once: its message's id.
+    pub async fn send_view_once(
+        &self,
+        chat: Vec<u8>,
+        file: FileToSend,
+    ) -> Result<Vec<u8>, CoreFailure> {
+        let chat = id16(&chat, "the chat")?;
+        let file = core::OutgoingFile::from(file);
+        self.on_core(move |core| async move { core.send_view_once(chat, file).await })
+            .await
+            .map(|id| id.to_vec())
+    }
+
     /// A message's file `idx`: from this device, else downloaded and kept.
     pub async fn file(
         &self,

@@ -251,6 +251,39 @@ impl Core {
         Ok(ids)
     }
 
+    /// Sends one photo or video to be viewed once (MSG-51): each receiving device shows it
+    /// once, then deletes it, and this device keeps no copy. A photo's metadata is stripped
+    /// first, as other photos' are.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for anything but one photo or video up to [`MAX_FILE`]; the
+    /// upload's or the send's failure.
+    pub async fn send_view_once(
+        &self,
+        chat: [u8; 16],
+        file: OutgoingFile,
+    ) -> Result<[u8; 16], CoreError> {
+        if !file.visual() || file.gif {
+            return Err(CoreError::Invalid("only a photo or a video can be sent to view once"));
+        }
+        if file.bytes.is_empty() || file.bytes.len() > MAX_FILE {
+            return Err(CoreError::Invalid("a file is empty or larger than 100 MB"));
+        }
+        let s = self.session()?;
+        let meta = file.meta("");
+        let bytes = if file.mime.starts_with("image/") {
+            songbird_app_core::metadata::strip(&file.bytes)
+        } else {
+            file.bytes
+        };
+        let id = s
+            .actor
+            .run(move |m| Box::pin(async move { m.send_view_once(&chat, &bytes, &meta).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(id)
+    }
+
     /// File `idx` of a message: from this device, else downloaded, verified and kept.
     ///
     /// # Errors
