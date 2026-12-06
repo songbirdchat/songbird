@@ -127,6 +127,8 @@ pub struct BackupSettings {
     pub folder: String,
     pub nextcloud: NextcloudLogin,
     pub s3: S3Login,
+    /// A second copy after each backup: Songbird's servers or a folder, never `place`.
+    pub second: Option<BackupPlace>,
 }
 
 impl From<core::BackupConfig> for BackupSettings {
@@ -153,6 +155,7 @@ impl From<core::BackupConfig> for BackupSettings {
                 access_key: c.s3.access_key,
                 secret_key: c.s3.secret_key,
             },
+            second: c.second.map(Into::into),
         }
     }
 }
@@ -181,6 +184,7 @@ impl From<BackupSettings> for core::BackupConfig {
                 access_key: s.s3.access_key,
                 secret_key: s.s3.secret_key,
             },
+            second: s.second.map(Into::into),
         }
     }
 }

@@ -191,6 +191,9 @@ pub struct BackupConfig {
     pub nextcloud: NextcloudAccount,
     /// The S3 bucket.
     pub s3: S3Account,
+    /// A second copy, made after each backup (BK-3): Songbird's servers or a folder on this
+    /// device, never the main destination. Encrypted the same way.
+    pub second: Option<BackupDestination>,
 }
 
 impl Default for BackupConfig {
@@ -203,6 +206,7 @@ impl Default for BackupConfig {
             folder: String::new(),
             nextcloud: NextcloudAccount::default(),
             s3: S3Account::default(),
+            second: None,
         }
     }
 }
@@ -251,7 +255,7 @@ pub enum BackupProblemKind {
 }
 
 /// What a backup did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BackupDone {
     /// Records written.
     pub records: u64,
@@ -380,7 +384,15 @@ fn validate(c: &BackupConfig) -> Result<(), CoreError> {
         d if !d.available() => Err(CoreError::Invalid(
             "backups can't go there yet: Songbird needs its own sign-in with it first",
         )),
-        _ => Ok(()),
+        _ => match c.second {
+            Some(d) if d == c.destination => {
+                Err(CoreError::Invalid("that's already your main destination"))
+            }
+            Some(BackupDestination::Server | BackupDestination::Folder) | None => Ok(()),
+            Some(_) => Err(CoreError::Invalid(
+                "a second copy goes to Songbird's servers or a folder on this device",
+            )),
+        },
     }
 }
 
@@ -1178,7 +1190,13 @@ async fn run_backup(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<Back
     if !claimed {
         return Err(refused("A backup is already going on."));
     }
-    let result = back_up(shared, session).await;
+    let result = back_up(shared, session, false).await;
+    // The second copy (BK-3), after the main one: its failure doesn't undo the main backup,
+    // but it is said.
+    let second = match &result {
+        Ok(_) => back_up(shared, session, true).await.err(),
+        Err(_) => None,
+    };
     let now = wire::now_ms();
     status.update(|s| {
         s.running = None;
@@ -1186,7 +1204,9 @@ async fn run_backup(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<Back
             Ok(d) => {
                 s.last_ms = now;
                 s.last_bytes = d.uploaded;
-                s.problem = None;
+                s.problem = second
+                    .as_ref()
+                    .map(|e| format!("Backed up, but the second copy wasn't made. {e}"));
             }
             Err(e) => s.problem = Some(e.to_string()),
         }
@@ -1205,12 +1225,23 @@ async fn run_backup(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<Back
     result
 }
 
-async fn back_up(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<BackupDone, CoreError> {
-    let config: BackupConfig = session
+/// One backup: to the main destination, or (`second`) to the second copy's, when there is one.
+async fn back_up(
+    shared: &Arc<Shared>,
+    session: &Arc<Session>,
+    second: bool,
+) -> Result<BackupDone, CoreError> {
+    let mut config: BackupConfig = session
         .actor
         .with(|m| kv::get_or_default(&m.store, kv::key::BACKUP))
         .await?;
     validate(&config)?;
+    if second {
+        let Some(d) = config.second else {
+            return Ok(BackupDone::default());
+        };
+        config.destination = d;
+    }
     let key = recovery_key(shared)?;
     let keys = Arc::new(
         key.derive()
@@ -1518,6 +1549,20 @@ impl Core {
                     .await
                     .map_err(|e| explain(&RunError::Store(e)))?;
                 save_seen(&session.actor, &keys, config.destination, None).await;
+                // The second copy goes too: turning backups off leaves none behind (BK-4).
+                if let Some(d) = config.second {
+                    let mut c = config.clone();
+                    c.destination = d;
+                    let removed = match store_for(&shared, Some(&session), &c, &keys) {
+                        Ok(store) => store.destroy().await.is_ok(),
+                        Err(_) => false,
+                    };
+                    if removed {
+                        save_seen(&session.actor, &keys, d, None).await;
+                    } else {
+                        log::info!("the second backup copy wasn't deleted");
+                    }
+                }
                 config.on = false;
                 session
                     .actor
@@ -1775,6 +1820,22 @@ mod tests {
         assert!(validate(&c).is_ok());
         c.destination = BackupDestination::GoogleDrive;
         assert!(validate(&c).is_err());
+    }
+
+    #[test]
+    fn a_second_copy_goes_to_the_servers_or_a_folder_never_the_main_place() {
+        let mut c = BackupConfig {
+            second: Some(BackupDestination::Folder),
+            ..BackupConfig::default()
+        };
+        assert!(validate(&c).is_ok());
+        c.second = Some(BackupDestination::Server);
+        assert!(validate(&c).is_err(), "already the main destination");
+        c.second = Some(BackupDestination::S3);
+        assert!(validate(&c).is_err());
+        c.destination = BackupDestination::Folder;
+        c.second = Some(BackupDestination::Server);
+        assert!(validate(&c).is_ok());
     }
 
     #[test]
