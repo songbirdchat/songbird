@@ -748,6 +748,33 @@ impl Core {
         Ok(())
     }
 
+    /// Deletes someone else's message `id` (by `author`) in group `gid` for everyone, as a
+    /// moderator or above (GAP-22). Every member checks the sender's role as it arrives.
+    ///
+    /// # Errors
+    /// [`CoreError::Refused`] when this account's role doesn't allow it; [`CoreError`].
+    pub async fn delete_member_message(
+        &self,
+        gid: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+    ) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let allowed = s.actor.with(move |m| m.may_delete_others(&gid)).await??;
+        if !allowed {
+            return Err(CoreError::Refused(
+                "Only admins and moderators can delete other people's messages.".into(),
+            ));
+        }
+        s.actor
+            .run(move |m| {
+                Box::pin(async move { m.delete_member_message(&gid, &author, &id).await })
+            })
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
     /// Deletes a message from this device only.
     ///
     /// # Errors

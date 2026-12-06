@@ -755,6 +755,8 @@ pub struct GroupDetails {
     pub may_edit: bool,
     /// This account may manage links.
     pub may_manage_links: bool,
+    /// This account may pin and delete other people's messages for everyone.
+    pub may_moderate: bool,
 }
 
 impl From<core::GroupInfo> for GroupDetails {
@@ -779,6 +781,7 @@ impl From<core::GroupInfo> for GroupDetails {
             link: g.link,
             may_edit: g.may_edit,
             may_manage_links: g.may_manage_links,
+            may_moderate: g.may_moderate,
         }
     }
 }
@@ -1746,6 +1749,23 @@ impl SongbirdCore {
     pub async fn delete_for_everyone(&self, chat: Vec<u8>, id: Vec<u8>) -> Result<(), CoreFailure> {
         let (chat, id) = (id16(&chat, "the chat")?, id16(&id, "the message")?);
         self.on_core(move |core| async move { core.delete_for_everyone(chat, id).await })
+            .await
+    }
+
+    /// Deletes someone else's message in a group for everyone, as a moderator or above
+    /// (`GroupDetails.may_moderate`).
+    pub async fn delete_member_message(
+        &self,
+        group: Vec<u8>,
+        author: Vec<u8>,
+        id: Vec<u8>,
+    ) -> Result<(), CoreFailure> {
+        let (group, author, id) = (
+            id16(&group, "the group")?,
+            id16(&author, "the author")?,
+            id16(&id, "the message")?,
+        );
+        self.on_core(move |core| async move { core.delete_member_message(group, author, id).await })
             .await
     }
 

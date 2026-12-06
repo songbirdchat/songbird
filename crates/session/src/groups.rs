@@ -58,6 +58,10 @@ pub struct GroupPolicy {
 
 /// A group as its info screen shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "what the info screen shows and offers: independent facts, not a state machine"
+)]
 pub struct GroupInfo {
     /// The group.
     pub id: [u8; 16],
@@ -79,6 +83,9 @@ pub struct GroupInfo {
     pub may_edit: bool,
     /// This account may manage links.
     pub may_manage_links: bool,
+    /// This account may pin messages and delete other people's for everyone (moderators and
+    /// above, fixed by the protocol).
+    pub may_moderate: bool,
 }
 
 /// A line of the group's change log.
@@ -345,6 +352,7 @@ impl Core {
                     link: m.group_link(&gid)?,
                     may_edit: roles.may_edit_info(&my),
                     may_manage_links: roles.may_manage_links(&my),
+                    may_moderate: roles.may_delete_others(&my),
                     members,
                 })
             })

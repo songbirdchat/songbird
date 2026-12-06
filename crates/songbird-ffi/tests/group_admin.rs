@@ -180,6 +180,34 @@ async fn groups_contacts_and_the_rest_work_with_no_ui() {
     })
     .await;
 
+    // An admin deletes a member's message for everyone (GAP-22); a member can't.
+    assert!(ana.core.group_info(gid).await.unwrap().may_moderate);
+    assert!(!cy.core.group_info(gid).await.unwrap().may_moderate);
+    let post = cy
+        .core
+        .send_text(gid, "off topic".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(ana.receives(c.id).await, post);
+    assert_eq!(ben.receives(c.id).await, post);
+    assert!(matches!(
+        cy.core.delete_member_message(gid, a.id, post).await,
+        Err(CoreError::Refused(_))
+    ));
+    ben.core
+        .delete_member_message(gid, c.id, post)
+        .await
+        .unwrap();
+    for p in [&mut ana, &mut cy] {
+        p.event(30, |e| {
+            matches!(e, CoreEvent::Received(Received::Deleted { id, .. }) if *id == post)
+                .then_some(())
+        })
+        .await;
+    }
+    let gone = ana.core.message(c.id, post).await.unwrap().unwrap();
+    assert_eq!(gone.body, songbird_session::MessageBody::Deleted);
+
     let policy = GroupPolicy {
         admins_send: true,
         admins_add: true,

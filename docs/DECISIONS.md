@@ -199,6 +199,29 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0216 — Moderators delete others' group messages for everyone (GAP-22)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`); supersedes D-0213
+- Decided by: owner (direction: every gap in `PHX-features.md` §15 implemented), agent (design)
+- Context: D-0213 left GAP-22 for an owner decision. Recipients took a `Delete` only from the
+  message's author. The owner's direction, relayed by the PHX coordinator, is to close the
+  core's gaps in M2. The roles already define the cell: `Roles::may_delete_others` lets
+  moderators and above delete others' messages (clients only, like pins). The NSH app shows
+  "Admins can delete others' messages" as fixed by the protocol.
+- Decision:
+  - **Sending.** app-core's `delete_member_message(group, author, id)` sends the existing
+    `Delete` for someone else's message of that group, when this account's role allows it. The
+    core checks first, so it can refuse in words. `GroupInfo.may_moderate` tells screens when to
+    offer it.
+  - **Receiving.** A `Delete` from someone other than the author is taken only in a group, only
+    for a message of that group, and only when the sender's role there allows it. The same
+    roles check the pin path runs. Anything else is dropped, as before.
+- Consequences: the wire format is unchanged (the same `Delete` message). What recipients
+  accept widens to the protocol's moderators, so the M6 security review should look at this
+  rule. `group_admin.rs` checks both sides against the stack: an admin's delete reaches
+  everyone, and a member's is refused.
+
 ## D-0215 — Phones test against a LAN backend over development TLS, never plain HTTP
 
 - Date: 2026-12-06
@@ -257,7 +280,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 ## D-0213 — Admins deleting others' messages (GAP-22) waits for an app-core rule
 
 - Date: 2026-12-06
-- Status: accepted (M2 of `PHX-plan.md`)
+- Status: superseded by D-0216 (the owner asked for every §15 gap to be closed)
 - Decided by: agent
 - Context: GAP-22. The NSH app shows "Admins can delete others' messages" but never uses it.
   app-core's receiver takes a `Delete` only from the message's author

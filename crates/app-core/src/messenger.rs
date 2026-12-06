@@ -1280,6 +1280,80 @@ impl<N: Net> Messenger<N> {
         self.send_event(chat, data_message::Kind::Delete(d)).await
     }
 
+    /// Whether this account may delete other people's messages in group `gid` for everyone:
+    /// moderators and above (§6.6; every member checks it as the delete arrives).
+    pub fn may_delete_others(&self, gid: &[u8; 16]) -> Result<bool> {
+        let group = self.load_group(gid)?;
+        let roles =
+            songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)?;
+        Ok(roles.may_delete_others(&songbird_types::AccountId::from_bytes(self.local.account)))
+    }
+
+    /// A received `Delete`: the author deletes their own; in a group, a moderator or above may
+    /// delete anyone's message of that group too (§6.6, checked here as on the sender).
+    fn apply_delete(
+        &mut self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        d: &schema::Delete,
+    ) -> Result<Option<Received>> {
+        let nothing = Ok(Some(Received::Nothing));
+        let Some((author, id)) = d.target.as_ref().and_then(|t| {
+            Some((
+                <[u8; 16]>::try_from(t.author.as_slice()).ok()?,
+                <[u8; 16]>::try_from(t.message_id.as_slice()).ok()?,
+            ))
+        }) else {
+            return nothing;
+        };
+        let Some(row) = self.store.message(&author, &id)? else {
+            return nothing;
+        };
+        if author != *account && !(row.chat == *chat && self.moderates(chat, account)) {
+            return nothing;
+        }
+        self.store.mark_deleted(&author, &id)?;
+        Ok(Some(Received::Deleted { author, id }))
+    }
+
+    /// Whether `account` may delete others' messages in group `gid`, by the roles this device
+    /// holds (false for a chat that isn't a group).
+    fn moderates(&self, gid: &[u8; 16], account: &[u8; 16]) -> bool {
+        self.load_group(gid)
+            .ok()
+            .and_then(|g| songbird_groups::ds::roles_in(g.extensions()).ok())
+            .is_some_and(|r| r.may_delete_others(&songbird_types::AccountId::from_bytes(*account)))
+    }
+
+    /// Deletes another member's message `id` in group `gid` for everyone. Only moderators and
+    /// above ([`Self::may_delete_others`]); the message must be one of this group's.
+    pub async fn delete_member_message(
+        &mut self,
+        gid: &[u8; 16],
+        author: &[u8; 16],
+        id: &[u8; 16],
+    ) -> Result<()> {
+        let me = self.local.account;
+        if !self.moderates(gid, &me) {
+            return Err(Error::Malformed);
+        }
+        if self
+            .store
+            .message(author, id)?
+            .is_none_or(|m| m.chat != *gid)
+        {
+            return Err(Error::Malformed);
+        }
+        self.store.mark_deleted(author, id)?;
+        let d = schema::Delete {
+            target: Some(schema::MessageRef {
+                author: author.to_vec(),
+                message_id: id.to_vec(),
+            }),
+        };
+        self.send_event(gid, data_message::Kind::Delete(d)).await
+    }
+
     /// Blocks an account (PROTOCOL §5.11): the server drops its requests and sends to an open
     /// account; this device drops what it still sends; and the profile key is rotated, the new
     /// one shared with every remaining contact, so the old access key stops working. `new_key` is
@@ -1852,16 +1926,7 @@ impl<N: Net> Messenger<N> {
                 }
                 nothing
             }
-            Some(data_message::Kind::Delete(d)) => {
-                let Some((author, id)) = target(d.target.as_ref()) else {
-                    return nothing;
-                };
-                if author != *account || self.store.message(&author, &id)?.is_none() {
-                    return nothing;
-                }
-                self.store.mark_deleted(&author, &id)?;
-                Ok(Some(Received::Deleted { author, id }))
-            }
+            Some(data_message::Kind::Delete(d)) => self.apply_delete(chat, account, d),
             Some(data_message::Kind::TimerChange(t)) => {
                 self.store.set_timer(chat, t.expire_timer_s)?;
                 Ok(Some(Received::TimerChanged {
