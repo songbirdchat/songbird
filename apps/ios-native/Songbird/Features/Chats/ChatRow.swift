@@ -5,6 +5,77 @@ extension ChatEntry {
     var isGroup: Bool { kind != .direct }
     var hasUnread: Bool { unread > 0 || markedUnread }
     var displayTitle: String { title.isEmpty ? (isGroup ? "Group" : "Someone") : title }
+
+    /// The photo its avatar shows: a person's profile photo, or the group's (GAP-20).
+    @MainActor var avatarPhoto: UIImage? {
+        isGroup ? GroupPhotos.shared.image(for: id) : AppModel.shared.photo(of: id)
+    }
+
+    /// The last message is a voice note: the core's preview reads "Voice message (0:12)",
+    /// after the sender's name in groups. A mic leads it in the row (MSG-73).
+    var lastIsVoice: Bool {
+        preview.wholeMatch(of: #/(?:.+: )?Voice message \(\d+:\d{2}\)/#) != nil
+    }
+}
+
+/// Group photos for the lists (GAP-20): each group's photo asked of the core once and kept,
+/// made small for avatars, so rows don't ask again on every redraw. An answer is kept for a few
+/// minutes, then asked again on the next look (the core keeps the photo on this device, so
+/// that's local unless the group's photo changed); a failed ask is tried again after a minute.
+/// Whoever changes a group's photo calls `refresh(_:)`.
+@MainActor @Observable
+final class GroupPhotos {
+    static let shared = GroupPhotos()
+
+    /// The longest side kept, in pixels: enough for a 64pt avatar at 3x.
+    private static let side: CGFloat = 200
+    private static let fresh: TimeInterval = 300
+    private static let retry: TimeInterval = 60
+
+    private var images: [Data: UIImage] = [:]
+    /// When each group was last answered (`ok`), or last failed.
+    @ObservationIgnored private var asked: [Data: (at: Date, ok: Bool)] = [:]
+    @ObservationIgnored private var fetching: Set<Data> = []
+    /// The bytes each kept photo came from, so an unchanged answer leaves the lists alone.
+    @ObservationIgnored private var sources: [Data: Data] = [:]
+
+    /// The group's photo when it has one and it's been fetched; asks for it otherwise.
+    func image(for group: Data) -> UIImage? {
+        let kept = images[group]
+        if let last = asked[group], Date().timeIntervalSince(last.at) < (last.ok ? Self.fresh : Self.retry) { return kept }
+        fetch(group)
+        return kept
+    }
+
+    /// Asks for the group's photo again now (after it changed).
+    func refresh(_ group: Data) {
+        asked[group] = nil
+        fetch(group)
+    }
+
+    /// Keeps a photo this device just set (`nil`: taken away), without asking.
+    func set(_ image: UIImage?, for group: Data) {
+        images[group] = image?.fitted(maxSide: Self.side)
+        sources[group] = nil
+        asked[group] = (Date(), true)
+    }
+
+    private func fetch(_ group: Data) {
+        guard !fetching.contains(group), let core = AppModel.shared.core else { return }
+        fetching.insert(group)
+        Task {
+            defer { fetching.remove(group) }
+            do {
+                let bytes = try await core.groupPhoto(group: group)
+                asked[group] = (Date(), true)
+                guard bytes != sources[group] || (bytes == nil && images[group] != nil) else { return }
+                sources[group] = bytes
+                images[group] = bytes.flatMap { UIImage(data: $0) }?.fitted(maxSide: Self.side)
+            } catch {
+                asked[group] = (Date(), false)
+            }
+        }
+    }
 }
 
 /// One chat in the list (MSG-73): the avatar, the title and the time, the preview line with its
@@ -21,7 +92,7 @@ struct ChatRow: View {
                 name: chat.displayTitle,
                 id: chat.id,
                 size: 52,
-                photo: chat.isGroup ? nil : model.photo(of: chat.id),
+                photo: chat.avatarPhoto,
                 online: !chat.isGroup && model.contactPresence[chat.id]?.online == true,
                 group: chat.isGroup
             )
@@ -81,6 +152,11 @@ struct ChatRow: View {
                 if chat.lastMine, let status = chat.lastStatus {
                     TickMark(tick: Tick(status), size: 15, meta: sb.mutedFg)
                 }
+                // A group's last sender, by first name (MSG-73), from the core.
+                if !chat.lastAuthor.isEmpty, !chat.preview.isEmpty {
+                    Text("\(chat.lastAuthor):").sbFont(.small, .medium).foregroundStyle(sb.fg).lineLimit(1).layoutPriority(1)
+                }
+                if chat.lastIsVoice { Glyph(.mic, size: 14).foregroundStyle(sb.mutedFg) }
                 Text(chat.preview.isEmpty ? (chat.request ? "Wants to message you" : " ") : chat.preview)
                     .sbFont(.small)
                     .foregroundStyle(sb.mutedFg)
@@ -103,7 +179,7 @@ struct ChatRow: View {
         } else if !chat.draft.isEmpty {
             parts.append("draft: \(chat.draft)")
         } else if !chat.preview.isEmpty {
-            parts.append(chat.preview)
+            parts.append(chat.lastAuthor.isEmpty ? chat.preview : "\(chat.lastAuthor): \(chat.preview)")
         }
         parts.append(Times.when(chat.lastMs))
         return parts.joined(separator: ", ")

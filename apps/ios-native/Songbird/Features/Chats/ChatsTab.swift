@@ -49,6 +49,8 @@ struct ChatsTab: View {
     @State private var unreadOnly = false
     @State private var deleting: ChatEntry?
     @State private var results: [SearchResult] = []
+    /// The announcement dismissed on this device (SH-10): its id.
+    @AppStorage(AnnouncementCard.key) private var dismissedAnnouncement = ""
     @Environment(\.sb) private var sb
 
     private var model: AppModel { AppModel.shared }
@@ -87,6 +89,12 @@ struct ChatsTab: View {
             }
             if query.trimmingCharacters(in: .whitespaces).isEmpty {
                 capsule
+                if dismissedAnnouncement != AnnouncementCard.id {
+                    AnnouncementCard { withAnimation(.easeIn(duration: 0.15)) { dismissedAnnouncement = AnnouncementCard.id } }
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
                 requestsNotice
                 if !pinned.isEmpty {
                     PinnedGrid(chats: pinned)
@@ -281,8 +289,10 @@ struct ChatsTab: View {
     }
 }
 
-/// Pinned people before the list (`REDESIGN.md`, "People before lists"): up to two rows of four
-/// avatars with their first names.
+/// Pinned people before the list (`REDESIGN.md`, "People before lists"; MSG-70): up to two rows
+/// of four avatars with their first names. Unread shows as a ring around the avatar (the accent;
+/// neutral when muted), with the count on the ring when it's more than one; a person's presence
+/// sits at the avatar's corner.
 struct PinnedGrid: View {
     /// The most pinned people above the list (two rows of four).
     static let most = 8
@@ -290,29 +300,116 @@ struct PinnedGrid: View {
     @State private var deleting: ChatEntry?
     @Environment(\.sb) private var sb
 
+    private static let avatar: CGFloat = 56
+    /// The ring: 2pt wide, 2pt clear of the avatar.
+    private static let ring: CGFloat = 2
+    private static let gap: CGFloat = 2
+    private static var ringSide: CGFloat { avatar + 2 * (ring + gap) }
+    /// The count pill's box with its 2pt cut-out of the surface.
+    private static let pillBox: CGFloat = 24
+
+    /// Where the count pill's box starts: its centre on the ring at half past one, so it
+    /// overlaps the ring a little; longer counts grow towards the trailing edge from there.
+    private static var pillOrigin: CGPoint {
+        let r = ringSide / 2, k = 1 / 2.0.squareRoot()
+        return CGPoint(x: (r + r * k - pillBox / 2).rounded(), y: (r - r * k - pillBox / 2).rounded())
+    }
+
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 12) {
             ForEach(chats.prefix(Self.most), id: \.id) { chat in
-                Button { Nav.shared.push(.chat(chat.id)) } label: {
-                    VStack(spacing: 6) {
-                        PresenceAvatar(name: chat.displayTitle, id: chat.id, size: 60, photo: chat.isGroup ? nil : AppModel.shared.photo(of: chat.id), group: chat.isGroup)
-                            .overlay(alignment: .topTrailing) {
-                                if chat.unread > 0 { CountBadge(count: Int(chat.unread), muted: chat.muted).offset(x: 4, y: -2) }
-                            }
-                        Text(firstWord(chat.displayTitle))
-                            .sbFont(.caption, chat.hasUnread ? .semibold : .regular)
-                            .foregroundStyle(sb.fg)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressDim())
-                .contextMenu { ChatMenuItems(chat: chat, deleting: $deleting) }
-                .accessibilityLabel(chat.unread > 0 ? "\(chat.displayTitle), pinned, \(chat.unread) unread" : "\(chat.displayTitle), pinned")
+                Button { Nav.shared.push(.chat(chat.id)) } label: { person(chat) }
+                    .buttonStyle(PressDim())
+                    .contextMenu { ChatMenuItems(chat: chat, deleting: $deleting) }
+                    .accessibilityLabel(spoken(chat))
             }
         }
         .confirmDeleteChat($deleting)
+    }
+
+    private func person(_ chat: ChatEntry) -> some View {
+        let loud = chat.hasUnread && !chat.muted
+        return VStack(spacing: 6) {
+            PresenceAvatar(
+                name: chat.displayTitle,
+                id: chat.id,
+                size: Self.avatar,
+                photo: chat.avatarPhoto,
+                online: online(chat),
+                group: chat.isGroup
+            )
+            .frame(width: Self.ringSide, height: Self.ringSide)
+            .background {
+                // Under the presence dot. Read: no ring, but its box stays, so nothing moves
+                // when it shows.
+                Circle()
+                    .strokeBorder(chat.hasUnread ? (loud ? sb.primary : sb.mutedFg) : .clear, lineWidth: Self.ring)
+                    .animation(.easeOut(duration: 0.2), value: chat.hasUnread)
+            }
+            .overlay(alignment: .topLeading) {
+                if chat.unread > 1 {
+                    CountBadge(count: Int(chat.unread), muted: chat.muted)
+                        .padding(2)
+                        .background(sb.bg, in: Capsule())
+                        .fixedSize()
+                        .offset(x: Self.pillOrigin.x, y: Self.pillOrigin.y)
+                }
+            }
+            Text(firstWord(chat.displayTitle))
+                .sbFont(.caption, loud ? .semibold : .regular)
+                .foregroundStyle(sb.fg)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+    }
+
+    private func online(_ chat: ChatEntry) -> Bool {
+        !chat.isGroup && AppModel.shared.contactPresence[chat.id]?.online == true
+    }
+
+    private func spoken(_ chat: ChatEntry) -> String {
+        var parts = [chat.displayTitle, "pinned"]
+        if online(chat) { parts.append("online") }
+        if chat.muted { parts.append("muted") }
+        if chat.unread > 0 {
+            parts.append(chat.unread == 1 ? "1 unread message" : "\(chat.unread) unread messages")
+        } else if chat.markedUnread {
+            parts.append("marked as unread")
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// The one announcement showing now (SH-10), as the NSH app has it: a dismissible card at the top
+/// of the chat list; once dismissed it never returns. The dismissed announcement's id is kept on
+/// this device in UserDefaults under `announcement.dismissed`, as NSH keeps it.
+struct AnnouncementCard: View {
+    static let id = "desktop-2026-11"
+    static let key = "announcement.dismissed"
+    let dismiss: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            IconTile(icon: .megaphone)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Songbird for desktop is here")
+                    .sbFont(.body, .semibold)
+                    .foregroundStyle(sb.fg)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Link your computer from You → Linked devices. Your messages stay end\u{2011}to\u{2011}end encrypted on every device.")
+                    .sbFont(.small)
+                    .foregroundStyle(sb.mutedFg)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            IconButton(.close, "Dismiss", size: 18, tint: sb.mutedFg, action: dismiss)
+                .padding(.top, -10)
+                .padding(.trailing, -10)
+        }
+        .padding(16)
+        .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
     }
 }
 
