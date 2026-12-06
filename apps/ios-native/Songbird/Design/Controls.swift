@@ -214,18 +214,18 @@ struct SBSearchField: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Glyph(.search, size: 17).foregroundStyle(sb.mutedFg)
+            Glyph(.search, size: 16).foregroundStyle(sb.mutedFg)
             field
             if !text.isEmpty {
                 Button { text = "" } label: {
-                    Glyph(.close, size: 15).foregroundStyle(sb.mutedFg)
+                    Glyph(.close, size: 16).foregroundStyle(sb.mutedFg)
                 }
                 .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 40)
-        .background(sb.muted, in: Capsule())
+        .frame(height: 38)
+        .background(sb.secondary, in: Capsule())
     }
 
     @ViewBuilder private var field: some View {
@@ -284,13 +284,15 @@ struct Tag: View {
     var tone: Color?
     @Environment(\.sb) private var sb
 
+    /// Neutral, NSH's: 11pt semibold on the secondary fill. A tone (the current device or plan)
+    /// tints it, so the one that's yours stands out.
     var body: some View {
         Text(text)
-            .sbFont(.caption, .semibold)
-            .padding(.horizontal, 7)
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .foregroundStyle(tone ?? sb.mutedFg)
-            .background((tone ?? sb.mutedFg).opacity(0.14), in: RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
+            .foregroundStyle(tone ?? sb.onSecondary)
+            .background(tone.map { $0.opacity(0.14) } ?? sb.secondary, in: RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
     }
 }
 

@@ -199,6 +199,26 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0248 — The native apps keep the best of NSH's design and the platform's
+
+- Date: 2026-12-06
+- Status: accepted
+- Decided by: owner ("keep best of the two designs"; "I want the design to be very good")
+- Context: M3 matches the iOS app to NSH, the frozen reference. An audit of NSH against the
+  native app found differences of two kinds. Some are Songbird's own design; others are NSH's
+  drawn copies of platform controls, made because NSH couldn't use UIKit.
+- Options considered: copy NSH everywhere; keep the native app as it was; choose per element.
+- Decision: choose per element.
+  - The platform wins where NSH only imitated it: the system switch, segmented controls, system
+    search, section-header insets in line with the rows' text, and list density (52pt rows).
+  - NSH wins where it is Songbird's own design: the receipt circles under the latest message,
+    chat rows without ticks or separators, the lists capsule with the Unread toggle, bubble
+    details, the floating composer, and the call screen.
+  - Where neither is better, the quieter one wins.
+  - Colours and icons stay exactly NSH's (`PHX-features.md` §13–14).
+- Consequences: each M3 design commit names which side it keeps. The audit's checklist is in the
+  session notes; Android (M4) and desktop (M5) follow the same rule against their platforms.
+
 ## D-0247 — The native Registered device page has no "Messages waiting" row
 
 - Date: 2026-12-06

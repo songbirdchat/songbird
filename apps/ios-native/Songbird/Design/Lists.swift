@@ -19,7 +19,8 @@ struct SBPage<Content: View>: View {
     }
 }
 
-/// A section's title over a group: small uppercase in the secondary colour (Apple).
+/// A section's title over a group: small uppercase in the secondary colour, in line with the
+/// rows' text, as iOS insets it (NSH puts it on the card's edge; iOS's own is kept here).
 struct SectionTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
@@ -37,7 +38,7 @@ struct SectionTitle: View {
     }
 }
 
-/// Muted help text under a group.
+/// Muted help text under a group: 13pt on an 18pt line (NSH's), in line with the rows' text.
 struct Footnote: View {
     let text: String
     init(_ text: String) { self.text = text }
@@ -46,6 +47,7 @@ struct Footnote: View {
     var body: some View {
         Text(text)
             .sbFont(.small)
+            .lineSpacing(2)
             .foregroundStyle(sb.mutedFg)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 32)
@@ -53,9 +55,10 @@ struct Footnote: View {
     }
 }
 
-/// Rows on one card, split by hairlines starting under the titles (Apple's inset separators).
+/// Rows on one card, split by hairlines starting under the titles (Apple's inset separators):
+/// 58pt, past a 30pt icon tile (16 + 30 + 12, NSH's INSET_ICON).
 struct SBGroup<Content: View>: View {
-    var inset: CGFloat = 60
+    var inset: CGFloat = 58
     @ViewBuilder let content: Content
     @Environment(\.sb) private var sb
 
@@ -179,7 +182,7 @@ struct SBRow<Leading: View, Trailing: View>: View {
                 Glyph(.chevronRight, size: 18).foregroundStyle(sb.mutedFg).padding(.trailing, -4)
             case .value(let v):
                 HStack(spacing: 4) {
-                    Text(v).sbFont(.small).foregroundStyle(sb.mutedFg).lineLimit(1)
+                    Text(v).sbFont(.preview).foregroundStyle(sb.mutedFg).lineLimit(1)
                     if action != nil {
                         Glyph(.chevronRight, size: 16).foregroundStyle(sb.mutedFg).padding(.trailing, -4)
                     }
@@ -231,7 +234,7 @@ struct ToggleRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).sbFont(.body).foregroundStyle(sb.fg)
                     if let subtitle {
-                        Text(subtitle).sbFont(.small).foregroundStyle(sb.mutedFg)
+                        Text(subtitle).sbFont(.small).lineSpacing(2).foregroundStyle(sb.mutedFg)
                     }
                 }
             }
@@ -258,7 +261,7 @@ struct RadioRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).sbFont(.body).foregroundStyle(sb.fg)
                     if let subtitle {
-                        Text(subtitle).sbFont(.small).foregroundStyle(sb.mutedFg)
+                        Text(subtitle).sbFont(.small).lineSpacing(2).foregroundStyle(sb.mutedFg)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -297,7 +300,7 @@ struct Banner: View {
         HStack(alignment: .top, spacing: 8) {
             Glyph(icon, size: 16).foregroundStyle(ink).padding(.top, 1)
             VStack(alignment: .leading, spacing: 6) {
-                Text(text).sbFont(.small).foregroundStyle(sb.fg).fixedSize(horizontal: false, vertical: true)
+                Text(text).sbFont(.small).lineSpacing(2).foregroundStyle(sb.fg).fixedSize(horizontal: false, vertical: true)
                 if let action {
                     Button(action.title, action: action.run)
                         .sbFont(.small, .semibold)
@@ -307,7 +310,7 @@ struct Banner: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .background(fill, in: RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
         .accessibilityElement(children: .combine)
     }
@@ -347,7 +350,7 @@ struct EmptyState<Action: View>: View {
                 .background(sb.accent, in: Circle())
             VStack(spacing: 6) {
                 Text(title).sbFont(.title, .semibold).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
-                Text(message).sbFont(.small).foregroundStyle(sb.mutedFg).multilineTextAlignment(.center)
+                Text(message).sbFont(.preview).lineSpacing(3).foregroundStyle(sb.mutedFg).multilineTextAlignment(.center)
             }
             .frame(maxWidth: 320)
             .padding(.top, 16)
