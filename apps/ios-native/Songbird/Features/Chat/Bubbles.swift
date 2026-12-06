@@ -223,7 +223,7 @@ struct MessageContent: View {
             ContactCard(name: name, account: account, username: username, ink: ink).padding(12)
         case .location(let label, let lat, let lon):
             LocationCard(label: label, lat: lat, lon: lon, ink: ink).padding(12)
-        case .sticker(let emoji, _):
+        case .sticker(let emoji, _, _):
             Text(emoji).font(.system(size: 96)).padding(4).accessibilityLabel("Sticker \(emoji)")
                 .popIn(Times.nowMs &- m.storedMs < 8_000)
         case .viewOnce(let photo, let opened):

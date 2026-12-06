@@ -151,6 +151,9 @@ pub enum MessageBody {
         emoji: String,
         /// Its pack's id.
         pack: [u8; 16],
+        /// Its artwork's media type (`image/webp`, `audio/ogg` for a sound sticker …), empty for
+        /// none (the built-in pack's emoji). The artwork is the message's file 0.
+        art: String,
     },
     /// A photo or video seen once.
     ViewOnce {
@@ -289,8 +292,17 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
     if row.content.is_empty() {
         return MessageBody::Deleted;
     }
-    if let Some((pack, emoji, _)) = songbird_app_core::packs::sticker_in(&row.content) {
-        return MessageBody::Sticker { emoji, pack };
+    if let Some((pack, emoji, has_art)) = songbird_app_core::packs::sticker_in(&row.content) {
+        let art = if has_art {
+            attachments_of(&row.content)
+                .into_iter()
+                .next()
+                .map(|p| p.content_type)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        return MessageBody::Sticker { emoji, pack, art };
     }
     if let Some(p) = attachments_of(&row.content).into_iter().next() {
         if view_once_in(&row.content) {

@@ -407,7 +407,7 @@ extension MessageEntry {
         case .event(let title, _, _, _, let place, _, _, _, _): [title, place].filter { !$0.isEmpty }.joined(separator: " · ")
         case .contact(let name, _, let username): username.isEmpty ? name : "\(name) (@\(username))"
         case .location(let label, let lat, let lon): "\(label) \(lat), \(lon)"
-        case .sticker(let emoji, _): emoji
+        case .sticker(let emoji, _, _): emoji
         default: ""
         }
     }

@@ -306,8 +306,12 @@ pub enum MessageBody {
     },
     /// A place.
     Location { label: String, lat: f64, lon: f64 },
-    /// A sticker.
-    Sticker { emoji: String, pack: Vec<u8> },
+    /// A sticker; `art` is its artwork's media type (empty: none), the message's file 0.
+    Sticker {
+        emoji: String,
+        pack: Vec<u8>,
+        art: String,
+    },
     /// A photo or video seen once.
     ViewOnce { photo: bool, opened: bool },
     /// Deleted for everyone.
@@ -416,9 +420,10 @@ impl From<core::MessageBody> for MessageBody {
                 username,
             },
             B::Location { label, lat, lon } => Self::Location { label, lat, lon },
-            B::Sticker { emoji, pack } => Self::Sticker {
+            B::Sticker { emoji, pack, art } => Self::Sticker {
                 emoji,
                 pack: pack.to_vec(),
+                art,
             },
             B::ViewOnce { photo, opened } => Self::ViewOnce { photo, opened },
             B::Deleted => Self::Deleted,
