@@ -54,6 +54,7 @@ struct AppIconPicker: View {
     @State private var model = AppModel.shared
     @State private var current = AppIconPicker.index(of: UIApplication.shared.alternateIconName)
     @State private var changing = false
+    @State private var paywall = false
     @Environment(\.sb) private var sb
 
     /// The icons' names, in the order of the setting (0 is the main one), and the alternate
@@ -94,6 +95,7 @@ struct AppIconPicker: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             current = Self.index(of: UIApplication.shared.alternateIconName)
         }
+        .sheet(isPresented: $paywall) { PaywallSheet(feature: "App icons") }
     }
 
     private func tile(_ i: Int) -> some View {
@@ -130,7 +132,7 @@ struct AppIconPicker: View {
 
     private func choose(_ i: Int) {
         if i > 0 && !plus {
-            toast("App icons come with Songbird Plus")
+            paywall = true
             return
         }
         guard !changing, i != current else { return }

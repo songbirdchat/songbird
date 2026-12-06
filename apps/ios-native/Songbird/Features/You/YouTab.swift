@@ -6,6 +6,8 @@ struct SettingsEntry: Identifiable {
     let title: String
     let keywords: String
     let icon: Icon
+    /// What the row shows at its end on the You tab ("Plus").
+    var value: (@MainActor () -> String)? = nil
     let open: @MainActor () -> Void
     var id: String { title }
 
@@ -24,7 +26,8 @@ enum SettingsIndex {
     static let groups: [[String]] = [
         ["Account", "Privacy", "Chats", "Backups", "Appearance", "Notifications", "Storage and data"],
         ["Contacts", "Linked devices", "Lists", "Broadcast lists", "Starred messages"],
-        ["Presence and nudges"],
+        ["Presence and nudges", "Proxy"],
+        ["Subscription", "Help", "Invite a friend", "Server connection"],
     ]
 
     /// Every page, including the ones search alone finds.
@@ -44,6 +47,9 @@ enum SettingsIndex {
         SettingsEntry(title: "Storage and data", keywords: "storage space files delete network usage data mobile wifi auto-download hd upload quality less data calls", icon: .hardDrive) { push(.storageData) },
         SettingsEntry(title: "Backups", keywords: "backup restore recovery key transfer new phone cloud nextcloud s3 export", icon: .cloud) { push(.backups) },
         SettingsEntry(title: "Transfer to a new phone", keywords: "backups move migrate new phone wifi", icon: .smartphone) { push(.transfer) },
+        SettingsEntry(title: "Subscription", keywords: "plan plus family premium pay billing price restore purchases manage cancel app store", icon: .feather, value: { PlanName.current }) { push(.subscription) },
+        SettingsEntry(title: "Manage subscription", keywords: "plan billing cancel renew app store", icon: .settings) { push(.manageSubscription) },
+        SettingsEntry(title: "Family", keywords: "plan family seats share plus invite join leave", icon: .users) { push(.family) },
         SettingsEntry(title: "Restore from a backup", keywords: "backups restore recover chats history", icon: .download) { push(.restore) },
         SettingsEntry(title: "Manage storage", keywords: "storage space files delete free largest", icon: .hardDrive) { push(.manageStorage) },
         SettingsEntry(title: "Network usage", keywords: "data traffic sent received reset statistics", icon: .wifi) { push(.networkUsage) },
@@ -102,7 +108,7 @@ struct YouTab: View {
         ForEach(SettingsIndex.groups, id: \.self) { titles in
             SBGroup {
                 ForEach(titles.compactMap(SettingsIndex.entry)) { e in
-                    SBRow(e.title, icon: e.icon, end: .chevron) { e.open() }
+                    SBRow(e.title, icon: e.icon, end: e.value.map { .value($0()) } ?? .chevron) { e.open() }
                 }
             }
             .padding(.top, 16)
@@ -190,7 +196,7 @@ struct YouTab: View {
         } else {
             SBGroup {
                 ForEach(found) { e in
-                    SBRow(e.title, icon: e.icon, end: .chevron) { e.open() }
+                    SBRow(e.title, icon: e.icon, end: e.value.map { .value($0()) } ?? .chevron) { e.open() }
                 }
             }
             .padding(.top, 12)

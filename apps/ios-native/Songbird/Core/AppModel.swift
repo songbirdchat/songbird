@@ -188,7 +188,9 @@ final class AppModel {
             read(core.uploadLists()) { $0.uploads = $1.uploads }
             read(core.backupStates()) { $0.backup = $1 }
             read(core.transferStages()) { $0.transfer = $1 }
+            plan = core.plan()
             read(core.planStates()) { $0.plan = $1 }
+            Store.shared.start()
             presence = core.presence()
             read(core.presenceChanges()) { $0.presence = $1 }
             read(core.contactPresences()) { m, l in
@@ -451,7 +453,7 @@ enum AppGroup {
 
 /// A core failure in the words a screen shows.
 func explain(_ error: Error) -> String {
-    guard let failure = error as? CoreFailure else { return "Something went wrong. Try again." }
+    guard let failure = error as? CoreFailure else { return (error as? LocalizedError)?.errorDescription ?? "Something went wrong. Try again." }
     switch failure {
     case .notReady: return "Songbird is still starting."
     case .noAccount: return "There's no account on this device."

@@ -20,6 +20,7 @@ enum SettingsPage: Hashable {
     /// Linked devices, with a link code the shell's camera read to confirm (`nil`: none).
     case linkedDevices(String?)
     case backups, transfer, restore
+    case subscription, manageSubscription, family
 }
 
 /// Where a settings route leads.
@@ -61,6 +62,9 @@ struct SettingsDestination: View {
         case .proxy(let link): ProxyPage(prefill: link)
         case .linkedDevices(let code): LinkedDevicesPage(scanned: code)
         case .backups: BackupsPage()
+        case .subscription: SubscriptionPage()
+        case .manageSubscription: ManageSubscriptionPage()
+        case .family: FamilyPage()
         case .transfer: TransferPage()
         case .restore:
             RestoreStep(finish: { Nav.shared.pop() }, back: { Nav.shared.pop() })

@@ -50,6 +50,13 @@ final class Toasts {
     toast(done)
 }
 
+/// Copies a link that is itself a secret (a seat, an invite): kept off Universal Clipboard, and
+/// gone from the pasteboard after ten minutes.
+@MainActor func copySecret(_ text: String, done: String) {
+    UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: text]], options: [.expirationDate: Date().addingTimeInterval(600), .localOnly: true])
+    toast(done)
+}
+
 struct ToastLayer: View {
     let toasts = Toasts.shared
     @State private var model = AppModel.shared
