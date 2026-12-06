@@ -33,6 +33,7 @@ struct ChatRow: View {
                         .sbFont(.body, chat.hasUnread ? .semibold : .medium)
                         .foregroundStyle(sb.fg)
                         .lineLimit(1)
+                    if chat.verified { Glyph(.shieldCheck, size: 13).foregroundStyle(sb.primary) }
                     Spacer(minLength: 4)
                     Text(Times.when(chat.lastMs))
                         .sbFont(.caption, chat.hasUnread && !chat.muted ? .semibold : .regular)
@@ -45,6 +46,13 @@ struct ChatRow: View {
                     if chat.timerSecs > 0 { Glyph(.timer, size: 14).foregroundStyle(sb.mutedFg) }
                     if chat.muted { Glyph(.bellOff, size: 14).foregroundStyle(sb.mutedFg) }
                     if chat.pinned && !chat.hasUnread { Glyph(.pin, size: 14).foregroundStyle(sb.mutedFg) }
+                    // You were mentioned (MSG-73), loud even when the chat is muted.
+                    if chat.mentions > 0 {
+                        Glyph(.atSign, size: 12)
+                            .foregroundStyle(sb.onPrimary)
+                            .frame(width: 20, height: 20)
+                            .background(sb.primary, in: Circle())
+                    }
                     // The count only when it says more than the dot does (MSG-73).
                     if chat.unread > 1 {
                         CountBadge(count: Int(chat.unread), muted: chat.muted)
@@ -83,6 +91,8 @@ struct ChatRow: View {
 
     private func accessibility(typing: Bool) -> String {
         var parts = [chat.displayTitle]
+        if chat.verified { parts.append("verified") }
+        if chat.mentions > 0 { parts.append("you were mentioned") }
         if chat.pinned { parts.append("pinned") }
         if chat.muted { parts.append("muted") }
         if chat.unread > 0 { parts.append(chat.unread == 1 ? "1 unread message" : "\(chat.unread) unread messages") }
