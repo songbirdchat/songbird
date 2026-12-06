@@ -9,6 +9,7 @@ enum SettingsPage: Hashable {
     case privacy, lastSeen, audience(ProfilePart), groupsAdd, messageRequests, defaultTimer, blocked
     case privacyCentre, helpArticle(String)
     case chats, appearance
+    case notifications, ringtone, messageTone
 }
 
 /// Where a settings route leads.
@@ -36,6 +37,9 @@ struct SettingsDestination: View {
         case .helpArticle(let id): HelpArticlePage(id: id)
         case .chats: ChatsSettingsPage()
         case .appearance: AppearancePage()
+        case .notifications: NotificationsPage()
+        case .ringtone: TonePage(ring: true)
+        case .messageTone: TonePage(ring: false)
         }
     }
 }
