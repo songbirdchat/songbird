@@ -49,6 +49,8 @@ webpki-roots.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# The content relay, end to end with a preview's fetch (preview.rs, D-0222).
+songbird-proxy = { path = "../../services/proxy" }
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 rcgen.workspace = true
 tempfile.workspace = true

@@ -199,6 +199,55 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0222 — Link previews are fetched through Songbird's content relay (GAP-2)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: owner (choice: "Content relay"), agent (design)
+- Context: GAP-2. Previews were cards made from the URL alone. PROTOCOL said apps build them,
+  but no app fetched a page. A device fetching directly, as WhatsApp does, shows the site the
+  sender's IP. A server fetching the page would read every link people share. The owner chose a
+  Signal-style content relay.
+- Decision:
+  - **The relay.** `songbird-proxy` gains `mode = "content"` (`content.rs`, PROTOCOL §1.4). It
+    takes one `CONNECT <host>:443` inside its own TLS:
+    - only DNS names on port 443;
+    - only when every address the name resolves to is public unicast. It connects to one of
+      those addresses, never resolving again, so a second lookup can't redirect it;
+    - each tunnel is capped at 30 s and 4 MiB, both settable within bounds;
+    - nothing is logged.
+    The test-only switch that lets tests reach 127.0.0.1 has no configuration key.
+  - **The device.** The session's `preview.rs` fetches the first `https` link of a text:
+    - through the relay named by `Endpoint.content_relay` (`content.<domain>` by default; the
+      FFI's `CoreConfig.content_relay`);
+    - with its own TLS 1.3 to the site against Mozilla's roots;
+    - up to 3 redirects and the first 256 KiB of an HTML page, within 10 s;
+    - reading the title and description from Open Graph, Twitter cards or `<title>`.
+    `Core::link_preview(text)` gives the composer the card. `send_text` puts the same card in
+    `Message.previews`, waiting up to 4 s for one the composer didn't fetch.
+  - **When nothing is fetched:**
+    - when "Link previews" is off;
+    - with no relay named;
+    - while a censorship proxy is set: the relay isn't reached through it, and the device
+      doesn't go around the proxy.
+  - **Recipients** show a card only for a link the text contains, so a sender can't present one
+    link as another. They never fetch anything.
+- Consequences:
+  - Songbird runs a new service at `content.<domain>`. `deploy/proxy/README.md` has its
+    configuration. The api and delivery are unchanged.
+  - Previews carry no image yet. The schema's `image` (an attachment) stays empty until the
+    app's attachment path uploads one with the message (M3).
+  - Tests:
+    - unit tests for the request parser, the address ranges, link choice, the head parser and
+      redirects;
+    - `services/proxy/tests/content.rs` runs the relay end to end: a page fetched, refusals,
+      the byte budget;
+    - `preview.rs` fetches through a real relay from a local site (a page, a redirect,
+      non-HTML, an untrusted certificate);
+    - with the LAN backend running, `dev_tls.rs` fetched a public page's preview through the
+      relay, sent it, and saw it on the recipient's side.
+  - The M6 security review should look at the address checks.
+
 ## D-0221 — Development TLS on the LAN, built as D-0215 decided
 
 - Date: 2026-12-06

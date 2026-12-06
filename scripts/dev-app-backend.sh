@@ -13,6 +13,8 @@
 # and the api and delivery serve TLS with it on that address. It writes target/dev-tls/endpoint.json
 # for development builds of the core (SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh),
 # which pin that CA to that address alone. The address is en0's, or SONGBIRD_LAN_IP.
+# With --lan a content relay (songbird-proxy in content mode, D-0222) runs beside them, for link
+# previews, on SONGBIRD_DEV_CONTENT_PORT (8444).
 # Ports: SONGBIRD_DEV_API_PORT (8443), SONGBIRD_DEV_DELIVERY_PORT (9201), and the admin ports
 # SONGBIRD_DEV_API_ADMIN_PORT (9102) and SONGBIRD_DEV_DELIVERY_ADMIN_PORT (9101).
 # SONGBIRD_DEV_DATABASE names a SurrealDB database of its own, for a second backend beside
@@ -44,6 +46,7 @@ api_port=${SONGBIRD_DEV_API_PORT:-8443}
 delivery_port=${SONGBIRD_DEV_DELIVERY_PORT:-9201}
 api_admin=${SONGBIRD_DEV_API_ADMIN_PORT:-9102}
 delivery_admin=${SONGBIRD_DEV_DELIVERY_ADMIN_PORT:-9101}
+content_port=${SONGBIRD_DEV_CONTENT_PORT:-8444}
 database=""
 [ -z "${SONGBIRD_DEV_DATABASE:-}" ] || database="database = \"$SONGBIRD_DEV_DATABASE\""
 lan=""
@@ -60,9 +63,16 @@ key = { file = \"$PWD/$tls/lan.key\" }"
 cert_chain = \"$PWD/$tls/lan.crt\"
 key = { file = \"$PWD/$tls/lan.key\" }"
   delivery_name=$lan
+  cat > "$dir/content.toml" <<TOML
+listen = "$lan:$content_port"
+mode = "content"
+[tls]
+cert = "$PWD/$tls/lan.crt"
+key = { file = "$PWD/$tls/lan.key" }
+TOML
   ca_hex=$(od -An -v -tx1 "$tls/dev-ca.crt" | tr -d ' \n')
   cat > "$tls/endpoint.json" <<JSON
-{"api":"https://$lan:$api_port","api_name":"api.localhost","ws_addr":"$lan:$delivery_port","ws_name":"$lan","billing":"https://$lan:$api_port","proxy":null,"dev_ca":"$ca_hex"}
+{"api":"https://$lan:$api_port","api_name":"api.localhost","ws_addr":"$lan:$delivery_port","ws_name":"$lan","billing":"https://$lan:$api_port","proxy":null,"content_relay":"$lan:$content_port","dev_ca":"$ca_hex"}
 JSON
 else
   host=127.0.0.1
@@ -158,7 +168,7 @@ timeout_ms = 30000  # Podman on macOS forwards ports slowly at first
 $delivery_tls
 TOML
 
-cargo build -q -p songbird-api -p songbird-delivery
+cargo build -q -p songbird-api -p songbird-delivery ${lan:+-p songbird-proxy}
 trap 'kill 0' EXIT
 target/debug/songbird-api --config "$dir/api.toml" &
 # One after the other: on a new database each defines the schema, which conflicts at once.
@@ -167,8 +177,9 @@ until (exec 3<>"/dev/tcp/$host/$api_port") 2>/dev/null; do
   sleep 0.2
 done
 target/debug/songbird-delivery --config "$dir/delivery.toml" &
+[ -z "$lan" ] || target/debug/songbird-proxy --config "$dir/content.toml" &
 if [ -n "$lan" ]; then
-  echo "api: https://$lan:$api_port · delivery: $lan:$delivery_port (TLS, server name $lan) · development CA: target/dev-tls/dev-ca.crt"
+  echo "api: https://$lan:$api_port · delivery: $lan:$delivery_port (TLS, server name $lan) · content relay: $lan:$content_port · development CA: target/dev-tls/dev-ca.crt"
   echo "core for the phones: SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh ios dev (or android)"
 else
   echo "api: http://127.0.0.1:$api_port (server name api.localhost) · delivery: 127.0.0.1:$delivery_port (server name localhost)"

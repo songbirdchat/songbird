@@ -122,6 +122,56 @@ Test vectors (from `services/proxy/src/link.rs`):
 | `songbird://proxy#user@p.example` | rejected (host) |
 | `https://evil.example/proxy#p.example` | rejected (domain not allowed) |
 
+### 1.4 Link previews through the content relay (D-0222)
+
+The sender's device builds a link's preview. The server never does (§7). The device fetches the page
+through Songbird's content relay, a `songbird-proxy` in `content` mode
+(`services/proxy/src/content.rs`), so the site never learns the device's address.
+
+**Which links.** The first `https` link in a text, with a DNS name containing a dot (no IP
+literal, no user info) on port 443, at most 2,048 bytes. Nothing is fetched when the "Link
+previews" setting is off, when the endpoint names no relay, or while a proxy (§1.1) is set.
+
+**Connection.** The device opens TCP to the relay (`content.<domain>`, port 443), then TLS with SNI
+set to the relay's host, validating its certificate as it validates Songbird's other hosts. Inside
+that session it sends one request and reads the answer up to its blank line:
+
+```
+CONNECT <host>:443 HTTP/1.1\r\nHost: <host>:443\r\n\r\n
+```
+
+- The request is at most 1 KiB. Headers are allowed and ignored.
+- The relay refuses, with `403 Forbidden`:
+  - a port other than 443;
+  - an IP literal;
+  - a name without a dot, or under `localhost`, `local`, `internal`, `lan`, `home` or `arpa`;
+  - a name that resolves to any address that isn't public unicast. Refused ranges: loopback,
+    private, link-local, shared (100.64.0.0/10), documentation, benchmarking, multicast, reserved,
+    unique-local IPv6, 6to4, Teredo, and IPv4-mapped or NAT64 forms of these.
+- It connects to one of the addresses it resolved, never resolving again, and answers
+  `200 Connection Established`.
+- A malformed request gets `400 Bad Request`, and an unreachable site `502 Bad Gateway`. The relay
+  closes after each refusal.
+- A tunnel lasts at most `content.max_tunnel_secs` (default 30 s) and carries at most
+  `content.max_tunnel_bytes` (default 4 MiB) both ways together.
+
+Inside the tunnel the device runs TLS 1.3 with the site, end to end, validated against Mozilla's
+roots, with SNI set to the site's host. It sends one HTTP/1.1 `GET` with no cookies, no referrer and
+a generic user agent. The relay sees the site's host name and nothing else. The site sees the
+relay's address.
+
+**Reading the page.** Redirects are followed up to 3 times, to `https` links that pass the same
+checks, each through a new tunnel. Only a `200` answer with `text/html` or `application/xhtml+xml`
+is read, and only its first 256 KiB. The whole fetch is bounded by 10 s.
+
+The title is the first non-empty of `og:title`, `twitter:title` and `<title>`. The description is
+the first of `og:description`, `twitter:description` and `description`. Both are read from the
+head, with character references decoded and whitespace folded. They are cut to 300 and 600 bytes.
+
+**In the message.** The preview goes in `Message.previews` (§5): the link as the text has it,
+the title and the description. Recipients show a preview only for a link that appears in the text,
+so a sender can't present one link as another. Recipients never fetch the page.
+
 ## 2. Device authentication and sessions (Prompts 2, 3)
 
 Decision D-0018.
@@ -1864,7 +1914,8 @@ emoticon packs. The kind exists only inside the encrypted manifest (`PackManifes
   5xx, 429) it leaves the provider alone for 30 s. File fetches never move it; they have their
   own budget and run at most 32 at a time (D-0084). Across the cluster, the provider gets at most `provider_per_sec` requests. The
   runbook is `docs/RUNBOOKS/media.md`.
-- No link previews on the server: apps build them (§5).
+- No link previews on the server: the sender's device builds them, fetching the page through the
+  content relay (§1.4).
 
 ## 8. Calls and the call key schedule (Prompt 7)
 

@@ -19,6 +19,19 @@ use crate::{AccountInfo, CoreFailure, MessageStatus, STREAM_BUFFER, SongbirdCore
 // ---------------------------------------------------------------------- the chat list
 
 /// What a chat is.
+/// A link's preview (D-0222): its page's title and description, fetched through Songbird's
+/// content relay.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkPreview {
+    /// The link, as the text has it.
+    pub url: String,
+    /// Its page's title.
+    pub title: String,
+    /// Its page's description (may be empty).
+    pub description: String,
+}
+
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatKind {
@@ -1876,6 +1889,20 @@ impl SongbirdCore {
         self.on_core(move |core| async move { core.message(author, id).await })
             .await
             .map(|m| m.map(MessageEntry::from))
+    }
+
+    /// The preview of the first `https` link in `text`, for the composer; the send carries the
+    /// same one. `None` when "Link previews" is off or there's nothing to show.
+    pub async fn link_preview(&self, text: String) -> Result<Option<LinkPreview>, CoreFailure> {
+        self.on_core(move |core| async move { core.link_preview(text).await })
+            .await
+            .map(|card| {
+                card.map(|c| LinkPreview {
+                    url: c.url,
+                    title: c.title,
+                    description: c.description,
+                })
+            })
     }
 
     /// Sends a text, replying to a message when `reply_author` and `reply_id` are set: its id.

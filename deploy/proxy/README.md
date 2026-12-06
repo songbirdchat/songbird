@@ -61,6 +61,31 @@ cosign verify ghcr.io/songbirdchat/songbird-proxy:$SONGBIRD_PROXY_VERSION \
 - The proxy has no metrics or admin port by design. Check it is up with
   `openssl s_client -connect proxy.example.org:443 -servername proxy.example.org </dev/null`.
 
+## Songbird's content relay (link previews)
+
+The same binary in `content` mode is the relay the apps fetch link previews through (D-0222,
+[`docs/PROTOCOL.md`](../../docs/PROTOCOL.md) §1.4). Songbird runs it at `content.<domain>`. It
+isn't meant for volunteers.
+
+```toml
+mode = "content"
+listen = "0.0.0.0:443"
+[tls]
+cert = "/etc/songbird-proxy/fullchain.pem"
+key = { file = "/etc/songbird-proxy/privkey.pem" }
+# [content]
+# max_tunnel_secs = 30          # 5..=120
+# max_tunnel_bytes = 4194304    # 64 KiB..=64 MiB
+```
+
+- It takes one `CONNECT <host>:443` per connection, and only to a DNS name whose addresses are all
+  public. It never reaches its own network, loopback, private, link-local or reserved ranges,
+  or cloud metadata addresses. It has no `upstream` list.
+- The app's TLS session runs end to end with the site: the relay sees the site's host name, and
+  the site sees the relay's address, never the app's. Like the proxy, it logs nothing.
+- Run it on its own host or network segment, with outbound 443 allowed and nothing internal
+  reachable from it, as defence in depth behind its own address checks.
+
 How it works, for reviewers: [`services/proxy`](../../services/proxy/src/lib.rs),
 the link format in [`docs/PROTOCOL.md`](../../docs/PROTOCOL.md) §1.1, threats in
 [`docs/THREAT_MODEL.md`](../../docs/THREAT_MODEL.md) §3.4.

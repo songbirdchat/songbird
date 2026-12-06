@@ -35,6 +35,7 @@ mod observable;
 mod onboarding;
 mod platform;
 mod prefs;
+mod preview;
 mod profile;
 mod records;
 mod security;

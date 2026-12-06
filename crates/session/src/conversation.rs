@@ -383,11 +383,17 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
                 mine: None,
             };
         }
-        let link = m.previews.into_iter().next().map(|p| LinkCard {
-            url: p.url,
-            title: p.title,
-            description: p.description,
-        });
+        // A card shows only for a link the text itself has, so a sender can't dress one link
+        // up as another (D-0222).
+        let link = m
+            .previews
+            .into_iter()
+            .find(|p| row.text.contains(p.url.as_str()))
+            .map(|p| LinkCard {
+                url: p.url,
+                title: p.title,
+                description: p.description,
+            });
         // The stored text, which an edit replaces; the content keeps the original.
         return MessageBody::Text {
             text: row.text.clone(),
@@ -795,6 +801,14 @@ impl Core {
                 }),
                 ..Default::default()
             });
+        }
+        if let Some(card) = self.preview_to_send(&text).await {
+            message.previews = vec![schema::LinkPreview {
+                url: card.url,
+                title: card.title,
+                description: card.description,
+                image: None,
+            }];
         }
         self.send(chat, message, text).await
     }

@@ -19,6 +19,9 @@ pub struct Endpoint {
     /// A Songbird proxy (`host` or `host:port`, PROTOCOL §1.1) every request to these hosts and
     /// the delivery connection go through; `None` for direct connections.
     pub proxy: Option<String>,
+    /// The content relay link previews are fetched through (`host` or `host:port`, PROTOCOL
+    /// §1.4, D-0222); `None`: previews aren't fetched.
+    pub content_relay: Option<String>,
     /// A development machine's own CA (PEM or DER; D-0215, D-0221), trusted only for this
     /// endpoint's own private addresses and for nothing else. Only a core built with the
     /// `dev-tls` feature takes one; `None` everywhere else.
@@ -142,6 +145,7 @@ impl Endpoint {
             ws_name: format!("ws.{domain}"),
             billing: format!("https://billing.{domain}"),
             proxy: None,
+            content_relay: Some(format!("content.{domain}")),
             dev_ca: None,
         }
     }
@@ -157,6 +161,11 @@ impl Endpoint {
             .into_iter()
             .filter_map(|u| parse_url(u).ok().and_then(|(_, h, ..)| private_ip(&h)))
             .chain(private_ip(&self.ws_name))
+            .chain(
+                self.content_relay
+                    .as_deref()
+                    .and_then(|r| private_ip(relay_host(r))),
+            )
             .collect();
         hosts.sort_unstable();
         hosts.dedup();
@@ -181,6 +190,19 @@ impl Endpoint {
         if self.proxy.is_some() && !(api_tls && billing_tls) {
             // A proxy carries only TLS sessions.
             return Err(EndpointError::Invalid("a proxy needs https addresses"));
+        }
+        if let Some(relay) = &self.content_relay {
+            let host = relay_host(relay);
+            let port_ok = relay
+                .strip_prefix('[')
+                .map_or_else(
+                    || relay.split_once(':').map(|(_, p)| p),
+                    |r| r.split_once("]:").map(|(_, p)| p),
+                )
+                .is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p != 0));
+            if host.is_empty() || host.contains(['/', '@', ' ']) || !port_ok {
+                return Err(EndpointError::Invalid("content relay"));
+            }
         }
         if self.dev_ca.is_some() {
             if !cfg!(feature = "dev-tls") {
@@ -225,6 +247,7 @@ impl Endpoint {
             "api": self.api, "api_name": self.api_name,
             "ws_addr": self.ws_addr, "ws_name": self.ws_name,
             "billing": self.billing, "proxy": self.proxy,
+            "content_relay": self.content_relay,
             "dev_ca": self.dev_ca.as_deref().map(hex),
         })
         .to_string()
@@ -243,12 +266,21 @@ impl Endpoint {
             ws_name: s("ws_name")?,
             billing: s("billing")?,
             proxy: s("proxy"),
+            content_relay: s("content_relay"),
             dev_ca: match s("dev_ca") {
                 Some(h) => Some(unhex(&h)?),
                 None => None,
             },
         })
     }
+}
+
+/// The host of a relay address (`host`, `host:port`, `[v6]:port`).
+fn relay_host(relay: &str) -> &str {
+    if relay.starts_with('[') {
+        return host_of_addr(relay);
+    }
+    relay.split_once(':').map_or(relay, |(h, _)| h)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -346,12 +378,21 @@ mod tests {
             ws_name: "192.168.1.20".into(),
             billing: "https://api.songbird.chat".into(),
             proxy: None,
+            content_relay: Some("192.168.1.20:8444".into()),
             dev_ca: Some(crate::tls::tests::ca().0),
         };
         assert_eq!(Endpoint::from_json(&e.to_json()), Some(e.clone()));
         assert_eq!(
             e.dev_hosts(),
             ["192.168.1.20".parse::<std::net::IpAddr>().unwrap()]
+        );
+        let mut relay = e.clone();
+        relay.content_relay = Some("10.0.0.9".into());
+        assert_eq!(relay.dev_hosts().len(), 2);
+        relay.content_relay = Some("relay:0".into());
+        assert_eq!(
+            relay.validate(),
+            Err(EndpointError::Invalid("content relay"))
         );
         if cfg!(feature = "dev-tls") {
             assert_eq!(e.validate(), Ok(()));

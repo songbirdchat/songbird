@@ -5651,6 +5651,7 @@ dependencies = [
  "songbird-keys",
  "songbird-pow",
  "songbird-proto",
+ "songbird-proxy",
  "songbird-sync",
  "songbird-types",
  "tempfile",

@@ -201,6 +201,8 @@ pub(crate) struct Shared {
     pub(crate) linking: tokio::sync::Mutex<Option<crate::link::Linking>>,
     /// What the screens show.
     pub(crate) views: Arc<Views>,
+    /// Link previews fetched (D-0222).
+    pub(crate) previews: crate::preview::Cache,
 }
 
 /// The core. The app starts one at launch (with PushKit and CallKit on iOS, from the
@@ -257,6 +259,7 @@ impl Core {
             session: Mutex::new(None),
             registering: tokio::sync::Mutex::new(()),
             linking: tokio::sync::Mutex::new(None),
+            previews: crate::preview::Cache::default(),
             views: Views::new(),
         });
         {

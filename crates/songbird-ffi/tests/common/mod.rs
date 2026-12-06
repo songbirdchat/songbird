@@ -423,6 +423,7 @@ timeout_ms = 30000
             ws_name: if tls { "127.0.0.1" } else { "localhost" }.into(),
             billing: "http://127.0.0.1:9".into(),
             proxy: None,
+            content_relay: None,
             dev_ca,
         },
         _dir: dir,

@@ -61,6 +61,7 @@ final class CoreModel {
             wsName: "ws.\(domain)",
             billing: "https://billing.\(domain)",
             proxy: nil,
+            contentRelay: "content.\(domain)",
             media: true,
             devCa: nil
         )

@@ -85,6 +85,9 @@ pub struct CoreConfig {
     pub billing: String,
     /// A Songbird proxy every connection goes through, if set.
     pub proxy: Option<String>,
+    /// The content relay link previews are fetched through (`content.<domain>`, D-0222); `None`:
+    /// no previews are fetched.
+    pub content_relay: Option<String>,
     /// Calls can be joined in this process (the app); `false` without a screen (the
     /// notification extension), where calls ring but aren't joined.
     pub media: bool,
@@ -745,6 +748,7 @@ impl SongbirdCore {
             ws_name: e.ws_name,
             billing: e.billing,
             proxy: e.proxy,
+            content_relay: e.content_relay,
             media,
             dev_ca: e.dev_ca,
         })
@@ -779,6 +783,7 @@ impl SongbirdCore {
                     ws_name: config.ws_name,
                     billing: config.billing,
                     proxy: config.proxy,
+                    content_relay: config.content_relay,
                     dev_ca: config.dev_ca,
                 },
                 media,
@@ -1004,6 +1009,7 @@ mod tests {
             ws_name: "ws.songbird.chat".into(),
             billing: "https://billing.songbird.chat".into(),
             proxy: None,
+            content_relay: None,
             media: false,
             dev_ca: None,
         }

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use common::phone::{Phone, text};
 use common::{random_key, servers_with};
-use songbird_session::{CoreEvent, OutgoingFile, Received};
+use songbird_session::{CoreEvent, MessageBody, OutgoingFile, Received};
 use tokio::time::timeout;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -131,4 +131,22 @@ async fn a_core_reaches_the_lan_backend_the_script_runs() {
         .await
         .unwrap();
     assert_eq!(ben.receives(a.id).await, id);
+
+    // Link previews through the content relay the script runs beside them (D-0222): a public
+    // page, fetched with TLS end to end with the site, sent inside the message.
+    if ep.content_relay.is_some() {
+        let text = "look at https://www.rust-lang.org/ today".to_owned();
+        let card = ana.core.link_preview(text.clone()).await.unwrap();
+        let card = card.expect("no preview through the relay");
+        assert_eq!(card.url, "https://www.rust-lang.org/");
+        assert!(card.title.contains("Rust"), "{card:?}");
+        let id = ana.core.send_text(b.id, text, None).await.unwrap();
+        assert_eq!(ben.receives(a.id).await, id);
+        let got = ben.core.message(a.id, id).await.unwrap().unwrap();
+        assert!(
+            matches!(&got.body, MessageBody::Text { link: Some(l), .. } if *l == card),
+            "{:?}",
+            got.body
+        );
+    }
 }

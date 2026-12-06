@@ -41,6 +41,7 @@ class SongbirdApplication : Application() {
             wsName = "ws.$domain",
             billing = "https://billing.$domain",
             proxy = null,
+            contentRelay = "content.$domain",
             media = true,
             devCa = null,
         )
