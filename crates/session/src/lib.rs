@@ -15,6 +15,7 @@ mod account;
 mod actor;
 mod answers;
 mod calls;
+mod calls_log;
 mod chats;
 mod contacts;
 mod conversation;
@@ -24,9 +25,11 @@ mod endpoint;
 mod groups;
 mod http;
 mod kv;
+mod leaving;
 mod link;
 mod media;
 mod net;
+mod notify;
 mod observable;
 mod onboarding;
 mod platform;
@@ -60,7 +63,9 @@ pub use crate::link::{
     DeviceInfo, LINK_SCHEME, LinkStep, MAX_DEVICE_NAME_CHARS, PasskeyAssertion, PasskeyChallenge,
     link_code, parse_link_code,
 };
+pub use crate::calls_log::{CallDirection, CallLinkInfo, CallRecord, MAX_HISTORY, MAX_LINK_NAME};
 pub use crate::media::OutgoingFile;
+pub use crate::notify::{Notice, NoticeKind, PRIVATE_TITLE};
 pub use crate::onboarding::{Found, InviteAllowance, check_username};
 pub use crate::prefs::ServerSettings;
 pub use crate::profile::{Known, MyProfile, StatusLine};

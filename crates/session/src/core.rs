@@ -144,6 +144,8 @@ pub enum CoreEvent {
     Received(Received),
     /// This device's keys and device list are on the server: others can write to it.
     Published,
+    /// Something to show as a notification, decided by the notification rules.
+    Notice(crate::notify::Notice),
 }
 
 /// The core's vault items.
@@ -187,8 +189,8 @@ pub(crate) struct Shared {
     lifecycle: Arc<Observable<Lifecycle>>,
     account: Observable<Option<Account>>,
     pub(crate) link: Arc<Observable<Link>>,
-    call: Arc<Observable<Option<CallState>>>,
-    events: broadcast::Sender<CoreEvent>,
+    pub(crate) call: Arc<Observable<Option<CallState>>>,
+    pub(crate) events: broadcast::Sender<CoreEvent>,
     vault: Mutex<Option<Arc<Vault>>>,
     session: Mutex<Option<Arc<Session>>>,
     /// One registration (or link) at a time.
@@ -472,6 +474,41 @@ impl Core {
         }
     }
 
+    /// Erases the account from this device (it was deleted, or this linked device logs itself
+    /// out): the session closes, the vault is emptied (the store's key with it) and the store's
+    /// files are removed. The core stays up, with no account, so the device can register or be
+    /// linked again.
+    pub(crate) fn erase_here(&self) -> Result<(), CoreError> {
+        let session = self
+            .shared
+            .session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(s) = session {
+            if let Some(rt) = &self.runtime {
+                let _rt = rt.enter();
+                s.calls.stop();
+                s.delivery.stop();
+            }
+            let thread = s
+                .thread
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            drop(s);
+            drop(thread);
+        }
+        self.shared.link.set(Link::Off);
+        self.shared.account.set(None);
+        self.shared.views.reset();
+        if let Some(v) = self.shared.vault() {
+            v.clear()?;
+        }
+        self.shared.forget_store();
+        Ok(())
+    }
+
     fn shut_down(&self) {
         self.shared.lifecycle.set(Lifecycle::Stopped);
         let session = self
@@ -673,6 +710,7 @@ pub(crate) async fn open_session(
             records,
             net,
             actor: actor.clone(),
+            events: shared.events.clone(),
         },
     });
     delivery.start(account.device, &device_seed, inbox)?;

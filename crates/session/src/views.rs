@@ -37,6 +37,10 @@ pub(crate) struct Views {
     pub(crate) sync_problem: Observable<Option<String>>,
     /// The conversation a screen has open.
     pub(crate) conversation: Observable<Conversation>,
+    /// The call history, newest first.
+    pub(crate) calls: Observable<Vec<crate::calls_log::CallRecord>>,
+    /// Whether the app is in front (a chat open in front isn't notified).
+    pub(crate) focus: crate::notify::Focus,
     dirty: Notify,
 }
 
@@ -49,6 +53,8 @@ impl Views {
             contacts: Observable::new(Vec::new()),
             sync_problem: Observable::new(None),
             conversation: Observable::new(Conversation::default()),
+            calls: Observable::new(Vec::new()),
+            focus: crate::notify::Focus::default(),
             dirty: Notify::new(),
         })
     }
@@ -72,5 +78,6 @@ impl Views {
         self.contacts.set(Vec::new());
         self.sync_problem.set(None);
         self.conversation.set(Conversation::default());
+        self.calls.set(Vec::new());
     }
 }

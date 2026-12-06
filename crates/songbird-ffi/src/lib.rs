@@ -489,6 +489,48 @@ pub enum CoreEvent {
     Published,
     /// The reader fell behind and missed events: read the chats again.
     Lagged,
+    /// Something to show as a notification (the notification rules decided it).
+    Notice { notice: Notification },
+}
+
+/// What a notification is about.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Message,
+    Reaction,
+    Call,
+}
+
+/// A notification to show: one per chat, a newer one replacing the older.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notification {
+    pub chat: Vec<u8>,
+    pub kind: NoticeKind,
+    pub title: String,
+    pub body: String,
+    pub silent: bool,
+    /// The message tone or ringtone (SET-14), by name.
+    pub tone: String,
+}
+
+impl From<songbird_session::Notice> for Notification {
+    fn from(n: songbird_session::Notice) -> Self {
+        use songbird_session::NoticeKind as K;
+        Self {
+            chat: n.chat.to_vec(),
+            kind: match n.kind {
+                K::Message => NoticeKind::Message,
+                K::Reaction => NoticeKind::Reaction,
+                K::Call => NoticeKind::Call,
+            },
+            title: n.title,
+            body: n.body,
+            silent: n.silent,
+            tone: n.tone,
+        }
+    }
 }
 
 impl From<songbird_session::CoreEvent> for CoreEvent {
@@ -497,6 +539,7 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
         let chat = |c: [u8; 16]| Self::ChatChanged { chat: c.to_vec() };
         match e {
             E::Published => Self::Published,
+            E::Notice(n) => Self::Notice { notice: n.into() },
             E::Received(r) => match r {
                 Received::Message(m) => Self::Message { message: m.into() },
                 Received::Status { id, status } => Self::Status {

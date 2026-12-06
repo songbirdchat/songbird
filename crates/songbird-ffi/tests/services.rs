@@ -21,7 +21,8 @@ use common::{random_key, servers};
 use std::time::Duration;
 use tokio::time::timeout;
 use songbird_session::{
-    Audience, CoreError, CoreEvent, Found, MessageBody, OutgoingFile, Received, SavedContact,
+    Audience, CoreError, CoreEvent, Found, MessageBody, NoticeKind, OutgoingFile, Received,
+    SavedContact,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -104,6 +105,15 @@ async fn the_services_work_end_to_end_with_no_ui() {
         .unwrap();
     let got = ben.receives(a.id).await;
     assert_eq!(got, hello);
+    // Ben's app isn't in front: the message notifies, as the rules decide.
+    let notice = ben
+        .event(30, |e| match e {
+            CoreEvent::Notice(n) if n.chat == a.id => Some(n.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!((notice.kind, notice.body.as_str()), (NoticeKind::Message, "hello ben"));
+    assert!(!notice.silent);
     let row = ben
         .chats_until(|l| l.iter().find(|c| c.id == a.id && c.unread == 1).cloned())
         .await;
@@ -155,6 +165,15 @@ async fn the_services_work_end_to_end_with_no_ui() {
             .then_some(())
     })
     .await;
+    // A reaction to one of ben's messages notifies him (GAP-21).
+    let notice = ben
+        .event(30, |e| match e {
+            CoreEvent::Notice(n) if n.kind == NoticeKind::Reaction => Some(n.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(notice.chat, a.id);
+    assert_eq!(notice.body, "Ana reacted 👍 to your message");
     ana.conversation_until(|m| {
         m.iter()
             .find(|x| x.id == reply && x.reactions.iter().any(|r| r.emoji == "👍" && r.mine))
@@ -211,6 +230,23 @@ async fn the_services_work_end_to_end_with_no_ui() {
     ana.core.set_starred(b.id, b.id, reply, true).unwrap();
     let starred = ana.core.starred().await.unwrap();
     assert_eq!(starred.iter().map(|m| m.id).collect::<Vec<_>>(), [reply]);
+    // A pinned message: the chat's pinned list on both sides (GAP-18).
+    ana.core.pin(b.id, b.id, reply, 24 * 3600, false).await.unwrap();
+    let pins = ana.core.pinned(b.id).await.unwrap();
+    assert_eq!(pins.iter().map(|m| m.id).collect::<Vec<_>>(), [reply]);
+    assert!(pins[0].pinned && pins[0].starred);
+    let at_ben = timeout(Duration::from_secs(20), async {
+        loop {
+            let p = ben.core.pinned(a.id).await.unwrap();
+            if !p.is_empty() {
+                return p;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the pin didn't reach ben");
+    assert_eq!(at_ben[0].id, reply);
     ana.core.set_pinned(b.id, true).unwrap();
     ana.core.set_muted_until(b.id, u64::MAX).unwrap();
     ana.core.set_chat_theme(b.id, 3).unwrap();
@@ -355,6 +391,26 @@ async fn the_services_work_end_to_end_with_no_ui() {
     assert_eq!(file, photo);
     let shown = ben.core.message(a.id, got).await.unwrap().unwrap();
     assert!(matches!(&shown.body, MessageBody::File { name, size, .. } if name == "notes.bin" && *size == 40_000));
+
+    // --- Call links: made, listed, described, revoked.
+    let link = ana
+        .core
+        .create_call_link("Standup".into(), true, true)
+        .await
+        .unwrap();
+    assert!(link.url.contains('#') && link.lobby && link.video);
+    let links = ana.core.call_links().await.unwrap();
+    assert_eq!(links.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Standup"]);
+    let described = ana.core.describe_call_link(link.url.clone()).await.unwrap().unwrap();
+    assert_eq!(described.name, "Standup");
+    let elsewhere = ben.core.describe_call_link(link.url.clone()).await.unwrap().unwrap();
+    assert!(elsewhere.name.is_empty(), "only its maker knows its name");
+    assert_eq!(ana.core.describe_call_link("hello".into()).await.unwrap(), None);
+    assert!(matches!(
+        ana.core.create_call_link("  ".into(), false, false).await,
+        Err(CoreError::Invalid(_))
+    ));
+    ana.core.revoke_call_link(link.url).await.unwrap();
 
     // The core owns a runtime, so it stops (and drops) off the test's async threads.
     for p in [ana, ben, cy] {

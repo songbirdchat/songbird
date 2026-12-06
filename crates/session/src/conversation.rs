@@ -1116,6 +1116,27 @@ impl Core {
         Ok(out)
     }
 
+    /// The chat's pinned messages still pinned now, the one pinned longest first (GAP-18: the
+    /// pinned banner and list).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn pinned(&self, chat: [u8; 16]) -> Result<Vec<MessageItem>, CoreError> {
+        let s = self.session()?;
+        let set: HashSet<_> = stars(&s.records, &chat).into_iter().collect();
+        Ok(s.actor
+            .with(move |m| {
+                let mut rows = Vec::new();
+                for (author, id, _) in m.pins(&chat)? {
+                    if let Some(r) = m.store.message(&author, &id)? {
+                        rows.push(r);
+                    }
+                }
+                items(m, rows, &set)
+            })
+            .await??)
+    }
+
     /// Nudges `account` (their device buzzes), unless nudges are off for this account or for
     /// their chat. The answer is how many of their devices got it.
     ///

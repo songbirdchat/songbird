@@ -15,7 +15,8 @@ use crate::delivery::Link;
 use crate::net::CoreNet;
 use crate::records::{self, Records};
 use crate::views::Views;
-use crate::{chats, contacts, conversation, groups, kv, prefs, profile};
+use crate::core::CoreEvent;
+use crate::{chats, contacts, conversation, groups, kv, notify, prefs, profile};
 
 /// How often the views are rebuilt with nothing else happening.
 const TICK: Duration = Duration::from_secs(60);
@@ -63,6 +64,7 @@ pub(crate) async fn start(
         .unwrap_or_default();
     views.profile.set(me);
     contacts::reload(records, &views.contacts);
+    crate::calls_log::load(actor, &views.calls).await;
     // The main phone records its profile key and profile when none is recorded yet (the account's
     // first start, or one from before they were synced); a linked device waits for the sync.
     if primary {
@@ -119,6 +121,45 @@ pub(crate) async fn start(
             move |e| problem_views.sync_problem.set(Some(records::explain(e).to_owned())),
         );
     }
+    // An incoming call rings as a notice (the desktop shows it; the phones' call screens
+    // come from CallKit and the Android call style).
+    {
+        let mut calls = shared.call.changes();
+        let events = shared.events.clone();
+        let weak_actor = actor.downgrade();
+        let weak_records = Arc::downgrade(records);
+        let views = Arc::clone(&views);
+        shared.handle.spawn(async move {
+            let mut rang: Option<[u8; 16]> = None;
+            let mut recorder = crate::calls_log::Recorder::default();
+            while let Some(state) = calls.next().await {
+                if let Some(record) = recorder.see(state.as_ref(), chats::now_ms())
+                    && let Some(actor) = weak_actor.upgrade()
+                {
+                    crate::calls_log::keep(&actor, &views.calls, record).await;
+                }
+                let incoming = state.filter(|c| c.phase == crate::calls::CallPhase::Incoming);
+                let Some(call) = incoming else {
+                    rang = None;
+                    continue;
+                };
+                if rang == Some(call.id) {
+                    continue;
+                }
+                rang = Some(call.id);
+                let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
+                else {
+                    return;
+                };
+                let Some(chat) = call.group.or(call.peer) else { continue };
+                if let Some(n) =
+                    notify::for_call(&actor, &records, &views, &views.focus, chat, call.video).await
+                {
+                    let _ = events.send(CoreEvent::Notice(n));
+                }
+            }
+        });
+    }
     let _ = net;
 }
 
@@ -129,6 +170,7 @@ pub(crate) struct Hooks {
     pub(crate) records: Arc<Records>,
     pub(crate) net: CoreNet,
     pub(crate) actor: Actor,
+    pub(crate) events: tokio::sync::broadcast::Sender<CoreEvent>,
 }
 
 /// Accounts whose profile this process fetched already (once each, then on their notice).
@@ -173,6 +215,21 @@ impl Hooks {
             Received::Joined { group } => groups::mark(&self.records, group, true),
             Received::RemovedFromGroup { group } => groups::mark(&self.records, group, false),
             _ => {}
+        }
+        if matches!(r, Received::Message(_) | Received::Reaction { .. }) {
+            let (actor, records, views, events, r) = (
+                self.actor.clone(),
+                Arc::clone(&self.records),
+                Arc::clone(&self.views),
+                self.events.clone(),
+                r.clone(),
+            );
+            tokio::spawn(async move {
+                if let Some(n) = notify::for_received(&actor, &records, &views, &views.focus, &r).await
+                {
+                    let _ = events.send(CoreEvent::Notice(n));
+                }
+            });
         }
         self.views.touch();
     }

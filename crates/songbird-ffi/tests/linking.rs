@@ -138,6 +138,45 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     ben.core.refresh_profile(a.id).await.unwrap();
     assert_eq!(ben.core.known(a.id).await.unwrap().name, "Ana");
 
+    // With a two-step PIN, a second desktop needs it: the wrong one is refused, the right one
+    // links. That desktop then logs itself out.
+    let mut desk2 = Phone::start("ana's laptop", data.path().join("desk2"), ep).await;
+    ana.core.set_pin("482915".into()).await.unwrap();
+    assert!(matches!(desk.core.set_pin("123456".into()).await, Err(CoreError::Refused(_))));
+    assert!(matches!(ana.core.set_pin("12".into()).await, Err(CoreError::Invalid(_))));
+    let code = desk2.core.link_code().await.unwrap();
+    let desktop = async {
+        assert_eq!(desk2.core.accept_link().await.unwrap(), LinkStep::NeedsFactor);
+        assert_eq!(
+            desk2.core.link_with_pin("000000".into()).await.unwrap(),
+            LinkStep::WrongFactor
+        );
+        desk2.core.link_with_pin("482915".into()).await.unwrap()
+    };
+    let (step, linked) = tokio::join!(desktop, ana.core.link_device(code));
+    linked.unwrap();
+    let LinkStep::Linked(d2) = step else {
+        panic!("the laptop wasn't linked with the PIN");
+    };
+    assert_eq!(d2.id, a.id);
+    assert_eq!(ana.core.devices().await.unwrap().len(), 3);
+    ana.core.clear_pin().await.unwrap();
+    assert!(matches!(
+        ana.core.forget_this_device(),
+        Err(CoreError::Invalid(_))
+    ));
+    desk2.core.forget_this_device().unwrap();
+    assert_eq!(desk2.core.account().get(), None);
+    assert_eq!(desk2.core.lifecycle().get(), songbird_session::Lifecycle::Ready);
+    // Logged out here, it can be linked again; the phone removes it from the list.
+    assert!(desk2.core.link_code().await.is_ok());
+    desk2.core.cancel_link().await;
+    ana.core.remove_device(d2.device).await.unwrap();
+
+    // The account report says what the server holds, without message content.
+    let report = ana.core.account_report().await.unwrap();
+    assert!(report.contains("devices"));
+
     // The phone logs the desktop out.
     ana.core.remove_device(d.device).await.unwrap();
     let left = ana.core.devices().await.unwrap();
@@ -148,7 +187,14 @@ async fn the_phone_links_a_desktop_that_never_registers() {
         Err(CoreError::Invalid("this phone can't log itself out"))
     );
 
-    for p in [ana, desk, ben] {
+    // Deleting the account erases it from the phone; the core stays up with no account.
+    ana.core.delete_account().await.unwrap();
+    assert_eq!(ana.core.account().get(), None);
+    assert!(ana.core.chats().get().is_empty());
+    assert!(matches!(ana.core.devices().await, Err(CoreError::NoAccount)));
+    assert!(matches!(ben.core.find(ana_name.clone()).await, Err(CoreError::Refused(_))));
+
+    for p in [ana, desk, ben, desk2] {
         let Phone { core, .. } = p;
         tokio::task::spawn_blocking(move || core.stop()).await.unwrap();
     }

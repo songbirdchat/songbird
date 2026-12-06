@@ -231,6 +231,7 @@ impl Core {
             })
             .await??;
         self.shared().views.touch();
+        crate::profile::share_key(&s.actor, &s.records).await;
         self.republish_profile(false).await
     }
 

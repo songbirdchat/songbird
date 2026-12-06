@@ -1137,6 +1137,7 @@ pub(crate) struct Streams {
     profile: Arc<EventSubscription<Profile>>,
     contacts: Arc<EventSubscription<ContactList>>,
     sync: Arc<EventSubscription<SyncProblem>>,
+    calls: Arc<EventSubscription<CallHistory>>,
 }
 
 impl Streams {
@@ -1148,10 +1149,12 @@ impl Streams {
             profile: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             contacts: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             sync: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+            calls: Arc::new(EventSubscription::new(STREAM_BUFFER)),
         }
     }
 
     pub(crate) fn feed(&self, core: &Core) {
+        feed(core, core.call_history().changes(), &self.calls, CallHistory::from);
         feed(core, core.chats().changes(), &self.chats, |c| ChatList {
             chats: c.into_iter().map(ChatEntry::from).collect(),
         });
@@ -1242,6 +1245,87 @@ impl From<core::DeviceInfo> for Device {
             primary: d.primary,
             this_device: d.this_device,
             pending: d.pending,
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------- calls tab
+
+/// Which way a call went.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallDirection {
+    Incoming,
+    Outgoing,
+    Missed,
+    Failed,
+}
+
+/// One call in the history.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallEntry {
+    pub id: Vec<u8>,
+    pub chat: Vec<u8>,
+    pub group: bool,
+    pub video: bool,
+    pub direction: CallDirection,
+    pub at_ms: u64,
+    pub secs: u32,
+}
+
+/// The call history, newest first.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallHistory {
+    pub calls: Vec<CallEntry>,
+}
+
+impl From<Vec<core::CallRecord>> for CallHistory {
+    fn from(list: Vec<core::CallRecord>) -> Self {
+        use core::CallDirection as D;
+        Self {
+            calls: list
+                .into_iter()
+                .map(|r| CallEntry {
+                    id: r.id.to_vec(),
+                    chat: r.chat.to_vec(),
+                    group: r.group,
+                    video: r.video,
+                    direction: match r.direction {
+                        D::Incoming => CallDirection::Incoming,
+                        D::Outgoing => CallDirection::Outgoing,
+                        D::Missed => CallDirection::Missed,
+                        D::Failed => CallDirection::Failed,
+                    },
+                    at_ms: r.at_ms,
+                    secs: r.secs,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A call link this device made.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallLink {
+    pub url: String,
+    pub name: String,
+    pub video: bool,
+    pub lobby: bool,
+    pub expires_ms: u64,
+}
+
+impl From<core::CallLinkInfo> for CallLink {
+    fn from(l: core::CallLinkInfo) -> Self {
+        Self {
+            url: l.url,
+            name: l.name,
+            video: l.video,
+            lobby: l.lobby,
+            expires_ms: l.expires_ms,
         }
     }
 }
@@ -2226,5 +2310,118 @@ impl SongbirdCore {
         let device = id16(&device, "the device")?;
         self.on_core(move |core| async move { core.remove_device(device).await })
             .await
+    }
+
+    // ------------------------------------------------------------------ notifications
+
+    /// The app came to the front or went away (a chat open in front isn't notified).
+    pub fn set_app_focused(&self, focused: bool) -> Result<(), CoreFailure> {
+        self.core()?.set_app_focused(focused);
+        Ok(())
+    }
+
+    /// The app icon's badge: unread messages in chats that aren't muted or archived.
+    pub fn badge(&self) -> Result<u32, CoreFailure> {
+        Ok(self.core()?.badge())
+    }
+
+    // ------------------------------------------------------------------ calls tab
+
+    /// The call history now.
+    pub fn call_history(&self) -> CallHistory {
+        self.core()
+            .map(|c| CallHistory::from(c.call_history().get()))
+            .unwrap_or(CallHistory { calls: Vec::new() })
+    }
+
+    /// The call history from now on.
+    #[ffi_stream(item = CallHistory)]
+    pub fn call_histories(&self) -> Arc<EventSubscription<CallHistory>> {
+        Arc::clone(&self.views.calls)
+    }
+
+    /// Removes calls from the history (empty: all of them).
+    pub async fn clear_call_history(&self, ids: Vec<Vec<u8>>) -> Result<(), CoreFailure> {
+        let ids = if ids.is_empty() {
+            None
+        } else {
+            Some(
+                ids.iter()
+                    .map(|i| id16(i, "the call"))
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        };
+        self.on_core(move |core| async move { core.clear_call_history(ids).await })
+            .await
+    }
+
+    /// Makes a call link.
+    pub async fn create_call_link(
+        &self,
+        name: String,
+        video: bool,
+        lobby: bool,
+    ) -> Result<CallLink, CoreFailure> {
+        self.on_core(move |core| async move { core.create_call_link(name, video, lobby).await })
+            .await
+            .map(CallLink::from)
+    }
+
+    /// The call links this device made.
+    pub async fn call_links(&self) -> Result<Vec<CallLink>, CoreFailure> {
+        self.on_core(|core| async move { core.call_links().await })
+            .await
+            .map(|v| v.into_iter().map(CallLink::from).collect())
+    }
+
+    /// Revokes a call link this device made.
+    pub async fn revoke_call_link(&self, url: String) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.revoke_call_link(url).await })
+            .await
+    }
+
+    /// Whether a text is a call link, and its name when this device made it.
+    pub async fn describe_call_link(&self, url: String) -> Result<Option<CallLink>, CoreFailure> {
+        self.on_core(move |core| async move { core.describe_call_link(url).await })
+            .await
+            .map(|l| l.map(CallLink::from))
+    }
+
+    /// A chat's pinned messages.
+    pub async fn pinned(&self, chat: Vec<u8>) -> Result<Vec<MessageEntry>, CoreFailure> {
+        let chat = id16(&chat, "the chat")?;
+        self.on_core(move |core| async move { core.pinned(chat).await })
+            .await
+            .map(|v| v.into_iter().map(MessageEntry::from).collect())
+    }
+
+    // ------------------------------------------------------------------ the account
+
+    /// Sets the two-step PIN.
+    pub async fn set_pin(&self, pin: String) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.set_pin(pin).await })
+            .await
+    }
+
+    /// Turns the two-step PIN off.
+    pub async fn clear_pin(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.clear_pin().await }).await
+    }
+
+    /// What the server holds about the account (pretty JSON).
+    pub async fn account_report(&self) -> Result<String, CoreFailure> {
+        self.on_core(|core| async move { core.account_report().await })
+            .await
+    }
+
+    /// Deletes the account (the main phone), then erases it here.
+    pub async fn delete_account(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move { core.delete_account().await })
+            .await
+    }
+
+    /// On a linked device: logs this device out and erases the account here.
+    pub fn forget_this_device(&self) -> Result<(), CoreFailure> {
+        Ok(self.core()?.forget_this_device()?)
     }
 }

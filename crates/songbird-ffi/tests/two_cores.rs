@@ -32,7 +32,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use songbird_ffi::media::{AudioInput, LiveKitMedia};
 use songbird_session::{
-    Account, CallError, CallPhase, CallState, Changes, Config, Core, CoreError, CoreEvent,
+    Account, CallDirection, CallError, CallPhase, CallState, Changes, Config, Core, CoreError, CoreEvent,
     EndReason, Endpoint, Lifecycle, Link, MessengerError, Platform, PlatformError, Received,
     Status, VaultKey,
 };
@@ -369,6 +369,25 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
     for t in tones {
         t.abort();
     }
+
+    // --- The history records each side's call as it ended (PHX-M2: the Calls tab).
+    let history = until(&mut bob.core().call_history().changes(), 10, |h| {
+        h.iter().find(|r| r.id == call).cloned()
+    })
+    .await;
+    assert_eq!((history.chat, history.direction), (a.id, CallDirection::Incoming));
+    assert!(!history.group && !history.video);
+    let history = until(&mut alice.core().call_history().changes(), 10, |h| {
+        h.iter().find(|r| r.id == call).cloned()
+    })
+    .await;
+    assert_eq!((history.chat, history.direction), (b.id, CallDirection::Outgoing));
+    // Carol's call to a busy bob is in her history as an outgoing call that never connected.
+    let busy_call = until(&mut carol.core().call_history().changes(), 10, |h| {
+        h.first().cloned()
+    })
+    .await;
+    assert_eq!((busy_call.direction, busy_call.secs), (CallDirection::Outgoing, 0));
 
     // --- A restarted core keeps its account, its keys and its messages.
     alice.restart().await;

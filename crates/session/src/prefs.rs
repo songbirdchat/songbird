@@ -45,7 +45,7 @@ pub(crate) fn reload(
 }
 
 /// A server-enforced setting's write; a parent's rules may keep it as it is.
-async fn put(net: &CoreNet, path: &str, body: serde_json::Value) -> Result<(), CoreError> {
+pub(crate) async fn put(net: &CoreNet, path: &str, body: serde_json::Value) -> Result<(), CoreError> {
     let r = answers::call(net, "PUT", path, Some(body.to_string().into_bytes())).await?;
     if (200..300).contains(&r.status) {
         Ok(())

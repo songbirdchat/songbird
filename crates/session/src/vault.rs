@@ -135,6 +135,19 @@ impl Vault {
         Ok(())
     }
 
+    /// Removes every item, in one write: with the store's key gone, what the store held can't be
+    /// read again even where its file outlives the erase.
+    ///
+    /// # Errors
+    /// [`VaultError::Io`].
+    pub(crate) fn clear(&self) -> Result<(), VaultError> {
+        let mut items = self.items();
+        let next = Items::new();
+        self.write(&next)?;
+        *items = next;
+        Ok(())
+    }
+
     /// Sets `name` to `value`.
     ///
     /// # Errors

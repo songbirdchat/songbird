@@ -1,0 +1,388 @@
+//! What deserves a notification, decided on the device (the NSH app's `features/notify.rs`,
+//! D-0098). The server never learns which chats are muted or what the user turned off; it only
+//! wakes the device. The core decides and hands the app a [`Notice`] on the event broadcast; the
+//! app shows it with the system (and the iOS extension, which can't run the core, mirrors the
+//! same rules from the App Group preferences).
+//!
+//! The rules: a message notifies when its kind is on (direct or group), the chat isn't muted and
+//! the user isn't reading it; a reaction to one of the user's own messages likewise, under its
+//! own switches (GAP-21: the NSH app had the rule but nothing produced the event); a call rings
+//! even in a muted chat or an open one (it needs an answer), unless calls are off. Hiding
+//! notification content (or a locked chat) shows only "Songbird" and "New message".
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use songbird_app_core::messenger::Received;
+
+use crate::actor::Core as Messenger;
+
+use crate::chats::{self, ChatKind};
+use crate::profile::{self, Names};
+use crate::records::Records;
+use crate::settings::Settings;
+use crate::views::Views;
+use crate::{kv, wire};
+
+/// What a notice is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Message,
+    Reaction,
+    Call,
+}
+
+/// A notification to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The chat it is about (one notice per chat: a newer one replaces the older).
+    pub chat: [u8; 16],
+    pub kind: NoticeKind,
+    pub title: String,
+    pub body: String,
+    /// No sound (the user turned sounds off, or the tone is "None").
+    pub silent: bool,
+    /// The sound: the message tone, or the ringtone for a call.
+    pub tone: String,
+}
+
+/// The title shown when content is hidden.
+pub const PRIVATE_TITLE: &str = "Songbird";
+
+/// Something that may deserve a notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// A message from someone else (`sender` named in groups).
+    Message { sender: String, preview: String },
+    /// Someone reacted to one of the user's messages.
+    Reaction { sender: String, emoji: String },
+    /// An incoming call.
+    Call { video: bool },
+}
+
+/// What the rules need to know of the chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChatFacts {
+    pub(crate) id: [u8; 16],
+    pub(crate) group: bool,
+    pub(crate) title: String,
+    pub(crate) muted: bool,
+    pub(crate) locked: bool,
+}
+
+/// Whether and what to notify for `event` in `chat`; `reading`: the app is in front with this
+/// chat open.
+pub(crate) fn decide(
+    event: &Event,
+    chat: &ChatFacts,
+    s: &Settings,
+    reading: bool,
+) -> Option<Notice> {
+    let (kind, body) = match event {
+        Event::Message { sender, preview } => {
+            let on = if chat.group {
+                s.notify_groups
+            } else {
+                s.notify_messages
+            };
+            if !on || chat.muted || reading {
+                return None;
+            }
+            let body = if chat.group {
+                format!("{sender}: {preview}")
+            } else {
+                preview.clone()
+            };
+            (NoticeKind::Message, body)
+        }
+        Event::Reaction { sender, emoji } => {
+            let on = if chat.group {
+                s.reactions_groups
+            } else {
+                s.reactions_messages
+            };
+            if !on || chat.muted || reading {
+                return None;
+            }
+            (
+                NoticeKind::Reaction,
+                format!("{sender} reacted {emoji} to your message"),
+            )
+        }
+        Event::Call { video } => {
+            if !s.notify_calls {
+                return None;
+            }
+            let what = if *video { "video" } else { "voice" };
+            (NoticeKind::Call, format!("Incoming {what} call"))
+        }
+    };
+    let (title, body) = if s.hide_notification_content || chat.locked {
+        let generic = if kind == NoticeKind::Call {
+            "Incoming call"
+        } else {
+            "New message"
+        };
+        (PRIVATE_TITLE.to_owned(), generic.to_owned())
+    } else {
+        (chat.title.clone(), body)
+    };
+    let tone = if kind == NoticeKind::Call {
+        s.ringtone.clone()
+    } else {
+        s.message_tone.clone()
+    };
+    Some(Notice {
+        chat: chat.id,
+        kind,
+        title,
+        body,
+        silent: !s.notify_sound || tone == "None",
+        tone,
+    })
+}
+
+/// Whether the app is in front (the app says so as it comes and goes).
+#[derive(Debug, Default)]
+pub(crate) struct Focus(AtomicBool);
+
+impl Focus {
+    pub(crate) fn set(&self, focused: bool) {
+        self.0.store(focused, Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// The chat's facts and the sender's name, read on the actor.
+fn facts(
+    m: &Messenger,
+    records_muted: bool,
+    chat: &[u8; 16],
+    sender: &[u8; 16],
+) -> Option<(ChatFacts, String)> {
+    let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
+    let row = m.store.chats().ok()?.into_iter().find(|c| c.id == *chat)?;
+    let title = if row.group {
+        let t = m.group_title(chat).unwrap_or_default();
+        if t.trim().is_empty() { "Group".to_owned() } else { t }
+    } else {
+        profile::display_name(&names, chat)
+    };
+    Some((
+        ChatFacts {
+            id: *chat,
+            group: row.group,
+            title,
+            muted: records_muted,
+            locked: locked.contains(&wire::hex(chat)),
+        },
+        profile::display_name(&names, sender),
+    ))
+}
+
+/// The notice `r` deserves, if any (a message from someone else, a reaction to one of this
+/// account's messages).
+pub(crate) async fn for_received(
+    actor: &crate::actor::Actor,
+    records: &Records,
+    views: &Views,
+    focus: &Focus,
+    r: &Received,
+) -> Option<Notice> {
+    let me = actor.with(|m| m.local().account).await.ok()?;
+    let (chat, sender, event) = match r {
+        Received::Message(row) if row.author != me => {
+            let body = crate::conversation::body_of(row, false);
+            (
+                row.chat,
+                row.author,
+                Event::Message {
+                    sender: String::new(),
+                    preview: crate::conversation::preview(&body),
+                },
+            )
+        }
+        Received::Reaction {
+            author,
+            id,
+            reactor,
+            emoji,
+        } if *author == me && *reactor != me && !emoji.is_empty() => {
+            let (author, id) = (*author, *id);
+            let chat = actor
+                .with(move |m| m.store.message(&author, &id).ok().flatten().map(|r| r.chat))
+                .await
+                .ok()
+                .flatten()?;
+            (
+                chat,
+                *reactor,
+                Event::Reaction {
+                    sender: String::new(),
+                    emoji: emoji.clone(),
+                },
+            )
+        }
+        _ => return None,
+    };
+    notice(actor, records, views, focus, chat, sender, event).await
+}
+
+/// The notice for an incoming call from `peer` (1:1) or in `group`.
+pub(crate) async fn for_call(
+    actor: &crate::actor::Actor,
+    records: &Records,
+    views: &Views,
+    focus: &Focus,
+    chat: [u8; 16],
+    video: bool,
+) -> Option<Notice> {
+    notice(actor, records, views, focus, chat, chat, Event::Call { video }).await
+}
+
+async fn notice(
+    actor: &crate::actor::Actor,
+    records: &Records,
+    views: &Views,
+    focus: &Focus,
+    chat: [u8; 16],
+    sender: [u8; 16],
+    event: Event,
+) -> Option<Notice> {
+    let muted = chats::states(records)
+        .get(&chat)
+        .is_some_and(|s| s.muted_at(chats::now_ms()));
+    let (facts, name) = actor
+        .with(move |m| facts(m, muted, &chat, &sender))
+        .await
+        .ok()
+        .flatten()?;
+    let event = match event {
+        Event::Message { preview, .. } => Event::Message {
+            sender: name,
+            preview,
+        },
+        Event::Reaction { emoji, .. } => Event::Reaction {
+            sender: name,
+            emoji,
+        },
+        call @ Event::Call { .. } => call,
+    };
+    let reading = focus.get() && views.conversation.get().chat == Some(chat);
+    decide(&event, &facts, &views.settings.get(), reading)
+}
+
+/// The badge: unread messages in chats that aren't muted or archived.
+#[must_use]
+pub(crate) fn badge(list: &[chats::ChatItem]) -> u32 {
+    list.iter()
+        .filter(|c| !c.muted && !c.state.archived && c.kind != ChatKind::Channel)
+        .map(|c| c.unread)
+        .sum()
+}
+
+impl crate::core::Core {
+    /// The app came to the front (`true`) or went away: a chat open in front isn't notified.
+    pub fn set_app_focused(&self, focused: bool) {
+        self.shared().views.focus.set(focused);
+    }
+
+    /// The app icon's badge: unread messages in chats that aren't muted or archived.
+    #[must_use]
+    pub fn badge(&self) -> u32 {
+        badge(&self.shared().views.chats.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat(group: bool, muted: bool) -> ChatFacts {
+        ChatFacts {
+            id: [7; 16],
+            group,
+            title: "Ana".into(),
+            muted,
+            locked: false,
+        }
+    }
+
+    fn msg(text: &str) -> Event {
+        Event::Message {
+            sender: "Ana".into(),
+            preview: text.into(),
+        }
+    }
+
+    #[test]
+    fn a_message_notifies_with_its_chat_and_text() {
+        let s = Settings::default();
+        let n = decide(&msg("hi"), &chat(false, false), &s, false).unwrap();
+        assert_eq!((n.title.as_str(), n.body.as_str()), ("Ana", "hi"));
+        assert_eq!(n.kind, NoticeKind::Message);
+        assert_eq!(n.tone, s.message_tone);
+        let g = decide(&msg("hi"), &chat(true, false), &s, false).unwrap();
+        assert_eq!(g.body, "Ana: hi", "groups name the sender");
+    }
+
+    #[test]
+    fn muted_open_or_switched_off_chats_stay_quiet() {
+        let s = Settings::default();
+        assert!(decide(&msg("hi"), &chat(false, true), &s, false).is_none());
+        assert!(decide(&msg("hi"), &chat(false, false), &s, true).is_none());
+        let off = Settings {
+            notify_groups: false,
+            ..Settings::default()
+        };
+        assert!(decide(&msg("hi"), &chat(true, false), &off, false).is_none());
+        assert!(decide(&msg("hi"), &chat(false, false), &off, false).is_some());
+    }
+
+    #[test]
+    fn a_call_rings_even_in_a_muted_open_chat() {
+        let s = Settings::default();
+        let n = decide(&Event::Call { video: true }, &chat(false, true), &s, true).unwrap();
+        assert_eq!(n.body, "Incoming video call");
+        assert_eq!(n.tone, s.ringtone);
+        let off = Settings {
+            notify_calls: false,
+            ..Settings::default()
+        };
+        assert!(decide(&Event::Call { video: false }, &chat(false, false), &off, false).is_none());
+    }
+
+    #[test]
+    fn reactions_follow_their_own_switches() {
+        let r = Event::Reaction {
+            sender: "Ben".into(),
+            emoji: "👍".into(),
+        };
+        let s = Settings::default();
+        let n = decide(&r, &chat(false, false), &s, false).unwrap();
+        assert_eq!(n.body, "Ben reacted 👍 to your message");
+        // Off in groups by default, as in the NSH app.
+        assert!(decide(&r, &chat(true, false), &s, false).is_none());
+    }
+
+    #[test]
+    fn hidden_content_and_locked_chats_say_only_new_message() {
+        let s = Settings {
+            hide_notification_content: true,
+            notify_sound: false,
+            ..Settings::default()
+        };
+        let n = decide(&msg("secret"), &chat(false, false), &s, false).unwrap();
+        assert_eq!((n.title.as_str(), n.body.as_str()), (PRIVATE_TITLE, "New message"));
+        assert!(n.silent);
+        let locked = ChatFacts {
+            locked: true,
+            ..chat(false, false)
+        };
+        let n = decide(&msg("secret"), &locked, &Settings::default(), false).unwrap();
+        assert_eq!(n.body, "New message");
+    }
+}
