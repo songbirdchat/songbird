@@ -22,7 +22,7 @@ enum SettingsIndex {
 
     /// The rows in WhatsApp's order, each group in turn (SET-3); only pages Songbird has.
     static let groups: [[String]] = [
-        ["Account", "Privacy", "Chats", "Appearance", "Notifications", "Storage and data"],
+        ["Account", "Privacy", "Chats", "Backups", "Appearance", "Notifications", "Storage and data"],
         ["Contacts", "Linked devices", "Lists", "Broadcast lists", "Starred messages"],
         ["Presence and nudges"],
     ]
@@ -42,6 +42,9 @@ enum SettingsIndex {
         SettingsEntry(title: "Appearance", keywords: "theme dark light mode high contrast app icon text size reduce motion", icon: .palette) { push(.appearance) },
         SettingsEntry(title: "Notifications", keywords: "sounds tone ringtone reactions groups calls preview hide sender alerts", icon: .bell) { push(.notifications) },
         SettingsEntry(title: "Storage and data", keywords: "storage space files delete network usage data mobile wifi auto-download hd upload quality less data calls", icon: .hardDrive) { push(.storageData) },
+        SettingsEntry(title: "Backups", keywords: "backup restore recovery key transfer new phone cloud nextcloud s3 export", icon: .cloud) { push(.backups) },
+        SettingsEntry(title: "Transfer to a new phone", keywords: "backups move migrate new phone wifi", icon: .smartphone) { push(.transfer) },
+        SettingsEntry(title: "Restore from a backup", keywords: "backups restore recover chats history", icon: .download) { push(.restore) },
         SettingsEntry(title: "Manage storage", keywords: "storage space files delete free largest", icon: .hardDrive) { push(.manageStorage) },
         SettingsEntry(title: "Network usage", keywords: "data traffic sent received reset statistics", icon: .wifi) { push(.networkUsage) },
         SettingsEntry(title: "Ringtone", keywords: "notifications calls sound ring", icon: .phone) { push(.ringtone) },

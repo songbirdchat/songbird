@@ -47,6 +47,10 @@ struct PrivacyCentrePage: View {
             topic(.key, "How your backups are protected",
                   "Backups are locked on your device with a recovery key only you have. Songbird stores the locked copy and can't open it.",
                   "Lose the recovery key and nobody can restore the backup, us included. Anyone who has it can restore your chats and, without a PIN, take over your account. Keep it somewhere safe, like a password manager.")
+            SBGroup {
+                SBRow("Backup settings", icon: .cloud, end: .chevron) { SettingsIndex.push(.backups) }
+            }
+            .padding(.top, 8)
             topic(.hardDrive, "Your phone's own backups",
                   "Songbird's chats are left out of iCloud backups of your phone, so they can't be read from there.",
                   "Use Songbird's encrypted backup instead: it keeps your chats with a key only you hold.")

@@ -7,6 +7,7 @@ struct ChatsSettingsPage: View {
     @State private var model = AppModel.shared
     @State private var picking: Int?
     @State private var exporting = false
+    @State private var backupOn: Bool?
     @State private var confirmArchive = false
     @State private var confirmClear = false
     @Environment(\.sb) private var sb
@@ -43,6 +44,7 @@ struct ChatsSettingsPage: View {
 
             SectionTitle("Chat history")
             SBGroup {
+                SBRow("Chat backup", icon: .cloud, end: .value(backupOn == true ? "On" : backupOn == false ? "Off" : "")) { SettingsIndex.push(.backups) }
                 SBRow("Export chat", icon: .share, end: .chevron) { exporting = true }
                 SBRow("Archive all chats", icon: .archive) { confirmArchive = true }
                 SBRow("Clear all chats", icon: .trash, danger: true) { confirmClear = true }
@@ -50,6 +52,7 @@ struct ChatsSettingsPage: View {
         }
         .navigationTitle("Chats")
         .navigationBarTitleDisplayMode(.inline)
+        .task { backupOn = await model.ask { try await $0.backupSettings() }?.on }
         .sheet(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } })) {
             ReactionChoiceSheet(current: reactions) { choose($0) }
                 .presentationDetents([.height(340)])

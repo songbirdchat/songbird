@@ -19,6 +19,7 @@ enum SettingsPage: Hashable {
     case proxy(String)
     /// Linked devices, with a link code the shell's camera read to confirm (`nil`: none).
     case linkedDevices(String?)
+    case backups, transfer, restore
 }
 
 /// Where a settings route leads.
@@ -59,6 +60,12 @@ struct SettingsDestination: View {
         case .presence: PresenceNudgesPage()
         case .proxy(let link): ProxyPage(prefill: link)
         case .linkedDevices(let code): LinkedDevicesPage(scanned: code)
+        case .backups: BackupsPage()
+        case .transfer: TransferPage()
+        case .restore:
+            RestoreStep(finish: { Nav.shared.pop() }, back: { Nav.shared.pop() })
+                .navigationTitle("Restore")
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 }

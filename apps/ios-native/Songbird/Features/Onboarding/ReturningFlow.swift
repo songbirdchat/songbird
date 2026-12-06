@@ -12,7 +12,8 @@ struct ReturningStep: View {
         StepPage(title: "Welcome back", message: "How would you like to bring your chats to this device?") {
             VStack(spacing: 12) {
                 choice(.cloud, "Restore from a backup", "Use your recovery key to bring back your messages.") { flow.go(.restore) }
-                choice(.smartphone, "Link to another device", "Use Songbird here alongside your phone. Your phone stays the main device.") { flow.go(.linkDevice) }
+                choice(.smartphone, "Transfer from your old phone", "Move everything straight from your old phone over Wi-Fi. This becomes your main phone.") { flow.go(.transfer) }
+                choice(.laptop, "Link to another device", "Use Songbird here alongside your phone. Your phone stays the main device.") { flow.go(.linkDevice) }
             }
         } actions: {
             Button("I lost my recovery key") { flow.go(.lostKey) }.buttonStyle(.sb(.ghost, .medium))
@@ -44,7 +45,10 @@ struct ReturningStep: View {
 /// Restore from a backup on a new device (ON-12, BK-6): the recovery key (and the PIN when the
 /// account has one), then the restore with its stages.
 struct RestoreStep: View {
-    let flow: Onboarding
+    /// The chats are back: go on.
+    let finish: () -> Void
+    /// Leave the restore.
+    let back: () -> Void
     @State private var key = ""
     @State private var pin = ""
     @State private var needsPin = false
@@ -137,10 +141,7 @@ struct RestoreStep: View {
         StepPage(title: "Your chats are back", message: result.map { "\($0.chats.formatted()) chats and \($0.messages.formatted()) messages are on this device, still end‑to‑end encrypted." }) {
             EmptyView()
         } actions: {
-            Button("Continue") {
-                let name = AppModel.shared.profile.name
-                flow.finish(welcome: name.isEmpty ? "Welcome back" : "Welcome back, \(name.split(separator: " ").first.map(String.init) ?? name)")
-            }
+            Button("Continue", action: finish)
             .buttonStyle(.sbPrimary)
         }
     }
@@ -151,7 +152,7 @@ struct RestoreStep: View {
                 .sbFont(.small).foregroundStyle(sb.mutedFg)
         } actions: {
             Button("Try again") { stage = .key }.buttonStyle(.sbPrimary)
-            Button("Back") { flow.back() }.buttonStyle(.sb(.ghost, .medium))
+            Button("Back", action: back).buttonStyle(.sb(.ghost, .medium))
         }
     }
 }

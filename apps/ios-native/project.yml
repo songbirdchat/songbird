@@ -78,6 +78,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Songbird
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         # What each permission is for, word for word the NSH app's (apps/ui/nsh.json).
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Songbird uses your local network only when you move your chats to a new phone: the two phones connect to each other directly, encrypted, without going through any server."
         INFOPLIST_KEY_NSCameraUsageDescription: "Songbird uses the camera to scan codes when you link a device or verify a contact, to take photos and videos you choose to send, and for video calls. Nothing it sees leaves your device unless you send it, and what you send is end-to-end encrypted."
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Songbird uses the microphone for calls, and for voice messages you choose to record. Your voice goes only to the people in the call or chat, end-to-end encrypted."
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Songbird uses your location only when you choose to send where you are, and only once. It goes only to the person you send it to, end-to-end encrypted."

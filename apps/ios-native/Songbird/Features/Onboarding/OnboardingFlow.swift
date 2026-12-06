@@ -6,7 +6,7 @@ import SwiftUI
 enum OnboardingStep: Hashable {
     case welcome, invite, username, creating, claimUsername, profile, recovery, backupOffer, backupSetup
     case notifications, connect
-    case returning, restore, linkDevice, lostKey
+    case returning, restore, transfer, linkDevice, lostKey
 
     /// Where the progress bar stands (six segments for a new account; none otherwise).
     var progress: Int? {
@@ -166,7 +166,11 @@ struct OnboardingView: View {
         case .notifications: NotificationsStep(flow: flow)
         case .connect: ConnectStep(flow: flow)
         case .returning: ReturningStep(flow: flow)
-        case .restore: RestoreStep(flow: flow)
+        case .restore: RestoreStep(finish: {
+            let name = AppModel.shared.profile.name
+            flow.finish(welcome: name.isEmpty ? "Welcome back" : "Welcome back, \(name.split(separator: " ").first.map(String.init) ?? name)")
+        }, back: { flow.back() })
+        case .transfer: TransferReceiveStep(flow: flow)
         case .linkDevice: LinkDeviceStep(flow: flow)
         case .lostKey: LostKeyStep(flow: flow)
         }
