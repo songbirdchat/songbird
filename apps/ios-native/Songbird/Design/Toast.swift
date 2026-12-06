@@ -18,6 +18,8 @@ final class Toasts {
     }
 
     private(set) var current: Item?
+    /// Where the toast showing sits on screen, for the top window's hit test.
+    @ObservationIgnored var frame: CGRect = .null
     @ObservationIgnored private var hide: Task<Void, Never>?
 
     func show(_ text: String, action: String? = nil, run: (() -> Void)? = nil) {
@@ -73,6 +75,7 @@ struct ToastLayer: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .background(sb.fg.opacity(0.92), in: Capsule())
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { toasts.frame = $0 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 96)
                 .transition(.move(edge: .bottom).combined(with: .opacity))

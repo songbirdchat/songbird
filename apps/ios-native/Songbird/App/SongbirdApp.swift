@@ -15,15 +15,15 @@ struct SongbirdApp: App {
     }
 }
 
-/// The window's root: the theme, onboarding or the shell, and the layers over everything
-/// (toasts, the app lock, the privacy cover; SH-2).
+/// The window's root: the theme, onboarding or the shell. Toasts stay over sheets in their own
+/// window (TopWindow; SH-2).
 struct RootView: View {
     @State private var model = AppModel.shared
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         content
-            .overlay { ToastLayer() }
+            .background { SceneReader { TopWindow.install(in: $0) } }
             .modifier(ThemeRoot(choice: model.settings?.theme ?? .system))
             .preferredColorScheme((model.settings?.theme ?? .system).scheme)
             .onChange(of: phase) { _, new in
