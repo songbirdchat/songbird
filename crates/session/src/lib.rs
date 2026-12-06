@@ -33,6 +33,7 @@ mod http;
 mod kv;
 mod leaving;
 mod link;
+mod maps;
 mod media;
 mod net;
 mod notify;
@@ -85,6 +86,7 @@ pub use crate::conversation::{MAX_OPTIONS, MAX_PAGE, MAX_QUESTION_CHARS, MAX_TEX
 pub use crate::core::{
     Account, Config, Core, CoreError, CoreEvent, Failure, Lifecycle, StartError,
 };
+pub use crate::maps::{MAP_MAX_ZOOM, MapClass, MapShape};
 pub use crate::delivery::{Delivery, Link, PROXY_WEB_DOMAINS, proxy_address};
 pub use crate::endpoint::{Endpoint, EndpointError};
 pub use crate::groups::{Change, GroupInfo, GroupPolicy, Member};
