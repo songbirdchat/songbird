@@ -1,7 +1,8 @@
 # Songbird for iPhone and iPad (D-0190): SwiftUI over the Rust core. xcodegen writes the Xcode
 # project from this file (the project itself is never committed):
 #   scripts/build-core.sh ios && (cd apps/ios-native && xcodegen) && open apps/ios-native/Songbird.xcodeproj
-# The NotificationService and NotifyRules targets join from apps/ios in M3; ScreenShare has.
+# The NotificationService extension and its NotifyRules compile from apps/ios as they are (the NSH
+# app's build uses the same files); ScreenShare's copy lives here.
 name: Songbird
 options:
   bundleIdPrefix: chat.songbird
@@ -44,12 +45,15 @@ targets:
     dependencies:
       - target: SongbirdCore
       - target: SongbirdScreen
-    # The app group: the screen-sharing extension's socket (D-0180), later the notification
-    # service's shared data.
+      - target: SongbirdNotify
+    # The app group: the screen-sharing extension's socket (D-0180), and the notification
+    # preferences the notification service reads (Notices.mirror). APNs: development until a
+    # release build's profile says production.
     entitlements:
       path: Songbird/Songbird.entitlements
       properties:
         com.apple.security.application-groups: [group.chat.songbird.app]
+        aps-environment: development
     # Keys the generated Info.plist can't carry (arrays), merged with the INFOPLIST_KEY_ ones
     # below. xcodegen writes the file; it is not committed.
     info:
@@ -132,3 +136,37 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Songbird
+  # The notification service (NT-3, D-0099): every push is the same constant wake-up
+  # (D-0036); the extension decides what it shows from the preferences the app mirrors into the
+  # app group, never from anything the server sent. Swift 5 mode: the files are apps/ios's, as
+  # the NSH app builds them.
+  SongbirdNotify:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../ios/NotificationService/NotificationService.swift
+        group: NotificationService
+      - path: ../ios/NotifyRules/Sources/NotifyRules/Rules.swift
+        group: NotificationService
+    entitlements:
+      path: NotificationService/NotificationService.entitlements
+      properties:
+        com.apple.security.application-groups: [group.chat.songbird.app]
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: Songbird Notifications
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.app.notify
+        PRODUCT_NAME: SongbirdNotify
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Songbird Notifications
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
