@@ -81,6 +81,40 @@ else
   delivery_name=localhost
 fi
 
+# Calls (D-0085): compose's LiveKit on loopback. With --lan the phones can't reach that, so a
+# LiveKit of its own (songbird-livekit-lan) serves the LAN address and advertises it for media;
+# one already running is kept (another checkout's backend may share it).
+livekit_url="ws://127.0.0.1:${SB_PORT_LIVEKIT:-47880}"
+livekit_api="http://127.0.0.1:${SB_PORT_LIVEKIT:-47880}"
+if [ -n "$lan" ]; then
+  cat > "$dir/livekit-lan.yaml" <<YAML
+# LiveKit for phones on the LAN, development only (deploy/compose/livekit.yaml, on $lan).
+port: 7880
+bind_addresses: ["0.0.0.0"]
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+  node_ip: $lan
+logging:
+  json: true
+  level: info
+room:
+  auto_create: false
+  empty_timeout: 180
+  departure_timeout: 20
+YAML
+  if [ "$(docker inspect -f '{{.State.Running}}' songbird-livekit-lan 2>/dev/null)" != true ]; then
+    image=$(sed -n 's/^ *image: \(livekit\/livekit-server:.*\)$/\1/p' deploy/compose/compose.yaml)
+    docker rm -f songbird-livekit-lan >/dev/null 2>&1 || true
+    docker run -d --name songbird-livekit-lan -e LIVEKIT_KEYS="$LIVEKIT_API_KEY: $LIVEKIT_API_SECRET" \
+      -v "$PWD/$dir/livekit-lan.yaml:/etc/livekit.yaml:ro" -p "$lan:7880:7880" -p "$lan:7881:7881" \
+      -p "$lan:7882:7882/udp" -p 127.0.0.1:17880:7880 "$image" --config /etc/livekit.yaml >/dev/null
+  fi
+  livekit_url="ws://$lan:7880"
+  livekit_api="http://127.0.0.1:17880"
+fi
+
 push_pub=$(openssl rand -hex 32)
 cat > "$dir/api.toml" <<TOML
 [common]
@@ -135,6 +169,12 @@ secret = { file = "$(secret storage)" }
 secret = { file = "$(secret media)" }
 [api.requests]
 secret = { file = "$(secret requests)" }
+[api.calls]
+secret = { file = "$(secret calls)" }
+livekit_url = "$livekit_url"
+api_url = "$livekit_api"
+api_key = "$LIVEKIT_API_KEY"
+api_secret = { env = "LIVEKIT_API_SECRET" }
 $api_tls
 TOML
 
