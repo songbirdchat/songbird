@@ -1,0 +1,614 @@
+import SongbirdCore
+import SwiftUI
+
+/// What the open conversation is doing beyond its messages: the reply or edit in the
+/// composer, selection, and older messages loaded above the core's window.
+@MainActor
+@Observable
+final class ConversationState {
+    let chatId: Data
+    var replyTo: MessageEntry?
+    var editing: MessageEntry?
+    var selecting = false
+    var selected: Set<Data> = []
+    var older: [MessageEntry] = []
+    var noMoreOlder = false
+    var loadingOlder = false
+    var details: GroupDetails?
+    var pinned: [MessageEntry] = []
+    var jumpTo: Data?
+    var highlight: Data?
+    var searching = false
+
+    init(chatId: Data) { self.chatId = chatId }
+
+    /// The core's window, with what was loaded above it.
+    func messages(_ live: [MessageEntry]) -> [MessageEntry] {
+        guard !older.isEmpty else { return live }
+        let liveIds = Set(live.map(\.id))
+        return older.filter { !liveIds.contains($0.id) } + live
+    }
+
+    func loadOlder(before: UInt64) async {
+        guard !loadingOlder, !noMoreOlder, let core = AppModel.shared.core else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        let page = (try? await core.messages(chat: chatId, beforeMs: before, limit: 60)) ?? []
+        if page.count < 60 { noMoreOlder = true }
+        older = page + older
+    }
+
+    func refreshDetails(group: Bool) async {
+        guard let core = AppModel.shared.core else { return }
+        if group { details = try? await core.groupInfo(group: chatId) }
+        pinned = (try? await core.pinned(chat: chatId)) ?? []
+    }
+}
+
+/// The conversation (MSG-10..40): the header, the messages, and the composer or what replaces
+/// it (a request's answers, a blocked chat, a channel only admins write in).
+struct ConversationScreen: View {
+    let chatId: Data
+    @State private var state: ConversationState
+    @State private var deleting: [MessageEntry] = []
+    @State private var forwarding: [MessageEntry] = []
+    @State private var info: MessageEntry?
+    @Environment(\.sb) private var sb
+    @Environment(\.scenePhase) private var phase
+
+    init(chatId: Data) {
+        self.chatId = chatId
+        _state = State(initialValue: ConversationState(chatId: chatId))
+    }
+
+    private var model: AppModel { AppModel.shared }
+    private var chat: ChatEntry? { model.chat(chatId) }
+
+    var body: some View {
+        let ink = BubbleInk.of(theme: chat?.theme ?? 0, sb: sb)
+        let live = model.conversation.chat == chatId ? model.conversation.messages : []
+        let all = state.messages(live)
+        VStack(spacing: 0) {
+            if let first = state.pinned.first {
+                PinnedBar(message: first, count: state.pinned.count) { state.jumpTo = first.id }
+            }
+            MessageList(
+                state: state,
+                messages: all,
+                security: model.conversation.chat == chatId ? model.conversation.security : [],
+                group: chat?.isGroup ?? false,
+                ink: ink,
+                onAction: act
+            )
+            bottom
+        }
+        .background(ChatWallpaper(ink: ink).ignoresSafeArea())
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar { header }
+        .task {
+            try? await model.core?.openChat(chat: chatId, window: 80)
+            try? await model.core?.markRead(chat: chatId)
+            await state.refreshDetails(group: chat?.isGroup ?? false)
+        }
+        .onDisappear { try? model.core?.closeChat() }
+        .onChange(of: live.last?.id) { _, _ in
+            if phase == .active { Task { try? await model.core?.markRead(chat: chatId) } }
+            Task { await state.refreshDetails(group: chat?.isGroup ?? false) }
+        }
+        .confirmationDialog(deleteTitle, isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), titleVisibility: .visible) {
+            if deleting.allSatisfy({ $0.mine && $0.body != .deleted && Times.nowMs - $0.sentMs < 2 * 86_400_000 }) {
+                Button("Delete for everyone", role: .destructive) { delete(everyone: true) }
+            } else if chat?.isGroup == true, state.details?.mayModerate == true, deleting.count == 1 {
+                Button("Delete for everyone", role: .destructive) { delete(everyone: true) }
+            }
+            Button("Delete for me", role: .destructive) { delete(everyone: false) }
+        }
+        .sheet(isPresented: Binding(get: { !forwarding.isEmpty }, set: { if !$0 { forwarding = [] } })) {
+            ForwardPicker(messages: forwarding) { forwarding = []; state.selecting = false; state.selected = [] }
+        }
+        .sheet(item: Binding(get: { info.map { IdentifiedMessage(m: $0) } }, set: { info = $0?.m })) { item in
+            MessageInfoSheet(m: item.m, group: chat?.isGroup ?? false)
+        }
+        .sheet(isPresented: $state.searching) { ChatSearchSheet(chatId: chatId) { state.jumpTo = $0; state.searching = false } }
+    }
+
+    private var deleteTitle: String { deleting.count == 1 ? "Delete message?" : "Delete \(deleting.count) messages?" }
+
+    // MARK: Header
+
+    @ToolbarContentBuilder private var header: some ToolbarContent {
+        if state.selecting {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Cancel") { state.selecting = false; state.selected = [] }
+            }
+            ToolbarItem(placement: .principal) {
+                Text(state.selected.isEmpty ? "Select messages" : "\(state.selected.count) selected").sbFont(.body, .semibold)
+            }
+        } else {
+            ToolbarItem(placement: .principal) {
+                Button { Nav.shared.push(.chatInfo(chatId)) } label: {
+                    HStack(spacing: 8) {
+                        Avatar(name: chat?.displayTitle ?? "", id: chatId, size: 34, photo: chat?.isGroup == true ? nil : model.photo(of: chatId), group: chat?.isGroup ?? false)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(chat?.displayTitle ?? model.name(of: chatId)).sbFont(.body, .semibold).foregroundStyle(sb.fg).lineLimit(1)
+                            Text(subtitle).sbFont(.caption).foregroundStyle(model.isTyping(chatId) ? sb.primary : sb.mutedFg).lineLimit(1)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(chat?.displayTitle ?? ""), \(subtitle). Opens chat info")
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if chat?.kind == .direct || chat?.kind == .group, chat?.request != true, chat?.blocked != true {
+                    Button { call(video: true) } label: { Glyph(.video, size: 22) }.accessibilityLabel("Video call")
+                    Button { call(video: false) } label: { Glyph(.phone, size: 21) }.accessibilityLabel("Voice call")
+                }
+                Menu { headerMenu } label: { Glyph(.more, size: 22).accessibilityLabel("More options") }
+            }
+        }
+    }
+
+    private var subtitle: String {
+        if model.isTyping(chatId) { return "typing…" }
+        guard let chat else { return "" }
+        if chat.blocked { return "Blocked" }
+        switch chat.kind {
+        case .direct:
+            if chat.timerSecs > 0 { return "Disappearing messages: \(Times.timer(UInt64(chat.timerSecs)))" }
+            return "Tap here for contact info"
+        case .channel, .announcement:
+            let n = state.details?.members.count ?? 0
+            return n == 1 ? "Channel · 1 follower" : "Channel · \(n) followers"
+        case .group:
+            let names = state.details?.members.filter { !$0.me }.map { firstWord($0.name) } ?? []
+            return names.isEmpty ? "Tap here for group info" : (["You"] + names).joined(separator: ", ")
+        }
+    }
+
+    @ViewBuilder private var headerMenu: some View {
+        if let chat {
+            Button { state.searching = true } label: { Label("Search", image: Icon.search.rawValue) }
+            Button { Nav.shared.push(.chatInfo(chatId)) } label: { Label(chat.isGroup ? "Group info" : "Contact info", image: Icon.info.rawValue) }
+            Button { state.selecting = true } label: { Label("Select messages", image: Icon.check.rawValue) }
+            if chat.muted {
+                Button { ChatActions.setMuted(chat, for: nil) } label: { Label("Unmute notifications", image: Icon.bell.rawValue) }
+            } else {
+                Button { ChatActions.setMuted(chat, for: 8 * 3600); toast("Muted for 8 hours") } label: { Label("Mute for 8 hours", image: Icon.bellOff.rawValue) }
+                Button { ChatActions.setMuted(chat, for: 7 * 86400); toast("Muted for 1 week") } label: { Label("Mute for 1 week", image: Icon.bellOff.rawValue) }
+                Button { ChatActions.setMuted(chat, for: UInt64.max); toast("Muted until you unmute") } label: { Label("Mute always", image: Icon.bellOff.rawValue) }
+            }
+            Menu {
+                ForEach(DisappearingTimer.choices, id: \.self) { secs in
+                    Button {
+                        Task { await model.run { try await $0.setTimer(chat: chat.id, secs: secs) } }
+                    } label: {
+                        if chat.timerSecs == secs { Label(Times.timer(UInt64(secs)), systemImage: "checkmark") } else { Text(Times.timer(UInt64(secs))) }
+                    }
+                }
+            } label: { Label("Disappearing messages", image: Icon.timer.rawValue) }
+            if chat.kind == .direct && (model.settings?.nudges ?? true) {
+                Button {
+                    Task {
+                        if let left = await model.ask({ try await $0.nudge(account: chat.id) }) {
+                            toast(left == 0 ? "Nudge sent. That's all for today." : "Nudge sent")
+                        }
+                    }
+                } label: { Label("Send a nudge", image: Icon.zap.rawValue) }
+            }
+            Divider()
+            ClearChatButton(chat: chat)
+            if chat.kind == .direct {
+                BlockButton(account: chat.id, name: chat.displayTitle, blocked: chat.blocked)
+            }
+            ReportButton(chat: chat)
+        }
+    }
+
+    private func call(video: Bool) {
+        Task {
+            guard let chat else { return }
+            if chat.kind == .direct {
+                await model.run { _ = try await $0.startCall(peer: chat.id, video: video) }
+            } else {
+                await model.run { _ = try await $0.startGroupCall(group: chat.id, video: video) }
+            }
+        }
+    }
+
+    // MARK: Bottom
+
+    @ViewBuilder private var bottom: some View {
+        if state.selecting {
+            SelectionBar(state: state, all: state.messages(model.conversation.messages), onDelete: { deleting = $0 }, onForward: { forwarding = $0 })
+        } else if let chat, chat.request {
+            RequestBar(chat: chat)
+        } else if let chat, chat.blocked {
+            Button {
+                Task { if await model.run({ try await $0.unblock(account: chat.id) }) { toast("Unblocked") } }
+            } label: {
+                Text("You blocked this contact. Tap to unblock.")
+                    .sbFont(.small).foregroundStyle(sb.mutedFg).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity).padding(16)
+            }
+            .background(.bar)
+            .accessibilityLabel("You blocked this contact. Tap to unblock.")
+        } else if let chat, chat.kind == .announcement || chat.kind == .channel, let d = state.details, d.myRole == .member {
+            HStack(spacing: 8) {
+                Glyph(.megaphone, size: 16)
+                Text("Only admins can send messages")
+            }
+            .sbFont(.small).foregroundStyle(sb.mutedFg)
+            .frame(maxWidth: .infinity).padding(16)
+            .background(.bar)
+        } else {
+            Composer(state: state, chat: chat, chatId: chatId)
+        }
+    }
+
+    // MARK: Actions
+
+    private func act(_ action: MessageAction, _ m: MessageEntry) {
+        switch action {
+        case .reply: state.replyTo = m; state.editing = nil
+        case .copy: copyText(m.copyText)
+        case .forward: forwarding = [m]
+        case .star:
+            model.now { try $0.setStarred(chat: m.chat, author: m.author, id: m.id, starred: !m.starred) }
+            toast(m.starred ? "Unstarred" : "Starred")
+        case .pin(let secs):
+            Task {
+                if await model.run({ try await $0.pin(chat: m.chat, author: m.author, id: m.id, durationS: secs, unpin: m.pinned) }) {
+                    toast(m.pinned ? "Message unpinned" : "Message pinned")
+                    await state.refreshDetails(group: chat?.isGroup ?? false)
+                }
+            }
+        case .edit: state.editing = m; state.replyTo = nil
+        case .info: info = m
+        case .select: state.selecting = true; state.selected = [m.id]
+        case .delete: deleting = [m]
+        case .react(let emoji):
+            Task { await model.run { try await $0.react(chat: m.chat, author: m.author, id: m.id, emoji: emoji) } }
+        }
+    }
+
+    private func delete(everyone: Bool) {
+        let gone = deleting
+        deleting = []
+        state.selecting = false
+        state.selected = []
+        Task {
+            for m in gone {
+                if everyone && !m.mine, chat?.isGroup == true {
+                    await model.run { try await $0.deleteMemberMessage(group: m.chat, author: m.author, id: m.id) }
+                } else if everyone {
+                    await model.run { try await $0.deleteForEveryone(chat: m.chat, id: m.id) }
+                } else {
+                    await model.run { try await $0.deleteForMe(author: m.author, id: m.id) }
+                }
+            }
+            state.older.removeAll { o in gone.contains { $0.id == o.id } }
+        }
+    }
+}
+
+struct IdentifiedMessage: Identifiable { let m: MessageEntry; var id: Data { m.id } }
+
+/// The timer choices (MSG-31).
+enum DisappearingTimer {
+    static let choices: [UInt32] = [0, 3600, 8 * 3600, 86400, 7 * 86400, 28 * 86400, 90 * 86400]
+}
+
+extension MessageEntry {
+    /// The words a copy takes.
+    var copyText: String {
+        switch body {
+        case .text(let text, _, _, _): text
+        case .image(let caption, _, _, _, _, _): caption
+        case .video(let caption, _): caption
+        case .file(let name, _, _): name
+        case .poll(let question, let options, _, _, _): ([question] + options.map { "• \($0.text)" }).joined(separator: "\n")
+        case .event(let title, _, _, _, let place, _, _, _, _): [title, place].filter { !$0.isEmpty }.joined(separator: " · ")
+        case .contact(let name, _, let username): username.isEmpty ? name : "\(name) (@\(username))"
+        case .location(let label, let lat, let lon): "\(label) \(lat), \(lon)"
+        case .sticker(let emoji, _): emoji
+        default: ""
+        }
+    }
+
+    var isText: Bool { if case .text = body { true } else { false } }
+}
+
+/// What a message's menu does.
+enum MessageAction {
+    case reply, copy, forward, star, pin(UInt32), edit, info, select, delete
+    case react(String)
+}
+
+// MARK: - The list
+
+/// The messages, newest at the bottom, with day and pause labels, runs, and security lines.
+struct MessageList: View {
+    let state: ConversationState
+    let messages: [MessageEntry]
+    let security: [SecurityLine]
+    let group: Bool
+    let ink: BubbleInk
+    let onAction: (MessageAction, MessageEntry) -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        let items = Self.items(messages)
+        let latestMine = messages.last(where: \.mine)?.id
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if !state.noMoreOlder && messages.count >= 40 {
+                        ProgressView()
+                            .padding(12)
+                            .onAppear { if let first = messages.first { Task { await state.loadOlder(before: first.sentMs) } } }
+                    }
+                    if messages.isEmpty {
+                        EncryptionNote().padding(.top, 24)
+                    }
+                    ForEach(items) { item in
+                        if item.dayBreak || item.pause {
+                            Text(item.dayBreak ? "\(Times.day(item.m.sentMs)) \(Times.clock(item.m.sentMs))" : Times.clock(item.m.sentMs))
+                                .sbFont(.caption, .medium)
+                                .foregroundStyle(sb.mutedFg)
+                                .padding(.horizontal, 10).padding(.vertical, 4)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .padding(.top, 14).padding(.bottom, 6)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        ForEach(security.filter { line in isBetween(line.atMs, before: item.m, in: items) }, id: \.atMs) { line in
+                            SecurityNotice(line: line, chat: state.chatId)
+                        }
+                        row(item, latestMine: latestMine)
+                            .id(item.id)
+                    }
+                    Color.clear.frame(height: 8).id("bottom")
+                }
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: messages.last?.id) { _, _ in
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onChange(of: state.jumpTo) { _, target in
+                guard let target else { return }
+                withAnimation { proxy.scrollTo(target, anchor: .center) }
+                state.highlight = target
+                state.jumpTo = nil
+                Task { try? await Task.sleep(for: .seconds(1.5)); state.highlight = nil }
+            }
+        }
+    }
+
+    private func isBetween(_ at: UInt64, before m: MessageEntry, in items: [MessageItem]) -> Bool {
+        guard let i = items.firstIndex(where: { $0.id == m.id }) else { return false }
+        let prev = i > 0 ? items[i - 1].m.sentMs : 0
+        return at > prev && at <= m.sentMs
+    }
+
+    @ViewBuilder private func row(_ item: MessageItem, latestMine: Data?) -> some View {
+        let picked = state.selected.contains(item.id)
+        HStack(spacing: 0) {
+            if state.selecting {
+                Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(picked ? sb.primary : sb.mutedFg)
+                    .padding(.leading, 12)
+                    .accessibilityLabel(picked ? "Selected" : "Not selected")
+            }
+            MessageBubble(item: item, group: group, ink: ink, latestMine: item.id == latestMine, onReply: { onAction(.reply, $0) }, onJump: { state.jumpTo = $0 })
+                .contentShape(Rectangle())
+                .contextMenu(state.selecting || item.m.body == .deleted ? nil : ContextMenu { MessageMenu(m: item.m, group: group, mayModerate: state.details?.mayModerate ?? false, onAction: onAction) })
+                .swipeToReply(enabled: !state.selecting && item.m.body != .deleted) { onAction(.reply, item.m) }
+        }
+        .background(state.highlight == item.id ? sb.highlight.opacity(0.5) : (picked ? sb.accent.opacity(0.5) : .clear))
+        .onTapGesture {
+            guard state.selecting else { return }
+            if picked { state.selected.remove(item.id) } else { state.selected.insert(item.id) }
+        }
+        .animation(.easeOut(duration: 0.3), value: state.highlight)
+    }
+
+    /// Runs (one sender, under ten minutes apart), day breaks, pauses of an hour, and albums.
+    static func items(_ messages: [MessageEntry]) -> [MessageItem] {
+        var out: [MessageItem] = []
+        var i = 0
+        let tenMin: UInt64 = 10 * 60_000, hour: UInt64 = 60 * 60_000
+        while i < messages.count {
+            let m = messages[i]
+            var item = MessageItem(m: m)
+            if let album = m.album, m.albumCount > 1 {
+                var group = [m]
+                var j = i + 1
+                while j < messages.count, messages[j].album == album { group.append(messages[j]); j += 1 }
+                item.album = group
+                i = j
+            } else {
+                i += 1
+            }
+            if let prev = out.last?.m {
+                item.dayBreak = Times.dayOf(prev.sentMs) != Times.dayOf(m.sentMs)
+                item.pause = !item.dayBreak && m.sentMs > prev.sentMs + hour
+                let joined = prev.author == m.author && !item.dayBreak && !item.pause && m.sentMs < prev.sentMs + tenMin
+                item.first = !joined
+                if joined { out[out.count - 1].last = false }
+            } else {
+                item.dayBreak = true
+            }
+            out.append(item)
+        }
+        return out
+    }
+}
+
+/// The chat's long-press menu: reactions, then the actions.
+struct MessageMenu: View {
+    let m: MessageEntry
+    let group: Bool
+    let mayModerate: Bool
+    let onAction: (MessageAction, MessageEntry) -> Void
+
+    var body: some View {
+        let reactions = AppModel.shared.settings?.defaultReactions ?? ["👍", "❤️", "😂", "😮", "😢", "🙏"]
+        let mine = m.reactions.first(where: \.mine)?.emoji
+        ControlGroup {
+            ForEach(reactions.prefix(6), id: \.self) { emoji in
+                Button(emoji) { onAction(.react(mine == emoji ? "" : emoji), m) }
+                    .accessibilityLabel(mine == emoji ? "Remove \(emoji)" : "React with \(emoji)")
+            }
+        }
+        .controlGroupStyle(.compactMenu)
+        Button { onAction(.reply, m) } label: { Label("Reply", image: Icon.reply.rawValue) }
+        if !m.copyText.isEmpty {
+            Button { onAction(.copy, m) } label: { Label("Copy", image: Icon.copy.rawValue) }
+        }
+        Button { onAction(.forward, m) } label: { Label("Forward", image: Icon.forward.rawValue) }
+        Button { onAction(.star, m) } label: { Label(m.starred ? "Unstar" : "Star", image: Icon.star.rawValue) }
+        if m.pinned {
+            Button { onAction(.pin(0), m) } label: { Label("Unpin", image: Icon.pin.rawValue) }
+        } else {
+            Menu {
+                Button("24 hours") { onAction(.pin(86400), m) }
+                Button("7 days") { onAction(.pin(7 * 86400), m) }
+                Button("30 days") { onAction(.pin(30 * 86400), m) }
+            } label: { Label("Pin", image: Icon.pin.rawValue) }
+        }
+        if m.mine && m.isText && Times.nowMs - m.sentMs < 15 * 60_000 {
+            Button { onAction(.edit, m) } label: { Label("Edit", image: Icon.edit.rawValue) }
+        }
+        if m.mine {
+            Button { onAction(.info, m) } label: { Label("Message info", image: Icon.info.rawValue) }
+        }
+        Button { onAction(.select, m) } label: { Label("Select", image: Icon.check.rawValue) }
+        Divider()
+        Button(role: .destructive) { onAction(.delete, m) } label: { Label("Delete", image: Icon.trash.rawValue) }
+    }
+}
+
+extension View {
+    /// Drag a bubble to the right to reply to it (MSG-12).
+    func swipeToReply(enabled: Bool, reply: @escaping () -> Void) -> some View {
+        modifier(SwipeToReply(enabled: enabled, reply: reply))
+    }
+}
+
+private struct SwipeToReply: ViewModifier {
+    let enabled: Bool
+    let reply: () -> Void
+    @State private var dx: CGFloat = 0
+    @Environment(\.sb) private var sb
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: dx)
+            .overlay(alignment: .leading) {
+                if dx > 8 {
+                    Glyph(.reply, size: 18).foregroundStyle(sb.primary).opacity(min(1, dx / 60)).padding(.leading, 8)
+                }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 20)
+                    .onChanged { v in
+                        guard enabled, v.translation.width > 0, abs(v.translation.height) < 30 else { return }
+                        let was = dx
+                        dx = min(80, v.translation.width * 0.6)
+                        if was < 56 && dx >= 56 { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                    }
+                    .onEnded { _ in
+                        if dx >= 56 { reply() }
+                        withAnimation(.spring(duration: 0.25)) { dx = 0 }
+                    }
+            )
+            .accessibilityAction(named: "Reply") { if enabled { reply() } }
+    }
+}
+
+/// The note at a conversation's start.
+struct EncryptionNote: View {
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Glyph(.lock, size: 14).foregroundStyle(sb.mutedFg)
+            Text("Messages and calls are end-to-end encrypted. Only the people in this chat can read or listen to them.")
+                .sbFont(.caption).foregroundStyle(sb.mutedFg)
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 32)
+    }
+}
+
+/// A security line in the conversation (MSG-37): a new device, or a key-log mismatch.
+struct SecurityNotice: View {
+    let line: SecurityLine
+    let chat: Data
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        Button { Nav.shared.push(.chatInfo(chat)) } label: {
+            HStack(spacing: 6) {
+                Glyph(line.kind == .keyLogMismatch ? .alert : .shield, size: 13)
+                Text(text)
+            }
+            .sbFont(.caption)
+            .foregroundStyle(line.kind == .keyLogMismatch ? sb.warning : sb.mutedFg)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 6)
+    }
+
+    private var text: String {
+        switch line.kind {
+        case .newDevices(let count): count == 1 ? "\(AppModel.shared.name(of: chat)) added a device. Tap to check." : "\(AppModel.shared.name(of: chat)) added \(count) devices. Tap to check."
+        case .keyLogMismatch: "Songbird couldn't confirm this person's keys. Tap to learn more."
+        }
+    }
+}
+
+/// The chat's background: the theme's canvas or the app's, with the chosen wallpaper's wash.
+struct ChatWallpaper: View {
+    let ink: BubbleInk
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        let index = Int(AppModel.shared.settings?.chatWallpaper ?? 0)
+        ZStack {
+            ink.canvas
+            if index > 0 {
+                sb.avatarHue(index - 1).opacity(Tokens.wallpaperOpacity)
+            }
+        }
+    }
+}
+
+/// The newest pinned message, over the list; tapping it jumps there.
+struct PinnedBar: View {
+    let message: MessageEntry
+    let count: Int
+    let jump: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        Button(action: jump) {
+            HStack(spacing: 10) {
+                Glyph(.pin, size: 16).foregroundStyle(sb.primary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(count > 1 ? "Pinned message · \(count)" : "Pinned message").sbFont(.caption, .semibold).foregroundStyle(sb.primary)
+                    Text(message.copyText.isEmpty ? "Attachment" : message.copyText).sbFont(.small).foregroundStyle(sb.fg).lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(.bar)
+        }
+        .buttonStyle(.plain)
+    }
+}
