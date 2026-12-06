@@ -295,15 +295,15 @@ private struct InviteStep: View {
 
     var body: some View {
         StepPage(title: "Enter your invite code", message: "Songbird is invite-only while we grow. A friend on Songbird can send you a code.") {
-            SBField(placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: Binding(
-                get: { flow.invite },
-                set: { new in
-                    let formatted = OnboardingRules.formatInvite(OnboardingRules.inviteFrom(new))
-                    if formatted != flow.invite { flow.inviteRefused = false }
-                    flow.invite = formatted
-                }
-            ), mono: true, keyboard: .asciiCapable, autocap: .characters, submit: next)
+            // Formatted after each change (a TextField doesn't redraw what a binding's setter
+            // rewrote while it is being edited).
+            SBField(placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: $flow.invite, mono: true, keyboard: .asciiCapable, autocap: .characters, submit: next)
             .focused($focused)
+            .onChange(of: flow.invite) { old, new in
+                let formatted = OnboardingRules.formatInvite(OnboardingRules.inviteFrom(new))
+                if formatted != new { flow.invite = formatted }
+                if OnboardingRules.normalizeInvite(old) != OnboardingRules.normalizeInvite(new) { flow.inviteRefused = false }
+            }
             if flow.inviteRefused {
                 FieldNote(text: "This code doesn't work. It may have been used already or expired. Ask your friend for a new one.", problem: true)
             } else {
@@ -371,7 +371,8 @@ struct UsernameField: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 2) {
                 Text("@").sbFont(.body).foregroundStyle(sb.mutedFg)
-                TextField("e.g. ana.popescu", text: Binding(get: { text }, set: { text = String($0.replacingOccurrences(of: "@", with: "").prefix(40)) }))
+                TextField("e.g. ana.popescu", text: $text)
+                    .onChange(of: text) { _, new in let cleaned = String(new.replacingOccurrences(of: "@", with: "").prefix(40)); if cleaned != new { text = cleaned } }
                     .sbFont(.body)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -560,7 +561,8 @@ private struct RecoveryStep: View {
                 .foregroundStyle(sb.mutedFg)
                 .padding(.top, 24)
                 .padding(.bottom, 6)
-            SBField(placeholder: "XXXX", text: Binding(get: { tail }, set: { tail = String(OnboardingRules.keySymbols($0).prefix(4)) }), mono: true, keyboard: .asciiCapable, autocap: .characters)
+            SBField(placeholder: "XXXX", text: $tail, mono: true, keyboard: .asciiCapable, autocap: .characters)
+            .onChange(of: tail) { _, new in let cleaned = String(OnboardingRules.keySymbols(new).prefix(4)); if cleaned != new { tail = cleaned } }
             FieldNote(text: status.text, problem: status.problem)
         } actions: {
             Button("Continue") { flow.replace(.backupOffer) }

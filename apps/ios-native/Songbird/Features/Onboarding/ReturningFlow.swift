@@ -67,10 +67,11 @@ struct RestoreStep: View {
     private var keyPage: some View {
         StepPage(title: "Restore from a backup", message: "Enter your recovery key. It's the 64 characters, in 16 groups of four, you saved when you made your account.") {
             Text("Recovery key").sbFont(.small, .medium).foregroundStyle(sb.mutedFg).padding(.bottom, 6)
-            SBTextArea(placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-…", text: Binding(
-                get: { key },
-                set: { key = OnboardingRules.formatKeyInput($0) }
-            ), lines: 3...5)
+            SBTextArea(placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-…", text: $key, lines: 3...5)
+            .onChange(of: key) { _, new in
+                let formatted = OnboardingRules.formatKeyInput(new)
+                if formatted != new { key = formatted }
+            }
             .font(.system(.body, design: .monospaced))
             .textInputAutocapitalization(.characters)
             .autocorrectionDisabled()

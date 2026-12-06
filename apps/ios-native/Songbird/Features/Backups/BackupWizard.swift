@@ -132,7 +132,8 @@ struct BackupSetupStep: View {
         let ok = OnboardingRules.keyTailMatches(key, typed)
         return StepPage(title: "Confirm your recovery key", message: "Backups are locked with your recovery key, and it can move your account to a new phone, so guard it like a password. Type its last group of four to show you still have it.") {
             Text("Last group of your recovery key").sbFont(.small, .medium).foregroundStyle(sb.mutedFg).padding(.bottom, 6)
-            SBField(placeholder: "Last 4 characters", text: Binding(get: { typed }, set: { typed = String(OnboardingRules.keySymbols($0).prefix(4)) }), mono: true, keyboard: .asciiCapable, autocap: .characters)
+            SBField(placeholder: "Last 4 characters", text: $typed, mono: true, keyboard: .asciiCapable, autocap: .characters)
+            .onChange(of: typed) { _, new in let cleaned = String(OnboardingRules.keySymbols(new).prefix(4)); if cleaned != new { typed = cleaned } }
             FieldNote(text: !full ? "It's the last block on your recovery sheet." : ok ? "That's right." : "That doesn't match. Check the last block of your key.", problem: full && !ok)
         } actions: {
             Button("Continue") { page = .options }.buttonStyle(.sbPrimary).disabled(!ok)

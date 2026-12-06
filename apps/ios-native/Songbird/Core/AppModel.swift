@@ -64,7 +64,7 @@ final class AppModel {
     private(set) var people: [Data: Person] = [:]
     /// Onboarding finished on this device (the recovery key and the rest were shown).
     var onboarded: Bool {
-        get { UserDefaults.standard.bool(forKey: "onboarded") && account != nil }
+        get { _ = bump; return UserDefaults.standard.bool(forKey: "onboarded") && account != nil }
         set { UserDefaults.standard.set(newValue, forKey: "onboarded"); bump &+= 1 }
     }
     private var bump = 0
