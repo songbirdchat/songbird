@@ -138,7 +138,7 @@ struct ChatRow: View {
         if typing {
             Text("typing…").sbFont(.small, .medium).foregroundStyle(sb.primary).lineLimit(1)
         } else if !chat.draft.isEmpty {
-            (Text("Draft: ").foregroundColor(sb.destructive) + Text(chat.draft).foregroundColor(sb.mutedFg))
+            (Text("Draft: ").foregroundColor(sb.primary) + Text(chat.draft).foregroundColor(sb.mutedFg))
                 .sbFont(.small)
                 .lineLimit(2)
         } else {
