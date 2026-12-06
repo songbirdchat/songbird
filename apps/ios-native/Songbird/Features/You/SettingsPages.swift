@@ -7,6 +7,7 @@ enum SettingsPage: Hashable {
     case account, accountSecurity, accountInfo, inactivity
     case appLock, setPasscode, turnOffAppLock
     case privacy, lastSeen, audience(ProfilePart), groupsAdd, messageRequests, defaultTimer, blocked
+    case privacyCentre, helpArticle(String)
 }
 
 /// Where a settings route leads.
@@ -30,6 +31,8 @@ struct SettingsDestination: View {
         case .messageRequests: MessageRequestsPage()
         case .defaultTimer: DefaultTimerPage()
         case .blocked: BlockedPage()
+        case .privacyCentre: PrivacyCentrePage()
+        case .helpArticle(let id): HelpArticlePage(id: id)
         }
     }
 }

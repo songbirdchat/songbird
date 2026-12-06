@@ -35,6 +35,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Last seen and online", keywords: "privacy presence invisible", icon: .eye) { push(.lastSeen) },
         SettingsEntry(title: "Blocked contacts", keywords: "privacy block unblock", icon: .ban) { push(.blocked) },
         SettingsEntry(title: "Default message timer", keywords: "privacy disappearing messages timer", icon: .timer) { push(.defaultTimer) },
+        SettingsEntry(title: "What Songbird can see", keywords: "privacy centre center servers data encryption threat model gdpr trackers", icon: .shieldCheck) { push(.privacyCentre) },
         SettingsEntry(title: "App lock", keywords: "passcode face id touch id lock privacy", icon: .lock) { push(.appLock) },
         SettingsEntry(title: "Lists", keywords: "custom chat lists family work filters", icon: .filter) { Nav.shared.push(.lists, on: .you) },
         SettingsEntry(title: "Starred messages", keywords: "saved favourite star", icon: .star) { Nav.shared.push(.starred, on: .you) },
