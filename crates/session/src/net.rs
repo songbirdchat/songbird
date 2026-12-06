@@ -23,6 +23,8 @@ const POST_READS: &[&str] = &[
     "/v1/communities/state",
     "/v1/devices/identity",
     "/v1/devices/list/fetch",
+    "/v1/gifs/search",
+    "/v1/gifs/trending",
     "/v1/groups/ds",
     "/v1/groups/log",
     "/v1/groups/state",

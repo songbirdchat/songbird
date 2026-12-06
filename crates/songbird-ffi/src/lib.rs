@@ -23,6 +23,7 @@ mod backup;
 pub mod media;
 mod plans;
 mod services;
+mod stickers;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};

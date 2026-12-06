@@ -48,6 +48,7 @@ mod records;
 mod security;
 mod services;
 mod settings;
+mod stickers;
 mod tls;
 mod tokens;
 mod uploads;
@@ -114,6 +115,9 @@ pub use crate::security::{ChatNotice, ChatNoticeKind, SecurityAlert};
 pub use crate::settings::{
     Audience, Broadcast, Disappear, LockAfter, MESSAGE_TONES, RINGTONES, Settings, ThemeChoice,
     valid_link,
+};
+pub use crate::stickers::{
+    BUILTIN_PACK_NAME, BUILTIN_STICKERS, Gif, GifPage, MAX_GIF_QUERY, PackInfo, PackItem, PackKind,
 };
 pub use crate::uploads::Upload;
 pub use crate::usage::{NetworkUsage, StoredFile, StoredKind, Traffic};
