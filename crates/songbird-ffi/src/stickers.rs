@@ -10,6 +10,14 @@ use songbird_session as core;
 
 use crate::{CoreFailure, SongbirdCore, id16};
 
+/// How far a pack's install has got: objects fetched and checked, of `total`.
+#[data]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PackProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
 /// What a pack is for.
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +133,25 @@ impl SongbirdCore {
         self.on_core(|core| async move { core.install_pack(link).await })
             .await
             .map(PackInfo::from)
+    }
+
+    /// The pack being installed (MSG-94): objects done, of `total` (0 until known); both 0 when
+    /// none is.
+    pub fn pack_install_progress(&self) -> PackProgress {
+        self.core()
+            .ok()
+            .and_then(|c| c.pack_install_progress())
+            .map_or_else(PackProgress::default, |(done, total)| PackProgress {
+                done,
+                total,
+            })
+    }
+
+    /// Stops the pack being installed; nothing of it is kept, and its install fails.
+    pub fn cancel_pack_install(&self) {
+        if let Ok(c) = self.core() {
+            c.cancel_pack_install();
+        }
     }
 
     /// One object of an installed pack (a sticker's artwork, a sound).

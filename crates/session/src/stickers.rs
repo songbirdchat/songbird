@@ -11,6 +11,8 @@
 //!   the person's; the files come through `api` too (`/v1/gifs/media/<token>`), so the provider's
 //!   CDN never sees the app either. A GIF is sent as an encrypted photo like any other.
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -184,21 +186,61 @@ impl Core {
     }
 
     /// Installs a pack from its link (`https://songbird.chat/pack#…`): every object fetched,
-    /// opened and checked, then kept on this device.
+    /// opened and checked, then kept on this device. [`Core::pack_install_progress`] follows
+    /// it and [`Core::cancel_pack_install`] stops it, keeping nothing (MSG-94).
     ///
     /// # Errors
-    /// [`CoreError::Invalid`] for a link that isn't a pack's; [`CoreError`] otherwise.
+    /// [`CoreError::Invalid`] for a link that isn't a pack's, or when cancelled;
+    /// [`CoreError`] otherwise.
     pub async fn install_pack(&self, link: String) -> Result<PackInfo, CoreError> {
         let s = self.session()?;
         let link = link.trim().to_owned();
         if songbird_app_core::packs::parse_link(&link).is_none() {
             return Err(CoreError::Invalid("that isn't a sticker pack link"));
         }
-        let pack = s
+        let progress = Arc::new(songbird_app_core::packs::InstallProgress::default());
+        *self.pack_slot() = Some(Arc::clone(&progress));
+        let p = Arc::clone(&progress);
+        let got = s
             .actor
-            .run(move |m| Box::pin(async move { m.install_pack(&link).await }))
-            .await??;
+            .run(move |m| Box::pin(async move { m.install_pack_with(&link, &p).await }))
+            .await;
+        {
+            let mut slot = self.pack_slot();
+            if slot.as_ref().is_some_and(|x| Arc::ptr_eq(x, &progress)) {
+                *slot = None;
+            }
+        }
+        let pack = got??.ok_or(CoreError::Invalid("adding the pack was cancelled"))?;
         PackInfo::of(pack).ok_or(CoreError::Invalid("this kind of pack isn't known"))
+    }
+
+    /// The pack being installed: objects done and in all (0 until its manifest is read), or
+    /// `None` when none is.
+    #[must_use]
+    pub fn pack_install_progress(&self) -> Option<(u32, u32)> {
+        self.pack_slot().as_ref().map(|p| {
+            (
+                p.done.load(Ordering::Relaxed),
+                p.total.load(Ordering::Relaxed),
+            )
+        })
+    }
+
+    /// Stops the pack being installed: nothing of it is kept.
+    pub fn cancel_pack_install(&self) {
+        if let Some(p) = self.pack_slot().as_ref() {
+            p.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn pack_slot(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<Arc<songbird_app_core::packs::InstallProgress>>> {
+        self.shared()
+            .pack_install
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// One object of an installed pack (a sticker's artwork, a sound).

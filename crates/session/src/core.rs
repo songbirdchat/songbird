@@ -217,6 +217,8 @@ pub(crate) struct Shared {
     pub(crate) previews: crate::preview::Cache,
     /// The transfer to a new phone going on (`backup.rs`).
     pub(crate) transfer: Mutex<crate::backup::Transfer>,
+    /// The sticker pack being installed, if any: its progress and its Cancel (MSG-94).
+    pub(crate) pack_install: Mutex<Option<Arc<songbird_app_core::packs::InstallProgress>>>,
     /// Bytes this device moved and hasn't kept in the store yet (`usage.rs`).
     pub(crate) traffic: Arc<crate::usage::Traffic>,
 }
@@ -277,6 +279,7 @@ impl Core {
             linking: tokio::sync::Mutex::new(None),
             previews: crate::preview::Cache::default(),
             transfer: Mutex::new(crate::backup::Transfer::default()),
+            pack_install: Mutex::new(None),
             traffic: Arc::default(),
             views: Views::new(),
         });
