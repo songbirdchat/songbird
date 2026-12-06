@@ -1443,14 +1443,14 @@ object Tokens {
     /** The wallpapers, in the picker's order. */
     val wallpapers: List<Wallpaper> = listOf(
         Wallpaper("Default", null),
-        Wallpaper("Coral", 1),
-        Wallpaper("Amber", 2),
-        Wallpaper("Meadow", 3),
-        Wallpaper("Lagoon", 4),
-        Wallpaper("Sky", 5),
-        Wallpaper("Iris", 6),
-        Wallpaper("Orchid", 7),
-        Wallpaper("Rose", 8),
+        Wallpaper("Sky", 1),
+        Wallpaper("Iris", 2),
+        Wallpaper("Rose", 3),
+        Wallpaper("Meadow", 4),
+        Wallpaper("Orchid", 5),
+        Wallpaper("Indigo", 6),
+        Wallpaper("Heather", 7),
+        Wallpaper("Lagoon", 8),
     )
 
     const val WALLPAPER_OPACITY: Float = 0.22f

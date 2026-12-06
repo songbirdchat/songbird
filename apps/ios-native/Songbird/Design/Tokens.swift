@@ -1450,8 +1450,7 @@ enum Tokens {
     static let bubbleQuiet: Double = 0.8
     static let bubbleWash: Double = 0.14
 
-    /// The wallpapers, in the picker's order. Named for the hue each one shows (the NSH app's
-    /// names, Coral and Amber for a blue and a purple, told VoiceOver the wrong colour).
+    /// The wallpapers, in the picker's order, named for the hue each one shows (D-0249).
     static let wallpapers: [Wallpaper] = [
         Wallpaper(name: "Default", avatar: nil),
         Wallpaper(name: "Sky", avatar: 1),
@@ -1465,6 +1464,4 @@ enum Tokens {
     ]
 
     static let wallpaperOpacity: Double = 0.22
-    /// A chat scene's artwork behind the messages: faint, so text over it stays readable.
-    static let sceneOpacity: Double = 0.14
 }

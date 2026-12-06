@@ -199,6 +199,22 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0249 — The native wallpapers are named for the hue each one shows
+
+- Date: 2026-12-06
+- Status: accepted
+- Decided by: agent
+- Context: NSH names its nine wallpapers out of step with their tints: "Coral" is a blue and
+  "Amber" a purple. VoiceOver and TalkBack read the name aloud, so a blind user is told the wrong
+  colour. The native iOS app had renamed them by hand in `Tokens.swift`, which broke the token
+  generator's drift test (CO-1).
+- Options considered: keep NSH's names; rename only on iOS; rename in the generator.
+- Decision: the generator (`tools/gen-tokens`) names them for their hues: Default, Sky, Iris,
+  Rose, Meadow, Orchid, Indigo, Heather, Lagoon. The tints, their order and the stored index stay
+  NSH's, so a chosen wallpaper doesn't change. NSH itself is frozen and keeps its names.
+- Consequences: iOS, Android and desktop show the same names; a setting synced from NSH maps to
+  the same tint. The drift and parity tests pin the new names.
+
 ## D-0248 — The native apps keep the best of NSH's design and the platform's
 
 - Date: 2026-12-06

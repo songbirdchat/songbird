@@ -427,10 +427,11 @@ fn values_match_the_parity_checklist() {
         dt::APPLE_LIGHT.primary,
         "Dusk is the brand violet"
     );
+    // D-0249: NSH's nine tints in its order, named for the hue each shows.
     assert_eq!(
         dt::WALLPAPERS.map(|w| w.name),
         [
-            "Default", "Coral", "Amber", "Meadow", "Lagoon", "Sky", "Iris", "Orchid", "Rose"
+            "Default", "Sky", "Iris", "Rose", "Meadow", "Orchid", "Indigo", "Heather", "Lagoon"
         ]
     );
     assert_eq!(dt::WALLPAPERS[0].tint(&dt::APPLE_LIGHT), None);

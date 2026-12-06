@@ -486,7 +486,7 @@ pub fn swift(s: &Source, sha: &str) -> String {
         float(s.bubble_quiet),
         float(s.bubble_wash)
     );
-    o.push_str("    /// The wallpapers, in the picker's order.\n    static let wallpapers: [Wallpaper] = [\n");
+    o.push_str("    /// The wallpapers, in the picker's order, named for the hue each one shows (D-0249).\n    static let wallpapers: [Wallpaper] = [\n");
     let n = s.wallpapers.len();
     for (i, name) in s.wallpapers.iter().enumerate() {
         let avatar = if i == 0 {

@@ -1772,35 +1772,35 @@ pub const WALLPAPERS: [Wallpaper; 9] = [
         avatar: None,
     },
     Wallpaper {
-        name: "Coral",
+        name: "Sky",
         avatar: Some(1),
     },
     Wallpaper {
-        name: "Amber",
+        name: "Iris",
         avatar: Some(2),
     },
     Wallpaper {
-        name: "Meadow",
+        name: "Rose",
         avatar: Some(3),
     },
     Wallpaper {
-        name: "Lagoon",
+        name: "Meadow",
         avatar: Some(4),
     },
     Wallpaper {
-        name: "Sky",
+        name: "Orchid",
         avatar: Some(5),
     },
     Wallpaper {
-        name: "Iris",
+        name: "Indigo",
         avatar: Some(6),
     },
     Wallpaper {
-        name: "Orchid",
+        name: "Heather",
         avatar: Some(7),
     },
     Wallpaper {
-        name: "Rose",
+        name: "Lagoon",
         avatar: Some(8),
     },
 ];

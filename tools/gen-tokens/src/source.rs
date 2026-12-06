@@ -163,7 +163,7 @@ impl Source {
 
         let chats = parse(CHATS_RS)?;
         let count = int(const_expr(&chats.items, "WALLPAPERS")?)?;
-        let wallpapers = wallpaper_names(&chats.items)?;
+        let wallpapers = hue_names(wallpaper_names(&chats.items)?);
         ensure!(
             u64::try_from(wallpapers.len())? == count,
             "WALLPAPERS is {count} but {} names",
@@ -679,4 +679,20 @@ fn wallpaper_opacity(items: &[Item]) -> Result<f32> {
     }
     find.0
         .ok_or_else(|| anyhow!("wallpaper_tint has no opacity"))
+}
+
+/// The names the native apps show for the wallpapers, one per avatar hue (D-0249). NSH named
+/// them out of order with their tints (a blue "Coral", a purple "Amber"), so VoiceOver and
+/// TalkBack read out the wrong colour; the tints and their order stay NSH's.
+const HUE_NAMES: [&str; 9] = [
+    "Default", "Sky", "Iris", "Rose", "Meadow", "Orchid", "Indigo", "Heather", "Lagoon",
+];
+
+/// NSH's nine wallpapers renamed for their hues; any other count is kept as NSH has it.
+fn hue_names(names: Vec<String>) -> Vec<String> {
+    if names.len() == HUE_NAMES.len() {
+        HUE_NAMES.iter().map(|n| (*n).to_owned()).collect()
+    } else {
+        names
+    }
 }

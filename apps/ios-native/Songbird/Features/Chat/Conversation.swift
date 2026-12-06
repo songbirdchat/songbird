@@ -1071,6 +1071,8 @@ struct ChangeNotice: View {
 /// wallpaper's wash while the chat keeps the default theme; and the chat's scene, faint artwork
 /// from an installed Scene pack, over both.
 struct ChatWallpaper: View {
+    /// A chat scene's artwork behind the messages: faint, so text over it stays readable.
+    static let sceneOpacity = 0.14
     let ink: BubbleInk
     var themed = false
     var scene: Data?
@@ -1088,7 +1090,7 @@ struct ChatWallpaper: View {
                 Image(uiImage: art)
                     .resizable()
                     .scaledToFill()
-                    .opacity(Tokens.sceneOpacity)
+                    .opacity(Self.sceneOpacity)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
