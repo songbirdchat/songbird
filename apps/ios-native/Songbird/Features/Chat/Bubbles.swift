@@ -52,6 +52,41 @@ struct BubbleShape: Shape {
 }
 
 /// One message (MSG-10..20): its bubble, what it holds, its marks and reactions.
+/// A bubble's column: as wide as its widest piece, so a bubble hugs its text. Pieces that would
+/// stretch to any width (a reply quote, the marks row) are measured at their own width and then
+/// stretched to the column's, like CSS's fit-content.
+struct HugColumn: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = columnWidth(proposal, subviews)
+        let height = subviews.reduce(0) { $0 + $1.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            view.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: size.height))
+            y += size.height
+        }
+    }
+
+    private func columnWidth(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
+        let most = proposal.width ?? .infinity
+        return subviews.map { view in
+            let asked = view[Hugs.self] ? ProposedViewSize(width: nil, height: nil) : ProposedViewSize(width: most, height: nil)
+            return min(view.sizeThatFits(asked).width, most)
+        }.max() ?? 0
+    }
+}
+
+private struct Hugs: LayoutValueKey { static let defaultValue = false }
+
+extension View {
+    /// In a `HugColumn`: measured at its own width, not the most it could take.
+    func hugs() -> some View { layoutValue(key: Hugs.self, value: true) }
+}
+
 struct MessageBubble: View {
     let item: MessageItem
     let group: Bool
@@ -60,6 +95,7 @@ struct MessageBubble: View {
     var onReply: (MessageEntry) -> Void
     var onJump: (Data) -> Void
     @Environment(\.sb) private var sb
+    @Environment(\.colorScheme) private var scheme
 
     private var m: MessageEntry { item.m }
 
@@ -67,6 +103,16 @@ struct MessageBubble: View {
         let model = AppModel.shared
         let bare = isBare
         VStack(alignment: m.mine ? .trailing : .leading, spacing: 2) {
+            if group && !m.mine && item.first {
+                // On the canvas, not in the bubble (NSH): the avatar's hue, softened and made
+                // legible on the chat's background.
+                Text(model.name(of: m.author))
+                    .sbFont(.caption, .semibold)
+                    .foregroundStyle(Legible.sender(hue: sb.avatar(m.author), quiet: sb.mutedFg, canvas: ink.canvas, scheme: scheme))
+                    .lineLimit(1)
+                    .padding(.leading, 48)
+                    .padding(.bottom, 2)
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 if m.mine { Spacer(minLength: 48) }
                 if group && !m.mine {
@@ -76,14 +122,7 @@ struct MessageBubble: View {
                         Color.clear.frame(width: 28, height: 28)
                     }
                 }
-                VStack(alignment: .leading, spacing: 0) {
-                    if group && !m.mine && item.first {
-                        Text(model.name(of: m.author))
-                            .sbFont(.caption, .semibold)
-                            .foregroundStyle(sb.avatar(m.author))
-                            .padding(.horizontal, 12)
-                            .padding(.top, 6)
-                    }
+                HugColumn {
                     if m.forwarded {
                         HStack(spacing: 4) {
                             Glyph(.forward, size: 11)
@@ -96,11 +135,12 @@ struct MessageBubble: View {
                     }
                     if let replyId = m.replyId, let replyAuthor = m.replyAuthor {
                         Button { onJump(replyId) } label: {
-                            QuoteCard(author: model.name(of: replyAuthor), authorId: replyAuthor, text: m.replyText.isEmpty ? "Message not found" : m.replyText, ink: textInk)
+                            QuoteCard(author: model.name(of: replyAuthor), authorId: replyAuthor, text: m.replyText.isEmpty ? "Message not found" : m.replyText, ink: textInk, under: fill, mine: m.mine)
                         }
                         .buttonStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.top, 4)
+                        .hugs()
                         .accessibilityLabel("Reply to \(model.name(of: replyAuthor)): \(m.replyText)")
                     }
                     MessageContent(item: item, ink: textInk, fill: fill)
@@ -114,6 +154,7 @@ struct MessageBubble: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 6)
                         .frame(maxWidth: .infinity, alignment: .trailing)
+                        .hugs()
                     }
                 }
                 .background(bare ? Color.clear : fill, in: BubbleShape(mine: m.mine, first: item.first, last: item.last))
@@ -123,16 +164,17 @@ struct MessageBubble: View {
                 if !m.mine { Spacer(minLength: 48) }
             }
             if !m.reactions.isEmpty {
-                ReactionChips(m: m)
-                    .padding(m.mine ? .trailing : .leading, group && !m.mine ? 36 : 0)
-                    .padding(.top, -4)
+                // Half the chip over the bubble's bottom edge, from its text edge (NSH).
+                ReactionChips(m: m, canvas: ink.canvas)
+                    .padding(m.mine ? .trailing : .leading, 10 + (group && !m.mine ? 36 : 0))
+                    .padding(.top, -14)
             }
             if m.mine && (latestMine || m.status == .failed) {
                 StatusLine(m: m, group: group, ink: ink)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.top, item.first ? 6 : 1)
+        .padding(.top, item.first ? 10 : 2)
     }
 
     private var isBare: Bool {
@@ -151,19 +193,26 @@ struct QuoteCard: View {
     let authorId: Data
     let text: String
     let ink: Color
+    /// The bubble it sits in: the name's hue is made legible on it.
+    let under: Color
+    let mine: Bool
     @Environment(\.sb) private var sb
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 2).fill(sb.avatar(authorId)).frame(width: 3)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(author).sbFont(.caption, .semibold).foregroundStyle(sb.avatar(authorId))
-                Text(text).sbFont(.small).foregroundStyle(ink.opacity(0.85)).lineLimit(2)
+        let hue = Legible.sender(hue: sb.avatar(authorId), quiet: ink, canvas: under, scheme: scheme)
+        HStack(spacing: 0) {
+            Rectangle().fill(hue).frame(width: 3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(author).font(.system(size: 13, weight: .semibold)).foregroundStyle(hue).lineLimit(1)
+                Text(text).font(.system(size: 13)).foregroundStyle(ink).lineLimit(2)
             }
-            Spacer(minLength: 0)
+            .padding(.vertical, 5)
+            .padding(.horizontal, 8)
         }
-        .padding(8)
-        .background(ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(mine ? ink.opacity(0.14) : sb.fg.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
@@ -181,7 +230,7 @@ struct MessageContent: View {
             VStack(alignment: .leading, spacing: 0) {
                 AlbumGrid(items: item.album, places: item.places)
                 if !m.copyText.isEmpty {
-                    RichText(text: m.copyText, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 8)
+                    RichText(text: m.copyText, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 9.5)
                 }
             }
             .padding(4)
@@ -201,13 +250,13 @@ struct MessageContent: View {
                 }
                 RichText(text: text, ink: ink, big: isEmojiOnly(text))
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 9.5)
             }
         case .image(let caption, let name, let width, let height, let gif, let blurhash):
             VStack(alignment: .leading, spacing: 0) {
                 PhotoTile(ref: FileRef(m), aspect: aspect(width, height), label: gif ? "GIF" : Self.isHD(width, height) ? "HD" : nil, name: name, blurhash: blurhash, message: m)
                 if !caption.isEmpty {
-                    RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 8)
+                    RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 9.5)
                 }
             }
             .padding(4)
@@ -215,7 +264,7 @@ struct MessageContent: View {
             VStack(alignment: .leading, spacing: 0) {
                 VideoTile(ref: FileRef(m), secs: secs, message: m)
                 if !caption.isEmpty {
-                    RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 8)
+                    RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 9.5)
                 }
             }
             .padding(4)
@@ -291,6 +340,7 @@ struct RichText: View {
     var body: some View {
         Text(attributed)
             .font(big ? .system(size: 44) : .system(size: Tokens.FontSize.bodyMobile))
+            .lineSpacing(big ? 0 : 3)
             .foregroundStyle(ink)
             .tint(ink)
             .fixedSize(horizontal: false, vertical: true)
@@ -383,14 +433,27 @@ struct LinkCard: View {
         Button {
             if let u = URL(string: url) { openURL(u) }
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                if !title.isEmpty { Text(title).sbFont(.small, .semibold).foregroundStyle(ink).lineLimit(2) }
-                if !description.isEmpty { Text(description).sbFont(.caption).foregroundStyle(ink.opacity(0.75)).lineLimit(3) }
-                Text(URL(string: url)?.host() ?? url).sbFont(.caption).foregroundStyle(ink.opacity(0.6)).lineLimit(1)
+            // NSH's card: a bar in the link's ink, the site, then the title; the page's own
+            // description stays out (it's the site's words, and the message is the user's).
+            HStack(spacing: 0) {
+                Rectangle().fill(ink.opacity(0.7)).frame(width: 3)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Glyph(.globe, size: 11)
+                        Text(URL(string: url)?.host() ?? url).font(.system(size: 12)).lineLimit(1)
+                    }
+                    .foregroundStyle(ink.opacity(0.7))
+                    Text(title.isEmpty ? description : title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(ink)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
             }
-            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(ink.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Link preview: \(title), \(description)")
@@ -633,6 +696,8 @@ struct ExportPicker: UIViewControllerRepresentable {
 /// The reactions under a bubble: each emoji with how many, the user's own marked.
 struct ReactionChips: View {
     let m: MessageEntry
+    /// The chat's background: each chip is ringed in it, so it reads as lifted off the bubble.
+    let canvas: Color
     /// The reactions there when the bubble first showed: any other is new, and pops in.
     @State private var seen: Set<String>?
     @Environment(\.sb) private var sb
@@ -644,16 +709,20 @@ struct ReactionChips: View {
                     Task { await AppModel.shared.run { [m] in try await $0.react(chat: m.chat, author: m.author, id: m.id, emoji: r.mine ? "" : r.emoji) } }
                 } label: {
                     HStack(spacing: 3) {
-                        Text(r.emoji).font(.system(size: 14))
-                        if r.by.count > 1 { Text("\(r.by.count)").sbFont(.caption, .medium).foregroundStyle(sb.fg) }
+                        Text(r.emoji).font(.system(size: 13))
+                        if r.by.count > 1 {
+                            Text("\(r.by.count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                                .foregroundStyle(r.mine ? sb.onAccent : sb.mutedFg)
+                        }
                     }
                     .padding(.horizontal, 7)
                     .frame(height: 24)
                     .background(r.mine ? sb.accent : sb.card, in: Capsule())
-                    .overlay(Capsule().strokeBorder(r.mine ? sb.primary : sb.border, lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(canvas, lineWidth: 2))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(r.mine ? "Remove \(r.emoji)" : "\(r.emoji), \(r.by.count)")
+                .accessibilityLabel(r.mine ? "\(r.emoji) \(r.by.count), including you" : "\(r.emoji) \(r.by.count)")
+                .accessibilityHint(r.mine ? "Removes your reaction" : "Adds this reaction")
                 .popIn(seen.map { !$0.contains(r.emoji) } ?? false)
                 .bounce(on: r.by.count)
             }

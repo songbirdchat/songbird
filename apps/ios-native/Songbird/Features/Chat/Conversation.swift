@@ -568,10 +568,9 @@ struct MessageList: View {
                         if item.dayBreak || item.pause {
                             Text(item.dayBreak ? "\(Times.day(item.m.sentMs)) \(Times.clock(item.m.sentMs))" : Times.clock(item.m.sentMs))
                                 .sbFont(.caption, .medium)
+                                .monospacedDigit()
                                 .foregroundStyle(sb.mutedFg)
-                                .padding(.horizontal, 10).padding(.vertical, 4)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .padding(.top, 14).padding(.bottom, 6)
+                                .padding(.top, 16).padding(.bottom, 8)
                                 .accessibilityAddTraits(.isHeader)
                         }
                         ForEach(security.filter { line in isBetween(line.atMs, before: item.m, in: items) }, id: \.atMs) { line in
@@ -858,15 +857,16 @@ struct EncryptionNote: View {
     @Environment(\.sb) private var sb
 
     var body: some View {
-        let note = HStack(alignment: .top, spacing: 8) {
-            Glyph(.lock, size: 14).foregroundStyle(sb.mutedFg)
+        // Quiet, as the other notices (NSH's): centred text on the canvas, no card.
+        let note = HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Glyph(.lock, size: 13).foregroundStyle(sb.mutedFg).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
             Text("Messages and calls are end-to-end encrypted. Only the people in this chat can read or listen to them.")
-                .sbFont(.caption).foregroundStyle(sb.mutedFg)
-                .multilineTextAlignment(.leading)
+                .sbFont(.caption).lineSpacing(3).foregroundStyle(sb.mutedFg)
+                .multilineTextAlignment(.center)
         }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .padding(.horizontal, 32)
+        .frame(maxWidth: 360)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity)
         if let onTap {
             Button(action: onTap) { note }
                 .buttonStyle(PressDim())
@@ -895,9 +895,8 @@ struct SecurityNotice: View {
             .sbFont(.caption)
             .foregroundStyle(sb.mutedFg)
             .multilineTextAlignment(.center)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: Capsule())
-            .padding(.vertical, 6)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
             .accessibilityElement(children: .combine)
         } else if line.kind == .nudgeSent || line.kind == .nudgeReceived {
             HStack(spacing: 6) {
@@ -906,9 +905,8 @@ struct SecurityNotice: View {
             }
             .sbFont(.caption)
             .foregroundStyle(sb.mutedFg)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: Capsule())
-            .padding(.vertical, 6)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
             .accessibilityElement(children: .combine)
         } else {
             securityLine
@@ -1061,9 +1059,8 @@ struct ChangeNotice: View {
         .sbFont(.caption)
         .foregroundStyle(sb.mutedFg)
         .multilineTextAlignment(.center)
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .padding(.vertical, 6)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
     }
 }
