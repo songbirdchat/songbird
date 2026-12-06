@@ -10,12 +10,6 @@ extension ChatEntry {
     @MainActor var avatarPhoto: UIImage? {
         isGroup ? GroupPhotos.shared.image(for: id) : AppModel.shared.photo(of: id)
     }
-
-    /// The last message is a voice note: the core's preview reads "Voice message (0:12)",
-    /// after the sender's name in groups. A mic leads it in the row (MSG-73).
-    var lastIsVoice: Bool {
-        preview.wholeMatch(of: #/(?:.+: )?Voice message \(\d+:\d{2}\)/#) != nil
-    }
 }
 
 /// Group photos for the lists (GAP-20): each group's photo asked of the core once and kept,
@@ -156,7 +150,8 @@ struct ChatRow: View {
                 if !chat.lastAuthor.isEmpty, !chat.preview.isEmpty {
                     Text("\(chat.lastAuthor):").sbFont(.small, .medium).foregroundStyle(sb.fg).lineLimit(1).layoutPriority(1)
                 }
-                if chat.lastIsVoice { Glyph(.mic, size: 14).foregroundStyle(sb.mutedFg) }
+                // A voice note's length follows a microphone (MSG-73).
+                if chat.lastVoice { Glyph(.mic, size: 14).foregroundStyle(sb.mutedFg) }
                 Text(chat.preview.isEmpty ? (chat.request ? "Wants to message you" : " ") : chat.preview)
                     .sbFont(.small)
                     .foregroundStyle(sb.mutedFg)
