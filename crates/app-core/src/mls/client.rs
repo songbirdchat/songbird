@@ -1532,11 +1532,25 @@ impl<N: Net> Messenger<N> {
                     // info ("only admins can edit group info", §6.6).
                     if matches!(
                         kind,
-                        group_update::Kind::TitleChanged | group_update::Kind::DescriptionChanged
+                        group_update::Kind::TitleChanged
+                            | group_update::Kind::DescriptionChanged
+                            | group_update::Kind::AvatarChanged
                     ) && songbird_groups::ds::roles_in(group.extensions())
                         .is_ok_and(|r| !r.may_edit_info(&AccountId::from_bytes(*account)))
                     {
                         return Ok(Received::Nothing);
+                    }
+                    // A new photo (GAP-20): its object and key, or none; never a title.
+                    if kind == group_update::Kind::AvatarChanged {
+                        let value = super::links::parse_photo(&u.value)
+                            .map(|_| u.value.as_bytes())
+                            .unwrap_or_default();
+                        self.store
+                            .put_secret(&format!("group_photo.{}", hex(&gid)), value)?;
+                        return Ok(Received::GroupUpdated {
+                            group: gid,
+                            title: String::new(),
+                        });
                     }
                     if kind == group_update::Kind::DescriptionChanged {
                         self.store.put_secret(

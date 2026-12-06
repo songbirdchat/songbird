@@ -774,3 +774,124 @@ impl Registry {
         Ok(true)
     }
 }
+
+/// Group photos (GAP-20, D-0240): sealed blobs under a key only the members hold (it travels
+/// inside the group, in its `AvatarChanged` update), one current per group, kept in `RustFS` as
+/// `g/<id>`. Recorded before the upload (marked replaced) so an interrupted one is swept, exactly
+/// as profile avatars are.
+impl Registry {
+    /// Records a group photo object before it is uploaded, already marked replaced.
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn reserve_group_avatar(
+        &self,
+        group: &[u8; 16],
+        id: &[u8; 32],
+    ) -> Result<(), RegistryError> {
+        self.db
+            .query(
+                "CREATE gavatar:[$i] SET grp = $g, at = time::now(), replaced_at = time::now()
+                   RETURN NONE;",
+                vec![var("g", bytes(group)), var("i", bytes(id))],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Makes an uploaded photo the group's current one; the previous one is marked replaced in
+    /// the same transaction (the worker deletes replaced ones after an hour).
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn make_group_avatar_current(
+        &self,
+        group: &[u8; 16],
+        id: &[u8; 32],
+    ) -> Result<(), RegistryError> {
+        self.db
+            .query(
+                "BEGIN TRANSACTION;
+                 IF !record::exists(grp:[$g]) { THROW 'songbird:gone' };
+                 IF gavatar:[$i].grp != $g { THROW 'songbird:gone' };
+                 UPDATE gavatar SET replaced_at = time::now()
+                   WHERE grp = $g AND replaced_at = NONE RETURN NONE;
+                 UPDATE gavatar:[$i] SET replaced_at = NONE RETURN NONE;
+                 UPDATE grp:[$g] SET avatar = $i RETURN NONE;
+                 COMMIT TRANSACTION;",
+                vec![var("g", bytes(group)), var("i", bytes(id))],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Takes a group's photo away: its current object is marked replaced (and swept).
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn clear_group_avatar(&self, group: &[u8; 16]) -> Result<(), RegistryError> {
+        self.db
+            .query(
+                "BEGIN TRANSACTION;
+                 UPDATE gavatar SET replaced_at = time::now()
+                   WHERE grp = $g AND replaced_at = NONE RETURN NONE;
+                 UPDATE grp:[$g] SET avatar = NONE RETURN NONE;
+                 COMMIT TRANSACTION;",
+                vec![var("g", bytes(group))],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Whether `id` is `group`'s current photo (only that one is served).
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn group_avatar_current(
+        &self,
+        group: &[u8; 16],
+        id: &[u8; 32],
+    ) -> Result<bool, RegistryError> {
+        let v = self
+            .db
+            .query1(
+                "RETURN ((SELECT VALUE avatar FROM ONLY grp:[$g]) ?? NONE) = $i;",
+                vec![var("g", bytes(group)), var("i", bytes(id))],
+            )
+            .await?;
+        Ok(matches!(v, Value::Bool(true)))
+    }
+
+    /// Group photo objects replaced (or never completed) more than an hour ago.
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn stale_group_avatars(&self, limit: usize) -> Result<Vec<[u8; 32]>, RegistryError> {
+        let v = self
+            .db
+            .query1(
+                "SELECT VALUE meta::id(id)[0] FROM gavatar
+                   WHERE replaced_at != NONE AND replaced_at < time::now() - 1h LIMIT $n;",
+                vec![var("n", int(u64::try_from(limit).unwrap_or(u64::MAX)))],
+            )
+            .await?;
+        rows(v)
+            .iter()
+            .map(|x| crate::id32(x).ok_or(RegistryError::Shape))
+            .collect()
+    }
+
+    /// Removes a group photo record (after its object is deleted).
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn delete_group_avatar(&self, id: &[u8; 32]) -> Result<(), RegistryError> {
+        self.db
+            .query(
+                "DELETE gavatar:[$i] RETURN NONE;",
+                vec![var("i", bytes(id))],
+            )
+            .await?;
+        Ok(())
+    }
+}

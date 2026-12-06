@@ -1549,6 +1549,16 @@ A commit the rule refuses gets 403 `role`, and clients drop it.
   - 403 `role` below `edit_info`.
 
   `POST /v1/groups/state` now ends with `meta_v u64 | meta_len u32 | meta`.
+- **The group's photo** (GAP-20, D-0240): sealed like an avatar, under a fresh 32-byte key with
+  the context `songbird.v1/group-photo` (at most 512 KiB sealed).
+  - `POST /v1/groups/avatar` with `version u8 (1) | group [16] | blob`, for role ≥ `edit_info`:
+    200 `{"avatar": hex}`. The previous photo is marked replaced and swept after an hour. An
+    empty blob takes the photo away (204).
+  - The object ID and key go to the members inside the group, as a `GroupUpdate` of kind
+    `AvatarChanged` whose value is `hex(id) || hex(key)` (empty: no photo). Members accept it
+    only from a member whose role reaches `edit_info`.
+  - `POST /v1/groups/avatar/fetch` with `version u8 (1) | group [16] | id [32]`, for the same
+    devices as the state: the sealed photo if it is the group's current one; 404 otherwise.
 - **The change log** ("View member changes", for devices that join later):
   - **Writing:** a commit bundle of version 2 adds `log_len u32 | entry`, where entry is
     `ciphertext_len u16 | ciphertext (≤ 2 KiB) | signature [64]`. The signature is the

@@ -471,6 +471,93 @@ impl Core {
         Ok(())
     }
 
+    /// Sets a group's photo (GAP-20, D-0240), or takes it away (`None`): `image` (a JPEG the app
+    /// made small, at most 640 pixels a side) is sealed under a fresh key, uploaded to the
+    /// group's slot, and the object and key go to the members inside the group. For those the
+    /// roles let edit the group's info.
+    ///
+    /// # Errors
+    /// [`CoreError::Refused`] for a photo too large; the upload's; the send's.
+    pub async fn set_group_photo(
+        &self,
+        gid: [u8; 16],
+        image: Option<Vec<u8>>,
+    ) -> Result<(), CoreError> {
+        use songbird_app_core::blob::{GROUP_PHOTO, seal_blob};
+        let s = self.session()?;
+        let mut body = vec![1u8];
+        body.extend_from_slice(&gid);
+        let photo = match &image {
+            Some(image) if image.is_empty() => {
+                return Err(CoreError::Invalid("that photo is empty"));
+            }
+            Some(image) => {
+                let key: [u8; 32] = wire::random();
+                let blob = seal_blob(GROUP_PHOTO, &key, image)
+                    .map_err(|_| CoreError::Refused("The photo couldn't be encrypted.".into()))?;
+                if blob.len() > profile::AVATAR_MAX {
+                    return Err(CoreError::Refused(
+                        "That photo is too large. Pick a smaller one.".into(),
+                    ));
+                }
+                body.extend_from_slice(&blob);
+                let r =
+                    crate::answers::call(&s.net, "POST", "/v1/groups/avatar", Some(body)).await?;
+                let v = crate::answers::ok_json(&r)?;
+                let id = v
+                    .get("avatar")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(wire::unhex_array::<32>)
+                    .ok_or_else(crate::answers::incomplete)?;
+                self.keep_avatar(&id, image);
+                Some((id, key))
+            }
+            None => {
+                let r =
+                    crate::answers::call(&s.net, "POST", "/v1/groups/avatar", Some(body)).await?;
+                if !(200..300).contains(&r.status) {
+                    return Err(crate::answers::explain(r.status, &r.body));
+                }
+                None
+            }
+        };
+        s.actor
+            .run(move |m| Box::pin(async move { m.set_group_photo(&gid, photo).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// A group's photo, opened; `None` when it has none (or it was replaced and this device
+    /// hasn't heard yet). Fetched once and kept on this device.
+    ///
+    /// # Errors
+    /// The fetch's, or [`CoreError::Refused`] when it doesn't open.
+    pub async fn group_photo(&self, gid: [u8; 16]) -> Result<Option<Vec<u8>>, CoreError> {
+        use songbird_app_core::blob::{GROUP_PHOTO, open_blob};
+        let s = self.session()?;
+        let Some((id, key)) = s.actor.with(move |m| m.group_photo(&gid)).await?? else {
+            return Ok(None);
+        };
+        if let Some(kept) = self.kept_avatar(&id) {
+            return Ok(Some(kept));
+        }
+        let mut body = vec![1u8];
+        body.extend_from_slice(&gid);
+        body.extend_from_slice(&id);
+        let r = crate::answers::call(&s.net, "POST", "/v1/groups/avatar/fetch", Some(body)).await?;
+        if r.status == 404 {
+            return Ok(None);
+        }
+        if r.status != 200 {
+            return Err(crate::answers::explain(r.status, &r.body));
+        }
+        let image = open_blob(GROUP_PHOTO, &key, &r.body)
+            .map_err(|_| CoreError::Refused("A photo couldn't be opened.".into()))?;
+        self.keep_avatar(&id, &image);
+        Ok(Some(image))
+    }
+
     /// Makes an invite link (`approval`: joins wait for an admin; `ttl_s` 0: never expires;
     /// `max_uses` 0: any).
     ///

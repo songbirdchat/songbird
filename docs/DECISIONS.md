@@ -199,6 +199,37 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0240 — Group photos: a sealed blob in the group's own slot, the key inside the group
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, GAP-20)
+- Decided by: agent
+- Context: Groups had no photo. The NSH app says "Photos come with the media picker", and Edit
+  group info mentions a photo it can't set. The protocol already names an `AvatarChanged`
+  group update, but nothing sent or stored one. Received, it would have been taken for a new
+  title.
+- Options considered:
+  - put the photo in the group's encrypted metadata (`/v1/groups/meta`): at most 16 KiB, too
+    small for a photo, and nothing reads the metadata yet;
+  - send it as an attachment: attachments expire and have fetch limits, so later members would
+    find nothing;
+  - reuse the profile avatar slot: it would replace the uploader's own photo;
+  - **a slot per group, as profile avatars have one per account**, chosen.
+- Decision:
+  - The photo is sealed under a fresh 32-byte key, with the context `songbird.v1/group-photo`,
+    and uploaded with `POST /v1/groups/avatar`. The server allows this only for devices whose
+    role reaches the policy's "edit info". It keeps one current object per group (`gavatar`,
+    in `RustFS` as `g/<id>`) and sweeps replaced ones after an hour, as with avatars.
+  - The object's ID and key reach the members only inside the group, as an `AvatarChanged`
+    update. Members accept it only from someone the roles let edit the info.
+  - `POST /v1/groups/avatar/fetch` serves only the group's current photo, and only to the
+    devices that may read its state. Opened photos are kept on the device, by object ID.
+- Consequences:
+  - The server learns that a group has a photo, its size and when it changed. It never learns
+    the photo, and it already knows the group exists.
+  - Members added later learn the photo the way they learn the title: from the next change.
+  - A photo change can no longer be taken for a new title.
+
 ## D-0239 — The app clears its temporary folder at launch
 
 - Date: 2026-12-06

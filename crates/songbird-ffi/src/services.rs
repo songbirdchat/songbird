@@ -2923,6 +2923,25 @@ impl SongbirdCore {
             .await
     }
 
+    /// Sets a group's photo (a small JPEG, at most 640 pixels a side), or takes it away
+    /// (`None`; GAP-20).
+    pub async fn set_group_photo(
+        &self,
+        group: Vec<u8>,
+        image: Option<Vec<u8>>,
+    ) -> Result<(), CoreFailure> {
+        let g = id16(&group, "the group")?;
+        self.on_core(move |core| async move { core.set_group_photo(g, image).await })
+            .await
+    }
+
+    /// A group's photo, `None` when it has none.
+    pub async fn group_photo(&self, group: Vec<u8>) -> Result<Option<Vec<u8>>, CoreFailure> {
+        let g = id16(&group, "the group")?;
+        self.on_core(move |core| async move { core.group_photo(g).await })
+            .await
+    }
+
     /// Makes a group's invite link.
     pub async fn create_group_link(
         &self,

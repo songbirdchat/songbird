@@ -14,6 +14,11 @@
 //!   last part names each member device's account (D-0155): devices check every pair against
 //!   the account's signed device list, so the server can leave one out but not lie.
 //!
+//! - Group photos (GAP-20, D-0240): `POST /v1/groups/avatar` (`version | group | blob`, the
+//!   sealed photo; empty takes it away) for the devices allowed to edit the group's info, and
+//!   `POST /v1/groups/avatar/fetch` (`version | group | id [32]`) for the same devices as the
+//!   state; only the group's current photo is served.
+//!
 //! - Invite links and join requests (M3, D-0071): `POST /v1/groups/links`, `/links/revoke`,
 //!   `/links/open`, `/join`, `/requests`, `/requests/list`, `/requests/decline` (`PROTOCOL.md`
 //!   §6.8).
@@ -238,6 +243,15 @@ fn reason(e: &GroupError) -> &'static str {
 }
 
 /// `version | group [16] | rest`.
+/// A group photo's object name in `RustFS`.
+#[must_use]
+pub fn avatar_name(id: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(66);
+    s.push_str("g/");
+    s.push_str(&hex::encode(id));
+    s
+}
+
 pub(crate) fn split(body: &[u8]) -> Option<([u8; 16], &[u8])> {
     let (&v, rest) = body.split_first()?;
     if v != VERSION || rest.len() < 16 {
@@ -737,6 +751,89 @@ impl Groups {
             Ok(v) => Outcome::Json(serde_json::json!({ "version": v })),
             Err(RegistryError::StaleEpoch) => Outcome::Stale(row.meta_v),
             Err(_) => Outcome::Unavailable,
+        }
+    }
+
+    /// `POST /v1/groups/avatar` (GAP-20, D-0240): the group's photo, sealed under a key only the
+    /// members hold (`version | group | blob`, at most 512 KiB; an empty blob takes the photo
+    /// away). For the devices the policy's "edit info" role allows, as the metadata. 200
+    /// `{"avatar": hex}` (or 204 when taken away); 403 `role`.
+    pub(crate) async fn put_avatar(
+        &self,
+        registry: &songbird_accounts::Registry,
+        s3: &songbird_s3::Client,
+        device: DeviceId,
+        body: Bytes,
+    ) -> Outcome {
+        let Some((group, blob)) = split(&body) else {
+            return Outcome::Malformed("request");
+        };
+        if blob.len() > songbird_proto::profile::MAX_AVATAR {
+            return Outcome::Malformed("size");
+        }
+        let row = match registry.group(&group).await {
+            Ok(Some(r)) => r,
+            Ok(None) => return Outcome::NotFound,
+            Err(_) => return Outcome::Unavailable,
+        };
+        let Some(roster) = roster_of(&row.roster) else {
+            return Outcome::Unavailable;
+        };
+        let Some(role) = roster.role(&device) else {
+            return Outcome::NotFound;
+        };
+        if role < roster.policy[POLICY_EDIT_INFO] {
+            return Outcome::Forbidden("role");
+        }
+        if blob.is_empty() {
+            return match registry.clear_group_avatar(&group).await {
+                Ok(()) => Outcome::Done,
+                Err(_) => Outcome::Unavailable,
+            };
+        }
+        let mut id = [0u8; 32];
+        if getrandom::fill(&mut id).is_err() {
+            return Outcome::Unavailable;
+        }
+        // Recorded first (marked replaced), so a failed or interrupted upload is swept.
+        if registry.reserve_group_avatar(&group, &id).await.is_err()
+            || s3
+                .put_object_bytes(&avatar_name(&id), Bytes::copy_from_slice(blob))
+                .await
+                .is_err()
+        {
+            return Outcome::Unavailable;
+        }
+        match registry.make_group_avatar_current(&group, &id).await {
+            Ok(()) => Outcome::Json(serde_json::json!({ "avatar": hex::encode(id) })),
+            Err(_) => Outcome::Unavailable,
+        }
+    }
+
+    /// Whether `POST /v1/groups/avatar/fetch` (`version | group | id [32]`) may serve the photo:
+    /// for the same devices as the state, and only the group's current one. The object's name
+    /// when it may.
+    pub(crate) async fn avatar_allowed(
+        &self,
+        registry: &songbird_accounts::Registry,
+        m: &Messages,
+        device: DeviceId,
+        body: &[u8],
+    ) -> Result<String, Outcome> {
+        let (group, rest) = split(body).ok_or(Outcome::Malformed("request"))?;
+        let id = <[u8; 32]>::try_from(rest).map_err(|_| Outcome::Malformed("request"))?;
+        let row = match registry.group(&group).await {
+            Ok(Some(r)) => r,
+            Ok(None) => return Err(Outcome::NotFound),
+            Err(_) => return Err(Outcome::Unavailable),
+        };
+        if !Self::may_read(m, &row.roster, &device) {
+            return Err(Outcome::NotFound);
+        }
+        match registry.group_avatar_current(&group, &id).await {
+            Ok(true) => Ok(avatar_name(&id)),
+            Ok(false) => Err(Outcome::NotFound),
+            Err(_) => Err(Outcome::Unavailable),
         }
     }
 

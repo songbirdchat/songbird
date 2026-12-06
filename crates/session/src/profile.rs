@@ -497,7 +497,7 @@ pub(crate) async fn refresh(actor: &crate::actor::Actor, net: &CoreNet, account:
 // ---------------------------------------------------------------------- the photo
 
 /// The largest sealed photo the server takes.
-const AVATAR_MAX: usize = 512 * 1024;
+pub(crate) const AVATAR_MAX: usize = 512 * 1024;
 /// Where opened photos are kept on this device, by object id: they never change (a new photo is
 /// a new object), so a kept one is never stale.
 const AVATAR_DIR: &str = "avatars";
@@ -593,11 +593,11 @@ impl Core {
             .join(wire::hex(id))
     }
 
-    fn kept_avatar(&self, id: &[u8; 32]) -> Option<Vec<u8>> {
+    pub(crate) fn kept_avatar(&self, id: &[u8; 32]) -> Option<Vec<u8>> {
         std::fs::read(self.avatar_path(id)).ok()
     }
 
-    fn keep_avatar(&self, id: &[u8; 32], image: &[u8]) {
+    pub(crate) fn keep_avatar(&self, id: &[u8; 32], image: &[u8]) {
         let path = self.avatar_path(id);
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);

@@ -486,6 +486,8 @@ impl App {
                 | "/v1/groups/propose"
                 | "/v1/groups/meta"
                 | "/v1/groups/log"
+                | "/v1/groups/avatar"
+                | "/v1/groups/avatar/fetch"
                 | "/v1/groups/links"
                 | "/v1/groups/links/revoke"
                 | "/v1/groups/links/open"
@@ -1195,7 +1197,11 @@ impl App {
         }
         let budget = match path.as_str() {
             // Reads rebuild the tree: their own budget (D-0074).
-            "/v1/groups/state" | "/v1/groups/log" | "/v1/communities/state" | "/v1/groups/ds" => {
+            "/v1/groups/state"
+            | "/v1/groups/log"
+            | "/v1/groups/avatar/fetch"
+            | "/v1/communities/state"
+            | "/v1/groups/ds" => {
                 Some((g.read_record(&device), g.reads_per_sec, g.read_burst))
             }
             // Anything a link opens has its own, smaller budget per account (D-0071), shared by
@@ -1227,6 +1233,11 @@ impl App {
             "/v1/groups/propose" => g.propose(r, m, device, body).await,
             "/v1/groups/meta" => g.meta(r, device, body).await,
             "/v1/groups/log" => g.log(r, m, device, body).await,
+            "/v1/groups/avatar" => g.put_avatar(r, &self.s3, device, body).await,
+            "/v1/groups/avatar/fetch" => match g.avatar_allowed(r, m, device, &body).await {
+                Ok(name) => return self.serve_object(&name).await,
+                Err(o) => o,
+            },
             "/v1/groups/links"
                 if self.standing_of_device(&device).await
                     != songbird_entitlements::Standing::Good =>
