@@ -1,18 +1,22 @@
 import AVFoundation
 import AVKit
 import MapKit
+import Photos
 import SongbirdCore
 import SwiftUI
 
 // MARK: - Voice notes
 
-/// The one voice note playing (a new one stops the last).
+/// The one voice note playing (a new one stops the last); when it ends, the next message, if
+/// it's a voice note too, plays on (MSG-32).
 @MainActor
 @Observable
 final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = VoicePlayer()
     private(set) var playing: FileRef?
     private(set) var progress: Double = 0
+    /// Seconds left of the one playing.
+    private(set) var left: Double = 0
     var speed: Float = 1
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var timer: Timer?
@@ -35,10 +39,12 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         player = p
         playing = ref
         progress = 0
+        left = p.duration
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let p = self.player, p.duration > 0 else { return }
                 self.progress = p.currentTime / p.duration
+                self.left = max(0, p.duration - p.currentTime)
             }
         }
         Task { try? await AppModel.shared.core?.markPlayed(author: ref.author, id: ref.id) }
@@ -56,10 +62,26 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         timer = nil
         playing = nil
         progress = 0
+        left = 0
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        MainActor.assumeIsolated { stop() }
+        MainActor.assumeIsolated {
+            let finished = playing
+            stop()
+            if flag, let finished, let next = next(after: finished) {
+                Task { await toggle(next) }
+            }
+        }
+    }
+
+    /// The voice note right after `ref` in the open conversation, if the next message is one.
+    private func next(after ref: FileRef) -> FileRef? {
+        let list = AppModel.shared.conversation.messages
+        guard let i = list.firstIndex(where: { $0.id == ref.id && $0.author == ref.author }), i + 1 < list.count else { return nil }
+        let n = list[i + 1]
+        guard case .voice = n.body, !n.removed else { return nil }
+        return FileRef(n)
     }
 }
 
@@ -90,7 +112,14 @@ struct VoiceNote: View {
                 Bars(samples: waveform, progress: isPlaying ? player.progress : 0, ink: ink)
                     .frame(height: 24)
                 HStack(spacing: 6) {
-                    Text(Times.duration(UInt64(secs))).font(.caption.monospacedDigit()).foregroundStyle(ink.opacity(0.7))
+                    // While it plays, the time left; else its length.
+                    Text(Times.duration(isPlaying ? UInt64(player.left.rounded(.up)) : UInt64(secs)))
+                        .font(.caption.monospacedDigit()).foregroundStyle(ink.opacity(0.7))
+                        .accessibilityLabel(isPlaying ? "\(Times.duration(UInt64(player.left.rounded(.up)))) left" : Times.duration(UInt64(secs)))
+                    if let upload = UploadProgress.of(ref.id) {
+                        Text(upload.paused ? "Paused" : "Sending, \(upload.percent)%")
+                            .font(.caption.monospacedDigit()).foregroundStyle(ink.opacity(0.7))
+                    }
                     if !played && !mine {
                         Circle().fill(sb.primary).frame(width: 6, height: 6).accessibilityLabel("Not played yet")
                     }
@@ -412,43 +441,219 @@ struct ViewOnceViewer: View {
 
 // MARK: - The viewer
 
-/// Photos and videos full screen: swipe between them, pinch to zoom, share or save.
-struct MediaViewer: View {
-    let refs: [FileRef]
-    let start: Int
+/// One photo or video in the viewer, with its message when known.
+struct ViewerItem: Identifiable {
+    let ref: FileRef
     let video: Bool
-    @State private var index = 0
+    var m: MessageEntry?
+    var id: FileRef { ref }
+}
+
+/// Photos and videos full screen on a dark surface (MSG-92): swipe through the chat's photos and
+/// videos, pinch to zoom 1–4×; who sent it, when, "N of M" and the caption; Reply, Forward,
+/// Star, Save to Photos (off in locked and disappearing chats, saying why) and Delete for me.
+struct MediaViewer: View {
+    @State private var items: [ViewerItem]
+    @State private var index: Int
+    /// Opened from a message: it then moves through all its chat's photos and videos.
+    private let browse: Bool
     @State private var shareURL: URL?
+    @State private var forwarding: MessageEntry?
+    @State private var deleting: ViewerItem?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.messageActions) private var actions
+
+    init(refs: [FileRef], start: Int, video: Bool) {
+        _items = State(initialValue: refs.map { ViewerItem(ref: $0, video: video, m: nil) })
+        _index = State(initialValue: start)
+        browse = false
+    }
+
+    /// Opened at `messages[start]` (one photo, or an album's), then through the whole chat.
+    init(messages: [MessageEntry], start: Int) {
+        _items = State(initialValue: messages.map { ViewerItem(ref: FileRef($0), video: $0.isVideo, m: $0) })
+        _index = State(initialValue: start)
+        browse = true
+    }
+
+    private var current: ViewerItem? { items.indices.contains(index) ? items[index] : nil }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             TabView(selection: $index) {
-                ForEach(Array(refs.enumerated()), id: \.offset) { i, ref in
+                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                     Group {
-                        if video { VideoPage(ref: ref) } else { ZoomableImage(ref: ref) }
+                        if item.video { VideoPage(ref: item.ref) } else { ZoomableImage(ref: item.ref) }
                     }
                     .tag(i)
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: refs.count > 1 ? .automatic : .never))
+            .tabViewStyle(.page(indexDisplayMode: .never))
         }
-        .overlay(alignment: .top) {
-            HStack {
-                Button { dismiss() } label: { Glyph(.close, size: 22).foregroundStyle(.white).frame(width: 44, height: 44) }
-                    .accessibilityLabel("Close")
-                Spacer()
-                Button {
-                    Task { shareURL = await MediaCache.shared.temporaryFile(refs[index], name: video ? "video.mp4" : "photo.jpg") }
-                } label: { Glyph(.share, size: 22).foregroundStyle(.white).frame(width: 44, height: 44) }
-                    .accessibilityLabel("Share")
-            }
-            .padding(.horizontal, 8)
+        .overlay(alignment: .top) { header }
+        .overlay(alignment: .bottom) {
+            if let item = current, let m = item.m { actionBar(item, m) }
         }
-        .onAppear { index = start }
+        .environment(\.colorScheme, .dark)
+        .task { await loadChat() }
         .sheet(item: Binding(get: { shareURL.map { IdentifiedURL(url: $0) } }, set: { shareURL = $0?.url })) { item in
             ActivitySheet(items: [item.url])
+        }
+        .sheet(item: Binding(get: { forwarding.map { IdentifiedMessage(m: $0) } }, set: { forwarding = $0?.m })) { item in
+            ForwardPicker(messages: [item.m]) { forwarding = nil }
+        }
+        .confirmationDialog(deleting?.video == true ? "Delete this video?" : "Delete this photo?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            Button("Delete for me", role: .destructive) { if let d = deleting { delete(d) } }
+        } message: {
+            Text("It's removed from this device. Others in the chat still have it.")
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            Button { dismiss() } label: { Glyph(.close, size: 22).foregroundStyle(.white).frame(width: 44, height: 44) }
+                .accessibilityLabel("Close")
+            VStack(alignment: .leading, spacing: 1) {
+                if let m = current?.m {
+                    Text(m.mine ? "You" : AppModel.shared.name(of: m.author)).sbFont(.body, .semibold).lineLimit(1)
+                    Text("\(Times.day(m.sentMs)), \(Times.clock(m.sentMs))\(items.count > 1 ? " · \(index + 1) of \(items.count)" : "")")
+                        .sbFont(.caption).opacity(0.8).monospacedDigit()
+                } else if items.count > 1 {
+                    Text("\(index + 1) of \(items.count)").sbFont(.body, .semibold).monospacedDigit()
+                }
+            }
+            .foregroundStyle(.white)
+            .accessibilityElement(children: .combine)
+            Spacer()
+            if let item = current {
+                Button {
+                    Task { shareURL = await MediaCache.shared.temporaryFile(item.ref, name: item.video ? "video.mp4" : "photo.jpg") }
+                } label: { Glyph(.share, size: 22).foregroundStyle(.white).frame(width: 44, height: 44) }
+                    .accessibilityLabel("Share")
+                    .disabled(saveBlocked(item.m) != nil)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 12)
+        .background(LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+    }
+
+    private func actionBar(_ item: ViewerItem, _ m: MessageEntry) -> some View {
+        let blocked = saveBlocked(m)
+        return VStack(spacing: 10) {
+            if !m.copyText.isEmpty {
+                Text(m.copyText).sbFont(.small).foregroundStyle(.white).lineLimit(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 0) {
+                if let actions {
+                    barAction(.reply, "Reply") {
+                        dismiss()
+                        actions(.reply, [m])
+                    }
+                }
+                barAction(.forward, "Forward") { forwarding = m }
+                barAction(.star, m.starred ? "Unstar" : "Star") { star(m) }
+                barAction(.download, "Save") { save(item) }
+                    .disabled(blocked != nil)
+                    .opacity(blocked != nil ? 0.4 : 1)
+                barAction(.trash, "Delete") { deleting = item }
+            }
+            if let blocked {
+                Text(blocked).sbFont(.caption).foregroundStyle(.white.opacity(0.75)).multilineTextAlignment(.center)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 24)
+        .padding(.bottom, 8)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+    }
+
+    private func barAction(_ icon: Icon, _ title: String, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            VStack(spacing: 4) {
+                Glyph(icon, size: 22)
+                Text(title).sbFont(.caption)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDim())
+    }
+
+    /// Why this chat's media can't leave Songbird, if it can't (the NSH app's words).
+    private func saveBlocked(_ m: MessageEntry?) -> String? {
+        guard let m, let chat = AppModel.shared.chat(m.chat) else { return nil }
+        if chat.locked { return "Saving is off in locked chats, so their media stays inside Songbird." }
+        if chat.timerSecs > 0 { return "Saving is off while disappearing messages are on in this chat." }
+        return nil
+    }
+
+    /// The chat's photos and videos, oldest first, so a swipe goes on past the one opened.
+    private func loadChat() async {
+        guard browse, let m = current?.m, let core = AppModel.shared.core else { return }
+        var all: [MessageEntry] = []
+        var before: UInt64?
+        for _ in 0 ..< 10 {
+            let page = (try? await core.messages(chat: m.chat, beforeMs: before, limit: 200)) ?? []
+            all = page + all
+            guard page.count == 200, let first = page.first else { break }
+            before = first.sentMs
+        }
+        let media = all.filter { $0.isVisual && !$0.removed }
+        guard let at = media.firstIndex(where: { $0.id == m.id && $0.author == m.author }) else { return }
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            items = media.map { ViewerItem(ref: FileRef($0), video: $0.isVideo, m: $0) }
+            index = at
+        }
+    }
+
+    private func star(_ m: MessageEntry) {
+        AppModel.shared.now { try $0.setStarred(chat: m.chat, author: m.author, id: m.id, starred: !m.starred) }
+        if let i = items.firstIndex(where: { $0.ref.id == m.id }) { items[i].m?.starred.toggle() }
+        toast(m.starred ? "Unstarred" : "Starred")
+    }
+
+    private func save(_ item: ViewerItem) {
+        Task {
+            guard await PhotoLibrary.allowAdding() else {
+                toast("Songbird isn't allowed to add to Photos.", action: "Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+                return
+            }
+            guard let data = await MediaCache.shared.bytes(item.ref) else { toast(item.video ? "Couldn't download the video. Try again." : "Couldn't download the photo. Try again."); return }
+            do {
+                if item.video {
+                    let quickTime = Data(data.dropFirst(8).prefix(4)) == Data("qt  ".utf8)
+                    guard let url = await MediaCache.shared.temporaryFile(item.ref, name: quickTime ? "video.mov" : "video.mp4") else { throw CocoaError(.fileWriteUnknown) }
+                    defer { try? FileManager.default.removeItem(at: url) }
+                    try await PHPhotoLibrary.shared().performChanges {
+                        PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: nil)
+                    }
+                } else {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+                    }
+                }
+                toast("Saved to Photos")
+            } catch {
+                toast("Couldn't save to Photos.")
+            }
+        }
+    }
+
+    private func delete(_ item: ViewerItem) {
+        deleting = nil
+        guard let m = item.m else { return }
+        Task {
+            guard await AppModel.shared.run({ try await $0.deleteForMe(author: m.author, id: m.id) }) else { return }
+            items.removeAll { $0.ref == item.ref }
+            if items.isEmpty { dismiss() } else { index = min(index, items.count - 1) }
         }
     }
 }

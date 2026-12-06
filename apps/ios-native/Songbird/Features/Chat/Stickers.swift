@@ -1,3 +1,4 @@
+import AVFoundation
 import SongbirdCore
 import SwiftUI
 import UIKit
@@ -381,5 +382,87 @@ struct PacksPage: View {
             await load()
             toast("Removed \(p.title)")
         }
+    }
+}
+
+// MARK: - In the chat
+
+/// A sticker in the chat (MSG-38): an installed pack's artwork as it was sent (its file 0, so
+/// nothing needs installing), with the emoji while it loads or if it can't; a built-in sticker
+/// is its emoji drawn large. A sound sticker has a speaker button, and plays by itself once per
+/// session when "play sound stickers" is on.
+struct StickerBubble: View {
+    let m: MessageEntry
+    let emoji: String
+    /// The artwork's media type: `image/…`, `audio/…`, or empty for a built-in emoji sticker.
+    let art: String
+    @State private var image: UIImage?
+    @State private var sound: Data?
+    @Environment(\.sb) private var sb
+
+    private var isSound: Bool { art.lowercased().hasPrefix("audio/") }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(width: 160, height: 160)
+                    .padding(4)
+                    .accessibilityLabel("Sticker \(emoji)")
+            } else {
+                HStack(alignment: .bottom, spacing: 4) {
+                    Text(emoji).font(.system(size: 96)).padding(4)
+                        .accessibilityLabel(isSound ? "Sound sticker \(emoji)" : "Sticker \(emoji)")
+                    if isSound {
+                        Button { Task { await play() } } label: {
+                            Glyph(.volume, size: 18).foregroundStyle(sb.fg)
+                                .frame(width: 36, height: 36)
+                                .background(.regularMaterial, in: Circle())
+                        }
+                        .buttonStyle(PressDim())
+                        .accessibilityLabel("Play sound")
+                        .padding(.bottom, 8)
+                    }
+                }
+            }
+        }
+        .task(id: m.id) { await load() }
+    }
+
+    private func load() async {
+        guard !art.isEmpty, m.files > 0, !m.removed else { return }
+        if art.lowercased().hasPrefix("image/") {
+            image = await MediaCache.shared.image(FileRef(m))
+        } else if isSound, AppModel.shared.settings?.soundStickersAutoplay == true, StickerSound.shared.firstShowing(m.id) {
+            await play()
+        }
+    }
+
+    private func play() async {
+        if sound == nil { sound = await MediaCache.shared.bytes(FileRef(m)) }
+        guard let sound else { toast("Couldn't play the sound."); return }
+        StickerSound.shared.play(sound)
+    }
+}
+
+/// Sound stickers' playback: one at a time, each heard by itself once per session.
+@MainActor
+final class StickerSound {
+    static let shared = StickerSound()
+    private var player: AVAudioPlayer?
+    private var heard: Set<Data> = []
+
+    /// True the first time `message` shows this session.
+    func firstShowing(_ message: Data) -> Bool { heard.insert(message).inserted }
+
+    func play(_ data: Data) {
+        // A call or a voice message keeps the audio session as it is.
+        guard AppModel.shared.call == nil, VoicePlayer.shared.playing == nil else { return }
+        player?.stop()
+        // Mixes with what's playing and follows the silent switch, as a sticker should.
+        try? AVAudioSession.sharedInstance().setCategory(.ambient)
+        guard let p = try? AVAudioPlayer(data: data) else { toast("Couldn't play the sound."); return }
+        p.play()
+        player = p
     }
 }

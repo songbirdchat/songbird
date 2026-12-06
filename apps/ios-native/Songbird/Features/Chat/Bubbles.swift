@@ -23,8 +23,10 @@ struct BubbleInk {
 /// A message as the list draws it: its place in a run, and whether a time label goes above it.
 struct MessageItem: Identifiable, Equatable {
     var m: MessageEntry
-    /// The album's other photos, in order (this one first), when it leads an album.
+    /// The album's photos and videos, in album order, when this row draws an album (MSG-31).
     var album: [MessageEntry] = []
+    /// The album's places: its items, and those still on their way.
+    var places = 0
     var first = true
     var last = true
     var dayBreak = false
@@ -175,6 +177,20 @@ struct MessageContent: View {
     private var m: MessageEntry { item.m }
 
     var body: some View {
+        if item.album.count > 1 {
+            VStack(alignment: .leading, spacing: 0) {
+                AlbumGrid(items: item.album, places: item.places)
+                if !m.copyText.isEmpty {
+                    RichText(text: m.copyText, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 8)
+                }
+            }
+            .padding(4)
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         switch m.body {
         case .text(let text, let linkUrl, let linkTitle, let linkDescription):
             VStack(alignment: .leading, spacing: 6) {
@@ -189,11 +205,7 @@ struct MessageContent: View {
             }
         case .image(let caption, let name, let width, let height, let gif, let blurhash):
             VStack(alignment: .leading, spacing: 0) {
-                if item.album.count > 1 {
-                    AlbumGrid(items: item.album)
-                } else {
-                    PhotoTile(ref: FileRef(m), aspect: aspect(width, height), label: gif ? "GIF" : nil, name: name, blurhash: blurhash)
-                }
+                PhotoTile(ref: FileRef(m), aspect: aspect(width, height), label: gif ? "GIF" : nil, name: name, blurhash: blurhash, message: m)
                 if !caption.isEmpty {
                     RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 8)
                 }
@@ -201,7 +213,7 @@ struct MessageContent: View {
             .padding(4)
         case .video(let caption, let secs):
             VStack(alignment: .leading, spacing: 0) {
-                VideoTile(ref: FileRef(m), secs: secs)
+                VideoTile(ref: FileRef(m), secs: secs, message: m)
                 if !caption.isEmpty {
                     RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 8)
                 }
@@ -211,8 +223,8 @@ struct MessageContent: View {
             VoiceNote(ref: FileRef(m), secs: secs, played: played, waveform: waveform, mine: m.mine, ink: ink)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
-        case .file(let name, let size, _):
-            FileCard(ref: FileRef(m), name: name, size: size, ink: ink).padding(8)
+        case .file(let name, let size, let mime):
+            FileCard(ref: FileRef(m), name: name, size: size, ink: ink, mime: mime).padding(8)
         case .poll(let question, let options, let mine, let multiple, let closed):
             PollCard(m: m, question: question, options: options, mineVotes: mine, multiple: multiple, closed: closed, ink: ink)
                 .padding(12)
@@ -223,8 +235,8 @@ struct MessageContent: View {
             ContactCard(name: name, account: account, username: username, ink: ink).padding(12)
         case .location(let label, let lat, let lon):
             LocationCard(label: label, lat: lat, lon: lon, ink: ink).padding(12)
-        case .sticker(let emoji, _, _):
-            Text(emoji).font(.system(size: 96)).padding(4).accessibilityLabel("Sticker \(emoji)")
+        case .sticker(let emoji, _, let art):
+            StickerBubble(m: m, emoji: emoji, art: art)
                 .popIn(Times.nowMs &- m.storedMs < 8_000)
         case .viewOnce(let photo, let opened):
             ViewOnceCard(m: m, photo: photo, opened: opened, ink: ink).padding(.horizontal, 12).padding(.vertical, 10)
@@ -243,6 +255,17 @@ struct MessageContent: View {
     private func aspect(_ w: UInt32, _ h: UInt32) -> CGFloat? {
         guard w > 0, h > 0 else { return 4.0 / 3.0 }
         return min(max(CGFloat(w) / CGFloat(h), 0.6), 2.0)
+    }
+}
+
+extension MessageEntry {
+    var isVideo: Bool { if case .video = body { true } else { false } }
+    /// A photo or video (not one seen once): what albums and the viewer hold.
+    var isVisual: Bool {
+        switch body {
+        case .image, .video: true
+        default: false
+        }
     }
 }
 
@@ -349,10 +372,12 @@ struct LinkCard: View {
     let title: String
     let description: String
     let ink: Color
+    /// The conversation's handler: Songbird links open in the app (MSG-2), others in the system.
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Button {
-            if let u = URL(string: url) { UIApplication.shared.open(u) }
+            if let u = URL(string: url) { openURL(u) }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 if !title.isEmpty { Text(title).sbFont(.small, .semibold).foregroundStyle(ink).lineLimit(2) }
@@ -375,6 +400,8 @@ struct PhotoTile: View {
     var label: String?
     var name: String = "photo.jpg"
     var blurhash = ""
+    /// Its message, when known: the viewer then moves through the chat's photos and videos.
+    var message: MessageEntry?
     @State private var viewing = false
 
     var body: some View {
@@ -392,36 +419,62 @@ struct PhotoTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(ref.removed ? "Photo, deleted from this device to free space" : "Photo")
-        .fullScreenCover(isPresented: $viewing) { MediaViewer(refs: [ref], start: 0, video: false) }
+        .fullScreenCover(isPresented: $viewing) {
+            if let message { MediaViewer(messages: [message], start: 0) } else { MediaViewer(refs: [ref], start: 0, video: false) }
+        }
     }
 }
 
-/// Photos sent together, as one grid (WhatsApp's rule: four or more).
+/// Photos and videos sent together, as one grid (WhatsApp's rule: four or more): the first
+/// four, the fourth saying how many more; a place still on its way waits with a spinner.
 struct AlbumGrid: View {
     let items: [MessageEntry]
+    /// Its places, those still arriving included.
+    var places = 0
     @State private var viewing: Int?
+    @Environment(\.sb) private var sb
 
     var body: some View {
-        let shown = Array(items.prefix(4))
-        let more = items.count - shown.count
+        let total = max(places, items.count)
+        let shown = min(4, total)
+        let more = total - shown
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)], spacing: 2) {
-            ForEach(Array(shown.enumerated()), id: \.offset) { i, m in
-                Button { viewing = i } label: {
-                    MessageImage(ref: FileRef(m), aspect: 1, blurhash: m.blurhash)
-                        .overlay {
-                            if i == 3 && more > 0 {
-                                ZStack { Color.black.opacity(0.45); Text("+\(more)").font(.title2.weight(.semibold)).foregroundStyle(.white) }
+            ForEach(0 ..< shown, id: \.self) { i in
+                if i < items.count {
+                    let m = items[i]
+                    Button { viewing = i } label: {
+                        MessageImage(ref: FileRef(m), aspect: 1, video: m.isVideo, blurhash: m.blurhash)
+                            .overlay {
+                                if m.isVideo && !(i == 3 && more > 0) {
+                                    Image(systemName: "play.fill").font(.body).foregroundStyle(.white)
+                                        .frame(width: 36, height: 36).background(.black.opacity(0.45), in: Circle())
+                                }
                             }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay {
+                                if i == 3 && more > 0 {
+                                    ZStack { Color.black.opacity(0.45); Text("+\(more)").font(.title2.weight(.semibold)).foregroundStyle(.white) }
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(m.isVideo ? "Video \(i + 1) of \(total)" : "Photo \(i + 1) of \(total)")
+                } else {
+                    ZStack {
+                        sb.muted
+                        ProgressView().tint(sb.mutedFg)
+                    }
+                    .aspectRatio(1, contentMode: .fill)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .accessibilityLabel("Still arriving")
                 }
-                .buttonStyle(.plain)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .accessibilityLabel("\(items.count) photos")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Album, \(total) items")
         .fullScreenCover(item: Binding(get: { viewing.map { IdentifiedInt(value: $0) } }, set: { viewing = $0?.value })) { start in
-            MediaViewer(refs: items.map { FileRef($0) }, start: start.value, video: false)
+            MediaViewer(messages: items, start: start.value)
         }
     }
 }
@@ -432,6 +485,8 @@ struct IdentifiedInt: Identifiable { let value: Int; var id: Int { value } }
 struct VideoTile: View {
     let ref: FileRef
     let secs: UInt32
+    /// Its message, when known: the viewer then moves through the chat's photos and videos.
+    var message: MessageEntry?
     @State private var playing = false
 
     var body: some View {
@@ -453,45 +508,121 @@ struct VideoTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Video, \(Times.duration(UInt64(secs)))")
-        .fullScreenCover(isPresented: $playing) { MediaViewer(refs: [ref], start: 0, video: true) }
+        .fullScreenCover(isPresented: $playing) {
+            if let message { MediaViewer(messages: [message], start: 0) } else { MediaViewer(refs: [ref], start: 0, video: true) }
+        }
     }
 }
 
-/// A file: its icon, name and size; tapping opens it in Quick Look.
+/// A file (MSG-33): its icon, name and "kind · size"; tapping opens it in Quick Look, Download
+/// saves it where the person chooses. One being sent shows its upload instead.
 struct FileCard: View {
     let ref: FileRef
     let name: String
     let size: UInt64
     let ink: Color
+    var mime = ""
     @State private var url: URL?
+    @State private var exporting: URL?
     @State private var loading = false
+    @Environment(\.sb) private var sb
 
     var body: some View {
-        Button {
-            if ref.removed { toast("This file was deleted from this device to free space."); return }
-            Task {
-                loading = true
-                url = await MediaCache.shared.temporaryFile(ref, name: name)
-                loading = false
-                if url == nil { toast("Couldn't open the file. Try again.") }
+        let upload = UploadProgress.of(ref.id)
+        HStack(spacing: 10) {
+            Button { Task { if let u = await written() { url = u } } } label: {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ink.opacity(0.1))
+                        if let upload {
+                            ProgressRing(fraction: upload.fraction, size: 30, line: 3, color: ink)
+                        } else if loading {
+                            ProgressView().tint(ink)
+                        } else {
+                            Glyph(.file, size: 20).foregroundStyle(ink)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name.isEmpty ? "File" : name).sbFont(.small, .semibold).foregroundStyle(ink).lineLimit(2)
+                        Text(subtitle(upload)).sbFont(.caption).foregroundStyle(ink.opacity(0.7)).monospacedDigit()
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-        } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ink.opacity(0.1))
-                    if loading { ProgressView().tint(ink) } else { Glyph(.file, size: 20).foregroundStyle(ink) }
+            .buttonStyle(.plain)
+            .accessibilityLabel("File \(name), \(subtitle(upload))")
+            .accessibilityHint("Opens it")
+            if let upload, upload.paused {
+                IconButton(.upload, "Resume", size: 20, tint: ink) { UploadProgress.resume() }
+            } else if upload == nil && !ref.removed {
+                IconButton(.download, "Download", size: 20, tint: ink) {
+                    Task { if let u = await written() { exporting = u } }
                 }
-                .frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name.isEmpty ? "File" : name).sbFont(.small, .semibold).foregroundStyle(ink).lineLimit(2)
-                    Text(ref.removed ? "Deleted to free space" : Times.size(size)).sbFont(.caption).foregroundStyle(ink.opacity(0.7))
-                }
-                Spacer(minLength: 0)
             }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("File \(name), \(Times.size(size))")
         .quickLookPreview($url)
+        .sheet(item: Binding(get: { exporting.map { IdentifiedURL(url: $0) } }, set: { exporting = $0?.url })) { item in
+            ExportPicker(url: item.url) { saved in
+                try? FileManager.default.removeItem(at: item.url)
+                exporting = nil
+                if saved { toast("Saved") }
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private func subtitle(_ upload: UploadProgress?) -> String {
+        if ref.removed { return "Deleted to free space" }
+        if let upload { return upload.paused ? "Paused · \(Times.size(size))" : "Sending, \(upload.percent)%" }
+        return "\(Self.kind(mime: mime, name: name)) · \(Times.size(size))"
+    }
+
+    /// The file decrypted to a private temporary place, downloaded first if it isn't here.
+    private func written() async -> URL? {
+        if ref.removed { toast("This file was deleted from this device to free space."); return nil }
+        loading = true
+        defer { loading = false }
+        let u = await MediaCache.shared.temporaryFile(ref, name: name)
+        if u == nil { toast("Couldn't download the file. Try again.") }
+        return u
+    }
+
+    /// What the file is, as the NSH app names it: PDF, Text, Image, Audio, Video, else its
+    /// type's or its name's ending in capitals.
+    static func kind(mime: String, name: String) -> String {
+        let m = mime.lowercased()
+        if m == "application/pdf" { return "PDF" }
+        if m.hasPrefix("text/") { return "Text" }
+        if m.hasPrefix("image/") { return "Image" }
+        if m.hasPrefix("audio/") { return "Audio" }
+        if m.hasPrefix("video/") { return "Video" }
+        let ext = (name as NSString).pathExtension
+        if (m.isEmpty || m == "application/octet-stream"), !ext.isEmpty { return ext.uppercased() }
+        return m.split(separator: "/").last.map { $0.uppercased() } ?? "File"
+    }
+}
+
+/// The system's "save to" picker for one file, copied where the person chooses.
+struct ExportPicker: UIViewControllerRepresentable {
+    let url: URL
+    let done: (Bool) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let done: (Bool) -> Void
+        init(done: @escaping (Bool) -> Void) { self.done = done }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { done(true) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { done(false) }
     }
 }
 

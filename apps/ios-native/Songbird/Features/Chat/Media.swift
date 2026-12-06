@@ -4,19 +4,32 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// A message's file: who sent it, which message, which of its files.
+/// A message's file: who sent it, which message, which of its files. Two refs to the same file
+/// are equal whatever they say about its state.
 struct FileRef: Hashable, Sendable {
     let author: Data
     let id: Data
     let idx: UInt32
     /// Deleted from this device to free space (Manage storage): it can't come back.
     var removed = false
+    /// On this device already (downloaded, or sent from here). One that isn't waits for a tap
+    /// unless the auto-download settings fetch it (SET-15).
+    var downloaded = true
 
     init(_ m: MessageEntry, _ idx: UInt32 = 0) {
         author = m.author
         id = m.id
         self.idx = idx
         removed = m.removed
+        downloaded = m.downloaded
+    }
+
+    static func == (a: FileRef, b: FileRef) -> Bool { a.author == b.author && a.id == b.id && a.idx == b.idx }
+
+    func hash(into h: inout Hasher) {
+        h.combine(author)
+        h.combine(id)
+        h.combine(idx)
     }
 }
 
@@ -103,7 +116,9 @@ extension FileRef {
     }
 }
 
-/// A message's picture, loaded from the core, with a calm fill while it comes.
+/// A message's picture, loaded from the core, with a calm fill while it comes (MSG-29). One not
+/// on this device yet offers Download (the auto-download settings decide what comes by
+/// itself); a failed download offers Retry. A photo or video being sent shows its upload.
 struct MessageImage: View {
     let ref: FileRef
     var aspect: CGFloat?
@@ -111,16 +126,22 @@ struct MessageImage: View {
     /// The sender's blurred stand-in, shown while the picture comes.
     var blurhash = ""
     @State private var image: UIImage?
+    @State private var failed = false
+    /// Download or Retry pressed: each press asks again.
+    @State private var tries = 0
     @Environment(\.sb) private var sb
+
+    private struct Attempt: Hashable {
+        let ref: FileRef
+        let downloaded: Bool
+        let removed: Bool
+        let tries: Int
+    }
 
     var body: some View {
         ZStack {
             if ref.removed {
-                if let blur = Blur.image(blurhash, aspect: aspect ?? 1) {
-                    Image(uiImage: blur).resizable().scaledToFill()
-                } else {
-                    sb.muted
-                }
+                standIn
                 Label("Deleted to free space", systemImage: "trash")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
@@ -128,21 +149,105 @@ struct MessageImage: View {
                     .background(.black.opacity(0.5), in: Capsule())
             } else if let image {
                 Image(uiImage: image).resizable().scaledToFill()
-            } else if let blur = Blur.image(blurhash, aspect: aspect ?? 1) {
-                Image(uiImage: blur).resizable().scaledToFill()
-                ProgressView().tint(.white)
             } else {
-                sb.muted
-                ProgressView().tint(sb.mutedFg)
+                standIn
+                if failed {
+                    pill(.refresh, "Retry", label: video ? "Couldn't download the video. Retry" : "Couldn't download the photo. Retry")
+                } else if !ref.downloaded && tries == 0 {
+                    pill(.download, "Download", label: video ? "Download video" : "Download photo")
+                } else {
+                    ProgressView().tint(Blur.image(blurhash, aspect: aspect ?? 1) == nil ? sb.mutedFg : .white)
+                }
             }
+            UploadRing(message: ref.id)
         }
         .aspectRatio(aspect, contentMode: .fill)
         .clipped()
-        .task(id: ref) {
+        .task(id: Attempt(ref: ref, downloaded: ref.downloaded, removed: ref.removed, tries: tries)) {
             guard !ref.removed else { image = nil; return }
-            image = MediaCache.shared.cachedImage(ref)
-            if image == nil {
-                image = video ? await MediaCache.shared.poster(ref) : await MediaCache.shared.image(ref)
+            image = MediaCache.shared.cachedImage(video ? FileRef(author: ref.author, id: ref.id, idx: ref.idx + 10_000) : ref)
+            guard image == nil, ref.downloaded || tries > 0 else { return }
+            failed = false
+            image = video ? await MediaCache.shared.poster(ref) : await MediaCache.shared.image(ref)
+            if image == nil && !Task.isCancelled { failed = true }
+        }
+    }
+
+    @ViewBuilder private var standIn: some View {
+        if let blur = Blur.image(blurhash, aspect: aspect ?? 1) {
+            Image(uiImage: blur).resizable().scaledToFill()
+        } else {
+            sb.muted
+        }
+    }
+
+    private func pill(_ icon: Icon, _ title: String, label: String) -> some View {
+        Button {
+            failed = false
+            tries += 1
+        } label: {
+            HStack(spacing: 6) {
+                Glyph(icon, size: 15)
+                Text(title).font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12).frame(height: 32)
+            .background(.black.opacity(0.55), in: Capsule())
+        }
+        .buttonStyle(PressDim())
+        .accessibilityLabel(label)
+    }
+}
+
+/// How far a message's files have gone up (GAP-24), from the core's upload list.
+struct UploadProgress {
+    let fraction: Double
+    let paused: Bool
+    var percent: Int { Int((fraction * 100).rounded(.down)) }
+    /// What screen readers hear.
+    var label: String { paused ? "Paused at \(percent)%. Waiting for a connection" : "Sending, \(percent)%" }
+
+    @MainActor static func of(_ message: Data) -> UploadProgress? {
+        guard let u = AppModel.shared.uploads.first(where: { $0.message == message }) else { return nil }
+        let part = u.size > 0 ? Double(u.sent) / Double(u.size) : 0
+        return UploadProgress(fraction: min(1, (Double(u.file) + part) / Double(max(1, u.files))), paused: u.paused)
+    }
+
+    /// Sends what stopped for want of a connection.
+    @MainActor static func resume() {
+        Task { await AppModel.shared.run { try await $0.resumeUploads() } }
+    }
+}
+
+/// The upload ring over a photo or video being sent: the share gone and "42%", or "Paused"
+/// with Resume when the connection dropped. Nothing once it's up.
+struct UploadRing: View {
+    let message: Data
+
+    var body: some View {
+        if let p = UploadProgress.of(message) {
+            let ring = VStack(spacing: 4) {
+                ZStack {
+                    Circle().fill(.black.opacity(0.5))
+                    ProgressRing(fraction: p.fraction, size: 44, line: 3, color: .white)
+                    if p.paused { Glyph(.upload, size: 18).foregroundStyle(.white) }
+                }
+                .frame(width: 48, height: 48)
+                Text(p.paused ? "Paused" : "\(p.percent)%")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .background(.black.opacity(0.4), in: Capsule())
+            }
+            if p.paused {
+                Button { UploadProgress.resume() } label: { ring }
+                    .buttonStyle(PressDim())
+                    .accessibilityLabel("\(p.label). Resume")
+            } else {
+                ring
+                    .accessibilityElement()
+                    .accessibilityLabel(p.label)
+                    .accessibilityAddTraits(.updatesFrequently)
             }
         }
     }
