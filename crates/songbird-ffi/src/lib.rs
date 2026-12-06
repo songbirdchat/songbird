@@ -20,6 +20,7 @@
 )]
 
 pub mod media;
+mod services;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -139,6 +140,10 @@ pub enum CoreFailure {
     NotCallable,
     /// An argument isn't valid (an id that isn't 16 bytes).
     InvalidArgument { reason: String },
+    /// What was asked isn't allowed, with the reason to show ("a poll has 2 to 12 options").
+    Rejected { reason: String },
+    /// The server or the core refused, with the words to show ("That username is taken.").
+    Explained { message: String },
     /// Anything else, said for the log (never content or keys).
     Failed { reason: String },
 }
@@ -157,6 +162,8 @@ impl std::fmt::Display for CoreFailure {
             Self::NoMedia => f.write_str("calls can't be joined here"),
             Self::NotCallable => f.write_str("this chat can't be called"),
             Self::InvalidArgument { reason } => write!(f, "invalid argument: {reason}"),
+            Self::Rejected { reason } => f.write_str(reason),
+            Self::Explained { message } => f.write_str(message),
             Self::Failed { reason } => f.write_str(reason),
         }
     }
@@ -194,6 +201,10 @@ impl From<CoreError> for CoreFailure {
                     reason: other.to_string(),
                 },
             },
+            CoreError::Invalid(reason) => Self::Rejected {
+                reason: reason.to_owned(),
+            },
+            CoreError::Refused(message) => Self::Explained { message },
             other => Self::Failed {
                 reason: other.to_string(),
             },
@@ -254,22 +265,6 @@ impl From<Link> for LinkState {
             Link::Refused(code) => Self::Refused { code },
         }
     }
-}
-
-/// A chat in the list.
-#[data]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChatSummary {
-    /// The chat: the other account for 1:1, the group for groups (16 bytes).
-    pub id: Vec<u8>,
-    /// A group.
-    pub group: bool,
-    /// The last message's time (ms).
-    pub last_ms: u64,
-    /// The last message's preview.
-    pub preview: String,
-    /// Unread messages.
-    pub unread: u32,
 }
 
 /// A message's status.
@@ -626,6 +621,8 @@ pub struct SongbirdCore {
     links: Arc<EventSubscription<LinkState>>,
     calls: Arc<EventSubscription<CallUpdate>>,
     events: Arc<EventSubscription<CoreEvent>>,
+    /// The services' state streams.
+    views: services::Streams,
 }
 
 impl std::fmt::Debug for SongbirdCore {
@@ -716,8 +713,10 @@ impl SongbirdCore {
             links: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             calls: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             events: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+            views: services::Streams::new(),
             core: Mutex::new(None),
         };
+        this.views.feed(&core);
         feed(
             &core,
             core.lifecycle().changes(),
@@ -810,68 +809,6 @@ impl SongbirdCore {
         self.on_core(|core| async move { core.register(invite).await })
             .await
             .map(AccountInfo::from)
-    }
-
-    /// Sends a text to an account: the message's id (16 bytes). Without a connection it waits
-    /// in the outbox and goes once connected.
-    pub async fn send_text(&self, to: Vec<u8>, text: String) -> Result<Vec<u8>, CoreFailure> {
-        let to = id16(&to, "the recipient")?;
-        self.on_core(move |core| async move { core.send_text(to, text).await })
-            .await
-            .map(|id| id.to_vec())
-    }
-
-    /// The chats, most recent first.
-    pub async fn chats(&self) -> Result<Vec<ChatSummary>, CoreFailure> {
-        let chats = self
-            .on_core(|core| async move { core.chats().await })
-            .await?;
-        Ok(chats
-            .into_iter()
-            .map(|c| ChatSummary {
-                id: c.id.to_vec(),
-                group: c.group,
-                last_ms: c.last_ms,
-                preview: c.preview,
-                unread: c.unread,
-            })
-            .collect())
-    }
-
-    /// A chat's messages sent before `before_ms` (all when none), newest first, at most
-    /// `limit`.
-    pub async fn messages(
-        &self,
-        chat: Vec<u8>,
-        before_ms: Option<u64>,
-        limit: u32,
-    ) -> Result<Vec<Message>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
-        let rows = self
-            .on_core(move |core| async move { core.messages(chat, before_ms, limit).await })
-            .await?;
-        Ok(rows.into_iter().map(Message::from).collect())
-    }
-
-    /// Marks a chat read; its senders get read receipts.
-    pub async fn mark_read(&self, chat: Vec<u8>) -> Result<(), CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
-        self.on_core(move |core| async move { core.mark_read(chat).await })
-            .await
-    }
-
-    /// Whether an account's chat is a message request.
-    pub async fn is_request(&self, account: Vec<u8>) -> Result<bool, CoreFailure> {
-        let account = id16(&account, "the account")?;
-        self.on_core(move |core| async move { core.is_request(account).await })
-            .await
-    }
-
-    /// Accepts a message request: they write as a contact, and their calls ring.
-    pub async fn accept_request(&self, account: Vec<u8>) -> Result<(), CoreFailure> {
-        let account = id16(&account, "the account")?;
-        self.on_core(move |core| async move { core.accept_request(account).await })
-            .await
     }
 
     /// Calls an account: the call's id (16 bytes).

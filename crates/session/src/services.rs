@@ -1,0 +1,187 @@
+//! What keeps the services' state current: the views loaded when the session opens, rebuilt
+//! after each change (coalesced) and every minute (mutes and statuses end, disappearing
+//! messages go), the records synced while connected, and the inbox's hooks (an archived chat
+//! comes back, a contact's new profile is fetched, the account's groups are recorded).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use songbird_app_core::messenger::Received;
+
+use crate::actor::Actor;
+use crate::core::Shared;
+use crate::delivery::Link;
+use crate::net::CoreNet;
+use crate::records::{self, Records};
+use crate::views::Views;
+use crate::{chats, contacts, conversation, groups, kv, prefs, profile};
+
+/// How often the views are rebuilt with nothing else happening.
+const TICK: Duration = Duration::from_secs(60);
+
+/// This device's own settings, as kept.
+async fn device_settings(actor: &Actor) -> HashMap<String, String> {
+    actor
+        .with(|m| kv::get_or_default(&m.store, kv::key::DEVICE_SETTINGS))
+        .await
+        .unwrap_or_default()
+}
+
+/// Applies what a sync brought: settings, contacts, groups, chat state.
+async fn apply_synced(actor: &Actor, records: &Records, views: &Views, keys: &[String]) {
+    if keys.iter().any(|k| k.starts_with("s/")) {
+        let device = device_settings(actor).await;
+        prefs::reload(records, &device, &views.settings);
+    }
+    if keys.iter().any(|k| k.starts_with("k/")) {
+        contacts::reload(records, &views.contacts);
+    }
+    if keys.iter().any(|k| k.starts_with("g/")) {
+        groups::sync(actor, records).await;
+    }
+    if keys.iter().any(|k| k.starts_with("a/")) {
+        profile::adopt(actor, records, &views.profile).await;
+    }
+    views.touch();
+}
+
+/// Loads the views for a session that just opened and starts what keeps them current.
+pub(crate) async fn start(
+    shared: &Arc<Shared>,
+    actor: &Actor,
+    net: &CoreNet,
+    records: &Arc<Records>,
+    primary: bool,
+) {
+    let views = Arc::clone(&shared.views);
+    let device = device_settings(actor).await;
+    views.settings.set(prefs::load(records, &device));
+    let me = actor
+        .with(|m| kv::get_or_default::<profile::MyProfile>(&m.store, kv::key::PROFILE))
+        .await
+        .unwrap_or_default();
+    views.profile.set(me);
+    contacts::reload(records, &views.contacts);
+    // The main phone records its profile key and profile when none is recorded yet (the account's
+    // first start, or one from before they were synced); a linked device waits for the sync.
+    if primary {
+        if records.get(profile::RECORD_PROFILE_KEY).is_none() {
+            profile::share_key(actor, records).await;
+        }
+        if records.get(profile::RECORD_PROFILE).is_none() {
+            profile::share(records, &views.profile.get());
+        }
+    }
+    views.touch();
+
+    // The views, rebuilt after changes (coalesced) and every minute.
+    {
+        let weak_actor = actor.downgrade();
+        let weak_records = Arc::downgrade(records);
+        let views = Arc::clone(&views);
+        shared.handle.spawn(async move {
+            loop {
+                let ticked = tokio::time::timeout(TICK, views.wait_dirty()).await.is_err();
+                let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
+                else {
+                    return;
+                };
+                if ticked {
+                    // Disappearing messages whose time came go now.
+                    let _ = actor.with(|m| m.expire_messages().map(|_| ())).await;
+                }
+                chats::refresh(&actor, &records, &views.chats).await;
+                conversation::refresh(&actor, &records, &views.conversation).await;
+            }
+        });
+    }
+
+    // The records, synced while connected.
+    {
+        let link = Arc::clone(&shared.link);
+        let handle = shared.handle.clone();
+        let weak_actor = actor.downgrade();
+        let weak_records = Arc::downgrade(records);
+        let synced_views = Arc::clone(&views);
+        let problem_views = Arc::clone(&views);
+        records.run(
+            move || link.get() == Link::Connected,
+            move |keys| {
+                let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
+                else {
+                    return;
+                };
+                let views = Arc::clone(&synced_views);
+                views.sync_problem.set(None);
+                handle.spawn(async move { apply_synced(&actor, &records, &views, &keys).await });
+            },
+            move |e| problem_views.sync_problem.set(Some(records::explain(e).to_owned())),
+        );
+    }
+    let _ = net;
+}
+
+/// What the inbox does besides storing and passing events on.
+#[derive(Clone)]
+pub(crate) struct Hooks {
+    pub(crate) views: Arc<Views>,
+    pub(crate) records: Arc<Records>,
+    pub(crate) net: CoreNet,
+    pub(crate) actor: Actor,
+}
+
+/// Accounts whose profile this process fetched already (once each, then on their notice).
+static PROFILED: Mutex<Option<HashSet<[u8; 16]>>> = Mutex::new(None);
+
+fn first_sight(account: [u8; 16]) -> bool {
+    PROFILED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashSet::new)
+        .insert(account)
+}
+
+impl Hooks {
+    /// After the delivery connection is made: the records sync and the account's groups are
+    /// joined here.
+    pub(crate) fn connected(&self) {
+        self.records.schedule();
+        let (actor, records, views) = (
+            self.actor.clone(),
+            Arc::clone(&self.records),
+            Arc::clone(&self.views),
+        );
+        tokio::spawn(async move {
+            if groups::sync(&actor, &records).await {
+                views.touch();
+            }
+        });
+    }
+
+    /// After something arrived and was stored.
+    pub(crate) fn received(&self, r: &Received) {
+        match r {
+            Received::Message(row) => {
+                let keep = self.views.settings.get().keep_archived;
+                chats::on_message(&self.records, keep, &row.chat);
+                if first_sight(row.author) {
+                    self.refresh_profile(row.author);
+                }
+            }
+            Received::ProfileChanged { account, .. } => self.refresh_profile(*account),
+            Received::Joined { group } => groups::mark(&self.records, group, true),
+            Received::RemovedFromGroup { group } => groups::mark(&self.records, group, false),
+            _ => {}
+        }
+        self.views.touch();
+    }
+
+    fn refresh_profile(&self, account: [u8; 16]) {
+        let (actor, net, views) = (self.actor.clone(), self.net.clone(), Arc::clone(&self.views));
+        tokio::spawn(async move {
+            profile::refresh(&actor, &net, account).await;
+            views.touch();
+        });
+    }
+}

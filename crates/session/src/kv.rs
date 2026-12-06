@@ -1,0 +1,98 @@
+//! The core's own records, kept in the account's store (SQLCipher, under the vault's store key)
+//! beside app-core's: what this device knows that app-core doesn't keep (contacts' names, drafts,
+//! the synced-records replica, device-only settings). Every key is under `app.`, so none can
+//! meet one of app-core's. Read and written only on the actor's thread, like the rest of the
+//! store.
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use songbird_app_core::store::Store;
+
+/// The keys the core uses.
+pub(crate) mod key {
+    /// Contacts' names: their profile's name and the username typed to reach them.
+    pub(crate) const NAMES: &str = "app.names";
+    /// This account's own profile (name, about, status, links) and username.
+    pub(crate) const PROFILE: &str = "app.profile";
+    /// The synced-records replica ([`crate::records`]).
+    pub(crate) const RECORDS: &str = "app.records";
+    /// Settings that stay on this device.
+    pub(crate) const DEVICE_SETTINGS: &str = "app.device_settings";
+    /// Unsent drafts per chat.
+    pub(crate) const DRAFTS: &str = "app.drafts";
+    /// Chats locked on this device (never synced: a lock is about who holds the device).
+    pub(crate) const LOCKED: &str = "app.locked";
+    /// Names this device gave the account's devices.
+    pub(crate) const DEVICE_NAMES: &str = "app.device_names";
+    /// The invite codes this account made (the server keeps no per-inviter list, D-0038).
+    pub(crate) const MY_INVITES: &str = "app.my_invites";
+    /// The username link (PROTOCOL §4.3).
+    pub(crate) const USERNAME_LINK: &str = "app.username_link";
+    /// The call history.
+    pub(crate) const CALL_HISTORY: &str = "app.call_history";
+    /// The backup settings and their last result.
+    pub(crate) const BACKUP: &str = "app.backup";
+    /// Onboarding's progress (the recovery key confirmed, the steps done).
+    pub(crate) const ONBOARDING: &str = "app.onboarding";
+}
+
+/// The value under `key`, or `None` when absent or not what `T` reads (a newer core's record).
+pub(crate) fn get<T: DeserializeOwned>(store: &Store, key: &str) -> Option<T> {
+    let bytes = store.secret(key).ok()??;
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::warn!("{key} doesn't read: {e}");
+            None
+        }
+    }
+}
+
+/// The value under `key`, or its default.
+pub(crate) fn get_or_default<T: DeserializeOwned + Default>(store: &Store, key: &str) -> T {
+    get(store, key).unwrap_or_default()
+}
+
+/// Keeps `value` under `key`.
+///
+/// # Errors
+/// The store's.
+pub(crate) fn put<T: Serialize + ?Sized>(
+    store: &Store,
+    key: &str,
+    value: &T,
+) -> songbird_app_core::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(|_| songbird_app_core::Error::Malformed)?;
+    store.put_secret(key, &bytes)
+}
+
+/// Raw bytes under `key`.
+pub(crate) fn get_bytes(store: &Store, key: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    store.secret(key).ok().flatten()
+}
+
+/// Keeps raw bytes under `key`.
+///
+/// # Errors
+/// The store's.
+pub(crate) fn put_bytes(store: &Store, key: &str, value: &[u8]) -> songbird_app_core::Result<()> {
+    store.put_secret(key, value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_round_trip_and_unreadable_ones_are_none() {
+        let store = Store::memory(&[3; 32]).unwrap();
+        assert_eq!(get::<Vec<String>>(&store, key::DRAFTS), None);
+        put(&store, key::DRAFTS, &vec!["a".to_owned()]).unwrap();
+        assert_eq!(
+            get::<Vec<String>>(&store, key::DRAFTS),
+            Some(vec!["a".to_owned()])
+        );
+        assert_eq!(get::<u64>(&store, key::DRAFTS), None);
+        assert_eq!(get_or_default::<u64>(&store, key::NAMES), 0);
+    }
+}

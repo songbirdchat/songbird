@@ -1,0 +1,656 @@
+//! The chat list (CL-1..CL-14): every chat, built from the store on the actor, with the state
+//! that follows the user across devices (PROTOCOL §10.2, D-0163) and what stays on this device.
+//!
+//! - Synced, last writer wins, one record per chat: `c/<account or group, hex>/state` holding
+//!   `a=;p=;m=;u=;f=;t=;l=` (archived, pinned, muted until, marked unread, favourite, theme,
+//!   lists), byte for byte the NSH app's (`backend/chat_state.rs`), so both apps share it.
+//! - This device's own: locks (a lock is about who holds the device) and drafts.
+//! - Rebuilt after anything that may change it, coalesced ([`crate::views`]).
+
+use std::collections::HashMap;
+
+use songbird_app_core::store::{MessageRow, Status};
+
+use crate::actor::Core as Messenger;
+use crate::core::{Core, CoreError};
+use crate::kv;
+use crate::observable::Observable;
+use crate::profile::{self, Names};
+use crate::records::Records;
+use crate::wire;
+
+/// The conversation themes, in the picker's order (a chat's `theme` indexes this).
+pub const CHAT_THEMES: [&str; 7] = ["Dusk", "Rose", "Sand", "Moss", "Sea", "Slate", "Night"];
+
+/// A mute that never ends.
+pub const MUTED_ALWAYS: u64 = u64::MAX;
+
+/// The most chats pinned at once (as WhatsApp).
+pub const MAX_PINNED: usize = 3;
+
+/// What a chat is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatKind {
+    /// With one other account.
+    Direct,
+    /// A group everyone writes in.
+    Group,
+    /// A group where only admins write.
+    Announcement,
+    /// A channel: admins post, subscribers read.
+    Channel,
+}
+
+/// A chat's state that follows the user across devices.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChatState {
+    /// Archived.
+    pub archived: bool,
+    /// Pinned to the top.
+    pub pinned: bool,
+    /// Muted until (ms since the epoch); 0 not muted, [`MUTED_ALWAYS`] always.
+    pub muted_until: u64,
+    /// Marked unread by the user.
+    pub marked_unread: bool,
+    /// A favourite.
+    pub favourite: bool,
+    /// The conversation theme ([`CHAT_THEMES`]).
+    pub theme: u8,
+    /// The custom lists it is in.
+    pub lists: Vec<String>,
+}
+
+impl ChatState {
+    /// The record's value.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        let mut lists = self.lists.clone();
+        lists.sort();
+        format!(
+            "a={};p={};m={};u={};f={};t={};l={}",
+            u8::from(self.archived),
+            u8::from(self.pinned),
+            self.muted_until,
+            u8::from(self.marked_unread),
+            u8::from(self.favourite),
+            self.theme,
+            lists
+                .iter()
+                .map(|l| l.replace([';', ','], " "))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }
+
+    /// Applies a record's value; unknown or bad fields are left alone.
+    pub fn apply(&mut self, v: &str) {
+        for part in v.split(';') {
+            let Some((k, val)) = part.split_once('=') else {
+                continue;
+            };
+            let flag = val == "1";
+            match k {
+                "a" => self.archived = flag,
+                "p" => self.pinned = flag,
+                "u" => self.marked_unread = flag,
+                "f" => self.favourite = flag,
+                "m" => {
+                    if let Ok(until) = val.parse::<u64>() {
+                        self.muted_until = until;
+                    }
+                }
+                "t" => {
+                    if let Some(t) = val
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|t| usize::from(*t) < CHAT_THEMES.len())
+                    {
+                        self.theme = t;
+                    }
+                }
+                "l" => {
+                    self.lists = val
+                        .split(',')
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether it is muted at `now_ms`.
+    #[must_use]
+    pub fn muted_at(&self, now_ms: u64) -> bool {
+        self.muted_until > now_ms
+    }
+}
+
+/// A chat's state record key.
+fn state_key(chat: &[u8; 16]) -> String {
+    format!("c/{}/state", wire::hex(chat))
+}
+
+/// Every chat's synced state, by chat.
+pub(crate) fn states(records: &Records) -> HashMap<[u8; 16], ChatState> {
+    records
+        .under("c/")
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let hex = k.strip_prefix("c/")?.strip_suffix("/state")?;
+            let id = wire::unhex_array::<16>(hex)?;
+            let mut s = ChatState::default();
+            s.apply(&v);
+            Some((id, s))
+        })
+        .collect()
+}
+
+/// A chat as the list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatItem {
+    /// The chat: the peer's account, or the group.
+    pub id: [u8; 16],
+    /// What it is.
+    pub kind: ChatKind,
+    /// Its title: the contact's name, or the group's.
+    pub title: String,
+    /// When its last message came (ms).
+    pub last_ms: u64,
+    /// Its last message, one line.
+    pub preview: String,
+    /// Whether this account sent the last message.
+    pub last_mine: bool,
+    /// The last message's status, when this account sent it.
+    pub last_status: Option<Status>,
+    /// Unread messages.
+    pub unread: u32,
+    /// A message request (someone this account never wrote to).
+    pub request: bool,
+    /// The peer is blocked.
+    pub blocked: bool,
+    /// The synced state.
+    pub state: ChatState,
+    /// Muted now.
+    pub muted: bool,
+    /// Locked on this device.
+    pub locked: bool,
+    /// The unsent draft.
+    pub draft: String,
+    /// The disappearing-messages timer (seconds; 0 off).
+    pub timer_secs: u32,
+}
+
+/// Builds the chat list on the actor: pinned first, then most recent.
+pub(crate) fn build(
+    m: &Messenger,
+    states: &HashMap<[u8; 16], ChatState>,
+    now_ms: u64,
+) -> songbird_app_core::Result<Vec<ChatItem>> {
+    let me = m.local().account;
+    let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
+    let drafts: HashMap<String, String> = kv::get_or_default(&m.store, kv::key::DRAFTS);
+    let mut out = Vec::new();
+    for row in m.store.chats()? {
+        let hex = wire::hex(&row.id);
+        let (kind, title) = if row.group {
+            let kind = match m.group_kind(&row.id) {
+                Ok((true, _, _)) => ChatKind::Channel,
+                Ok((false, true, _)) => ChatKind::Announcement,
+                _ => ChatKind::Group,
+            };
+            let title = m.group_title(&row.id).unwrap_or_default();
+            let title = if title.trim().is_empty() {
+                "Group".to_owned()
+            } else {
+                title
+            };
+            (kind, title)
+        } else {
+            (ChatKind::Direct, profile::display_name(&names, &row.id))
+        };
+        let last: Option<MessageRow> = m.store.messages(&row.id, None, 1)?.pop();
+        let last_mine = last.as_ref().is_some_and(|l| l.author == me);
+        let state = states.get(&row.id).cloned().unwrap_or_default();
+        out.push(ChatItem {
+            id: row.id,
+            kind,
+            title,
+            last_ms: row.last_ms,
+            preview: last
+                .as_ref()
+                .map_or_else(|| row.preview.clone(), |l| crate::conversation::preview_of(l)),
+            last_mine,
+            last_status: last.filter(|_| last_mine).map(|l| l.status),
+            unread: row.unread,
+            request: !row.group && m.is_request(&row.id).unwrap_or(false),
+            blocked: !row.group && m.store.is_blocked(&row.id).unwrap_or(false),
+            muted: state.muted_at(now_ms),
+            state,
+            locked: locked.contains(&hex),
+            draft: drafts.get(&hex).cloned().unwrap_or_default(),
+            timer_secs: m.timer(&row.id).unwrap_or(0),
+        });
+    }
+    out.sort_by(|a, b| {
+        b.state
+            .pinned
+            .cmp(&a.state.pinned)
+            .then(b.last_ms.cmp(&a.last_ms))
+    });
+    Ok(out)
+}
+
+/// Rebuilds `view` from the store.
+pub(crate) async fn refresh(
+    actor: &crate::actor::Actor,
+    records: &Records,
+    view: &Observable<Vec<ChatItem>>,
+) {
+    let states = states(records);
+    let now = now_ms();
+    if let Ok(Ok(list)) = actor.with(move |m| build(m, &states, now)).await {
+        view.update(|v| {
+            if *v == list {
+                return false;
+            }
+            *v = list;
+            true
+        });
+    }
+}
+
+/// Milliseconds since the epoch.
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A message found by search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    /// The chat it is in.
+    pub chat: [u8; 16],
+    /// The chat's title.
+    pub chat_title: String,
+    /// Its author.
+    pub author: [u8; 16],
+    /// The message.
+    pub id: [u8; 16],
+    /// When it was sent (ms).
+    pub sent_ms: u64,
+    /// Its text.
+    pub text: String,
+}
+
+/// The longest list name.
+pub const MAX_LIST_CHARS: usize = 24;
+
+impl Core {
+    /// The chats, pinned first then most recent, requests and archived included (the screen
+    /// filters by its view), now and from now on.
+    #[must_use]
+    pub fn chats(&self) -> &Observable<Vec<ChatItem>> {
+        &self.shared().views.chats
+    }
+
+    /// Changes `chat`'s synced state with `change`, writing its record when it changed.
+    fn edit_state(
+        &self,
+        chat: [u8; 16],
+        change: impl FnOnce(&mut ChatState) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let key = state_key(&chat);
+        let mut state = ChatState::default();
+        if let Some(v) = s.records.get(&key) {
+            state.apply(&v);
+        }
+        let before = state.encode();
+        change(&mut state)?;
+        let after = state.encode();
+        if after != before {
+            s.records.put(&key, Some(after));
+            self.shared().views.touch();
+        }
+        Ok(())
+    }
+
+    /// Pins or unpins `chat` (at most [`MAX_PINNED`]).
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] past the limit.
+    pub fn set_pinned(&self, chat: [u8; 16], pinned: bool) -> Result<(), CoreError> {
+        if pinned {
+            let s = self.session()?;
+            let others = states(&s.records)
+                .into_iter()
+                .filter(|(id, st)| st.pinned && *id != chat)
+                .count();
+            if others >= MAX_PINNED {
+                return Err(CoreError::Invalid("you can pin up to 3 chats"));
+            }
+        }
+        self.edit_state(chat, |st| {
+            st.pinned = pinned;
+            Ok(())
+        })
+    }
+
+    /// Archives or unarchives `chat`.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub fn set_archived(&self, chat: [u8; 16], archived: bool) -> Result<(), CoreError> {
+        self.edit_state(chat, |st| {
+            st.archived = archived;
+            if archived {
+                st.pinned = false;
+            }
+            Ok(())
+        })
+    }
+
+    /// Mutes `chat` until `until_ms` ([`MUTED_ALWAYS`]: always; 0: unmutes).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub fn set_muted_until(&self, chat: [u8; 16], until_ms: u64) -> Result<(), CoreError> {
+        self.edit_state(chat, |st| {
+            st.muted_until = until_ms;
+            Ok(())
+        })
+    }
+
+    /// Marks `chat` unread (or not).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub fn set_marked_unread(&self, chat: [u8; 16], unread: bool) -> Result<(), CoreError> {
+        self.edit_state(chat, |st| {
+            st.marked_unread = unread;
+            Ok(())
+        })
+    }
+
+    /// Makes `chat` a favourite (or not).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub fn set_favourite(&self, chat: [u8; 16], favourite: bool) -> Result<(), CoreError> {
+        self.edit_state(chat, |st| {
+            st.favourite = favourite;
+            Ok(())
+        })
+    }
+
+    /// Sets `chat`'s conversation theme ([`CHAT_THEMES`]).
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for a theme there isn't.
+    pub fn set_chat_theme(&self, chat: [u8; 16], theme: u8) -> Result<(), CoreError> {
+        if usize::from(theme) >= CHAT_THEMES.len() {
+            return Err(CoreError::Invalid("there's no such theme"));
+        }
+        self.edit_state(chat, |st| {
+            st.theme = theme;
+            Ok(())
+        })
+    }
+
+    /// Puts `chat` in `lists` (names from the settings' lists).
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for a list that isn't one of the user's.
+    pub fn set_chat_lists(&self, chat: [u8; 16], lists: Vec<String>) -> Result<(), CoreError> {
+        let known = self.shared().views.settings.get().lists;
+        if let Some(bad) = lists.iter().find(|l| !known.contains(l)) {
+            log::info!("an unknown list ({} characters) was refused", bad.chars().count());
+            return Err(CoreError::Invalid("that list doesn't exist"));
+        }
+        self.edit_state(chat, move |st| {
+            let mut lists = lists;
+            lists.sort();
+            lists.dedup();
+            st.lists = lists;
+            Ok(())
+        })
+    }
+
+    /// Locks or unlocks `chat` on this device (the screens ask for the device's
+    /// authentication before showing a locked chat).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn set_locked(&self, chat: [u8; 16], locked: bool) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .with(move |m| {
+                let mut all: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
+                let hex = wire::hex(&chat);
+                all.retain(|c| *c != hex);
+                if locked {
+                    all.push(hex);
+                }
+                kv::put(&m.store, kv::key::LOCKED, &all)
+            })
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Keeps `chat`'s unsent draft (empty clears it).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn set_draft(&self, chat: [u8; 16], draft: String) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .with(move |m| {
+                let mut all: HashMap<String, String> =
+                    kv::get_or_default(&m.store, kv::key::DRAFTS);
+                let hex = wire::hex(&chat);
+                if draft.trim().is_empty() {
+                    all.remove(&hex);
+                } else {
+                    all.insert(hex, draft);
+                }
+                kv::put(&m.store, kv::key::DRAFTS, &all)
+            })
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Marks a chat read (its senders get read receipts, when receipts are on) and clears a
+    /// marked-unread.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn mark_read(&self, chat: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let receipts = self.shared().views.settings.get().read_receipts;
+        s.actor
+            .run(move |m| {
+                Box::pin(async move {
+                    if receipts {
+                        m.mark_read(&chat).await
+                    } else {
+                        let me = m.local().account;
+                        m.store.mark_read(&chat, &me).map(|_| ())
+                    }
+                })
+            })
+            .await??;
+        self.set_marked_unread(chat, false)?;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Marks every chat read.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn mark_all_read(&self) -> Result<(), CoreError> {
+        for c in self.chats().get() {
+            if c.unread > 0 || c.state.marked_unread {
+                self.mark_read(c.id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes `chat` and its messages from this device (and its synced state).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn delete_chat(&self, chat: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor.with(move |m| m.delete_chat(&chat)).await??;
+        s.records.put(&state_key(&chat), None);
+        self.set_draft(chat, String::new()).await?;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Clears `chat`'s messages from this device; the chat stays.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn clear_chat(&self, chat: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor.with(move |m| m.clear_chat(&chat)).await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Accepts `from`'s message request: they get this account's profile key and write as a
+    /// contact; their calls ring from then on.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn accept_request(&self, from: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.accept_request(&from).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Deletes `from`'s message request (and their chat).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn delete_request(&self, from: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.delete_request(&from).await }))
+            .await??;
+        s.records.put(&state_key(&from), None);
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Whether `account`'s chat is a message request.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn is_request(&self, account: [u8; 16]) -> Result<bool, CoreError> {
+        let s = self.session()?;
+        Ok(s.actor.with(move |m| m.is_request(&account)).await??)
+    }
+
+    /// Messages whose text has `query`, newest first, at most `limit`.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn search(&self, query: String, limit: u32) -> Result<Vec<SearchHit>, CoreError> {
+        let s = self.session()?;
+        let q = query.trim().to_owned();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let titles: HashMap<[u8; 16], String> = self
+            .chats()
+            .get()
+            .into_iter()
+            .map(|c| (c.id, c.title))
+            .collect();
+        let rows = s
+            .actor
+            .with(move |m| m.store.search(&q, limit.min(500)))
+            .await??;
+        Ok(rows
+            .into_iter()
+            .map(|r| SearchHit {
+                chat: r.chat,
+                chat_title: titles.get(&r.chat).cloned().unwrap_or_default(),
+                author: r.author,
+                id: r.id,
+                sent_ms: r.sent_ms,
+                text: r.text,
+            })
+            .collect())
+    }
+}
+
+/// After a message arrives in `chat`: an archived chat comes back unless the user keeps
+/// archived chats archived, and a marked-unread stays.
+pub(crate) fn on_message(records: &Records, keep_archived: bool, chat: &[u8; 16]) {
+    if keep_archived {
+        return;
+    }
+    let key = state_key(chat);
+    let Some(v) = records.get(&key) else { return };
+    let mut st = ChatState::default();
+    st.apply(&v);
+    if st.archived {
+        st.archived = false;
+        records.put(&key, Some(st.encode()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_round_trips_and_ignores_what_it_does_not_know() {
+        let s = ChatState {
+            archived: true,
+            pinned: false,
+            muted_until: 1234,
+            marked_unread: true,
+            favourite: true,
+            theme: 4,
+            lists: vec!["Work".into(), "Family".into()],
+        };
+        let v = s.encode();
+        assert_eq!(v, "a=1;p=0;m=1234;u=1;f=1;t=4;l=Family,Work");
+        let mut d = ChatState::default();
+        d.apply(&format!("{v};z=7"));
+        assert_eq!(d.lists, vec!["Family".to_owned(), "Work".to_owned()]);
+        assert!(d.archived && d.marked_unread && d.favourite && !d.pinned);
+        assert_eq!((d.muted_until, d.theme), (1234, 4));
+        d.apply("t=99;m=x");
+        assert_eq!((d.muted_until, d.theme), (1234, 4));
+    }
+
+    #[test]
+    fn a_mute_ends() {
+        let s = ChatState {
+            muted_until: 10,
+            ..ChatState::default()
+        };
+        assert!(s.muted_at(9) && !s.muted_at(10));
+        let always = ChatState {
+            muted_until: MUTED_ALWAYS,
+            ..ChatState::default()
+        };
+        assert!(always.muted_at(u64::MAX - 1));
+    }
+}

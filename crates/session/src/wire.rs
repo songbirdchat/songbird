@@ -60,7 +60,7 @@ pub(crate) fn ed25519(seed: &[u8; 32]) -> Option<Ed25519KeyPair> {
 }
 
 /// A key's 32-byte public half.
-fn public(key: &Ed25519KeyPair) -> Option<[u8; 32]> {
+pub(crate) fn public(key: &Ed25519KeyPair) -> Option<[u8; 32]> {
     key.public_key().as_ref().try_into().ok()
 }
 

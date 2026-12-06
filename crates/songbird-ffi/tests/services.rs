@@ -1,0 +1,368 @@
+//! The core's services with no UI (PHX-M2): real cores against the real `songbird-api` and
+//! `songbird-delivery` on the compose stack, as the phones will use them: onboarding with a
+//! username, finding each other by username and by link, the chat list and its state, the
+//! conversation (replies, reactions, edits, deletes, polls, places, contacts, events, stars),
+//! contacts, groups, settings and files.
+//!
+//! Needs the stack and its settings in the environment (see `common`); skipped without them
+//! unless `SONGBIRD_REQUIRE_STACK` is set.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    reason = "tests"
+)]
+
+mod common;
+
+use common::phone::{Phone, text};
+use common::{random_key, servers};
+use std::time::Duration;
+use tokio::time::timeout;
+use songbird_session::{
+    Audience, CoreError, CoreEvent, Found, MessageBody, OutgoingFile, Received, SavedContact,
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_services_work_end_to_end_with_no_ui() {
+    let Some(stack) = servers().await else {
+        eprintln!("skipped: the compose stack's settings aren't in the environment");
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let ep = &stack.endpoint;
+    let mut ana = Phone::start("ana", data.path().join("ana"), ep).await;
+    let mut ben = Phone::start("ben", data.path().join("ben"), ep).await;
+    let mut cy = Phone::start("cy", data.path().join("cy"), ep).await;
+    let suffix = format!("{:x}", u32::from_le_bytes(random_key()[..4].try_into().unwrap()));
+    let (ana_name, ben_name, cy_name) = (
+        format!("ana{suffix}"),
+        format!("ben{suffix}"),
+        format!("cy{suffix}"),
+    );
+
+    // --- Onboarding: an account with its username; a name taken is refused, in words.
+    let a = ana.register(&ana_name).await;
+    let b = ben.register(&ben_name).await;
+    let c = cy.register(&cy_name).await;
+    assert_eq!(ana.core.profile().get().username.as_deref(), Some(ana_name.as_str()));
+    let taken = ben.core.claim_username(ana_name.clone()).await;
+    assert_eq!(
+        taken,
+        Err(CoreError::Refused("That username is taken. Try another one.".into()))
+    );
+    assert!(matches!(
+        ben.core.claim_username("1bad".into()).await,
+        Err(CoreError::Invalid(_))
+    ));
+    ana.core.set_profile("Ana".into(), "Architect".into()).await.unwrap();
+    ben.core.set_profile("Ben".into(), String::new()).await.unwrap();
+
+    // --- Finding someone: by username, by @username, by link; never oneself.
+    assert_eq!(
+        ana.core.find(format!("@{ben_name}")).await.unwrap(),
+        Found::Account {
+            account: b.id,
+            username: ben_name.clone()
+        }
+    );
+    assert_eq!(
+        ana.core.find(ana_name.clone()).await,
+        Err(CoreError::Refused("That's you.".into()))
+    );
+    assert_eq!(
+        ana.core.find(format!("nobody{suffix}")).await,
+        Err(CoreError::Refused("No one on Songbird has that username.".into()))
+    );
+    let link = cy.core.make_username_link().await.unwrap();
+    assert_eq!(cy.core.username_link().await.unwrap(), Some(link.clone()));
+    assert_eq!(
+        ben.core.find(link.clone()).await.unwrap(),
+        Found::Account {
+            account: c.id,
+            username: cy_name.clone()
+        }
+    );
+    // A new link retires the old one.
+    let again = cy.core.make_username_link().await.unwrap();
+    assert_ne!(again, link);
+    assert_eq!(
+        ben.core.find(link).await,
+        Err(CoreError::Refused(
+            "This link no longer works. Ask them for a new one.".into()
+        ))
+    );
+    let invites = ana.core.invite_allowance().await.unwrap();
+    assert!(!invites.invite_only);
+
+    // --- The conversation: a text, its request, a reply, the list and its state.
+    let hello = ana
+        .core
+        .send_text(b.id, "hello ben".into(), None)
+        .await
+        .unwrap();
+    let got = ben.receives(a.id).await;
+    assert_eq!(got, hello);
+    let row = ben
+        .chats_until(|l| l.iter().find(|c| c.id == a.id && c.unread == 1).cloned())
+        .await;
+    assert!(row.request);
+    // Ana's profile reached ben with her first message.
+    let known = timeout(Duration::from_secs(20), async {
+        loop {
+            let k = ben.core.known(a.id).await.unwrap();
+            if k.name == "Ana" {
+                return k;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("ana's profile didn't reach ben");
+    assert_eq!(known.about, "Architect");
+    ben.core.accept_request(a.id).await.unwrap();
+    let reply = ben
+        .core
+        .send_text(a.id, "hi ana".into(), Some((a.id, hello)))
+        .await
+        .unwrap();
+    ana.receives(b.id).await;
+    ben.core.mark_read(a.id).await.unwrap();
+    ben.chats_until(|l| {
+        l.iter()
+            .find(|c| c.id == a.id && c.unread == 0 && !c.request)
+            .map(|_| ())
+    })
+    .await;
+    ana.core.open_chat(b.id, 50).await.unwrap();
+    let shown = ana
+        .conversation_until(|m| (m.len() == 2).then(|| m.to_vec()))
+        .await;
+    assert_eq!(text(&shown[0]), "hello ben");
+    assert!(shown[0].mine);
+    assert_eq!(text(&shown[1]), "hi ana");
+    let quote = shown[1].reply_to.clone().expect("the reply quotes");
+    assert_eq!((quote.author, quote.id, quote.text.as_str()), (a.id, hello, "hello ben"));
+
+    // A reaction, an edit and a delete reach the other side and show in the conversation.
+    ana.core
+        .react(b.id, b.id, reply, "👍".into())
+        .await
+        .unwrap();
+    ben.event(30, |e| {
+        matches!(e, CoreEvent::Received(Received::Reaction { id, .. }) if *id == reply)
+            .then_some(())
+    })
+    .await;
+    ana.conversation_until(|m| {
+        m.iter()
+            .find(|x| x.id == reply && x.reactions.iter().any(|r| r.emoji == "👍" && r.mine))
+            .map(|_| ())
+    })
+    .await;
+    ana.core
+        .edit(b.id, hello, "hello there, ben".into())
+        .await
+        .unwrap();
+    ben.event(30, |e| {
+        matches!(e, CoreEvent::Received(Received::Edited { id, .. }) if *id == hello).then_some(())
+    })
+    .await;
+    let edited = ben.core.message(a.id, hello).await.unwrap().unwrap();
+    assert_eq!(text(&edited), "hello there, ben");
+    assert!(edited.edited);
+    ana.core.delete_for_everyone(b.id, hello).await.unwrap();
+    ben.event(30, |e| {
+        matches!(e, CoreEvent::Received(Received::Deleted { id, .. }) if *id == hello).then_some(())
+    })
+    .await;
+    let gone = ben.core.message(a.id, hello).await.unwrap().unwrap();
+    assert_eq!(gone.body, MessageBody::Deleted);
+
+    // A poll and a vote.
+    let poll = ana
+        .core
+        .send_poll(b.id, "Lunch?".into(), vec!["Pizza".into(), "Sushi".into()], false)
+        .await
+        .unwrap();
+    ben.receives(a.id).await;
+    ben.core.vote(a.id, a.id, poll, vec![1]).await.unwrap();
+    let tally = timeout(Duration::from_secs(30), async {
+        loop {
+            let m = ana.core.message(a.id, poll).await.unwrap().unwrap();
+            if let MessageBody::Poll { options, .. } = &m.body
+                && options.get(1).is_some_and(|o| o.votes == 1)
+            {
+                return m;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("ben's vote didn't reach ana");
+    assert!(matches!(tally.body, MessageBody::Poll { closed: false, .. }));
+    assert!(matches!(
+        ana.core.send_poll(b.id, "?".into(), vec!["one".into()], false).await,
+        Err(CoreError::Invalid(_))
+    ));
+
+    // Stars follow the account (a record), the chat's state too.
+    ana.core.set_starred(b.id, b.id, reply, true).unwrap();
+    let starred = ana.core.starred().await.unwrap();
+    assert_eq!(starred.iter().map(|m| m.id).collect::<Vec<_>>(), [reply]);
+    ana.core.set_pinned(b.id, true).unwrap();
+    ana.core.set_muted_until(b.id, u64::MAX).unwrap();
+    ana.core.set_chat_theme(b.id, 3).unwrap();
+    let row = ana
+        .chats_until(|l| l.iter().find(|c| c.id == b.id && c.state.pinned).cloned())
+        .await;
+    assert!(row.muted && row.state.theme == 3);
+    assert!(ana.core.set_chat_theme(b.id, 99).is_err());
+    ana.core.set_draft(b.id, "half a thought".into()).await.unwrap();
+    ana.chats_until(|l| {
+        l.iter()
+            .find(|c| c.id == b.id && c.draft == "half a thought")
+            .map(|_| ())
+    })
+    .await;
+    let found = ana.core.search("ana".into(), 10).await.unwrap();
+    assert!(found.iter().any(|h| h.id == reply && h.chat == b.id));
+
+    // --- Groups: created, a place, a contact and an event reach every member (GAP-16).
+    cy.core.find(ana_name.clone()).await.unwrap();
+    ana.core.find(cy_name.clone()).await.unwrap();
+    let gid = ana
+        .core
+        .create_group("Weekend".into(), vec![b.id, c.id])
+        .await
+        .unwrap();
+    ben.event(30, |e| {
+        matches!(e, CoreEvent::Received(Received::Joined { group }) if *group == gid).then_some(())
+    })
+    .await;
+    cy.event(30, |e| {
+        matches!(e, CoreEvent::Received(Received::Joined { group }) if *group == gid).then_some(())
+    })
+    .await;
+    let info = ana.core.group_info(gid).await.unwrap();
+    assert_eq!(info.title, "Weekend");
+    assert_eq!(info.members.len(), 3);
+    ana.core
+        .send_location(gid, 44.4268, 26.1025, "Old Town".into())
+        .await
+        .unwrap();
+    ana.core
+        .send_contact(gid, Some(c.id), "Cy".into(), cy_name.clone())
+        .await
+        .unwrap();
+    ana.core
+        .send_event(gid, "Hike".into(), String::new(), 1_900_000_000_000, 0, "Bucegi".into())
+        .await
+        .unwrap();
+    ben.core.open_chat(gid, 50).await.unwrap();
+    let kinds = ben
+        .conversation_until(|m| {
+            let place = m.iter().any(|x| {
+                matches!(&x.body, MessageBody::Location { label, .. } if label == "Old Town")
+            });
+            let card = m.iter().any(|x| {
+                matches!(&x.body, MessageBody::Contact { account, .. } if *account == Some(c.id))
+            });
+            let event = m.iter().any(|x| {
+                matches!(&x.body, MessageBody::Event { title, place, .. } if title == "Hike" && place == "Bucegi")
+            });
+            (place && card && event).then_some(())
+        })
+        .await;
+    let _ = kinds;
+    ana.core
+        .set_group_info(gid, Some("Long weekend".into()), None)
+        .await
+        .unwrap();
+    ben.chats_until(|l| {
+        l.iter()
+            .find(|c| c.id == gid && c.title == "Long weekend")
+            .map(|_| ())
+    })
+    .await;
+
+    // --- Contacts: saved as records, A to Z.
+    let id = ana
+        .core
+        .save_contact(SavedContact {
+            name: "Ben B".into(),
+            username: ben_name.clone(),
+            groups: vec!["Work".into()],
+            ..SavedContact::default()
+        })
+        .unwrap();
+    ana.core
+        .save_contact(SavedContact {
+            name: "aaron".into(),
+            ..SavedContact::default()
+        })
+        .unwrap();
+    let names: Vec<String> = ana.core.contacts().get().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["aaron", "Ben B"]);
+    assert_eq!(
+        ana.core.saved_by_username(&ben_name).unwrap().map(|c| c.id),
+        Some(id)
+    );
+
+    // --- Settings: checked, written, and what the profile holds follows the audiences.
+    let mut s = ana.core.settings().get();
+    s.about = Audience::Nobody;
+    s.read_receipts = false;
+    ana.core.set_settings(s.clone()).await.unwrap();
+    assert_eq!(ana.core.settings().get(), s);
+    let mut bad = s.clone();
+    bad.default_reactions.pop();
+    assert!(matches!(
+        ana.core.set_settings(bad).await,
+        Err(CoreError::Invalid(_))
+    ));
+    let mut server = s.clone();
+    server.discoverable = false;
+    ana.core.set_settings(server).await.unwrap();
+    assert!(!ana.core.server_settings().await.unwrap().discoverable);
+    // Not discoverable: nobody finds her by username any more.
+    assert!(ben.core.find(ana_name.clone()).await.is_err());
+
+    // --- Files: a photo goes up off the actor and comes down on the other side.
+    let photo = vec![7u8; 40_000];
+    let ids = ana
+        .core
+        .send_files(
+            b.id,
+            vec![OutgoingFile {
+                bytes: photo.clone(),
+                mime: "application/octet-stream".into(),
+                name: "notes.bin".into(),
+                ..OutgoingFile::default()
+            }],
+            "the notes".into(),
+        )
+        .await
+        .unwrap();
+    let got = ids[0];
+    ben.event(30, |e| match e {
+        CoreEvent::Received(Received::Message(m)) if m.id == got => Some(()),
+        _ => None,
+    })
+    .await;
+    let file = ben.core.file(a.id, got, 0).await.unwrap();
+    assert_eq!(file, photo);
+    let shown = ben.core.message(a.id, got).await.unwrap().unwrap();
+    assert!(matches!(&shown.body, MessageBody::File { name, size, .. } if name == "notes.bin" && *size == 40_000));
+
+    // The core owns a runtime, so it stops (and drops) off the test's async threads.
+    for p in [ana, ben, cy] {
+        let Phone { core, .. } = p;
+        tokio::task::spawn_blocking(move || {
+            core.stop();
+        })
+        .await
+        .unwrap();
+    }
+}

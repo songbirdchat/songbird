@@ -32,6 +32,17 @@ pub struct Actor {
     jobs: mpsc::UnboundedSender<Job>,
 }
 
+/// A handle to the actor that doesn't keep it alive.
+#[derive(Debug, Clone)]
+pub(crate) struct WeakActor(mpsc::WeakUnboundedSender<Job>);
+
+impl WeakActor {
+    /// The actor, while something else keeps it alive.
+    pub(crate) fn upgrade(&self) -> Option<Actor> {
+        self.0.upgrade().map(|jobs| Actor { jobs })
+    }
+}
+
 /// The actor's thread, joined on [`ActorThread::join`].
 #[derive(Debug)]
 pub struct ActorThread(Option<JoinHandle<()>>);
@@ -142,6 +153,13 @@ impl Actor {
         F: FnOnce(&mut Core) -> R + Send + 'static,
     {
         self.run(move |m| Box::pin(async move { read(m) })).await
+    }
+
+    /// A handle that doesn't keep the actor alive (for the core's own background tasks, which
+    /// must end with the session).
+    #[must_use]
+    pub(crate) fn downgrade(&self) -> WeakActor {
+        WeakActor(self.jobs.downgrade())
     }
 
     /// Whether the actor still takes jobs.

@@ -11,7 +11,7 @@ use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use songbird_app_core::messenger::Received;
 use songbird_app_core::session::Local;
-use songbird_app_core::store::{ChatRow, MessageRow, Store};
+use songbird_app_core::store::Store;
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -26,6 +26,8 @@ use crate::http::{Http, http_tls};
 use crate::net::{Api, CoreNet, Signer};
 use crate::observable::Observable;
 use crate::platform::{Platform, PlatformError, VaultKey};
+use crate::records::Records;
+use crate::views::Views;
 use crate::vault::{Vault, VaultError};
 use crate::wire;
 
@@ -97,6 +99,12 @@ pub enum CoreError {
     /// The core is stopping.
     #[error("{0}")]
     Stopped(#[from] Stopped),
+    /// What was asked isn't allowed (the screens' checks), in words.
+    #[error("{0}")]
+    Invalid(&'static str),
+    /// The server refused, in words the screens show.
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// What the app hands the core at start.
@@ -139,45 +147,56 @@ pub enum CoreEvent {
 }
 
 /// The core's vault items.
-mod item {
-    pub(super) const ENDPOINT: &str = "endpoint";
-    pub(super) const ACCOUNT: &str = "account";
-    pub(super) const DEVICE: &str = "device";
-    /// The account identity key's seed (this device is the primary: it signs the device list).
-    pub(super) const IDENTITY_SEED: &str = "identity_seed";
+pub(crate) mod item {
+    pub(crate) const ENDPOINT: &str = "endpoint";
+    pub(crate) const ACCOUNT: &str = "account";
+    pub(crate) const DEVICE: &str = "device";
+    /// The account identity key's seed: only on the main phone, which signs the device list.
+    pub(crate) const IDENTITY_SEED: &str = "identity_seed";
     /// This device's authentication key's seed.
-    pub(super) const DEVICE_SEED: &str = "device_seed";
+    pub(crate) const DEVICE_SEED: &str = "device_seed";
+    /// A linked device's X25519 identity seed: the key its link request proved, so the key the
+    /// device list names is the one its sessions use. The main phone draws one at creation.
+    pub(crate) const DEVICE_IDENTITY: &str = "device_identity";
     /// The store's `SQLCipher` key.
-    pub(super) const STORE_KEY: &str = "store_key";
+    pub(crate) const STORE_KEY: &str = "store_key";
     /// Set once keys, key packages, the device list and the profile were published.
-    pub(super) const PUBLISHED: &str = "published";
+    pub(crate) const PUBLISHED: &str = "published";
 }
 
 /// The store's file in the data directory.
 const STORE_FILE: &str = "songbird.db";
 
 /// The account's running parts.
-struct Session {
-    actor: Actor,
+pub(crate) struct Session {
+    pub(crate) actor: Actor,
     thread: Mutex<Option<ActorThread>>,
-    delivery: Delivery,
-    calls: Calls,
+    pub(crate) delivery: Delivery,
+    pub(crate) calls: Calls,
+    /// Signed api calls, off the actor.
+    pub(crate) net: CoreNet,
+    /// The synced records (settings, chat state, contacts, stars, groups).
+    pub(crate) records: Arc<Records>,
 }
 
-struct Shared {
-    handle: Handle,
+pub(crate) struct Shared {
+    pub(crate) handle: Handle,
     data_dir: PathBuf,
     endpoint: Endpoint,
     media: Option<Arc<dyn CallMedia>>,
     lifecycle: Arc<Observable<Lifecycle>>,
     account: Observable<Option<Account>>,
-    link: Arc<Observable<Link>>,
+    pub(crate) link: Arc<Observable<Link>>,
     call: Arc<Observable<Option<CallState>>>,
     events: broadcast::Sender<CoreEvent>,
     vault: Mutex<Option<Arc<Vault>>>,
     session: Mutex<Option<Arc<Session>>>,
-    /// One registration at a time.
-    registering: tokio::sync::Mutex<()>,
+    /// One registration (or link) at a time.
+    pub(crate) registering: tokio::sync::Mutex<()>,
+    /// A link this (new) device is in the middle of.
+    pub(crate) linking: tokio::sync::Mutex<Option<crate::link::Linking>>,
+    /// What the screens show.
+    pub(crate) views: Arc<Views>,
 }
 
 /// The core. The app starts one at launch (with PushKit and CallKit on iOS, from the
@@ -233,6 +252,8 @@ impl Core {
             vault: Mutex::new(None),
             session: Mutex::new(None),
             registering: tokio::sync::Mutex::new(()),
+            linking: tokio::sync::Mutex::new(None),
+            views: Views::new(),
         });
         {
             let shared = Arc::clone(&shared);
@@ -315,7 +336,17 @@ impl Core {
         self.handle().spawn(work)
     }
 
-    fn session(&self) -> Result<Arc<Session>, CoreError> {
+    /// What the core shares with its tasks.
+    pub(crate) fn shared_arc(&self) -> Arc<Shared> {
+        Arc::clone(&self.shared)
+    }
+
+    pub(crate) fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
+    /// The account's session, when the core is ready and has one.
+    pub(crate) fn session(&self) -> Result<Arc<Session>, CoreError> {
         if self.shared.lifecycle.get() != Lifecycle::Ready {
             return Err(CoreError::NotReady);
         }
@@ -343,76 +374,7 @@ impl Core {
             .map_err(|_| CoreError::Stopped(Stopped))?
     }
 
-    // ------------------------------------------------------------------ messages
-
-    /// Sends a text to `to` (an account): stored at once as sending, then sent; the answer is
-    /// the message's id. A failure for want of a connection leaves it queued.
-    ///
-    /// # Errors
-    /// [`CoreError`].
-    pub async fn send_text(&self, to: [u8; 16], text: String) -> Result<[u8; 16], CoreError> {
-        let s = self.session()?;
-        Ok(s.actor
-            .run(move |m| Box::pin(async move { m.send_text(&to, &text).await }))
-            .await??)
-    }
-
-    /// The chats, most recent first.
-    ///
-    /// # Errors
-    /// [`CoreError`].
-    pub async fn chats(&self) -> Result<Vec<ChatRow>, CoreError> {
-        let s = self.session()?;
-        Ok(s.actor.with(|m| m.store.chats()).await??)
-    }
-
-    /// A chat's messages before `before_ms` (newest first), at most `limit`.
-    ///
-    /// # Errors
-    /// [`CoreError`].
-    pub async fn messages(
-        &self,
-        chat: [u8; 16],
-        before_ms: Option<u64>,
-        limit: u32,
-    ) -> Result<Vec<MessageRow>, CoreError> {
-        let s = self.session()?;
-        Ok(s.actor
-            .with(move |m| m.store.messages(&chat, before_ms, limit))
-            .await??)
-    }
-
-    /// Marks a chat read (its senders get read receipts).
-    ///
-    /// # Errors
-    /// [`CoreError`].
-    pub async fn mark_read(&self, chat: [u8; 16]) -> Result<(), CoreError> {
-        let s = self.session()?;
-        Ok(s.actor
-            .run(move |m| Box::pin(async move { m.mark_read(&chat).await }))
-            .await??)
-    }
-
-    /// Whether `account`'s chat is a message request (someone this account never wrote to).
-    ///
-    /// # Errors
-    /// [`CoreError`].
-    pub async fn is_request(&self, account: [u8; 16]) -> Result<bool, CoreError> {
-        let s = self.session()?;
-        Ok(s.actor.with(move |m| m.is_request(&account)).await??)
-    }
-
-    /// Accepts `from`'s message request: they get this account's profile key and write as a
-    /// contact; their calls ring from then on.
-    ///
-    /// # Errors
-    /// [`CoreError`].
-    pub async fn accept_request(&self, from: [u8; 16]) -> Result<(), CoreError> {
-        let s = self.session()?;
-        Ok(s.actor
-            .run(move |m| Box::pin(async move { m.accept_request(&from).await }))
-            .await??)
-    }
+    // ------------------------------------------------------------------ the connection
 
     /// Makes the delivery connection again (the app's Reconnect, or the network came back).
     ///
@@ -574,7 +536,7 @@ async fn open(shared: &Arc<Shared>, platform: Arc<dyn Platform>) -> Result<(), F
         id: *account,
         device: *device,
     };
-    open_session(shared, &vault, account, false)
+    open_session(shared, &vault, account, false, None)
         .await
         .map_err(|e| {
             log::warn!("the session couldn't be opened: {e}");
@@ -610,11 +572,12 @@ fn http_for(shared: &Shared, endpoint: &Endpoint) -> Result<Http, EndpointError>
 
 /// Opens the account's session: the store on the actor's thread (created on `first`), the
 /// delivery connection and the call controller. Publishes keys if that never finished.
-async fn open_session(
+pub(crate) async fn open_session(
     shared: &Arc<Shared>,
     vault: &Arc<Vault>,
     account: Account,
     first: bool,
+    storage_key: Option<[u8; 32]>,
 ) -> Result<(), CoreError> {
     let endpoint = Arc::new(endpoint_of(vault)?);
     endpoint.validate()?;
@@ -632,7 +595,11 @@ async fn open_session(
         Arc::clone(&shared.link),
     );
     let net = CoreNet::new(api, signer, delivery.clone());
+    let actor_net = net.clone();
     let path = shared.data_dir.join(STORE_FILE);
+    // A linked device's identity is the one its link proved; the main phone draws its own.
+    let identity_seed = vault.get_array::<32>(item::DEVICE_IDENTITY);
+    let primary = vault.get(item::IDENTITY_SEED).is_some();
     let (actor, thread) = tokio::task::spawn_blocking(move || {
         Actor::spawn(move || {
             let store = Store::open(&path, &store_key)?;
@@ -641,13 +608,13 @@ async fn open_session(
                 Some(l) if l.account != account.id || l.device != account.device => {
                     Err(songbird_app_core::Error::Locked)
                 }
-                Some(_) => songbird_app_core::messenger::Messenger::open(store, net, None),
+                Some(_) => songbird_app_core::messenger::Messenger::open(store, actor_net, None),
                 None if first => {
-                    let secret = Zeroizing::new(wire::random::<32>());
+                    let secret = identity_seed.unwrap_or_else(|| Zeroizing::new(wire::random()));
                     let identity = songbird_app_core::crypto::X25519Pair::from_secret(&secret)?;
                     songbird_app_core::messenger::Messenger::create(
                         store,
-                        net,
+                        actor_net,
                         Local {
                             account: account.id,
                             device: account.device,
@@ -674,17 +641,22 @@ async fn open_session(
         account.id,
         Arc::clone(&shared.call),
     );
+    let records = Records::load(shared.handle.clone(), actor.clone(), net.clone()).await;
+    if let Some(key) = storage_key {
+        records.adopt_key(key);
+    }
+    crate::services::start(shared, &actor, &net, &records, primary).await;
     let session = Arc::new(Session {
         actor: actor.clone(),
         thread: Mutex::new(Some(thread)),
         delivery: delivery.clone(),
         calls: calls.clone(),
+        net: net.clone(),
+        records: Arc::clone(&records),
     });
     // Publishing goes first in the actor's queue, before anything the connection starts.
     if vault.get(item::PUBLISHED).is_none() {
-        let identity_seed = vault
-            .get_array::<32>(item::IDENTITY_SEED)
-            .ok_or(VaultError::Damaged)?;
+        let identity_seed = vault.get_array::<32>(item::IDENTITY_SEED);
         let shared2 = Arc::clone(shared);
         let vault2 = Arc::clone(vault);
         let actor2 = actor.clone();
@@ -693,9 +665,15 @@ async fn open_session(
         });
     }
     let inbox = Arc::new(CoreInbox {
-        actor,
+        actor: actor.clone(),
         calls,
         events: shared.events.clone(),
+        hooks: crate::services::Hooks {
+            views: Arc::clone(&shared.views),
+            records,
+            net,
+            actor: actor.clone(),
+        },
     });
     delivery.start(account.device, &device_seed, inbox)?;
     *shared
@@ -706,13 +684,15 @@ async fn open_session(
     Ok(())
 }
 
-/// Publishes this device's keys, key packages, the account's device list and a profile
-/// (PROTOCOL §5.10), then marks it done in the vault. A failure leaves it for the next start.
+/// Publishes this device's keys and key packages and, on the main phone (`identity_seed`), the
+/// account's device list and a first profile (PROTOCOL §5.10); then marks it done in the vault.
+/// A linked device publishes no list (the main phone signed one naming it) and no profile (the
+/// account has one). A failure leaves it for the next start.
 async fn publish(
     shared: &Shared,
     vault: &Vault,
     actor: &Actor,
-    identity_seed: Zeroizing<[u8; 32]>,
+    identity_seed: Option<Zeroizing<[u8; 32]>>,
 ) {
     let done = actor
         .run(move |m| {
@@ -720,8 +700,10 @@ async fn publish(
                 m.publish_keys(true).await?;
                 m.publish_key_packages(songbird_app_core::mls::client::KEY_PACKAGES, true)
                     .await?;
-                let key =
-                    wire::ed25519(&identity_seed).ok_or(songbird_app_core::Error::Malformed)?;
+                let Some(seed) = identity_seed else {
+                    return Ok(());
+                };
+                let key = wire::ed25519(&seed).ok_or(songbird_app_core::Error::Malformed)?;
                 m.publish_device_list(&key, |_, _| false).await?;
                 m.publish_profile(&songbird_content::profile::ProfilePlain::default(), false)
                     .await
@@ -759,13 +741,7 @@ async fn register(shared: &Arc<Shared>, invite: Option<String>) -> Result<Accoun
     let api = Api::new(http_for(shared, &endpoint)?, Arc::clone(&endpoint));
     let r = account::register(&api, invite.as_deref()).await?;
     let store_key = Zeroizing::new(wire::random::<32>());
-    // A store left by an earlier account on this device can't be this one's.
-    let path = shared.data_dir.join(STORE_FILE);
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut p = path.clone().into_os_string();
-        p.push(suffix);
-        let _ = std::fs::remove_file(p);
-    }
+    shared.forget_store();
     let endpoint_json = endpoint.to_json();
     vault.put_all(&[
         (item::ENDPOINT, &endpoint_json),
@@ -779,8 +755,72 @@ async fn register(shared: &Arc<Shared>, invite: Option<String>) -> Result<Accoun
         id: r.account,
         device: r.device,
     };
-    open_session(shared, &vault, account, true).await?;
+    open_session(shared, &vault, account, true, None).await?;
     Ok(account)
+}
+
+impl Shared {
+    /// The vault, once open.
+    pub(crate) fn vault(&self) -> Option<Arc<Vault>> {
+        self.vault
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The endpoint this core was configured with (an account keeps its own in the vault).
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// The api, unsigned, on the configured endpoint (for a device with no account yet).
+    pub(crate) fn unsigned_api(&self) -> Result<Api, CoreError> {
+        let endpoint = Arc::new(self.endpoint.clone());
+        Ok(Api::new(http_for(self, &endpoint)?, endpoint))
+    }
+
+    /// Whether the core is up (the vault open).
+    pub(crate) fn ready(&self) -> bool {
+        self.lifecycle.get() == Lifecycle::Ready
+    }
+
+    /// Removes a store an earlier account left on this device: it can't be the new one's.
+    fn forget_store(&self) {
+        let path = self.data_dir.join(STORE_FILE);
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut p = path.clone().into_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// On a device the main phone just linked: keeps the account in the vault (no account identity:
+/// only the main phone signs the device list) and opens its session under the account's storage
+/// key.
+pub(crate) async fn keep_linked(
+    shared: &Arc<Shared>,
+    account: Account,
+    auth_seed: &[u8; 32],
+    identity_seed: &[u8; 32],
+    storage_key: Option<[u8; 32]>,
+) -> Result<(), CoreError> {
+    let vault = shared.vault().ok_or(CoreError::NotReady)?;
+    if vault.get(item::ACCOUNT).is_some() {
+        return Err(CoreError::Registered);
+    }
+    let store_key = Zeroizing::new(wire::random::<32>());
+    shared.forget_store();
+    let endpoint_json = shared.endpoint.to_json();
+    vault.put_all(&[
+        (item::ENDPOINT, &endpoint_json),
+        (item::ACCOUNT, &account.id),
+        (item::DEVICE, &account.device),
+        (item::DEVICE_SEED, auth_seed),
+        (item::DEVICE_IDENTITY, identity_seed),
+        (item::STORE_KEY, store_key.as_ref()),
+    ])?;
+    open_session(shared, &vault, account, true, storage_key).await
 }
 
 // ---------------------------------------------------------------------- the inbox
@@ -790,10 +830,16 @@ struct CoreInbox {
     actor: Actor,
     calls: Calls,
     events: broadcast::Sender<CoreEvent>,
+    hooks: crate::services::Hooks,
 }
 
 impl CoreInbox {
-    async fn dispatch(calls: &Calls, events: &broadcast::Sender<CoreEvent>, r: Received) {
+    async fn dispatch(
+        calls: &Calls,
+        events: &broadcast::Sender<CoreEvent>,
+        hooks: &crate::services::Hooks,
+        r: Received,
+    ) {
         match r {
             Received::Call {
                 account,
@@ -810,6 +856,7 @@ impl CoreInbox {
                     Received::RemovedFromGroup { group } => calls.group_left(*group),
                     _ => {}
                 }
+                hooks.received(&other);
                 // No reader is fine: the store has it.
                 let _ = events.send(CoreEvent::Received(other));
             }
@@ -820,7 +867,9 @@ impl CoreInbox {
 impl Inbox for CoreInbox {
     fn connected(&self) -> BoxFuture<'static, ()> {
         let actor = self.actor.clone();
+        let hooks = self.hooks.clone();
         Box::pin(async move {
+            hooks.connected();
             let _ = actor
                 .run(|m| {
                     Box::pin(async move {
@@ -838,7 +887,12 @@ impl Inbox for CoreInbox {
     }
 
     fn deliver(&self, envelope: Bytes) -> BoxFuture<'static, bool> {
-        let (actor, calls, events) = (self.actor.clone(), self.calls.clone(), self.events.clone());
+        let (actor, calls, events, hooks) = (
+            self.actor.clone(),
+            self.calls.clone(),
+            self.events.clone(),
+            self.hooks.clone(),
+        );
         Box::pin(async move {
             let received = actor
                 .run(move |m| Box::pin(async move { m.receive(&envelope).await }))
@@ -846,7 +900,7 @@ impl Inbox for CoreInbox {
             match received {
                 Ok(Ok(r)) => {
                     // Stored: acknowledged by the caller, then shown.
-                    Self::dispatch(&calls, &events, r).await;
+                    Self::dispatch(&calls, &events, &hooks, r).await;
                     true
                 }
                 // A store failure: left on the server, it comes again.
@@ -860,25 +914,31 @@ impl Inbox for CoreInbox {
     }
 
     fn ephemeral(&self, payload: Bytes) -> BoxFuture<'static, ()> {
-        let (actor, calls, events) = (self.actor.clone(), self.calls.clone(), self.events.clone());
+        let (actor, calls, events, hooks) = (
+            self.actor.clone(),
+            self.calls.clone(),
+            self.events.clone(),
+            self.hooks.clone(),
+        );
         Box::pin(async move {
             if let Ok(Ok(r)) = actor
                 .run(move |m| Box::pin(async move { m.receive(&payload).await }))
                 .await
             {
-                Self::dispatch(&calls, &events, r).await;
+                Self::dispatch(&calls, &events, &hooks, r).await;
             }
         })
     }
 
     fn attention(&self, payload: Bytes) -> BoxFuture<'static, ()> {
-        let (actor, events) = (self.actor.clone(), self.events.clone());
+        let (actor, events, hooks) = (self.actor.clone(), self.events.clone(), self.hooks.clone());
         Box::pin(async move {
             if let Ok(Ok(r)) = actor
                 .run(move |m| Box::pin(async move { m.receive_attention(&payload).await }))
                 .await
                 && r != Received::Nothing
             {
+                hooks.received(&r);
                 let _ = events.send(CoreEvent::Received(r));
             }
         })
@@ -945,8 +1005,9 @@ mod tests {
         assert_eq!(platform.asked.load(Ordering::SeqCst), 1);
         assert_eq!(core.account().get(), None);
         assert_eq!(core.link().get(), Link::Off);
+        assert!(core.chats().get().is_empty());
         assert_eq!(
-            core.handle().block_on(core.chats()),
+            core.handle().block_on(core.search("hi".into(), 10)),
             Err(CoreError::NoAccount)
         );
         core.stop();

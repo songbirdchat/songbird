@@ -16,6 +16,11 @@ songbird-content.workspace = true
 songbird-pow.workspace = true
 songbird-proto.workspace = true
 songbird-types.workspace = true
+# M2's services (D-0203): usernames (hash and proof), the record store that syncs settings, chat
+# state and contacts across the account's devices, and the groups' roles.
+songbird-groups.workspace = true
+songbird-keys.workspace = true
+songbird-sync.workspace = true
 aws-lc-rs.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
@@ -24,8 +29,12 @@ hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util.workspace = true
 # app-core reports why it dropped something through `log` (D-0184); the core does the same.
 log = "0.4"
+# Reading a stored message's content (a `Content` protobuf) into what the screens show.
+prost.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
+# The core's own records in the store (names, drafts, device settings): derive, off the hot path.
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros"] }

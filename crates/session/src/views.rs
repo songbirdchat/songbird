@@ -1,0 +1,76 @@
+//! The state screens show, kept by the core as [`Observable`]s (D-0190: "a snapshot plus a
+//! stream of changes"): the chat list, the settings, this account's profile and the saved
+//! contacts. They exist before there is an account (empty, the defaults), so a screen can
+//! subscribe at launch.
+//!
+//! The chat list is rebuilt from the store on the actor after anything that may change it,
+//! coalesced: a burst of arriving messages rebuilds it once.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::Notify;
+
+use crate::chats::ChatItem;
+use crate::contacts::SavedContact;
+use crate::conversation::Conversation;
+use crate::observable::Observable;
+use crate::profile::MyProfile;
+use crate::settings::Settings;
+
+/// How long a rebuild waits for more changes to come with it.
+const COALESCE: Duration = Duration::from_millis(40);
+
+/// The screens' state.
+#[derive(Debug)]
+pub(crate) struct Views {
+    /// The chats, pinned first then most recent, requests and archived included (the screen
+    /// filters by its view).
+    pub(crate) chats: Observable<Vec<ChatItem>>,
+    /// Every setting.
+    pub(crate) settings: Observable<Settings>,
+    /// This account's profile.
+    pub(crate) profile: Observable<MyProfile>,
+    /// The saved contacts, A–Z.
+    pub(crate) contacts: Observable<Vec<SavedContact>>,
+    /// The last sync problem, in words (`None` once a sync passes).
+    pub(crate) sync_problem: Observable<Option<String>>,
+    /// The conversation a screen has open.
+    pub(crate) conversation: Observable<Conversation>,
+    dirty: Notify,
+}
+
+impl Views {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            chats: Observable::new(Vec::new()),
+            settings: Observable::new(Settings::default()),
+            profile: Observable::new(MyProfile::default()),
+            contacts: Observable::new(Vec::new()),
+            sync_problem: Observable::new(None),
+            conversation: Observable::new(Conversation::default()),
+            dirty: Notify::new(),
+        })
+    }
+
+    /// Asks for the chat list to be rebuilt soon.
+    pub(crate) fn touch(&self) {
+        self.dirty.notify_one();
+    }
+
+    /// Waits until the chat list should be rebuilt (coalescing a burst).
+    pub(crate) async fn wait_dirty(&self) {
+        self.dirty.notified().await;
+        tokio::time::sleep(COALESCE).await;
+    }
+
+    /// Back to the state of a device with no account.
+    pub(crate) fn reset(&self) {
+        self.chats.set(Vec::new());
+        self.settings.set(Settings::default());
+        self.profile.set(MyProfile::default());
+        self.contacts.set(Vec::new());
+        self.sync_problem.set(None);
+        self.conversation.set(Conversation::default());
+    }
+}

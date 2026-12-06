@@ -13,15 +13,30 @@
 
 mod account;
 mod actor;
+mod answers;
 mod calls;
+mod chats;
+mod contacts;
+mod conversation;
 mod core;
 mod delivery;
 mod endpoint;
+mod groups;
 mod http;
+mod kv;
+mod link;
+mod media;
 mod net;
 mod observable;
+mod onboarding;
 mod platform;
+mod prefs;
+mod profile;
+mod records;
+mod services;
+mod settings;
 mod vault;
+mod views;
 mod wire;
 
 pub use crate::account::RegisterError;
@@ -33,7 +48,28 @@ pub use crate::calls::{
 pub use crate::core::{
     Account, Config, Core, CoreError, CoreEvent, Failure, Lifecycle, StartError,
 };
+pub use crate::chats::{CHAT_THEMES, ChatItem, ChatKind, ChatState, MAX_PINNED, MUTED_ALWAYS, SearchHit};
+pub use crate::contacts::{DEFAULT_GROUPS, Safety, SavedContact};
+pub use crate::conversation::{
+    AlbumPlace, Conversation, LinkCard, MessageBody, MessageItem, PollOption, QuoteItem,
+    ReactionItem, preview,
+};
 pub use crate::delivery::{Delivery, Link};
+pub use crate::groups::{Change, GroupInfo, GroupPolicy, Member};
+pub use crate::link::{
+    DeviceInfo, LINK_SCHEME, LinkStep, MAX_DEVICE_NAME_CHARS, PasskeyAssertion, PasskeyChallenge,
+    link_code, parse_link_code,
+};
+pub use crate::media::OutgoingFile;
+pub use crate::onboarding::{Found, InviteAllowance, check_username};
+pub use crate::prefs::ServerSettings;
+pub use crate::profile::{Known, MyProfile, StatusLine};
+pub use crate::settings::{
+    Audience, Broadcast, Disappear, LockAfter, MESSAGE_TONES, RINGTONES, Settings, ThemeChoice,
+    valid_link,
+};
+/// A member's role in a group.
+pub use songbird_groups::roles::Role;
 pub use crate::endpoint::{Endpoint, EndpointError};
 pub use crate::http::{Http, HttpError};
 pub use crate::observable::{Changes, Observable};
@@ -43,4 +79,4 @@ pub use crate::vault::VaultError;
 pub use songbird_app_core::Error as MessengerError;
 pub use songbird_app_core::calls::HELLO_TOPIC;
 pub use songbird_app_core::messenger::Received;
-pub use songbird_app_core::store::{ChatRow, MessageRow, Status};
+pub use songbird_app_core::store::{ChatRow, MessageRow, ReceiptTimes, Status};

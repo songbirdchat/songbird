@@ -4420,18 +4420,35 @@ dependencies = [
  "hyper",
  "hyper-util",
  "log",
+ "prost",
  "rustls",
  "rustls-pki-types",
+ "serde",
  "serde_json",
  "songbird-app-core",
  "songbird-client",
  "songbird-content",
+ "songbird-groups",
+ "songbird-keys",
  "songbird-pow",
  "songbird-proto",
+ "songbird-sync",
  "songbird-types",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "zeroize",
+]
+
+[[package]]
+name = "songbird-sync"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "getrandom 0.4.3",
+ "prost",
+ "songbird-proto",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 

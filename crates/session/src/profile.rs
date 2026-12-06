@@ -1,0 +1,553 @@
+//! Profiles (PROTOCOL §4.8, §10.4; SET-5, SET-6, ON-7, BE-11): this account's, sealed under its
+//! profile key and uploaded so only contacts can open it, and the contacts' own, fetched and
+//! opened with the keys they shared. Carried over from the NSH app's `profile.rs` and
+//! `chat::refresh_profile`.
+//!
+//! - What is uploaded follows the audiences: about and the status go only when their audience
+//!   isn't Nobody; narrowing one to Nobody rotates the profile key, so a contact who had the old
+//!   one can't read what comes next.
+//! - An upload whose version another device took (409) reads the server's version and goes
+//!   once more above it.
+//! - Contacts are told after each upload (a silent `ProfileChanged`), so they fetch it now.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use songbird_content::profile::{self as content, ProfilePlain};
+
+use crate::actor::Core as Messenger;
+use crate::core::{Core, CoreError};
+use crate::kv;
+use crate::net::CoreNet;
+use crate::settings::{Audience, Settings};
+use crate::wire;
+
+/// A status line ("In a meeting", until 3 pm).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StatusLine {
+    /// Its text, at most 60 characters.
+    pub text: String,
+    /// Its emoji.
+    pub emoji: String,
+    /// When it clears (ms since the epoch; 0: never).
+    pub expires_ms: u64,
+}
+
+impl StatusLine {
+    /// Whether it shows at `now_ms`.
+    #[must_use]
+    pub fn live_at(&self, now_ms: u64) -> bool {
+        !self.text.trim().is_empty() && (self.expires_ms == 0 || self.expires_ms > now_ms)
+    }
+}
+
+/// This account's profile.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MyProfile {
+    /// The name shown to contacts.
+    pub name: String,
+    /// About.
+    pub about: String,
+    /// The status line, if set.
+    pub status: Option<StatusLine>,
+    /// The username, once claimed.
+    pub username: Option<String>,
+    /// The profile photo: its object and key, once uploaded.
+    #[serde(default)]
+    pub avatar: Option<([u8; 32], [u8; 32])>,
+}
+
+/// What this device knows about another account: their profile's name, the username typed to
+/// reach them, about and status.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Known {
+    /// Their profile's name.
+    #[serde(default)]
+    pub name: String,
+    /// The username typed to reach them.
+    #[serde(default)]
+    pub username: String,
+    /// Their about.
+    #[serde(default)]
+    pub about: String,
+    /// Their status.
+    #[serde(default)]
+    pub status: Option<StatusLine>,
+    /// Their photo's object and key.
+    #[serde(default)]
+    pub avatar: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Everyone this device knows, by account (hex).
+pub(crate) type Names = HashMap<String, Known>;
+
+/// The name to show for `account`: their profile's, else the username typed, else a stand-in.
+#[must_use]
+pub(crate) fn display_name(names: &Names, account: &[u8; 16]) -> String {
+    let hex = wire::hex(account);
+    names
+        .get(&hex)
+        .and_then(|k| {
+            [&k.name, &k.username]
+                .into_iter()
+                .find(|s| !s.trim().is_empty())
+                .cloned()
+        })
+        .unwrap_or_else(|| format!("Songbird user {}", hex.get(..6).unwrap_or_default()))
+}
+
+/// Remembers the username typed to reach `account`.
+pub(crate) fn remember_username(m: &Messenger, account: &[u8; 16], username: &str) {
+    let mut names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let entry = names.entry(wire::hex(account)).or_default();
+    if entry.username == username {
+        return;
+    }
+    username.clone_into(&mut entry.username);
+    if let Err(e) = kv::put(&m.store, kv::key::NAMES, &names) {
+        log::warn!("a contact's name wasn't kept: {e}");
+    }
+}
+
+/// `s` cut to at most `max` bytes, on a character boundary.
+fn clip(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.get(..end).unwrap_or_default().to_owned()
+}
+
+/// What the profile blob holds for `me` under `settings`: about and the status only when their
+/// audience allows, the photo when the photo's does.
+#[must_use]
+pub(crate) fn plain(me: &MyProfile, settings: &Settings) -> ProfilePlain {
+    let status = (settings.status != Audience::Nobody)
+        .then_some(me.status.as_ref())
+        .flatten()
+        .filter(|s| !s.text.trim().is_empty())
+        .map(|s| content::Status {
+            text: clip(s.text.trim(), content::MAX_STATUS),
+            emoji: clip(&s.emoji, content::MAX_EMOJI),
+            expires_ms: s.expires_ms,
+        });
+    ProfilePlain {
+        name: clip(me.name.trim(), content::MAX_NAME),
+        about: if settings.about == Audience::Nobody {
+            String::new()
+        } else {
+            clip(me.about.trim(), content::MAX_ABOUT)
+        },
+        status,
+        avatar: (settings.photo != Audience::Nobody)
+            .then_some(me.avatar)
+            .flatten()
+            .map(|(id, key)| content::Avatar {
+                id: id.to_vec(),
+                key: key.to_vec(),
+            }),
+        links: settings
+            .links
+            .iter()
+            .filter(|l| !l.is_empty() && l.len() <= content::MAX_LINK)
+            .take(content::MAX_LINKS)
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Whether going from `before` to `after` narrows a field's audience to Nobody (then the
+/// profile key rotates).
+#[must_use]
+pub(crate) fn narrowed(before: &Settings, after: &Settings) -> bool {
+    let to_nobody = |b: Audience, a: Audience| b != Audience::Nobody && a == Audience::Nobody;
+    to_nobody(before.about, after.about)
+        || to_nobody(before.status, after.status)
+        || to_nobody(before.photo, after.photo)
+}
+
+/// The profile key's store record (app-core's `Messenger::profile_key` reads it).
+const PROFILE_KEY: &str = "profile_key";
+/// The last uploaded version (app-core's `Messenger::publish_profile` reads it).
+const PROFILE_VERSION: &str = "profile_version";
+
+/// A new profile key: contacts get it with the next message or profile notice.
+pub(crate) fn rotate_key(m: &Messenger) -> songbird_app_core::Result<()> {
+    m.store.put_secret(PROFILE_KEY, &wire::random::<32>())
+}
+
+/// The synced record of the account's own profile (as [`MyProfile`]'s JSON): a linked device
+/// shows the name, username and photo the phone set, and a change on either reaches the other.
+/// Records are sealed under the account's storage key, which only its devices hold.
+pub(crate) const RECORD_PROFILE: &str = "a/profile";
+/// The synced record of the account's profile key (hex), so every device of the account seals
+/// its messages with the one key contacts fetch the profile under. The NSH app had no way to
+/// give a linked device this key; a desktop with a key of its own would flip what contacts
+/// store, and they'd lose the profile.
+pub(crate) const RECORD_PROFILE_KEY: &str = "a/profile_key";
+
+/// Puts the account's profile in the synced records.
+pub(crate) fn share(records: &crate::records::Records, p: &MyProfile) {
+    if let Ok(json) = serde_json::to_string(p) {
+        records.put(RECORD_PROFILE, Some(json));
+    }
+}
+
+/// Puts this device's profile key in the synced records (after a rotation, or on the main
+/// phone when none is recorded yet).
+pub(crate) async fn share_key(actor: &crate::actor::Actor, records: &crate::records::Records) {
+    let key = actor
+        .with(|m| m.profile_key().ok().map(|k| wire::hex(k.as_ref())))
+        .await
+        .ok()
+        .flatten();
+    if let Some(key) = key
+        && records.get(RECORD_PROFILE_KEY).as_deref() != Some(key.as_str())
+    {
+        records.put(RECORD_PROFILE_KEY, Some(key));
+    }
+}
+
+/// Takes what a sync brought of the account's own profile and profile key.
+pub(crate) async fn adopt(
+    actor: &crate::actor::Actor,
+    records: &crate::records::Records,
+    view: &crate::observable::Observable<MyProfile>,
+) {
+    if let Some(key) = records
+        .get(RECORD_PROFILE_KEY)
+        .and_then(|h| wire::unhex_array::<32>(&h))
+    {
+        let _ = actor
+            .with(move |m| {
+                let same = m.profile_key().ok().is_some_and(|k| *k == key);
+                if same { Ok(()) } else { m.store.put_secret(PROFILE_KEY, &key) }
+            })
+            .await;
+    }
+    if let Some(p) = records
+        .get(RECORD_PROFILE)
+        .and_then(|j| serde_json::from_str::<MyProfile>(&j).ok())
+        && p != view.get()
+    {
+        let kept = p.clone();
+        view.set(p);
+        let _ = actor
+            .with(move |m| kv::put(&m.store, kv::key::PROFILE, &kept))
+            .await;
+    }
+}
+
+/// Seals and uploads `p`, once more above the server's version when another device took this
+/// one; then tells the contacts. Runs on the actor.
+pub(crate) async fn publish(m: &mut Messenger, p: &ProfilePlain) -> Result<(), CoreError> {
+    match m.publish_profile(p, false).await {
+        Ok(()) => {}
+        Err(songbird_app_core::Error::Server(409)) => {
+            let me = m.local().account;
+            if let Some(v) = server_version(m.net(), &me).await {
+                m.store.put_secret(PROFILE_VERSION, &v.to_be_bytes())?;
+            }
+            m.publish_profile(p, false).await?;
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let version = m
+        .store
+        .secret(PROFILE_VERSION)?
+        .and_then(|v| <[u8; 8]>::try_from(v.as_slice()).ok())
+        .map_or(0, u64::from_be_bytes);
+    if let Err(e) = m.announce_profile(version).await {
+        log::info!("contacts weren't told the profile changed: {e}");
+    }
+    Ok(())
+}
+
+/// The version the server holds for `account`'s profile.
+async fn server_version(net: &CoreNet, account: &[u8; 16]) -> Option<u64> {
+    let body = serde_json::json!({ "account": wire::hex(account) })
+        .to_string()
+        .into_bytes();
+    let r = net
+        .signed("POST", "/v1/profile/fetch", Some(body))
+        .await
+        .ok()?;
+    if r.status != 200 {
+        return None;
+    }
+    serde_json::from_slice::<serde_json::Value>(&r.body).ok()?["version"].as_u64()
+}
+
+/// Fetches `account`'s profile and opens it with the key they shared: (name, about, status,
+/// photo). `None` when it can't be fetched or opened (no key yet, an older key).
+pub(crate) async fn fetch(net: &CoreNet, account: &[u8; 16], key: &[u8; 32]) -> Option<ProfilePlain> {
+    let body = serde_json::json!({ "account": wire::hex(account) })
+        .to_string()
+        .into_bytes();
+    let r = net
+        .signed("POST", "/v1/profile/fetch", Some(body))
+        .await
+        .ok()?;
+    if r.status != 200 {
+        log::info!("a contact's profile wasn't fetched: {}", r.status);
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&r.body).ok()?;
+    let version = v["version"].as_u64()?;
+    let blob = v["profile"].as_str().and_then(wire::unhex)?;
+    match content::open(key, version, &blob) {
+        Ok(p) => Some(p),
+        Err(_) => {
+            log::info!("a contact's profile doesn't open with the key they shared");
+            None
+        }
+    }
+}
+
+/// Keeps what `p` says about `account`.
+pub(crate) fn keep(m: &Messenger, account: &[u8; 16], p: &ProfilePlain) {
+    let mut names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let entry = names.entry(wire::hex(account)).or_default();
+    let name = p.name.trim();
+    if !name.is_empty() {
+        name.clone_into(&mut entry.name);
+    }
+    entry.about.clone_from(&p.about);
+    entry.status = p.status.as_ref().map(|s| StatusLine {
+        text: s.text.clone(),
+        emoji: s.emoji.clone(),
+        expires_ms: s.expires_ms,
+    });
+    entry.avatar = p.avatar.as_ref().map(|a| (a.id.clone(), a.key.clone()));
+    if let Err(e) = kv::put(&m.store, kv::key::NAMES, &names) {
+        log::warn!("a contact's profile wasn't kept: {e}");
+    }
+}
+
+/// The longest name the screens take (ON-7).
+pub const MAX_NAME_CHARS: usize = 60;
+/// The longest about (SET-5).
+pub const MAX_ABOUT_CHARS: usize = 139;
+/// The longest status text (SET-6).
+pub const MAX_STATUS_CHARS: usize = 60;
+
+impl Core {
+    /// This account's profile, now and from now on.
+    #[must_use]
+    pub fn profile(&self) -> &crate::observable::Observable<MyProfile> {
+        &self.shared().views.profile
+    }
+
+    /// Sets the name and about, saves them and uploads the profile. An empty name is refused.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for a name or about the screens refuse; otherwise the upload's.
+    pub async fn set_profile(&self, name: String, about: String) -> Result<(), CoreError> {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(CoreError::Invalid("your name can't be empty"));
+        }
+        if name.chars().count() > MAX_NAME_CHARS {
+            return Err(CoreError::Invalid("a name is at most 60 characters"));
+        }
+        if about.trim().chars().count() > MAX_ABOUT_CHARS {
+            return Err(CoreError::Invalid("about is at most 139 characters"));
+        }
+        let about = about.trim().to_owned();
+        self.change_profile(move |p| {
+            p.name = name;
+            p.about = about;
+        })
+        .await
+    }
+
+    /// Sets the status line (SET-6); it clears itself at `expires_ms` (0: never).
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for a status the screens refuse; otherwise the upload's.
+    pub async fn set_status(
+        &self,
+        text: String,
+        emoji: String,
+        expires_ms: u64,
+    ) -> Result<(), CoreError> {
+        let text = text.trim().to_owned();
+        if text.chars().count() > MAX_STATUS_CHARS {
+            return Err(CoreError::Invalid("a status is at most 60 characters"));
+        }
+        if emoji.len() > content::MAX_EMOJI {
+            return Err(CoreError::Invalid("that emoji is too long"));
+        }
+        self.change_profile(move |p| {
+            p.status = (!text.is_empty()).then_some(StatusLine {
+                text,
+                emoji,
+                expires_ms,
+            });
+        })
+        .await
+    }
+
+    /// Clears the status line.
+    ///
+    /// # Errors
+    /// The upload's.
+    pub async fn clear_status(&self) -> Result<(), CoreError> {
+        self.change_profile(|p| p.status = None).await
+    }
+
+    /// Applies `change` to the profile, keeps it and uploads it.
+    pub(crate) async fn change_profile(
+        &self,
+        change: impl FnOnce(&mut MyProfile) + Send + 'static,
+    ) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let views = std::sync::Arc::clone(&self.shared().views);
+        let mut profile = views.profile.get();
+        change(&mut profile);
+        let settings = views.settings.get();
+        let kept = profile.clone();
+        let p = plain(&profile, &settings);
+        views.profile.set(profile);
+        share(&s.records, &kept);
+        s.actor
+            .run(move |m| {
+                Box::pin(async move {
+                    kv::put(&m.store, kv::key::PROFILE, &kept)?;
+                    publish(m, &p).await
+                })
+            })
+            .await?
+    }
+
+    /// Uploads the profile as it is now (after a settings change that alters what it holds),
+    /// rotating the profile key first when `rotate`.
+    pub(crate) async fn republish_profile(&self, rotate: bool) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let views = &self.shared().views;
+        let p = plain(&views.profile.get(), &views.settings.get());
+        s.actor
+            .run(move |m| {
+                Box::pin(async move {
+                    if rotate {
+                        rotate_key(m)?;
+                    }
+                    publish(m, &p).await
+                })
+            })
+            .await??;
+        if rotate {
+            share_key(&s.actor, &s.records).await;
+        }
+        Ok(())
+    }
+
+    /// What this device knows about `account`.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn known(&self, account: [u8; 16]) -> Result<Known, CoreError> {
+        let s = self.session()?;
+        Ok(s.actor
+            .with(move |m| {
+                let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+                names.get(&wire::hex(&account)).cloned().unwrap_or_default()
+            })
+            .await?)
+    }
+
+    /// Fetches `account`'s profile again (they said it changed, or it was never fetched).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn refresh_profile(&self, account: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        refresh(&s.actor, &s.net, account).await;
+        self.shared().views.touch();
+        Ok(())
+    }
+}
+
+/// Fetches and keeps `account`'s profile, when they shared a key.
+pub(crate) async fn refresh(actor: &crate::actor::Actor, net: &CoreNet, account: [u8; 16]) {
+    let key = actor
+        .with(move |m| m.store.profile_key(&account).ok().flatten())
+        .await
+        .ok()
+        .flatten();
+    let Some(key) = key else { return };
+    let key: [u8; 32] = *key;
+    if let Some(p) = fetch(net, &account, &key).await {
+        let _ = actor.with(move |m| keep(m, &account, &p)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_uploaded_follows_the_audiences() {
+        let me = MyProfile {
+            name: "  Ana ".into(),
+            about: "Architect".into(),
+            status: Some(StatusLine {
+                text: "In a meeting".into(),
+                emoji: "📅".into(),
+                expires_ms: 9,
+            }),
+            username: Some("ana".into()),
+            avatar: Some(([1; 32], [2; 32])),
+        };
+        let open = plain(&me, &Settings::default());
+        assert_eq!(open.name, "Ana");
+        assert_eq!(open.about, "Architect");
+        assert_eq!(open.status.as_ref().map(|s| s.expires_ms), Some(9));
+        assert!(open.avatar.is_some());
+        let closed = Settings {
+            about: Audience::Nobody,
+            status: Audience::Nobody,
+            photo: Audience::Nobody,
+            ..Settings::default()
+        };
+        let p = plain(&me, &closed);
+        assert!(p.about.is_empty() && p.status.is_none() && p.avatar.is_none());
+        assert!(narrowed(&Settings::default(), &closed));
+        assert!(!narrowed(&closed, &Settings::default()));
+    }
+
+    #[test]
+    fn names_fall_back_to_the_username_then_a_stand_in() {
+        let mut names = Names::new();
+        let a = [0xab; 16];
+        assert_eq!(display_name(&names, &a), "Songbird user ababab");
+        names.insert(
+            wire::hex(&a),
+            Known {
+                username: "ana".into(),
+                ..Known::default()
+            },
+        );
+        assert_eq!(display_name(&names, &a), "ana");
+        names.get_mut(&wire::hex(&a)).unwrap().name = "Ana P".into();
+        assert_eq!(display_name(&names, &a), "Ana P");
+    }
+
+    #[test]
+    fn a_status_lives_until_it_expires() {
+        let s = StatusLine {
+            text: "Off".into(),
+            emoji: String::new(),
+            expires_ms: 10,
+        };
+        assert!(s.live_at(9));
+        assert!(!s.live_at(10));
+        assert!(
+            StatusLine {
+                expires_ms: 0,
+                ..s.clone()
+            }
+            .live_at(u64::MAX)
+        );
+    }
+}

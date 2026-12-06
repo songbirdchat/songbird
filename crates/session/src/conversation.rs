@@ -1,0 +1,1256 @@
+//! The conversation (CV-1..CV-30): a chat's messages as the screens show them, decoded from the
+//! store on the actor, and everything a user does in one: send, reply, edit, delete, react,
+//! forward, polls, pins, the timer, locations, contacts, events, stars and nudges. Carried over
+//! from the NSH app's `backend/chat.rs` (`body_of`, `show_all`), minus its UI.
+//!
+//! Every visible message goes through app-core's `send_message`, which seals for a 1:1 chat or
+//! a group alike, so locations, contacts and events reach groups too (closing PHX GAP-16).
+//!
+//! Stars stay NSH's synced record `c/<chat id>/stars` (a JSON list of `author:id`, hex), so
+//! both apps share them.
+
+use std::collections::{HashMap, HashSet};
+
+use prost::Message as _;
+use songbird_app_core::messenger::{
+    album_in, attachment_label, attachments_of, location_of, poll_in, quote_in, view_once_in,
+};
+use songbird_app_core::store::{MessageRow, Status};
+use songbird_content::schema::{self, Content, DataMessage, content::Body, data_message};
+
+use crate::actor::Core as Messenger;
+use crate::core::{Core, CoreError};
+use crate::observable::Observable;
+use crate::records::Records;
+use crate::wire;
+
+/// What a message is, as the screens show it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MessageBody {
+    /// Text, with the first link's preview when it carried one.
+    Text {
+        /// The text.
+        text: String,
+        /// Its link preview.
+        link: Option<LinkCard>,
+    },
+    /// A photo.
+    Image {
+        /// Its caption.
+        caption: String,
+        /// Its file's name.
+        name: String,
+        /// Width and height (at least 1).
+        width: u32,
+        /// Height.
+        height: u32,
+        /// A GIF.
+        gif: bool,
+    },
+    /// A video.
+    Video {
+        /// Its caption.
+        caption: String,
+        /// Seconds.
+        secs: u32,
+    },
+    /// A voice message.
+    Voice {
+        /// Seconds (at least 1).
+        secs: u32,
+        /// Played here (incoming) or by them (outgoing).
+        played: bool,
+    },
+    /// A file.
+    File {
+        /// Its name.
+        name: String,
+        /// Bytes.
+        size: u64,
+        /// Its type.
+        mime: String,
+    },
+    /// A poll.
+    Poll {
+        /// The question.
+        question: String,
+        /// The options and their votes.
+        options: Vec<PollOption>,
+        /// The options this account chose.
+        mine: Vec<u32>,
+        /// More than one choice allowed.
+        multiple: bool,
+        /// Its author closed it: the votes are final.
+        closed: bool,
+    },
+    /// An event.
+    Event {
+        /// Its title.
+        title: String,
+        /// What it is about.
+        description: String,
+        /// Starts (ms).
+        start_ms: u64,
+        /// Ends (ms; 0 open).
+        end_ms: u64,
+        /// Where, when set.
+        place: String,
+    },
+    /// A shared contact.
+    Contact {
+        /// Their name.
+        name: String,
+        /// Their account, when it is a Songbird account.
+        account: Option<[u8; 16]>,
+        /// Their username.
+        username: String,
+    },
+    /// A place.
+    Location {
+        /// Its name, else its coordinates.
+        label: String,
+        /// Latitude.
+        lat: f64,
+        /// Longitude.
+        lon: f64,
+    },
+    /// A sticker.
+    Sticker {
+        /// Its emoji.
+        emoji: String,
+        /// Its pack's id.
+        pack: [u8; 16],
+    },
+    /// A photo or video seen once.
+    ViewOnce {
+        /// A photo (else a video).
+        photo: bool,
+        /// Opened here already.
+        opened: bool,
+    },
+    /// Deleted for everyone.
+    Deleted,
+}
+
+/// A link's preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkCard {
+    /// The link.
+    pub url: String,
+    /// Its page's title.
+    pub title: String,
+    /// Its page's description.
+    pub description: String,
+}
+
+/// A poll's option.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollOption {
+    /// Its text.
+    pub text: String,
+    /// Votes for it.
+    pub votes: u32,
+}
+
+/// The message a message replies to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteItem {
+    /// Its author.
+    pub author: [u8; 16],
+    /// The message.
+    pub id: [u8; 16],
+    /// What it said (the quoting message carries it, so it shows when the message is gone).
+    pub text: String,
+}
+
+/// One emoji's reactions to a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionItem {
+    /// The emoji.
+    pub emoji: String,
+    /// Who reacted with it.
+    pub by: Vec<[u8; 16]>,
+    /// This account is among them.
+    pub mine: bool,
+}
+
+/// One of the photos and videos sent together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlbumPlace {
+    /// The album.
+    pub id: [u8; 16],
+    /// This item's place, from 0.
+    pub index: u32,
+    /// How many items it has.
+    pub count: u32,
+}
+
+/// A message as the screens show it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageItem {
+    /// The chat it is in.
+    pub chat: [u8; 16],
+    /// Its author.
+    pub author: [u8; 16],
+    /// Its id.
+    pub id: [u8; 16],
+    /// This account wrote it.
+    pub mine: bool,
+    /// The author's clock (ms).
+    pub sent_ms: u64,
+    /// When this device stored it (ms).
+    pub stored_ms: u64,
+    /// Its status (outgoing: sending to read; incoming: delivered, read, played).
+    pub status: Status,
+    /// What it is.
+    pub body: MessageBody,
+    /// The message it replies to.
+    pub reply_to: Option<QuoteItem>,
+    /// Its reactions, by emoji.
+    pub reactions: Vec<ReactionItem>,
+    /// Starred by this account.
+    pub starred: bool,
+    /// Pinned in the chat.
+    pub pinned: bool,
+    /// Forwarded.
+    pub forwarded: bool,
+    /// The author changed the text after sending it.
+    pub edited: bool,
+    /// Its place in an album.
+    pub album: Option<AlbumPlace>,
+    /// How many files it has (to fetch with the media service).
+    pub files: u32,
+}
+
+/// The visible message an encoded `Content` holds.
+fn message_in(content: &[u8]) -> Option<schema::Message> {
+    let c = Content::decode(content).ok()?;
+    match c.body? {
+        Body::Data(DataMessage {
+            kind: Some(data_message::Kind::Message(m)),
+            ..
+        }) => Some(m),
+        _ => None,
+    }
+}
+
+/// Coordinates from a pin's fixed point.
+fn degrees(e7: i32) -> f64 {
+    f64::from(e7) / 1e7
+}
+
+/// A stored message's body (`body_of` in the NSH app). `opened`: a view-once was shown here.
+#[must_use]
+pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
+    if row.content.is_empty() {
+        return MessageBody::Deleted;
+    }
+    if let Some((pack, emoji, _)) = songbird_app_core::packs::sticker_in(&row.content) {
+        return MessageBody::Sticker { emoji, pack };
+    }
+    if let Some(p) = attachments_of(&row.content).into_iter().next() {
+        if view_once_in(&row.content) {
+            return MessageBody::ViewOnce {
+                photo: !p.content_type.starts_with("video/"),
+                opened,
+            };
+        }
+        if p.flags & 1 == 1 || p.content_type.starts_with("audio/") {
+            return MessageBody::Voice {
+                secs: p.duration_ms.div_ceil(1000).max(1),
+                played: row.status == Status::Played,
+            };
+        }
+        let caption = if row.text == attachment_label(&p) {
+            String::new()
+        } else {
+            row.text.clone()
+        };
+        if p.content_type.starts_with("video/") {
+            return MessageBody::Video {
+                caption,
+                secs: p.duration_ms.div_ceil(1000),
+            };
+        }
+        return if p.content_type.starts_with("image/") {
+            MessageBody::Image {
+                caption,
+                name: p.file_name,
+                width: p.width.max(1),
+                height: p.height.max(1),
+                gif: p.flags & 4 != 0,
+            }
+        } else {
+            MessageBody::File {
+                name: if p.file_name.is_empty() {
+                    "File".into()
+                } else {
+                    p.file_name
+                },
+                size: u64::from(p.size),
+                mime: p.content_type,
+            }
+        };
+    }
+    if let Some(p) = poll_in(&row.content) {
+        return MessageBody::Poll {
+            question: p.question,
+            options: p
+                .options
+                .into_iter()
+                .map(|text| PollOption { text, votes: 0 })
+                .collect(),
+            mine: Vec::new(),
+            multiple: p.multiple_choice,
+            closed: false,
+        };
+    }
+    if let Some((lat, lon, name)) = location_of(&row.content) {
+        let label = if name.is_empty() {
+            format!("{lat:.5}, {lon:.5}")
+        } else {
+            name
+        };
+        return MessageBody::Location { label, lat, lon };
+    }
+    if let Some(m) = message_in(&row.content) {
+        if let Some(c) = m.contacts.into_iter().next() {
+            return MessageBody::Contact {
+                name: c.name,
+                account: <[u8; 16]>::try_from(c.account.as_slice()).ok(),
+                username: c.username,
+            };
+        }
+        if let Some(e) = m.event {
+            return MessageBody::Event {
+                title: e.title,
+                description: e.description,
+                start_ms: e.start_ms,
+                end_ms: e.end_ms,
+                place: e
+                    .location
+                    .map(|l| {
+                        if l.name.is_empty() {
+                            format!("{:.5}, {:.5}", degrees(l.latitude_e7), degrees(l.longitude_e7))
+                        } else {
+                            l.name
+                        }
+                    })
+                    .unwrap_or_default(),
+            };
+        }
+        let link = m.previews.into_iter().next().map(|p| LinkCard {
+            url: p.url,
+            title: p.title,
+            description: p.description,
+        });
+        // The stored text, which an edit replaces; the content keeps the original.
+        return MessageBody::Text {
+            text: row.text.clone(),
+            link,
+        };
+    }
+    MessageBody::Text {
+        text: row.text.clone(),
+        link: None,
+    }
+}
+
+/// A one-line preview for the chat list and notifications.
+#[must_use]
+pub fn preview(body: &MessageBody) -> String {
+    match body {
+        MessageBody::Text { text, .. } => text.lines().next().unwrap_or_default().to_owned(),
+        MessageBody::Image { caption, gif, .. } => {
+            let what = if *gif { "GIF" } else { "Photo" };
+            if caption.is_empty() {
+                what.to_owned()
+            } else {
+                format!("{what} · {caption}")
+            }
+        }
+        MessageBody::Video { caption, .. } if !caption.is_empty() => format!("Video · {caption}"),
+        MessageBody::Video { .. } => "Video".into(),
+        MessageBody::Voice { secs, .. } => {
+            format!("Voice message ({}:{:02})", secs / 60, secs % 60)
+        }
+        MessageBody::File { name, .. } => name.clone(),
+        MessageBody::Poll { question, .. } => format!("Poll: {question}"),
+        MessageBody::Event { title, .. } => format!("Event: {title}"),
+        MessageBody::Contact { name, .. } => format!("Contact: {name}"),
+        MessageBody::Location { label, .. } => format!("Location · {label}"),
+        MessageBody::Sticker { emoji, .. } => format!("{emoji} Sticker"),
+        MessageBody::ViewOnce { photo: true, .. } => "View once photo".into(),
+        MessageBody::ViewOnce { photo: false, .. } => "View once video".into(),
+        MessageBody::Deleted => "This message was deleted".into(),
+    }
+}
+
+/// A stored message's preview.
+#[must_use]
+pub(crate) fn preview_of(row: &MessageRow) -> String {
+    preview(&body_of(row, false))
+}
+
+/// NSH's chat id for synced per-chat records (`backend::chat::ui_id`).
+#[must_use]
+pub(crate) fn ui_id(chat: &[u8; 16]) -> u64 {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(chat.get(..8).unwrap_or(&[0; 8]));
+    u64::from_be_bytes(b) | (1 << 63)
+}
+
+/// A per-chat record's key, as NSH writes it.
+#[must_use]
+pub(crate) fn chat_record(chat: &[u8; 16], name: &str) -> String {
+    format!("c/{:032x}/{name}", ui_id(chat))
+}
+
+/// The messages starred in `chat`.
+fn stars(records: &Records, chat: &[u8; 16]) -> Vec<([u8; 16], [u8; 16])> {
+    records
+        .get(&chat_record(chat, "stars"))
+        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| {
+            let (a, i) = s.split_once(':')?;
+            Some((wire::unhex_array(a)?, wire::unhex_array(i)?))
+        })
+        .collect()
+}
+
+/// Decorates stored rows: bodies, quotes, reactions, polls, pins and stars. On the actor.
+pub(crate) fn items(
+    m: &Messenger,
+    rows: Vec<MessageRow>,
+    starred: &HashSet<([u8; 16], [u8; 16])>,
+) -> songbird_app_core::Result<Vec<MessageItem>> {
+    let me = m.local().account;
+    let mut pinned: HashMap<[u8; 16], HashSet<([u8; 16], [u8; 16])>> = HashMap::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let pins = match pinned.get(&row.chat) {
+            Some(p) => p,
+            None => {
+                let p = m
+                    .pins(&row.chat)?
+                    .into_iter()
+                    .map(|(a, i, _)| (a, i))
+                    .collect();
+                pinned.entry(row.chat).or_insert(p)
+            }
+        };
+        let is_pinned = pins.contains(&(row.author, row.id));
+        let opened = view_once_in(&row.content) && m.view_once_opened(&row.author, &row.id)?;
+        let mut body = body_of(&row, opened);
+        if let MessageBody::Poll {
+            options,
+            mine,
+            closed,
+            ..
+        } = &mut body
+        {
+            let (counts, chosen, final_) = m.poll_tally(&row.author, &row.id)?;
+            for (o, c) in options.iter_mut().zip(counts) {
+                o.votes = c;
+            }
+            *mine = chosen;
+            *closed = final_;
+        }
+        let reply_to = quote_in(&row.content).map(|(author, id)| QuoteItem {
+            author,
+            id,
+            text: message_in(&row.content)
+                .and_then(|m| m.quote)
+                .and_then(|q| q.text)
+                .map(|t| t.body)
+                .unwrap_or_default(),
+        });
+        let mut reactions: Vec<ReactionItem> = Vec::new();
+        for (who, emoji) in m.store.reactions(&row.author, &row.id)? {
+            if emoji.is_empty() {
+                continue;
+            }
+            match reactions.iter_mut().find(|r| r.emoji == emoji) {
+                Some(r) => {
+                    r.by.push(who);
+                    r.mine |= who == me;
+                }
+                None => reactions.push(ReactionItem {
+                    emoji,
+                    by: vec![who],
+                    mine: who == me,
+                }),
+            }
+        }
+        let first = message_in(&row.content);
+        let forwarded = first.as_ref().is_some_and(|m| m.forward_count > 0);
+        // An edit replaces the stored text and leaves the content as it arrived.
+        let edited = first
+            .and_then(|m| m.text)
+            .is_some_and(|t| t.body != row.text && !row.content.is_empty());
+        out.push(MessageItem {
+            chat: row.chat,
+            author: row.author,
+            id: row.id,
+            mine: row.author == me,
+            sent_ms: row.sent_ms,
+            stored_ms: row.stored_ms,
+            status: row.status,
+            files: u32::try_from(attachments_of(&row.content).len()).unwrap_or(u32::MAX),
+            album: album_in(&row.content).map(|a| AlbumPlace {
+                id: a.id,
+                index: a.index,
+                count: a.count,
+            }),
+            starred: starred.contains(&(row.author, row.id)),
+            pinned: is_pinned,
+            forwarded,
+            edited,
+            reply_to,
+            reactions,
+            body,
+        });
+    }
+    Ok(out)
+}
+
+/// The conversation a screen has open: its chat and its latest messages, oldest first.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Conversation {
+    /// The chat (`None`: none open).
+    pub chat: Option<[u8; 16]>,
+    /// Its latest messages, oldest first.
+    pub messages: Vec<MessageItem>,
+    /// How many of the latest it holds.
+    pub window: u32,
+}
+
+/// The most messages one page reads.
+pub const MAX_PAGE: u32 = 500;
+/// The longest text message (PROTOCOL's content limit is far above; this is the screens').
+pub const MAX_TEXT_CHARS: usize = 65_536;
+/// The longest poll question.
+pub const MAX_QUESTION_CHARS: usize = 255;
+/// The most options a poll has.
+pub const MAX_OPTIONS: usize = 12;
+
+/// Rebuilds the open conversation.
+pub(crate) async fn refresh(
+    actor: &crate::actor::Actor,
+    records: &Records,
+    view: &Observable<Conversation>,
+) {
+    let open = view.get();
+    let Some(chat) = open.chat else { return };
+    let window = open.window.clamp(1, MAX_PAGE);
+    let starred: HashSet<_> = stars(records, &chat).into_iter().collect();
+    let built = actor
+        .with(move |m| {
+            let rows = m.store.messages(&chat, None, window)?;
+            items(m, rows, &starred)
+        })
+        .await;
+    if let Ok(Ok(messages)) = built {
+        view.update(|v| {
+            if v.chat != Some(chat) || v.messages == messages {
+                return false;
+            }
+            v.messages = messages;
+            true
+        });
+    }
+}
+
+/// A message to send.
+fn text_message(text: &str) -> schema::Message {
+    schema::Message {
+        text: Some(schema::Text {
+            body: text.into(),
+            spans: Vec::new(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// Checks text the screens are about to send.
+fn check_text(text: &str) -> Result<(), CoreError> {
+    if text.trim().is_empty() {
+        return Err(CoreError::Invalid("there's nothing to send"));
+    }
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(CoreError::Invalid("that message is too long"));
+    }
+    Ok(())
+}
+
+impl Core {
+    /// The open conversation, now and from now on.
+    #[must_use]
+    pub fn conversation(&self) -> &Observable<Conversation> {
+        &self.shared().views.conversation
+    }
+
+    /// Opens `chat`: [`Self::conversation`] holds its latest `window` messages and follows it.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn open_chat(&self, chat: [u8; 16], window: u32) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let view = &self.shared().views.conversation;
+        view.set(Conversation {
+            chat: Some(chat),
+            messages: Vec::new(),
+            window: window.clamp(1, MAX_PAGE),
+        });
+        refresh(&s.actor, &s.records, view).await;
+        Ok(())
+    }
+
+    /// Closes the open conversation.
+    pub fn close_chat(&self) {
+        self.shared().views.conversation.set(Conversation::default());
+    }
+
+    /// `chat`'s messages before `before_ms` (oldest first), at most `limit`: older pages.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn messages(
+        &self,
+        chat: [u8; 16],
+        before_ms: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<MessageItem>, CoreError> {
+        let s = self.session()?;
+        let starred: HashSet<_> = stars(&s.records, &chat).into_iter().collect();
+        let limit = limit.clamp(1, MAX_PAGE);
+        Ok(s.actor
+            .with(move |m| {
+                let rows = m.store.messages(&chat, before_ms, limit)?;
+                items(m, rows, &starred)
+            })
+            .await??)
+    }
+
+    /// One message.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn message(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+    ) -> Result<Option<MessageItem>, CoreError> {
+        let s = self.session()?;
+        let records = std::sync::Arc::clone(&s.records);
+        Ok(s.actor
+            .with(move |m| {
+                let Some(row) = m.store.message(&author, &id)? else {
+                    return Ok(None);
+                };
+                let starred: HashSet<_> = stars(&records, &row.chat).into_iter().collect();
+                Ok::<_, songbird_app_core::Error>(items(m, vec![row], &starred)?.pop())
+            })
+            .await??)
+    }
+
+    /// Sends `message` to `chat` (1:1 or group), shown as `preview` in lists.
+    async fn send(
+        &self,
+        chat: [u8; 16],
+        message: schema::Message,
+        preview: String,
+    ) -> Result<[u8; 16], CoreError> {
+        let s = self.session()?;
+        let id = s
+            .actor
+            .run(move |m| Box::pin(async move { m.send_message(&chat, message, &preview).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(id)
+    }
+
+    /// Sends a text to `chat`, replying to `reply_to` (its author and id) when set; the answer
+    /// is the message's id. Stored at once as sending; without a connection it waits queued.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn send_text(
+        &self,
+        chat: [u8; 16],
+        text: String,
+        reply_to: Option<([u8; 16], [u8; 16])>,
+    ) -> Result<[u8; 16], CoreError> {
+        check_text(&text)?;
+        let mut message = text_message(&text);
+        if let Some((author, id)) = reply_to {
+            let s = self.session()?;
+            let quoted = s
+                .actor
+                .with(move |m| m.store.message(&author, &id))
+                .await??
+                .map(|r| preview_of(&r))
+                .unwrap_or_default();
+            message.quote = Some(schema::Quote {
+                target: Some(schema::MessageRef {
+                    author: author.to_vec(),
+                    message_id: id.to_vec(),
+                }),
+                text: (!quoted.is_empty()).then(|| schema::Text {
+                    body: quoted,
+                    spans: Vec::new(),
+                }),
+                ..Default::default()
+            });
+        }
+        self.send(chat, message, text).await
+    }
+
+    /// Edits this account's text message `id` in `chat`.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn edit(&self, chat: [u8; 16], id: [u8; 16], text: String) -> Result<(), CoreError> {
+        check_text(&text)?;
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.edit(&chat, &id, &text).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Deletes this account's message `id` in `chat` for everyone.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn delete_for_everyone(&self, chat: [u8; 16], id: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.delete_for_everyone(&chat, &id).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Deletes a message from this device only.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn delete_for_me(&self, author: [u8; 16], id: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor.with(move |m| m.delete_for_me(&author, &id)).await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Reacts to a message with `emoji` (empty: takes the reaction back).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn react(
+        &self,
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+        emoji: String,
+    ) -> Result<(), CoreError> {
+        if emoji.len() > 32 {
+            return Err(CoreError::Invalid("that isn't one emoji"));
+        }
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.react(&chat, &author, &id, &emoji).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Tells `chat`'s other side this account started or stopped typing, when typing
+    /// indicators are on (1:1 chats: app-core has no group typing).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn typing(&self, chat: [u8; 16], started: bool) -> Result<(), CoreError> {
+        if !self.shared().views.settings.get().typing_indicators {
+            return Ok(());
+        }
+        let s = self.session()?;
+        Ok(s.actor
+            .run(move |m| {
+                Box::pin(async move {
+                    if m.is_group(&chat) {
+                        return Ok(());
+                    }
+                    m.typing(&chat, started).await
+                })
+            })
+            .await??)
+    }
+
+    /// A voice message was played here: its author is told.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn mark_played(&self, author: [u8; 16], id: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.mark_played(&author, &id).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// A view-once message was shown: its file goes from this device for good.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn consume_view_once(&self, author: [u8; 16], id: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .with(move |m| m.consume_view_once(&author, &id))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Sends a poll.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for a poll the screens refuse.
+    pub async fn send_poll(
+        &self,
+        chat: [u8; 16],
+        question: String,
+        options: Vec<String>,
+        multiple: bool,
+    ) -> Result<[u8; 16], CoreError> {
+        let question = question.trim().to_owned();
+        let options: Vec<String> = options
+            .into_iter()
+            .map(|o| o.trim().to_owned())
+            .filter(|o| !o.is_empty())
+            .collect();
+        if question.is_empty() || question.chars().count() > MAX_QUESTION_CHARS {
+            return Err(CoreError::Invalid("a poll needs a question of up to 255 characters"));
+        }
+        if options.len() < 2 || options.len() > MAX_OPTIONS {
+            return Err(CoreError::Invalid("a poll has 2 to 12 options"));
+        }
+        let mut seen = HashSet::new();
+        if !options.iter().all(|o| seen.insert(o.to_lowercase())) {
+            return Err(CoreError::Invalid("a poll's options are all different"));
+        }
+        let s = self.session()?;
+        let id = s
+            .actor
+            .run(move |m| {
+                Box::pin(async move { m.send_poll(&chat, &question, &options, multiple).await })
+            })
+            .await??;
+        self.shared().views.touch();
+        Ok(id)
+    }
+
+    /// Votes in a poll (no options: takes the vote back).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn vote(
+        &self,
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+        options: Vec<u32>,
+    ) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.vote(&chat, &author, &id, &options).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Closes this account's poll: the votes are final.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn close_poll(&self, chat: [u8; 16], id: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.close_poll(&chat, &id).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Pins a message in the chat for `duration_s` (0: until unpinned), or unpins it.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn pin(
+        &self,
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+        duration_s: u32,
+        unpin: bool,
+    ) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .run(move |m| {
+                Box::pin(async move { m.pin(&chat, &author, &id, duration_s, unpin).await })
+            })
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Sets the chat's disappearing-messages timer (0: off; else a day, a week or 4 weeks).
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for another length.
+    pub async fn set_timer(&self, chat: [u8; 16], secs: u32) -> Result<(), CoreError> {
+        if secs != 0 && crate::settings::Disappear::of_secs(secs).is_none() {
+            return Err(CoreError::Invalid("messages disappear after a day, a week or 4 weeks"));
+        }
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.set_timer(&chat, secs).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Shares a place.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for coordinates that aren't on Earth.
+    pub async fn send_location(
+        &self,
+        chat: [u8; 16],
+        lat: f64,
+        lon: f64,
+        name: String,
+    ) -> Result<[u8; 16], CoreError> {
+        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+            return Err(CoreError::Invalid("that place isn't on the map"));
+        }
+        let pin = schema::LocationPin {
+            latitude_e7: e7(lat),
+            longitude_e7: e7(lon),
+            name: name.trim().chars().take(200).collect(),
+            address: String::new(),
+        };
+        let message = schema::Message {
+            location: Some(pin),
+            ..Default::default()
+        };
+        self.send(chat, message, "Location".into()).await
+    }
+
+    /// Shares a contact (a Songbird account, with the name and username to show).
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] without a name.
+    pub async fn send_contact(
+        &self,
+        chat: [u8; 16],
+        account: Option<[u8; 16]>,
+        name: String,
+        username: String,
+    ) -> Result<[u8; 16], CoreError> {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(CoreError::Invalid("a contact needs a name"));
+        }
+        let preview = format!("Contact: {name}");
+        let message = schema::Message {
+            contacts: vec![schema::ContactCard {
+                name,
+                account: account.map(|a| a.to_vec()).unwrap_or_default(),
+                username: username.trim().trim_start_matches('@').to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        self.send(chat, message, preview).await
+    }
+
+    /// Shares an event.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] without a title, or ending before it starts.
+    pub async fn send_event(
+        &self,
+        chat: [u8; 16],
+        title: String,
+        description: String,
+        start_ms: u64,
+        end_ms: u64,
+        place: String,
+    ) -> Result<[u8; 16], CoreError> {
+        let title = title.trim().to_owned();
+        if title.is_empty() || title.chars().count() > 200 {
+            return Err(CoreError::Invalid("an event needs a title of up to 200 characters"));
+        }
+        if end_ms != 0 && end_ms < start_ms {
+            return Err(CoreError::Invalid("an event can't end before it starts"));
+        }
+        let preview = format!("Event: {title}");
+        let place = place.trim().to_owned();
+        let message = schema::Message {
+            event: Some(schema::EventCreate {
+                title,
+                description: description.trim().chars().take(2000).collect(),
+                start_ms,
+                end_ms,
+                location: (!place.is_empty()).then(|| schema::LocationPin {
+                    name: place,
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        };
+        self.send(chat, message, preview).await
+    }
+
+    /// Forwards a message to each of `to` (at most 5 chats, as WhatsApp): its text, place,
+    /// contact, poll or event, marked forwarded. Files go with the media service's
+    /// [`Self::forward_files`].
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn forward(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+        to: Vec<[u8; 16]>,
+    ) -> Result<Vec<[u8; 16]>, CoreError> {
+        if to.is_empty() || to.len() > 5 {
+            return Err(CoreError::Invalid("forward to 1 to 5 chats"));
+        }
+        let s = self.session()?;
+        let row = s
+            .actor
+            .with(move |m| m.store.message(&author, &id))
+            .await??
+            .ok_or(CoreError::Invalid("that message is gone"))?;
+        if !attachments_of(&row.content).is_empty() {
+            return self.forward_files(author, id, to).await;
+        }
+        let mut message = message_in(&row.content).ok_or(CoreError::Invalid(
+            "that message can't be forwarded",
+        ))?;
+        if message.view_once {
+            return Err(CoreError::Invalid("a view once message can't be forwarded"));
+        }
+        message.quote = None;
+        message.album = None;
+        message.forward_count = message.forward_count.saturating_add(1);
+        let preview = preview_of(&row);
+        let mut ids = Vec::with_capacity(to.len());
+        for chat in to {
+            ids.push(self.send(chat, message.clone(), preview.clone()).await?);
+        }
+        Ok(ids)
+    }
+
+    /// Stars or unstars a message.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub fn set_starred(
+        &self,
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+        starred: bool,
+    ) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let mut all = stars(&s.records, &chat);
+        all.retain(|x| *x != (author, id));
+        if starred {
+            all.push((author, id));
+        }
+        let value = (!all.is_empty()).then(|| {
+            serde_json::to_string(
+                &all.iter()
+                    .map(|(a, i)| format!("{}:{}", wire::hex(a), wire::hex(i)))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap_or_default()
+        });
+        s.records.put(&chat_record(&chat, "stars"), value);
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Every starred message, newest first.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn starred(&self) -> Result<Vec<MessageItem>, CoreError> {
+        let s = self.session()?;
+        let chats: Vec<[u8; 16]> = self.chats().get().into_iter().map(|c| c.id).collect();
+        let wanted: Vec<([u8; 16], [u8; 16])> = chats
+            .iter()
+            .flat_map(|c| stars(&s.records, c))
+            .collect();
+        let set: HashSet<_> = wanted.iter().copied().collect();
+        let mut out = s
+            .actor
+            .with(move |m| {
+                let mut rows = Vec::new();
+                for (a, i) in wanted {
+                    if let Some(r) = m.store.message(&a, &i)? {
+                        rows.push(r);
+                    }
+                }
+                items(m, rows, &set)
+            })
+            .await??;
+        out.sort_by(|a, b| b.sent_ms.cmp(&a.sent_ms));
+        Ok(out)
+    }
+
+    /// Nudges `account` (their device buzzes), unless nudges are off for this account or for
+    /// their chat. The answer is how many of their devices got it.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] when nudges are off.
+    pub async fn nudge(&self, account: [u8; 16]) -> Result<u32, CoreError> {
+        let s = self.session()?;
+        if !self.shared().views.settings.get().nudges
+            || s.records.get(&chat_record(&account, "nudges")).as_deref() == Some("off")
+        {
+            return Err(CoreError::Invalid("nudges are off"));
+        }
+        let n = s
+            .actor
+            .run(move |m| Box::pin(async move { m.nudge(&account).await }))
+            .await??;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// Turns nudges in `chat` on or off (synced).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub fn set_chat_nudges(&self, chat: [u8; 16], on: bool) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.records
+            .put(&chat_record(&chat, "nudges"), (!on).then(|| "off".to_owned()));
+        Ok(())
+    }
+
+    /// Who read or got a message of this account's, and when (groups: each member).
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn receipts(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+    ) -> Result<Vec<songbird_app_core::store::ReceiptTimes>, CoreError> {
+        let s = self.session()?;
+        Ok(s.actor
+            .with(move |m| m.store.receipt_times(&author, &id))
+            .await??)
+    }
+}
+
+/// A coordinate in the pin's fixed point (1e-7 degrees).
+fn e7(deg: f64) -> i32 {
+    #[allow(clippy::cast_possible_truncation)]
+    let v = (deg * 1e7).round() as i64;
+    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(content: Vec<u8>, text: &str) -> MessageRow {
+        MessageRow {
+            chat: [1; 16],
+            author: [2; 16],
+            id: [3; 16],
+            sent_ms: 1,
+            stored_ms: 1,
+            text: text.into(),
+            content,
+            status: Status::Delivered,
+        }
+    }
+
+    fn content(m: schema::Message) -> Vec<u8> {
+        Content {
+            version: songbird_content::VERSION,
+            required_version: 1,
+            message_id: vec![3; 16],
+            sent_at_ms: 1,
+            body: Some(Body::Data(DataMessage {
+                kind: Some(data_message::Kind::Message(m)),
+                ..Default::default()
+            })),
+        }
+        .encode_to_vec()
+    }
+
+    #[test]
+    fn bodies_decode_as_the_nsh_app_showed_them() {
+        assert_eq!(body_of(&row(Vec::new(), ""), false), MessageBody::Deleted);
+        let text = content(text_message("hello\nworld"));
+        let b = body_of(&row(text, "hello\nworld"), false);
+        assert_eq!(preview(&b), "hello");
+        let contact = content(schema::Message {
+            contacts: vec![schema::ContactCard {
+                name: "Ana".into(),
+                account: vec![9; 16],
+                username: "ana".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(
+            body_of(&row(contact, "Contact: Ana"), false),
+            MessageBody::Contact {
+                name: "Ana".into(),
+                account: Some([9; 16]),
+                username: "ana".into()
+            }
+        );
+        let place = content(schema::Message {
+            location: Some(schema::LocationPin {
+                latitude_e7: e7(44.4268),
+                longitude_e7: e7(26.1025),
+                name: String::new(),
+                address: String::new(),
+            }),
+            ..Default::default()
+        });
+        let b = body_of(&row(place, "Location"), false);
+        assert_eq!(preview(&b), "Location · 44.42680, 26.10250");
+        let event = content(schema::Message {
+            event: Some(schema::EventCreate {
+                title: "Dinner".into(),
+                start_ms: 5,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(preview(&body_of(&row(event, "Event: Dinner"), false)), "Event: Dinner");
+    }
+
+    #[test]
+    fn per_chat_records_use_the_nsh_ids() {
+        let chat = [0x12; 16];
+        assert_eq!(
+            chat_record(&chat, "stars"),
+            format!("c/{:032x}/stars", 0x9212_1212_1212_1212_u64)
+        );
+    }
+}
