@@ -1,0 +1,271 @@
+//! The rest of the core's services with no UI (PHX-M2), beside `services.rs`: real cores against
+//! the real `songbird-api` and `songbird-delivery` on the compose stack. Forwarding, the
+//! disappearing-messages timer, safety numbers and verification, blocking, invites; a group's
+//! members, roles, policy, invite link with approval, change log and leaving; channels and
+//! communities.
+//!
+//! Needs the stack and its settings in the environment (see `common`); skipped without them
+//! unless `SONGBIRD_REQUIRE_STACK` is set.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "tests"
+)]
+
+mod common;
+
+use std::future::Future;
+use std::time::Duration;
+
+use common::phone::{Phone, text};
+use common::{random_key, servers};
+use songbird_session::{CoreError, CoreEvent, Found, GroupPolicy, Received, Role};
+use tokio::time::timeout;
+
+/// What `f` answers once it answers something, within `secs`.
+async fn eventually<T, Fut: Future<Output = Option<T>>>(
+    what: &str,
+    secs: u64,
+    mut f: impl FnMut() -> Fut,
+) -> T {
+    timeout(Duration::from_secs(secs), async {
+        loop {
+            if let Some(v) = f().await {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("waited {secs} s for {what}"))
+}
+
+/// `f`'s answer, once the api lists the people it adds. The api checks a commit's added devices
+/// against its own copy of the directory, which follows the registry every second or so: a
+/// device registered moments ago is refused (400, "credential") until it shows there. People
+/// are rarely added to a group seconds after registering; this test adds them at once.
+async fn listed<T, Fut: Future<Output = Result<T, CoreError>>>(mut f: impl FnMut() -> Fut) -> T {
+    for _ in 0..10 {
+        match f().await {
+            Err(e) if format!("{e:?}").contains("Server(400)") => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            other => return other.unwrap(),
+        }
+    }
+    panic!("the api never listed the devices this group change adds");
+}
+
+fn joined(gid: [u8; 16]) -> impl FnMut(&CoreEvent) -> Option<()> {
+    move |e| {
+        matches!(e, CoreEvent::Received(Received::Joined { group }) if *group == gid).then_some(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn groups_contacts_and_the_rest_work_with_no_ui() {
+    let Some(stack) = servers().await else {
+        eprintln!("skipped: the compose stack's settings aren't in the environment");
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let ep = &stack.endpoint;
+    let mut ana = Phone::start("ana", data.path().join("ana"), ep).await;
+    let mut ben = Phone::start("ben", data.path().join("ben"), ep).await;
+    let mut cy = Phone::start("cy", data.path().join("cy"), ep).await;
+    let suffix = format!(
+        "{:x}",
+        u32::from_le_bytes(random_key()[..4].try_into().unwrap())
+    );
+    let (ana_name, ben_name, cy_name) = (
+        format!("ana{suffix}"),
+        format!("ben{suffix}"),
+        format!("cy{suffix}"),
+    );
+    let a = ana.register(&ana_name).await;
+    let b = ben.register(&ben_name).await;
+    let c = cy.register(&cy_name).await;
+    for (p, names) in [
+        (&ana, [&ben_name, &cy_name]),
+        (&ben, [&ana_name, &cy_name]),
+        (&cy, [&ana_name, &ben_name]),
+    ] {
+        for n in names {
+            p.core.find(n.clone()).await.unwrap();
+        }
+    }
+
+    // --- Invites: made on the server, kept on this device.
+    let code = ana.core.create_invite().await.unwrap();
+    assert_ne!(code, "");
+    assert_eq!(ana.core.my_invites().await.unwrap(), [code]);
+
+    // --- A 1:1 chat: the timer reaches the other side; the safety number is the same on both.
+    let first = ana
+        .core
+        .send_text(b.id, "forward me".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(ben.receives(a.id).await, first);
+    ben.core.accept_request(a.id).await.unwrap();
+    ana.core.set_timer(b.id, 86_400).await.unwrap();
+    ben.event(30, |e| match e {
+        CoreEvent::Received(Received::TimerChanged { chat, secs, .. }) if *chat == a.id => {
+            Some(*secs)
+        }
+        _ => None,
+    })
+    .await;
+    ben.chats_until(|l| {
+        l.iter()
+            .find(|x| x.id == a.id && x.timer_secs == 86_400)
+            .map(|_| ())
+    })
+    .await;
+    assert!(matches!(
+        ana.core.set_timer(b.id, 5).await,
+        Err(CoreError::Invalid(_))
+    ));
+    ana.core.set_timer(b.id, 0).await.unwrap();
+
+    let mine = ana.core.safety(b.id).await.unwrap();
+    let theirs = ben.core.safety(a.id).await.unwrap();
+    assert_eq!(mine.digits, theirs.digits);
+    assert_eq!(mine.digits.chars().filter(char::is_ascii_digit).count(), 60);
+    assert!(!mine.verified);
+    ana.core.set_verified(b.id, true).await.unwrap();
+    assert!(ana.core.safety(b.id).await.unwrap().verified);
+
+    // --- Forwarding: Ben passes Ana's message on to Cy, marked as forwarded.
+    let sent = ben.core.forward(a.id, first, vec![c.id]).await.unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(cy.receives(b.id).await, sent[0]);
+    let at_cy = cy.core.message(b.id, sent[0]).await.unwrap().unwrap();
+    assert_eq!(text(&at_cy), "forward me");
+    assert!(at_cy.forwarded);
+
+    // --- Blocking: listed while it lasts; after unblocking, Ben's messages arrive again.
+    ana.core.block(b.id).await.unwrap();
+    assert!(ana.core.is_blocked(b.id).await.unwrap());
+    assert_eq!(ana.core.blocked().await.unwrap(), [b.id]);
+    ana.core.unblock(b.id).await.unwrap();
+    assert_eq!(ana.core.blocked().await.unwrap(), Vec::<[u8; 16]>::new());
+    let again = ben
+        .core
+        .send_text(a.id, "still here".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(ana.receives(b.id).await, again);
+
+    // --- A group: members added and removed, a role, the policy.
+    let gid = listed(|| ana.core.create_group("Team".into(), vec![b.id])).await;
+    ben.event(30, joined(gid)).await;
+    listed(|| ana.core.add_members(gid, vec![c.id])).await;
+    cy.event(30, joined(gid)).await;
+    assert_eq!(ana.core.group_info(gid).await.unwrap().members.len(), 3);
+
+    ana.core.set_role(gid, b.id, Role::Admin).await.unwrap();
+    let info = ana.core.group_info(gid).await.unwrap();
+    assert_eq!(info.my_role, Role::Owner);
+    assert!(
+        info.members
+            .iter()
+            .any(|m| m.account == b.id && m.role == Role::Admin)
+    );
+    eventually("ben to be an admin", 30, || async {
+        (ben.core.group_info(gid).await.ok()?.my_role == Role::Admin).then_some(())
+    })
+    .await;
+
+    let policy = GroupPolicy {
+        admins_send: true,
+        admins_add: true,
+        admins_edit: true,
+        admins_call: false,
+        approval: true,
+    };
+    ana.core.set_group_policy(gid, policy).await.unwrap();
+    assert_eq!(ana.core.group_info(gid).await.unwrap().policy, policy);
+    eventually("the policy to reach cy", 30, || async {
+        cy.core
+            .group_info(gid)
+            .await
+            .ok()?
+            .policy
+            .admins_send
+            .then_some(())
+    })
+    .await;
+
+    ana.core.remove_members(gid, vec![c.id]).await.unwrap();
+    cy.event(30, |e| {
+        matches!(e, CoreEvent::Received(Received::RemovedFromGroup { group }) if *group == gid)
+            .then_some(())
+    })
+    .await;
+    assert_eq!(ana.core.group_info(gid).await.unwrap().members.len(), 2);
+
+    // The server gives each device a budget for group changes (2 a second, a burst of 10): a
+    // person tapping through screens stays inside it; this test, at full speed, waits for it.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    // --- The invite link, with approval: Cy asks, Ana lets Cy in.
+    let url = ana.core.create_group_link(gid, true, 0, 0).await.unwrap();
+    assert_eq!(
+        ana.core.group_info(gid).await.unwrap().link.as_deref(),
+        Some(url.as_str())
+    );
+    assert_eq!(
+        cy.core.join_by_link(url.clone()).await.unwrap(),
+        Found::WaitingForApproval
+    );
+    eventually("cy's request", 30, || async {
+        let asked = ana.core.join_requests(gid).await.ok()?;
+        asked.iter().any(|(who, _)| *who == c.id).then_some(())
+    })
+    .await;
+    ana.core.answer_join_request(gid, c.id, true).await.unwrap();
+    cy.event(30, joined(gid)).await;
+    assert_eq!(ana.core.group_info(gid).await.unwrap().members.len(), 3);
+    ana.core.revoke_group_link(gid).await.unwrap();
+
+    // The change log says it in words.
+    let log = ana.core.change_log(gid).await.unwrap();
+    assert_ne!(log, Vec::new());
+    assert!(log.iter().any(|l| l.text.contains("added")), "{log:?}");
+
+    // Ben, an admin, leaves; Ana's device commits it as it arrives, dropping his role (the
+    // roles rule refuses roles that name someone who left). That commit, the channel and the
+    // community come out of the same budget as the changes above: wait for it again.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    ben.core.leave_group(gid).await.unwrap();
+    eventually("ben to be gone", 30, || async {
+        let members = ana.core.group_info(gid).await.ok()?.members;
+        members.iter().all(|m| m.account != b.id).then_some(())
+    })
+    .await;
+
+    // --- A channel and a community.
+    let ch = ana.core.create_channel("News".into()).await.unwrap();
+    let news = ana.core.group_info(ch).await.unwrap();
+    assert!(news.channel);
+    assert_eq!((news.title.as_str(), news.my_role), ("News", Role::Owner));
+    let cid = ana
+        .core
+        .create_community("Club".into(), vec![c.id])
+        .await
+        .unwrap();
+    ana.core.community_add_group(cid, gid).await.unwrap();
+    let groups = ana.core.community_groups(cid).await.unwrap().unwrap();
+    assert!(groups.contains(&gid));
+
+    for p in [ana, ben, cy] {
+        let Phone { core, .. } = p;
+        tokio::task::spawn_blocking(move || core.stop())
+            .await
+            .unwrap();
+    }
+}

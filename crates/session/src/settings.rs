@@ -350,6 +350,10 @@ fn timer(t: Option<Disappear>) -> String {
     .into()
 }
 
+#[allow(
+    clippy::option_option,
+    reason = "unknown (None) versus off (Some(None))"
+)]
 fn p_timer(v: &str) -> Option<Option<Disappear>> {
     match v {
         "off" => Some(None),
@@ -416,10 +420,14 @@ fn p_broadcasts(v: &str) -> Option<Vec<Broadcast>> {
     all.into_iter()
         .map(|b| {
             Some(Broadcast {
-                id: b["id"].as_u64()?,
-                name: b["name"].as_str()?.to_owned(),
-                members: b["members"]
-                    .as_array()?
+                id: b.get("id").and_then(serde_json::Value::as_u64)?,
+                name: b
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)?
+                    .to_owned(),
+                members: b
+                    .get("members")
+                    .and_then(serde_json::Value::as_array)?
                     .iter()
                     .map(serde_json::Value::as_u64)
                     .collect::<Option<Vec<_>>>()?,
@@ -479,25 +487,17 @@ pub(crate) const SYNCED: &[(&str, Get, Set)] = &[
     flag!("s/reactions_groups", reactions_groups),
     flag!("s/notify_sound", notify_sound),
     flag!("s/hide_content", hide_notification_content),
-    field!(
-        "s/ringtone",
-        ringtone,
-        |v: String| v,
-        |v| p_sound(&RINGTONES, v)
-    ),
-    field!(
-        "s/message_tone",
-        message_tone,
-        |v: String| v,
-        |v| p_sound(&MESSAGE_TONES, v)
-    ),
+    field!("s/ringtone", ringtone, |v: String| v, |v| p_sound(
+        &RINGTONES, v
+    )),
+    field!("s/message_tone", message_tone, |v: String| v, |v| p_sound(
+        &MESSAGE_TONES,
+        v
+    )),
     field!("s/theme", theme, theme, p_theme),
-    field!(
-        "s/app_icon",
-        app_icon,
-        |v: u8| v.to_string(),
-        |v: &str| v.parse().ok()
-    ),
+    field!("s/app_icon", app_icon, |v: u8| v.to_string(), |v: &str| v
+        .parse()
+        .ok()),
     field!(
         "s/wallpaper",
         chat_wallpaper,
@@ -593,7 +593,10 @@ impl Settings {
             return Err("that message tone isn't one of Songbird's");
         }
         if self.default_reactions.len() != 6
-            || self.default_reactions.iter().any(|r| r.is_empty() || r.len() > 32)
+            || self
+                .default_reactions
+                .iter()
+                .any(|r| r.is_empty() || r.len() > 32)
         {
             return Err("there are six quick reactions");
         }
@@ -609,7 +612,7 @@ impl Settings {
         let mut seen = std::collections::HashSet::new();
         for l in &self.lists {
             let name = l.trim();
-            if name.is_empty() || name.chars().count() > 24 {
+            if name.is_empty() || name.chars().count() > crate::chats::MAX_LIST_CHARS {
                 return Err("a list's name is 1 to 24 characters");
             }
             if !seen.insert(name.to_lowercase()) {

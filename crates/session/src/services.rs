@@ -10,12 +10,12 @@ use std::time::Duration;
 use songbird_app_core::messenger::Received;
 
 use crate::actor::Actor;
+use crate::core::CoreEvent;
 use crate::core::Shared;
 use crate::delivery::Link;
 use crate::net::CoreNet;
 use crate::records::{self, Records};
 use crate::views::Views;
-use crate::core::CoreEvent;
 use crate::{chats, contacts, conversation, groups, kv, notify, prefs, profile};
 
 /// How often the views are rebuilt with nothing else happening.
@@ -84,7 +84,9 @@ pub(crate) async fn start(
         let views = Arc::clone(&views);
         shared.handle.spawn(async move {
             loop {
-                let ticked = tokio::time::timeout(TICK, views.wait_dirty()).await.is_err();
+                let ticked = tokio::time::timeout(TICK, views.wait_dirty())
+                    .await
+                    .is_err();
                 let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
                 else {
                     return;
@@ -118,49 +120,57 @@ pub(crate) async fn start(
                 views.sync_problem.set(None);
                 handle.spawn(async move { apply_synced(&actor, &records, &views, &keys).await });
             },
-            move |e| problem_views.sync_problem.set(Some(records::explain(e).to_owned())),
+            move |e| {
+                problem_views
+                    .sync_problem
+                    .set(Some(records::explain(e).to_owned()));
+            },
         );
     }
-    // An incoming call rings as a notice (the desktop shows it; the phones' call screens
-    // come from CallKit and the Android call style).
-    {
-        let mut calls = shared.call.changes();
-        let events = shared.events.clone();
-        let weak_actor = actor.downgrade();
-        let weak_records = Arc::downgrade(records);
-        let views = Arc::clone(&views);
-        shared.handle.spawn(async move {
-            let mut rang: Option<[u8; 16]> = None;
-            let mut recorder = crate::calls_log::Recorder::default();
-            while let Some(state) = calls.next().await {
-                if let Some(record) = recorder.see(state.as_ref(), chats::now_ms())
-                    && let Some(actor) = weak_actor.upgrade()
-                {
-                    crate::calls_log::keep(&actor, &views.calls, record).await;
-                }
-                let incoming = state.filter(|c| c.phase == crate::calls::CallPhase::Incoming);
-                let Some(call) = incoming else {
-                    rang = None;
-                    continue;
-                };
-                if rang == Some(call.id) {
-                    continue;
-                }
-                rang = Some(call.id);
-                let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
-                else {
-                    return;
-                };
-                let Some(chat) = call.group.or(call.peer) else { continue };
-                if let Some(n) =
-                    notify::for_call(&actor, &records, &views, &views.focus, chat, call.video).await
-                {
-                    let _ = events.send(CoreEvent::Notice(n));
-                }
-            }
-        });
-    }
+    watch_calls(shared, actor, records, &views);
     let _ = net;
+}
+
+/// An incoming call rings as a notice (the desktop shows it; the phones' call screens
+/// come from CallKit and the Android call style).
+fn watch_calls(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, views: &Arc<Views>) {
+    let mut calls = shared.call.changes();
+    let events = shared.events.clone();
+    let weak_actor = actor.downgrade();
+    let weak_records = Arc::downgrade(records);
+    let views = Arc::clone(views);
+    shared.handle.spawn(async move {
+        let mut rang: Option<[u8; 16]> = None;
+        let mut recorder = crate::calls_log::Recorder::default();
+        while let Some(state) = calls.next().await {
+            if let Some(record) = recorder.see(state.as_ref(), chats::now_ms())
+                && let Some(actor) = weak_actor.upgrade()
+            {
+                crate::calls_log::keep(&actor, &views.calls, record).await;
+            }
+            let incoming = state.filter(|c| c.phase == crate::calls::CallPhase::Incoming);
+            let Some(call) = incoming else {
+                rang = None;
+                continue;
+            };
+            if rang == Some(call.id) {
+                continue;
+            }
+            rang = Some(call.id);
+            let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
+            else {
+                return;
+            };
+            let Some(chat) = call.group.or(call.peer) else {
+                continue;
+            };
+            if let Some(n) =
+                notify::for_call(&actor, &records, &views, &views.focus, chat, call.video).await
+            {
+                let _ = events.send(CoreEvent::Notice(n));
+            }
+        }
+    });
 }
 
 /// What the inbox does besides storing and passing events on.
@@ -225,7 +235,8 @@ impl Hooks {
                 r.clone(),
             );
             tokio::spawn(async move {
-                if let Some(n) = notify::for_received(&actor, &records, &views, &views.focus, &r).await
+                if let Some(n) =
+                    notify::for_received(&actor, &records, &views, &views.focus, &r).await
                 {
                     let _ = events.send(CoreEvent::Notice(n));
                 }
@@ -235,7 +246,11 @@ impl Hooks {
     }
 
     fn refresh_profile(&self, account: [u8; 16]) {
-        let (actor, net, views) = (self.actor.clone(), self.net.clone(), Arc::clone(&self.views));
+        let (actor, net, views) = (
+            self.actor.clone(),
+            self.net.clone(),
+            Arc::clone(&self.views),
+        );
         tokio::spawn(async move {
             profile::refresh(&actor, &net, account).await;
             views.touch();

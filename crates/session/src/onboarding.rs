@@ -100,15 +100,22 @@ impl Core {
     pub async fn claim_username(&self, name: String) -> Result<(), CoreError> {
         let s = self.session()?;
         let bare = name.trim().trim_start_matches('@').to_lowercase();
-        let parsed = Username::parse(&bare)
-            .map_err(|_| CoreError::Invalid("Usernames are 3 to 32 letters, numbers, _ or ., and start with a letter."))?;
+        let parsed = Username::parse(&bare).map_err(|_| {
+            CoreError::Invalid(
+                "Usernames are 3 to 32 letters, numbers, _ or ., and start with a letter.",
+            )
+        })?;
         let r = answers::call(&s.net, "PUT", "/v1/username", Some(claim_body(&parsed))).await?;
         if !(200..300).contains(&r.status) {
             return Err(explain(r.status, &r.body));
         }
         let had_link = s
             .actor
-            .with(|m| kv::get::<Option<String>>(&m.store, kv::key::USERNAME_LINK).flatten().is_some())
+            .with(|m| {
+                kv::get::<Option<String>>(&m.store, kv::key::USERNAME_LINK)
+                    .flatten()
+                    .is_some()
+            })
             .await?;
         self.change_local_profile(|p| p.username = Some(bare.clone()))
             .await?;
@@ -168,8 +175,9 @@ impl Core {
         let (key, sealed) = songbird_app_core::username_link::seal_username(&username)?;
         let r = answers::call(&s.net, "PUT", "/v1/username/link", Some(sealed)).await?;
         let v = answers::ok_json(&r)?;
-        let handle: [u8; 16] = v["handle"]
-            .as_str()
+        let handle: [u8; 16] = v
+            .get("handle")
+            .and_then(serde_json::Value::as_str)
             .and_then(wire::unhex_array)
             .ok_or_else(incomplete)?;
         let link = UsernameLink { handle, key }.to_link();
@@ -253,11 +261,13 @@ impl Core {
     /// device; `link`, a link's handle, finds an owner who isn't findable by username).
     async fn lookup(&self, username: &str, link: Option<[u8; 16]>) -> Result<[u8; 16], CoreError> {
         let s = self.session()?;
-        let name = Username::parse(username)
-            .map_err(|_| CoreError::Invalid("That isn't a username."))?;
+        let name =
+            Username::parse(username).map_err(|_| CoreError::Invalid("That isn't a username."))?;
         let mut q = json!({ "hash": wire::hex(&name.hash()) });
-        if let Some(h) = link {
-            q["link"] = serde_json::Value::String(wire::hex(&h));
+        if let Some(h) = link
+            && let Some(o) = q.as_object_mut()
+        {
+            o.insert("link".into(), serde_json::Value::String(wire::hex(&h)));
         }
         let r = answers::call(
             &s.net,
@@ -272,8 +282,9 @@ impl Core {
             ));
         }
         let v = answers::ok_json(&r)?;
-        let account: [u8; 16] = v["account"]
-            .as_str()
+        let account: [u8; 16] = v
+            .get("account")
+            .and_then(serde_json::Value::as_str)
             .and_then(wire::unhex_array)
             .ok_or_else(incomplete)?;
         if self.account().get().map(|a| a.id) == Some(account) {
@@ -290,8 +301,14 @@ impl Core {
         let s = self.session()?;
         let v = answers::json(&s.net, "GET", "/v1/invites", None).await?;
         Ok(InviteAllowance {
-            allowance: v["allowance"].as_u64().unwrap_or(0),
-            invite_only: v["invite_only"].as_bool().unwrap_or(true),
+            allowance: v
+                .get("allowance")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            invite_only: v
+                .get("invite_only")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
         })
     }
 
@@ -303,7 +320,11 @@ impl Core {
     pub async fn create_invite(&self) -> Result<String, CoreError> {
         let s = self.session()?;
         let v = answers::json(&s.net, "POST", "/v1/invites", Some(json!({}))).await?;
-        let code = v["code"].as_str().map(str::to_owned).ok_or_else(incomplete)?;
+        let code = v
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(incomplete)?;
         let kept = code.clone();
         s.actor
             .with(move |m| {
@@ -335,9 +356,18 @@ mod tests {
     fn usernames_are_checked_with_reasons() {
         assert!(check_username("ana.p").is_ok());
         assert!(check_username("@Ana_P").is_ok());
-        assert_eq!(check_username("ab"), Err("A username is 3 to 32 characters."));
-        assert_eq!(check_username("1ana"), Err("A username starts with a letter."));
-        assert_eq!(check_username("an a"), Err("Use letters, numbers, _ and . only."));
+        assert_eq!(
+            check_username("ab"),
+            Err("A username is 3 to 32 characters.")
+        );
+        assert_eq!(
+            check_username("1ana"),
+            Err("A username starts with a letter.")
+        );
+        assert_eq!(
+            check_username("an a"),
+            Err("Use letters, numbers, _ and . only.")
+        );
         assert_eq!(
             check_username("ana..p"),
             Err("No two dots in a row, and no dot at the end.")

@@ -186,6 +186,10 @@ pub struct AlbumPlace {
 }
 
 /// A message as the screens show it.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent flags a screen shows"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageItem {
     /// The chat it is in.
@@ -241,6 +245,10 @@ fn degrees(e7: i32) -> f64 {
 
 /// A stored message's body (`body_of` in the NSH app). `opened`: a view-once was shown here.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one reading per kind of message, in order"
+)]
 pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
     if row.content.is_empty() {
         return MessageBody::Deleted;
@@ -287,7 +295,7 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
                 } else {
                     p.file_name
                 },
-                size: u64::from(p.size),
+                size: p.size,
                 mime: p.content_type,
             }
         };
@@ -331,7 +339,11 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
                     .location
                     .map(|l| {
                         if l.name.is_empty() {
-                            format!("{:.5}, {:.5}", degrees(l.latitude_e7), degrees(l.longitude_e7))
+                            format!(
+                                "{:.5}, {:.5}",
+                                degrees(l.latitude_e7),
+                                degrees(l.longitude_e7)
+                            )
                         } else {
                             l.name
                         }
@@ -427,19 +439,17 @@ pub(crate) fn items(
     starred: &HashSet<([u8; 16], [u8; 16])>,
 ) -> songbird_app_core::Result<Vec<MessageItem>> {
     let me = m.local().account;
-    let mut pinned: HashMap<[u8; 16], HashSet<([u8; 16], [u8; 16])>> = HashMap::new();
+    let mut pinned: HashMap<[u8; 16], HashSet<MessageKey>> = HashMap::new();
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let pins = match pinned.get(&row.chat) {
-            Some(p) => p,
-            None => {
-                let p = m
-                    .pins(&row.chat)?
+        let pins = match pinned.entry(row.chat) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(
+                m.pins(&row.chat)?
                     .into_iter()
                     .map(|(a, i, _)| (a, i))
-                    .collect();
-                pinned.entry(row.chat).or_insert(p)
-            }
+                    .collect(),
+            ),
         };
         let is_pinned = pins.contains(&(row.author, row.id));
         let opened = view_once_in(&row.content) && m.view_once_opened(&row.author, &row.id)?;
@@ -610,7 +620,10 @@ impl Core {
 
     /// Closes the open conversation.
     pub fn close_chat(&self) {
-        self.shared().views.conversation.set(Conversation::default());
+        self.shared()
+            .views
+            .conversation
+            .set(Conversation::default());
     }
 
     /// `chat`'s messages before `before_ms` (oldest first), at most `limit`: older pages.
@@ -741,7 +754,9 @@ impl Core {
     /// [`CoreError`].
     pub async fn delete_for_me(&self, author: [u8; 16], id: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
-        s.actor.with(move |m| m.delete_for_me(&author, &id)).await??;
+        s.actor
+            .with(move |m| m.delete_for_me(&author, &id))
+            .await??;
         self.shared().views.touch();
         Ok(())
     }
@@ -834,7 +849,9 @@ impl Core {
             .filter(|o| !o.is_empty())
             .collect();
         if question.is_empty() || question.chars().count() > MAX_QUESTION_CHARS {
-            return Err(CoreError::Invalid("a poll needs a question of up to 255 characters"));
+            return Err(CoreError::Invalid(
+                "a poll needs a question of up to 255 characters",
+            ));
         }
         if options.len() < 2 || options.len() > MAX_OPTIONS {
             return Err(CoreError::Invalid("a poll has 2 to 12 options"));
@@ -913,8 +930,14 @@ impl Core {
     /// # Errors
     /// [`CoreError::Invalid`] for another length.
     pub async fn set_timer(&self, chat: [u8; 16], secs: u32) -> Result<(), CoreError> {
-        if secs != 0 && crate::settings::Disappear::of_secs(secs).is_none() {
-            return Err(CoreError::Invalid("messages disappear after a day, a week or 4 weeks"));
+        // `of_secs` snaps timers set elsewhere; one set here is exactly one of the choices.
+        if secs != 0
+            && crate::settings::Disappear::of_secs(secs).map(crate::settings::Disappear::secs)
+                != Some(secs)
+        {
+            return Err(CoreError::Invalid(
+                "messages disappear after a day, a week or 4 weeks",
+            ));
         }
         let s = self.session()?;
         s.actor
@@ -994,7 +1017,9 @@ impl Core {
     ) -> Result<[u8; 16], CoreError> {
         let title = title.trim().to_owned();
         if title.is_empty() || title.chars().count() > 200 {
-            return Err(CoreError::Invalid("an event needs a title of up to 200 characters"));
+            return Err(CoreError::Invalid(
+                "an event needs a title of up to 200 characters",
+            ));
         }
         if end_ms != 0 && end_ms < start_ms {
             return Err(CoreError::Invalid("an event can't end before it starts"));
@@ -1041,9 +1066,8 @@ impl Core {
         if !attachments_of(&row.content).is_empty() {
             return self.forward_files(author, id, to).await;
         }
-        let mut message = message_in(&row.content).ok_or(CoreError::Invalid(
-            "that message can't be forwarded",
-        ))?;
+        let mut message = message_in(&row.content)
+            .ok_or(CoreError::Invalid("that message can't be forwarded"))?;
         if message.view_once {
             return Err(CoreError::Invalid("a view once message can't be forwarded"));
         }
@@ -1095,10 +1119,8 @@ impl Core {
     pub async fn starred(&self) -> Result<Vec<MessageItem>, CoreError> {
         let s = self.session()?;
         let chats: Vec<[u8; 16]> = self.chats().get().into_iter().map(|c| c.id).collect();
-        let wanted: Vec<([u8; 16], [u8; 16])> = chats
-            .iter()
-            .flat_map(|c| stars(&s.records, c))
-            .collect();
+        let wanted: Vec<([u8; 16], [u8; 16])> =
+            chats.iter().flat_map(|c| stars(&s.records, c)).collect();
         let set: HashSet<_> = wanted.iter().copied().collect();
         let mut out = s
             .actor
@@ -1112,7 +1134,7 @@ impl Core {
                 items(m, rows, &set)
             })
             .await??;
-        out.sort_by(|a, b| b.sent_ms.cmp(&a.sent_ms));
+        out.sort_by_key(|m| std::cmp::Reverse(m.sent_ms));
         Ok(out)
     }
 
@@ -1162,8 +1184,10 @@ impl Core {
     /// [`CoreError`].
     pub fn set_chat_nudges(&self, chat: [u8; 16], on: bool) -> Result<(), CoreError> {
         let s = self.session()?;
-        s.records
-            .put(&chat_record(&chat, "nudges"), (!on).then(|| "off".to_owned()));
+        s.records.put(
+            &chat_record(&chat, "nudges"),
+            (!on).then(|| "off".to_owned()),
+        );
         Ok(())
     }
 
@@ -1183,9 +1207,16 @@ impl Core {
     }
 }
 
+/// A message's key: (author, id).
+type MessageKey = ([u8; 16], [u8; 16]);
+
 /// A coordinate in the pin's fixed point (1e-7 degrees).
 fn e7(deg: f64) -> i32 {
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a float has no checked conversion; the range is clamped below"
+    )]
     let v = (deg * 1e7).round() as i64;
     i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
 }
@@ -1263,7 +1294,10 @@ mod tests {
             }),
             ..Default::default()
         });
-        assert_eq!(preview(&body_of(&row(event, "Event: Dinner"), false)), "Event: Dinner");
+        assert_eq!(
+            preview(&body_of(&row(event, "Event: Dinner"), false)),
+            "Event: Dinner"
+        );
     }
 
     #[test]

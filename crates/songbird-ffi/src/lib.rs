@@ -162,9 +162,8 @@ impl std::fmt::Display for CoreFailure {
             Self::NoMedia => f.write_str("calls can't be joined here"),
             Self::NotCallable => f.write_str("this chat can't be called"),
             Self::InvalidArgument { reason } => write!(f, "invalid argument: {reason}"),
-            Self::Rejected { reason } => f.write_str(reason),
+            Self::Rejected { reason } | Self::Failed { reason } => f.write_str(reason),
             Self::Explained { message } => f.write_str(message),
-            Self::Failed { reason } => f.write_str(reason),
         }
     }
 }

@@ -49,6 +49,32 @@ pub(crate) fn caps() -> Capabilities {
     )
 }
 
+/// The roles once `left` leave and `staying` remain: the leavers' entries go (an account with a
+/// device still in the group keeps its own), and when no owner remains, the remaining account
+/// with the highest role becomes the owner (the lowest ID among equals, so every member that
+/// commits the leaving names the same one).
+fn roles_after_leaving(old: &Roles, left: &[[u8; 16]], staying: &BTreeSet<AccountId>) -> Roles {
+    use songbird_groups::roles::Role;
+    let mut new = old.clone();
+    for a in left {
+        let a = AccountId::from_bytes(*a);
+        if !staying.contains(&a) {
+            new.explicit.remove(&a);
+        }
+    }
+    let owners = staying
+        .iter()
+        .filter(|a| new.role(a) == Role::Owner)
+        .count();
+    if owners == 0
+        && let Some(rank) = staying.iter().map(|a| old.role(a)).max()
+        && let Some(heir) = staying.iter().find(|a| old.role(a) == rank)
+    {
+        new.explicit.insert(*heir, Role::Owner);
+    }
+    new
+}
+
 pub(crate) fn context_extensions(roles: &Roles, ds: &[u8; 32]) -> Result<Extensions<GroupContext>> {
     Extensions::from_vec(vec![
         Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
@@ -421,16 +447,40 @@ impl<N: Net> Messenger<N> {
                 _ => None,
             })
             .collect();
-        let accounts: Vec<[u8; 16]> = self
-            .member_accounts(gid, &leaving)
+        let devices: BTreeSet<[u8; 16]> = leaves.values().copied().collect();
+        let owner_of = self
+            .member_accounts(gid, &devices)
             .await
-            .unwrap_or_default()
-            .into_values()
+            .unwrap_or_default();
+        let accounts: Vec<[u8; 16]> = leaving
+            .iter()
+            .filter_map(|d| owner_of.get(d).copied())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let staying: BTreeSet<AccountId> = owner_of
+            .iter()
+            .filter(|(d, _)| !leaving.contains(*d))
+            .map(|(_, a)| AccountId::from_bytes(*a))
+            .collect();
         let line = LogLine::new(group_update::Kind::MemberLeft, &accounts);
-        self.commit(gid, Vec::new(), Vec::new(), Some(line)).await
+        let old =
+            songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)?;
+        let new = roles_after_leaving(&old, &accounts, &staying);
+        if new == old {
+            return self.commit(gid, Vec::new(), Vec::new(), Some(line)).await;
+        }
+        // The roles rule (§6.6) refuses a commit whose roles still name someone who left, and
+        // one that leaves the group without an owner: the committer drops the entry and, when
+        // the last owner left, names the heir.
+        let ds = self
+            .store
+            .secret("ds_key")?
+            .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok())
+            .ok_or(Error::NoSession)?;
+        let exts = context_extensions(&new, &ds)?;
+        self.commit_with(gid, Vec::new(), Vec::new(), Some(exts), Some(line))
+            .await
     }
 
     pub(crate) fn load_group(&self, gid: &[u8; 16]) -> Result<MlsGroup> {
@@ -1596,5 +1646,41 @@ mod tests {
                 .contains(&ExtensionType::Unknown(ROLES_EXTENSION))
         );
         assert!(c.ciphersuites().contains(&GROUP_CIPHERSUITE.into()));
+    }
+
+    #[test]
+    fn leaving_drops_the_leavers_role_and_names_an_heir() {
+        use songbird_groups::roles::Role;
+        let acc = |n: u8| AccountId::from_bytes([n; 16]);
+        let mut old = Roles::new(acc(1), Policy::GROUP);
+        old.explicit.insert(acc(2), Role::Admin);
+        old.explicit.insert(acc(3), Role::Admin);
+        let all = |xs: &[u8]| xs.iter().map(|n| acc(*n)).collect::<BTreeSet<_>>();
+        // A member leaving changes nothing.
+        assert_eq!(roles_after_leaving(&old, &[[4; 16]], &all(&[1, 2, 3])), old);
+        // An admin leaving: the entry goes, the owner stays.
+        let new = roles_after_leaving(&old, &[[2; 16]], &all(&[1, 3, 4]));
+        assert_eq!(new.role(&acc(2)), Role::Member);
+        assert_eq!(new.role(&acc(1)), Role::Owner);
+        // An account with another device still in the group keeps its role.
+        assert_eq!(roles_after_leaving(&old, &[[2; 16]], &all(&[1, 2, 3])), old);
+        // The owner leaving: the admin with the lowest ID becomes the owner, not the member.
+        let new = roles_after_leaving(&old, &[[1; 16]], &all(&[2, 3, 4]));
+        assert_eq!(new.role(&acc(1)), Role::Member);
+        assert_eq!(
+            (new.role(&acc(2)), new.role(&acc(3)), new.role(&acc(4))),
+            (Role::Owner, Role::Admin, Role::Member)
+        );
+        // The checks the server runs agree.
+        let change = songbird_groups::roles::Change {
+            before: all(&[1, 2, 3, 4]),
+            after: all(&[2, 3, 4]),
+            left: all(&[1]),
+            ..songbird_groups::roles::Change::default()
+        };
+        assert_eq!(
+            songbird_groups::roles::authorize(&acc(4), &old, &new, &change),
+            Ok(())
+        );
     }
 }

@@ -27,8 +27,8 @@ use crate::net::{Api, CoreNet, Signer};
 use crate::observable::Observable;
 use crate::platform::{Platform, PlatformError, VaultKey};
 use crate::records::Records;
-use crate::views::Views;
 use crate::vault::{Vault, VaultError};
+use crate::views::Views;
 use crate::wire;
 
 /// Where the core is in its life.
@@ -609,6 +609,10 @@ fn http_for(shared: &Shared, endpoint: &Endpoint) -> Result<Http, EndpointError>
 
 /// Opens the account's session: the store on the actor's thread (created on `first`), the
 /// delivery connection and the call controller. Publishes keys if that never finished.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the session's parts, opened in their order"
+)]
 pub(crate) async fn open_session(
     shared: &Arc<Shared>,
     vault: &Arc<Vault>,
@@ -1043,7 +1047,7 @@ mod tests {
         assert_eq!(platform.asked.load(Ordering::SeqCst), 1);
         assert_eq!(core.account().get(), None);
         assert_eq!(core.link().get(), Link::Off);
-        assert!(core.chats().get().is_empty());
+        assert_eq!(core.chats().get(), Vec::new());
         assert_eq!(
             core.handle().block_on(core.search("hi".into(), 10)),
             Err(CoreError::NoAccount)

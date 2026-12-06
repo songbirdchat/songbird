@@ -45,7 +45,11 @@ pub(crate) fn reload(
 }
 
 /// A server-enforced setting's write; a parent's rules may keep it as it is.
-pub(crate) async fn put(net: &CoreNet, path: &str, body: serde_json::Value) -> Result<(), CoreError> {
+pub(crate) async fn put(
+    net: &CoreNet,
+    path: &str,
+    body: serde_json::Value,
+) -> Result<(), CoreError> {
     let r = answers::call(net, "PUT", path, Some(body.to_string().into_bytes())).await?;
     if (200..300).contains(&r.status) {
         Ok(())
@@ -59,6 +63,10 @@ pub(crate) async fn put(net: &CoreNet, path: &str, body: serde_json::Value) -> R
 }
 
 /// What the server holds for the account's server-enforced settings.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent flags a screen shows"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerSettings {
     /// Found by username.
@@ -102,7 +110,12 @@ impl Core {
         }
         // The server's own, first.
         if next.discoverable != before.discoverable {
-            put(&s.net, "/v1/account/discoverable", json!({ "on": next.discoverable })).await?;
+            put(
+                &s.net,
+                "/v1/account/discoverable",
+                json!({ "on": next.discoverable }),
+            )
+            .await?;
         }
         if next.groups_add != before.groups_add {
             let from = if next.groups_add == Audience::Everyone {
@@ -113,7 +126,11 @@ impl Core {
             put(&s.net, "/v1/account/groups", json!({ "from": from })).await?;
         }
         if next.message_requests != before.message_requests {
-            let from = if next.message_requests { "everyone" } else { "nobody" };
+            let from = if next.message_requests {
+                "everyone"
+            } else {
+                "nobody"
+            };
             put(&s.net, "/v1/account/requests", json!({ "from": from })).await?;
         }
         if next.inactivity_months != before.inactivity_months {
@@ -165,14 +182,23 @@ impl Core {
         let s = self.session()?;
         let v = answers::json(&s.net, "GET", "/v1/account/settings", None).await?;
         let got = ServerSettings {
-            discoverable: v["discoverable"].as_bool().unwrap_or(true),
-            groups_contacts: v["groups"].as_str() == Some("contacts"),
-            requests_everyone: v["requests"].as_str() != Some("nobody"),
-            inactivity_months: v["inactivity_months"]
-                .as_u64()
+            discoverable: v
+                .get("discoverable")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+            groups_contacts: v.get("groups").and_then(serde_json::Value::as_str)
+                == Some("contacts"),
+            requests_everyone: v.get("requests").and_then(serde_json::Value::as_str)
+                != Some("nobody"),
+            inactivity_months: v
+                .get("inactivity_months")
+                .and_then(serde_json::Value::as_u64)
                 .and_then(|m| u8::try_from(m).ok())
                 .unwrap_or(12),
-            supervised: v["supervised"].as_bool().unwrap_or(false),
+            supervised: v
+                .get("supervised")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
         };
         let views = &self.shared().views;
         let mut copy = views.settings.get();

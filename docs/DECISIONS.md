@@ -199,6 +199,280 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0214 — A member's leaving is committed with the roles it changes
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: M2's stack test of leaving a group found that an admin's or owner's leave was never
+  committed. When a member leaves (a `SelfRemove`), the device that receives it commits it at
+  once, with no role needed (§6.7). The roles rule (`songbird_groups::roles::authorize`, run by
+  the server and by every member) refuses roles that still name an account no longer in the
+  group, and refuses a group left without an owner. app-core's `commit_pending` committed the
+  leave with the roles unchanged. Every such commit got 403 ("role"), and app-core dropped the
+  error. The leaver stayed in everyone's tree. This happens in the NSH app too.
+- Options considered:
+  - Change the roles rule so that it drops a leaver's entry itself. That changes what the server
+    and every member accept. It is a protocol change, and the M6 review covers it.
+  - Have the committer send the roles the rule already asks for. The rule's own doc and tests
+    describe exactly that: "a departed account's entry may be dropped by whoever commits its
+    departure", and, with no owner left, "the committer names the next owner(s), from the
+    highest role that remains".
+- Decision: the second. `commit_pending` drops the entries of accounts with no device left in
+  the group. When no owner remains, it names one heir: the remaining account with the highest
+  role, the lowest account ID among equals, so every member that commits the leave names the
+  same one. If the roles are unchanged (a plain member leaving), the commit is as before.
+- Consequences: no change on the wire, in the store or in what anyone accepts. A unit test
+  checks the new roles against `authorize`. `group_admin.rs` checks an admin leaving against
+  the stack. Errors from `commit_pending` are still dropped when it runs on receipt (a 429 from
+  the server's per-device commit budget, for one). The leave is then committed with that
+  member's next commit, or by another member. PHX-M2.md lists retrying it as a follow-up.
+
+## D-0213 — Admins deleting others' messages (GAP-22) waits for an app-core rule
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: GAP-22. The NSH app shows "Admins can delete others' messages" but never uses it.
+  app-core's receiver takes a `Delete` only from the message's author
+  (`messenger.rs`, `Kind::Delete`: `author != *account` is dropped).
+- Options considered:
+  - Send the delete anyway from the core. Every recipient drops it, so it would be a button that
+    does nothing: refused by the no-mocks rule.
+  - Change app-core's receive rule: take a group delete from an admin when the group's policy
+    allows it. The wire stays the same, but what a recipient accepts changes. `PHX-plan.md`
+    says nothing changes on the wire or in the store, and the M6 security review covers what
+    the core accepts.
+- Decision: not in M2. The core offers delete for everyone on this account's own messages only,
+  as the NSH app does. The app-core rule is an owner decision. PHX-M2.md lists it.
+- Consequences: the permission stays visible but unused, as in the NSH app, until the owner
+  decides.
+
+## D-0212 — Deleting the account erases it by emptying the vault first
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: `delete_account` (main phone) and `forget_this_device` (a linked device logging
+  itself out) must leave nothing readable. The store's file may still be open on the actor's
+  thread when the session closes.
+- Options considered:
+  - Wait for the actor's thread to end, then delete the files. A task still holding the actor
+    would make this hang.
+  - Empty the vault (one write), then remove the store's files. Chosen.
+- Decision: `Core::erase_here` closes the session (calls, delivery, actor handle) and clears
+  the observables. `Vault::clear` writes an empty vault, which takes the store's `SQLCipher` key
+  with it. Then the store's files are removed. The core stays up with no account, so the device
+  can register or be linked again.
+- Consequences:
+  - On Unix, a file still open is unlinked at once and is unreadable without its key.
+  - On Windows (M5) the delete may fail while the file is open. The data stays unreadable
+    either way, and M5 removes what is left at the next start.
+
+## D-0211 — The call history is the core's, recorded from the call state
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the NSH app logged calls in its UI state (`CallState::history`, D-0183). In PHX, the
+  call controller is in the core and three UIs read it.
+- Decision:
+  - A recorder follows the core's `CallState` observable. When a call ends it keeps a
+    `CallRecord` (call, chat, group, video, direction, time, seconds) with the NSH app's rules:
+    - a missed call;
+    - declined counts as incoming;
+    - busy, declined by them or no answer count as outgoing;
+    - failed before connecting counts as failed;
+    - a call answered on another device isn't logged here.
+  - Up to 300 records, in the store's `app.call_history` (device-local, as in the NSH app), and
+    in the `call_history` observable.
+- Consequences: the history is per device. Link calls join the history when M3 brings joining
+  a link's room.
+
+## D-0210 — Notification rules decided in the core
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: NT-1. The NSH app decided notifications in `features/notify.rs`, on the UI side.
+- Options considered:
+  - Each shell decides, three times over.
+  - The core decides and hands the shell a notice. Chosen. The iOS NotificationService
+    extension can't run the core, so it keeps mirroring the same rules from the App Group
+    preferences (NT-3, M3).
+- Decision:
+  - `notify::decide` is the NSH app's rule set, with its tests.
+  - The inbox's hooks turn a message from someone else, or a reaction to this account's
+    message, into a `CoreEvent::Notice` (chat, kind, title, body, silent, tone). This closes
+    GAP-21: the NSH app had the rule but nothing produced the event.
+  - An incoming call (the call observable reaching `Incoming`) becomes a notice too.
+  - The app says when it comes to the front (`set_app_focused`). The open chat is the
+    conversation observable's.
+  - A locked chat notifies as hidden content does: "Songbird" and "New message".
+  - The badge is `badge()`: unread messages in chats that aren't muted, archived or channels.
+- Consequences: supervision's quiet hours (parental rules) aren't in M2's scope. They join with
+  supervision.
+
+## D-0209 — The account's profile and profile key reach its linked devices through the records
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the NSH app never gave a linked device the account's profile key, its own profile,
+  or its username:
+  - The server keeps only the username's hash.
+  - The provisioning message has no field for them.
+  - A desktop with a key of its own would seal its messages with that key. Contacts would store
+    it and then fail to open the profile.
+- Options considered:
+  - A field in the provisioning message: a wire change, which `PHX-plan.md` rules out.
+  - Leave it as the NSH app did: profiles break once a desktop writes.
+  - Two synced records, sealed under the storage key that only the account's devices hold.
+    Chosen.
+- Decision:
+  - `a/profile` holds the account's own profile as JSON (name, about, status, username,
+    photo). `a/profile_key` holds the profile key (hex).
+  - The main phone writes them when none are recorded. Any device writes them when the profile
+    changes or the key rotates (narrowed audiences, a block).
+  - A device that syncs a changed one adopts it: the key goes into app-core's `profile_key`
+    secret, and the profile into the observable and the store.
+  - A linked device never writes the key it drew at creation.
+  - The NSH app applies only the `s/` keys it knows and reloads `k/` and `c/`. It ignores
+    `a/`, so an account shared during the move isn't harmed.
+- Consequences:
+  - Until its first sync, a just-linked desktop seals with its own key. The sync runs when it
+    connects, before anything a user would type.
+  - The linking test shows the desktop's message leaves Ben's view of Ana's profile intact.
+
+## D-0208 — The desktop is linked by the phone; it never registers
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`; the owner's direction)
+- Decided by: owner (direction), agent (design)
+- Context: the owner: "the desktop doesn't register; the phone links it, as WhatsApp does."
+  The NSH app's `backend/link.rs` is the protocol (PROTOCOL §4.6).
+- Decision:
+  - **On the desktop:**
+    - `link_code()` opens a provisioning channel and gives `SONGBIRD:LINK:<channel>:<key>`, the
+      QR code.
+    - `accept_link()` waits for the sealed message, checks the server's name, and makes the
+      device's keys. It proves them with Ed25519, `XEdDSA` and the confirmation tag, then
+      links.
+    - An account with a second factor answers `NeedsFactor`. The desktop then gives the PIN
+      (`link_with_pin`) or a passkey's assertion over `link_passkey_challenge()`
+      (`link_with_passkey`). The shell does the passkey ceremony, as on iOS and Android.
+    - On success it keeps the account in the vault and opens the session under the account's
+      storage key.
+  - **On the phone:** `link_device(code)` gets a link token and seals the provisioning message.
+    It waits for the new device, pending, and checks the confirmation tag. Then it has app-core
+    sign the device list naming it, so app-core keeps that list as the account's own.
+  - **The device list:** `devices()`, `rename_device()` (a label on this device), and
+    `remove_device()`, which signs a list without that device and rotates the storage key when
+    the phone is left alone.
+  - **The keys:**
+    - A linked device's X25519 identity is the key its link request proved (vault item
+      `device_identity`). The NSH app drew a second, unrelated key for app-core's identity, so
+      the list named one key and the sessions used another.
+    - A linked device holds no account identity. It publishes its keys and key packages, but
+      no device list and no profile.
+- Consequences:
+  - `register` stays for the phone.
+  - The linking test covers the code, the link, both devices getting a message, the phone
+    seeing what the desktop sent, a PIN-gated second desktop, logging out, and removal.
+
+## D-0207 — What a screen shows when a command fails
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the screens show the NSH app's own words: its `explain` of the server's answers, and
+  its checks of what was typed.
+- Decision:
+  - `CoreError::Invalid(&'static str)` is a check the core makes before anything leaves.
+  - `CoreError::Refused(String)` is the server's answer in the NSH app's words
+    (`answers::explain`).
+  - They cross as `CoreFailure::Rejected { reason }` and `CoreFailure::Explained { message }`.
+- Consequences: no screen invents its own error text for what the core already knows.
+
+## D-0206 — Long work off the actor
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the `Messenger` is one actor on its own thread (D-0195). Uploads and downloads take
+  seconds. app-core's `Net` futures aren't `Send`, so they can't move to the runtime as they
+  are.
+- Decision:
+  - The actor prepares (`prepare_files_in`, `next_upload`) and finishes (`uploaded`,
+    `finish_media`, `keep_file`).
+  - The transfer itself runs in `spawn_blocking` with `block_on` on the runtime's handle. A
+    network failure leaves the message for the outbox; any other failure abandons it.
+  - Background tasks (the views refresher, the call watcher) hold a `WeakActor` and a
+    `Weak<Records>`, so they don't keep a closed session alive.
+- Consequences: a 100 MB file never holds the actor. Sending and receiving go on during an
+  upload.
+
+## D-0205 — The NSH app's record formats, kept as they are
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: settings, chat state, contacts, stars and groups sync as records (songbird-sync,
+  sealed under the account's storage key).
+- Options considered:
+  - A new schema for PHX.
+  - The NSH app's keys and values, byte for byte. Chosen.
+- Decision: the core reads and writes the NSH app's records as they are:
+  - `s/<setting>`;
+  - `c/<chat hex>/state` (`a=;p=;m=;u=;f=;t=;l=`);
+  - `c/<ui id>/stars` and `c/<ui id>/nudges`, where the ui id is the NSH app's
+    `u64(bytes[..8]) | 1<<63`;
+  - `k/<id>` holds `{name, username, notes, groups}`;
+  - `g/<group hex>`.
+
+  Device-only state (drafts, locked chats, names, the call history, device names) stays in
+  the store under `app.*`.
+- Consequences:
+  - An account used by the NSH app and the native app during the move shares its settings and
+    state.
+  - The NSH-specific ui id stays in two record keys until M6 retires the NSH app.
+
+## D-0204 — The screens' state as observables, rebuilt from the store
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`; D-0190's snapshot plus a stream)
+- Decided by: agent
+- Context: three UIs read the same state.
+- Options considered:
+  - Each screen fetches when it appears and on events.
+  - The core keeps each screen's state as an `Observable` and rebuilds it after changes.
+    Chosen.
+- Decision:
+  - `Views` holds the chat list, the open conversation, settings, profile, saved contacts, the
+    sync problem and the call history.
+  - Anything that may change them calls `touch()`. One rebuild runs per 40 ms burst, on the
+    actor, plus one every 60 s, when mutes and statuses end and disappearing messages go.
+  - Through BoltFFI each crosses as a snapshot method and an `#[ffi_stream]` stream.
+- Consequences: a burst of arriving messages rebuilds the list once. A screen subscribes at
+  launch, before there is an account.
+
+## D-0203 — The services' dependencies
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the services need group roles and policies, keys for linking, the synced records,
+  JSON for the store's own records, and protobuf for reading stored message content.
+- Decision: `crates/session` depends on:
+  - `songbird-groups`, `songbird-keys` and `songbird-sync`: workspace crates the NSH app
+    already used;
+  - `serde` and `prost`: workspace dependencies already audited for app-core and the servers.
+
+  No third-party crate enters either lock file. The FFI workspace's lock gains only the
+  workspace crate `songbird-sync`, whose dependencies (`aws-lc-rs`, `getrandom`, `prost`,
+  `songbird-proto`, `thiserror`, `zeroize`) it already had.
+- Consequences: `cargo deny` sees no new third-party crate.
+
 ## D-0202 — The native apps take `chat.songbird.app` now, not at M6
 
 - Date: 2026-12-06

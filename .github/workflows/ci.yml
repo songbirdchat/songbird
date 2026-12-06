@@ -295,7 +295,7 @@ jobs:
         run: cargo xtask compose up
       - name: the api and delivery servers the cores talk to
         run: cargo build --locked -p songbird-api -p songbird-delivery
-      - name: two cores exchange messages and a call (no skipping)
+      - name: the core and its services against the stack (no skipping)
         working-directory: crates/songbird-ffi
         run: |
           set -a; . ../../.env; set +a

@@ -11,6 +11,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::too_many_lines,
+    clippy::many_single_char_names,
     reason = "tests"
 )]
 
@@ -18,12 +19,12 @@ mod common;
 
 use common::phone::{Phone, text};
 use common::{random_key, servers};
-use std::time::Duration;
-use tokio::time::timeout;
 use songbird_session::{
     Audience, CoreError, CoreEvent, Found, MessageBody, NoticeKind, OutgoingFile, Received,
     SavedContact,
 };
+use std::time::Duration;
+use tokio::time::timeout;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_services_work_end_to_end_with_no_ui() {
@@ -36,7 +37,10 @@ async fn the_services_work_end_to_end_with_no_ui() {
     let mut ana = Phone::start("ana", data.path().join("ana"), ep).await;
     let mut ben = Phone::start("ben", data.path().join("ben"), ep).await;
     let mut cy = Phone::start("cy", data.path().join("cy"), ep).await;
-    let suffix = format!("{:x}", u32::from_le_bytes(random_key()[..4].try_into().unwrap()));
+    let suffix = format!(
+        "{:x}",
+        u32::from_le_bytes(random_key()[..4].try_into().unwrap())
+    );
     let (ana_name, ben_name, cy_name) = (
         format!("ana{suffix}"),
         format!("ben{suffix}"),
@@ -47,18 +51,29 @@ async fn the_services_work_end_to_end_with_no_ui() {
     let a = ana.register(&ana_name).await;
     let b = ben.register(&ben_name).await;
     let c = cy.register(&cy_name).await;
-    assert_eq!(ana.core.profile().get().username.as_deref(), Some(ana_name.as_str()));
+    assert_eq!(
+        ana.core.profile().get().username.as_deref(),
+        Some(ana_name.as_str())
+    );
     let taken = ben.core.claim_username(ana_name.clone()).await;
     assert_eq!(
         taken,
-        Err(CoreError::Refused("That username is taken. Try another one.".into()))
+        Err(CoreError::Refused(
+            "That username is taken. Try another one.".into()
+        ))
     );
     assert!(matches!(
         ben.core.claim_username("1bad".into()).await,
         Err(CoreError::Invalid(_))
     ));
-    ana.core.set_profile("Ana".into(), "Architect".into()).await.unwrap();
-    ben.core.set_profile("Ben".into(), String::new()).await.unwrap();
+    ana.core
+        .set_profile("Ana".into(), "Architect".into())
+        .await
+        .unwrap();
+    ben.core
+        .set_profile("Ben".into(), String::new())
+        .await
+        .unwrap();
 
     // --- Finding someone: by username, by @username, by link; never oneself.
     assert_eq!(
@@ -74,7 +89,9 @@ async fn the_services_work_end_to_end_with_no_ui() {
     );
     assert_eq!(
         ana.core.find(format!("nobody{suffix}")).await,
-        Err(CoreError::Refused("No one on Songbird has that username.".into()))
+        Err(CoreError::Refused(
+            "No one on Songbird has that username.".into()
+        ))
     );
     let link = cy.core.make_username_link().await.unwrap();
     assert_eq!(cy.core.username_link().await.unwrap(), Some(link.clone()));
@@ -112,7 +129,10 @@ async fn the_services_work_end_to_end_with_no_ui() {
             _ => None,
         })
         .await;
-    assert_eq!((notice.kind, notice.body.as_str()), (NoticeKind::Message, "hello ben"));
+    assert_eq!(
+        (notice.kind, notice.body.as_str()),
+        (NoticeKind::Message, "hello ben")
+    );
     assert!(!notice.silent);
     let row = ben
         .chats_until(|l| l.iter().find(|c| c.id == a.id && c.unread == 1).cloned())
@@ -153,7 +173,10 @@ async fn the_services_work_end_to_end_with_no_ui() {
     assert!(shown[0].mine);
     assert_eq!(text(&shown[1]), "hi ana");
     let quote = shown[1].reply_to.clone().expect("the reply quotes");
-    assert_eq!((quote.author, quote.id, quote.text.as_str()), (a.id, hello, "hello ben"));
+    assert_eq!(
+        (quote.author, quote.id, quote.text.as_str()),
+        (a.id, hello, "hello ben")
+    );
 
     // A reaction, an edit and a delete reach the other side and show in the conversation.
     ana.core
@@ -202,7 +225,12 @@ async fn the_services_work_end_to_end_with_no_ui() {
     // A poll and a vote.
     let poll = ana
         .core
-        .send_poll(b.id, "Lunch?".into(), vec!["Pizza".into(), "Sushi".into()], false)
+        .send_poll(
+            b.id,
+            "Lunch?".into(),
+            vec!["Pizza".into(), "Sushi".into()],
+            false,
+        )
         .await
         .unwrap();
     ben.receives(a.id).await;
@@ -220,9 +248,14 @@ async fn the_services_work_end_to_end_with_no_ui() {
     })
     .await
     .expect("ben's vote didn't reach ana");
-    assert!(matches!(tally.body, MessageBody::Poll { closed: false, .. }));
     assert!(matches!(
-        ana.core.send_poll(b.id, "?".into(), vec!["one".into()], false).await,
+        tally.body,
+        MessageBody::Poll { closed: false, .. }
+    ));
+    assert!(matches!(
+        ana.core
+            .send_poll(b.id, "?".into(), vec!["one".into()], false)
+            .await,
         Err(CoreError::Invalid(_))
     ));
 
@@ -231,7 +264,10 @@ async fn the_services_work_end_to_end_with_no_ui() {
     let starred = ana.core.starred().await.unwrap();
     assert_eq!(starred.iter().map(|m| m.id).collect::<Vec<_>>(), [reply]);
     // A pinned message: the chat's pinned list on both sides (GAP-18).
-    ana.core.pin(b.id, b.id, reply, 24 * 3600, false).await.unwrap();
+    ana.core
+        .pin(b.id, b.id, reply, 24 * 3600, false)
+        .await
+        .unwrap();
     let pins = ana.core.pinned(b.id).await.unwrap();
     assert_eq!(pins.iter().map(|m| m.id).collect::<Vec<_>>(), [reply]);
     assert!(pins[0].pinned && pins[0].starred);
@@ -255,7 +291,10 @@ async fn the_services_work_end_to_end_with_no_ui() {
         .await;
     assert!(row.muted && row.state.theme == 3);
     assert!(ana.core.set_chat_theme(b.id, 99).is_err());
-    ana.core.set_draft(b.id, "half a thought".into()).await.unwrap();
+    ana.core
+        .set_draft(b.id, "half a thought".into())
+        .await
+        .unwrap();
     ana.chats_until(|l| {
         l.iter()
             .find(|c| c.id == b.id && c.draft == "half a thought")
@@ -293,11 +332,18 @@ async fn the_services_work_end_to_end_with_no_ui() {
         .await
         .unwrap();
     ana.core
-        .send_event(gid, "Hike".into(), String::new(), 1_900_000_000_000, 0, "Bucegi".into())
+        .send_event(
+            gid,
+            "Hike".into(),
+            String::new(),
+            1_900_000_000_000,
+            0,
+            "Bucegi".into(),
+        )
         .await
         .unwrap();
     ben.core.open_chat(gid, 50).await.unwrap();
-    let kinds = ben
+    ben
         .conversation_until(|m| {
             let place = m.iter().any(|x| {
                 matches!(&x.body, MessageBody::Location { label, .. } if label == "Old Town")
@@ -311,7 +357,6 @@ async fn the_services_work_end_to_end_with_no_ui() {
             (place && card && event).then_some(())
         })
         .await;
-    let _ = kinds;
     ana.core
         .set_group_info(gid, Some("Long weekend".into()), None)
         .await
@@ -339,7 +384,13 @@ async fn the_services_work_end_to_end_with_no_ui() {
             ..SavedContact::default()
         })
         .unwrap();
-    let names: Vec<String> = ana.core.contacts().get().into_iter().map(|c| c.name).collect();
+    let names: Vec<String> = ana
+        .core
+        .contacts()
+        .get()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
     assert_eq!(names, ["aaron", "Ben B"]);
     assert_eq!(
         ana.core.saved_by_username(&ben_name).unwrap().map(|c| c.id),
@@ -390,7 +441,9 @@ async fn the_services_work_end_to_end_with_no_ui() {
     let file = ben.core.file(a.id, got, 0).await.unwrap();
     assert_eq!(file, photo);
     let shown = ben.core.message(a.id, got).await.unwrap().unwrap();
-    assert!(matches!(&shown.body, MessageBody::File { name, size, .. } if name == "notes.bin" && *size == 40_000));
+    assert!(
+        matches!(&shown.body, MessageBody::File { name, size, .. } if name == "notes.bin" && *size == 40_000)
+    );
 
     // --- Call links: made, listed, described, revoked.
     let link = ana
@@ -400,12 +453,28 @@ async fn the_services_work_end_to_end_with_no_ui() {
         .unwrap();
     assert!(link.url.contains('#') && link.lobby && link.video);
     let links = ana.core.call_links().await.unwrap();
-    assert_eq!(links.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Standup"]);
-    let described = ana.core.describe_call_link(link.url.clone()).await.unwrap().unwrap();
+    assert_eq!(
+        links.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+        ["Standup"]
+    );
+    let described = ana
+        .core
+        .describe_call_link(link.url.clone())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(described.name, "Standup");
-    let elsewhere = ben.core.describe_call_link(link.url.clone()).await.unwrap().unwrap();
+    let elsewhere = ben
+        .core
+        .describe_call_link(link.url.clone())
+        .await
+        .unwrap()
+        .unwrap();
     assert!(elsewhere.name.is_empty(), "only its maker knows its name");
-    assert_eq!(ana.core.describe_call_link("hello".into()).await.unwrap(), None);
+    assert_eq!(
+        ana.core.describe_call_link("hello".into()).await.unwrap(),
+        None
+    );
     assert!(matches!(
         ana.core.create_call_link("  ".into(), false, false).await,
         Err(CoreError::Invalid(_))

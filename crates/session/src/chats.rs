@@ -42,6 +42,10 @@ pub enum ChatKind {
 }
 
 /// A chat's state that follows the user across devices.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent flags a screen shows"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatState {
     /// Archived.
@@ -148,6 +152,10 @@ pub(crate) fn states(records: &Records) -> HashMap<[u8; 16], ChatState> {
 }
 
 /// A chat as the list shows it.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent flags a screen shows"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatItem {
     /// The chat: the peer's account, or the group.
@@ -221,7 +229,7 @@ pub(crate) fn build(
             last_ms: row.last_ms,
             preview: last
                 .as_ref()
-                .map_or_else(|| row.preview.clone(), |l| crate::conversation::preview_of(l)),
+                .map_or_else(|| row.preview.clone(), crate::conversation::preview_of),
             last_mine,
             last_status: last.filter(|_| last_mine).map(|l| l.status),
             unread: row.unread,
@@ -408,7 +416,10 @@ impl Core {
     pub fn set_chat_lists(&self, chat: [u8; 16], lists: Vec<String>) -> Result<(), CoreError> {
         let known = self.shared().views.settings.get().lists;
         if let Some(bad) = lists.iter().find(|l| !known.contains(l)) {
-            log::info!("an unknown list ({} characters) was refused", bad.chars().count());
+            log::info!(
+                "an unknown list ({} characters) was refused",
+                bad.chars().count()
+            );
             return Err(CoreError::Invalid("that list doesn't exist"));
         }
         self.edit_state(chat, move |st| {

@@ -121,7 +121,10 @@ pub(crate) async fn fetch(
     id: [u8; 16],
     idx: u32,
 ) -> Result<Zeroizing<Vec<u8>>, CoreError> {
-    match actor.with(move |m| m.file_here(&author, &id, idx)).await?? {
+    match actor
+        .with(move |m| m.file_here(&author, &id, idx))
+        .await??
+    {
         FileAt::Here(bytes) => Ok(bytes),
         FileAt::Fetch(pointer) => {
             let net2 = net.clone();
@@ -161,7 +164,10 @@ impl Core {
         if files.len() > MAX_ALBUM {
             return Err(CoreError::Invalid("send up to 30 at once"));
         }
-        if files.iter().any(|f| f.bytes.is_empty() || f.bytes.len() > MAX_FILE) {
+        if files
+            .iter()
+            .any(|f| f.bytes.is_empty() || f.bytes.len() > MAX_FILE)
+        {
             return Err(CoreError::Invalid("a file is empty or larger than 100 MB"));
         }
         let s = self.session()?;
@@ -176,7 +182,11 @@ impl Core {
                 .enumerate()
                 .map(|(i, f)| {
                     let index = u32::try_from(i).unwrap_or(u32::MAX);
-                    let text = if i == 0 { caption.clone() } else { String::new() };
+                    let text = if i == 0 {
+                        caption.clone()
+                    } else {
+                        String::new()
+                    };
                     (vec![f], Some(AlbumRef { id, index, count }), text)
                 })
                 .collect()
@@ -291,7 +301,10 @@ impl Core {
         };
         let mut ids = Vec::new();
         for chat in to {
-            ids.extend(self.send_files(chat, files.clone(), caption.clone()).await?);
+            ids.extend(
+                self.send_files(chat, files.clone(), caption.clone())
+                    .await?,
+            );
         }
         Ok(ids)
     }

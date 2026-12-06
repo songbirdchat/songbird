@@ -23,18 +23,15 @@
     reason = "tests"
 )]
 
-use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use songbird_ffi::media::{AudioInput, LiveKitMedia};
 use songbird_session::{
-    Account, CallDirection, CallError, CallPhase, CallState, Changes, Config, Core, CoreError, CoreEvent,
-    EndReason, Endpoint, Lifecycle, Link, MessengerError, Platform, PlatformError, Received,
-    Status, VaultKey,
+    Account, CallDirection, CallError, CallPhase, CallState, Config, Core, CoreError, CoreEvent,
+    EndReason, Endpoint, Lifecycle, Link, MessengerError, Received, Status,
 };
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -187,7 +184,6 @@ impl Device {
     }
 }
 
-
 /// Whether the other side's audio carries the tone within `secs`: a frame louder than silence
 /// or concealment, after the first second (the decoder conceals lost frames by repeating the
 /// last good audio for a moment).
@@ -213,7 +209,6 @@ async fn hears_tone(media: &LiveKitMedia, secs: u64) -> bool {
     .flatten()
     .is_some()
 }
-
 
 // ---------------------------------------------------------------------- the gate
 
@@ -254,7 +249,10 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
     assert!(bob.core().is_request(a.id).await.unwrap());
     bob.core().accept_request(a.id).await.unwrap();
     assert!(!bob.core().is_request(a.id).await.unwrap());
-    bob.core().send_text(a.id, "hi alice".into(), None).await.unwrap();
+    bob.core()
+        .send_text(a.id, "hi alice".into(), None)
+        .await
+        .unwrap();
     alice.receives(b.id, "hi alice").await;
     bob.core().mark_read(a.id).await.unwrap();
     alice
@@ -306,7 +304,10 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
     let _ = carol.core().hang_up();
     // Accepted, and answered: carol now holds bob's access key.
     bob.core().accept_request(c.id).await.unwrap();
-    bob.core().send_text(c.id, "hi carol".into(), None).await.unwrap();
+    bob.core()
+        .send_text(c.id, "hi carol".into(), None)
+        .await
+        .unwrap();
     carol.receives(b.id, "hi carol").await;
 
     // --- A call with encrypted audio both ways and verified hellos.
@@ -375,19 +376,28 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
         h.iter().find(|r| r.id == call).cloned()
     })
     .await;
-    assert_eq!((history.chat, history.direction), (a.id, CallDirection::Incoming));
+    assert_eq!(
+        (history.chat, history.direction),
+        (a.id, CallDirection::Incoming)
+    );
     assert!(!history.group && !history.video);
     let history = until(&mut alice.core().call_history().changes(), 10, |h| {
         h.iter().find(|r| r.id == call).cloned()
     })
     .await;
-    assert_eq!((history.chat, history.direction), (b.id, CallDirection::Outgoing));
+    assert_eq!(
+        (history.chat, history.direction),
+        (b.id, CallDirection::Outgoing)
+    );
     // Carol's call to a busy bob is in her history as an outgoing call that never connected.
     let busy_call = until(&mut carol.core().call_history().changes(), 10, |h| {
         h.first().cloned()
     })
     .await;
-    assert_eq!((busy_call.direction, busy_call.secs), (CallDirection::Outgoing, 0));
+    assert_eq!(
+        (busy_call.direction, busy_call.secs),
+        (CallDirection::Outgoing, 0)
+    );
 
     // --- A restarted core keeps its account, its keys and its messages.
     alice.restart().await;

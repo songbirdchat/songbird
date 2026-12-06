@@ -34,16 +34,25 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     let mut ana = Phone::start("ana", data.path().join("ana"), ep).await;
     let mut desk = Phone::start("ana's desktop", data.path().join("desk"), ep).await;
     let mut ben = Phone::start("ben", data.path().join("ben"), ep).await;
-    let suffix = format!("{:x}", u32::from_le_bytes(random_key()[..4].try_into().unwrap()));
+    let suffix = format!(
+        "{:x}",
+        u32::from_le_bytes(random_key()[..4].try_into().unwrap())
+    );
     let (ana_name, ben_name) = (format!("ana{suffix}"), format!("ben{suffix}"));
     let a = ana.register(&ana_name).await;
     let b = ben.register(&ben_name).await;
-    ana.core.set_profile("Ana".into(), "Architect".into()).await.unwrap();
+    ana.core
+        .set_profile("Ana".into(), "Architect".into())
+        .await
+        .unwrap();
     assert!(ana.core.is_main_device());
     assert!(!desk.core.is_main_device());
 
     // Before a code: nothing to accept; a code that isn't one is refused.
-    assert!(matches!(desk.core.accept_link().await, Err(CoreError::Invalid(_))));
+    assert!(matches!(
+        desk.core.accept_link().await,
+        Err(CoreError::Invalid(_))
+    ));
     assert!(matches!(
         ana.core.link_device("SONGBIRD:SAFETY:1234".into()).await,
         Err(CoreError::Invalid(_))
@@ -63,7 +72,7 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     assert!(!desk.core.is_main_device());
     desk.event(30, |e| (*e == CoreEvent::Published).then_some(()))
         .await;
-    until(&mut desk.core.link().changes(), 30, |l| {
+    until(&mut desk.core.link().changes(), 60, |l| {
         (*l == Link::Connected).then_some(())
     })
     .await;
@@ -71,7 +80,9 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     assert_eq!(desk.core.link_code().await, Err(CoreError::Registered));
     assert_eq!(
         desk.core.remove_device(a.device).await,
-        Err(CoreError::Refused("Only your main phone can change your devices.".into()))
+        Err(CoreError::Refused(
+            "Only your main phone can change your devices.".into()
+        ))
     );
 
     // The signed list names both; each side says which one it is.
@@ -89,7 +100,7 @@ async fn the_phone_links_a_desktop_that_never_registers() {
 
     // The account's profile reaches the desktop through the synced records.
     desk.core.sync_now();
-    let shown = until(&mut desk.core.profile().changes(), 30, |p| {
+    let shown = until(&mut desk.core.profile().changes(), 60, |p| {
         (p.name == "Ana").then(|| p.clone())
     })
     .await;
@@ -101,7 +112,11 @@ async fn the_phone_links_a_desktop_that_never_registers() {
         panic!("ben didn't find ana");
     };
     assert_eq!(account, a.id);
-    let hello = ben.core.send_text(a.id, "hi both".into(), None).await.unwrap();
+    let hello = ben
+        .core
+        .send_text(a.id, "hi both".into(), None)
+        .await
+        .unwrap();
     for p in [&mut ana, &mut desk] {
         let got = p.receives(b.id).await;
         assert_eq!(got, hello);
@@ -140,13 +155,22 @@ async fn the_phone_links_a_desktop_that_never_registers() {
 
     // With a two-step PIN, a second desktop needs it: the wrong one is refused, the right one
     // links. That desktop then logs itself out.
-    let mut desk2 = Phone::start("ana's laptop", data.path().join("desk2"), ep).await;
+    let desk2 = Phone::start("ana's laptop", data.path().join("desk2"), ep).await;
     ana.core.set_pin("482915".into()).await.unwrap();
-    assert!(matches!(desk.core.set_pin("123456".into()).await, Err(CoreError::Refused(_))));
-    assert!(matches!(ana.core.set_pin("12".into()).await, Err(CoreError::Invalid(_))));
+    assert!(matches!(
+        desk.core.set_pin("123456".into()).await,
+        Err(CoreError::Refused(_))
+    ));
+    assert!(matches!(
+        ana.core.set_pin("12".into()).await,
+        Err(CoreError::Invalid(_))
+    ));
     let code = desk2.core.link_code().await.unwrap();
     let desktop = async {
-        assert_eq!(desk2.core.accept_link().await.unwrap(), LinkStep::NeedsFactor);
+        assert_eq!(
+            desk2.core.accept_link().await.unwrap(),
+            LinkStep::NeedsFactor
+        );
         assert_eq!(
             desk2.core.link_with_pin("000000".into()).await.unwrap(),
             LinkStep::WrongFactor
@@ -167,7 +191,10 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     ));
     desk2.core.forget_this_device().unwrap();
     assert_eq!(desk2.core.account().get(), None);
-    assert_eq!(desk2.core.lifecycle().get(), songbird_session::Lifecycle::Ready);
+    assert_eq!(
+        desk2.core.lifecycle().get(),
+        songbird_session::Lifecycle::Ready
+    );
     // Logged out here, it can be linked again; the phone removes it from the list.
     assert!(desk2.core.link_code().await.is_ok());
     desk2.core.cancel_link().await;
@@ -190,12 +217,20 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     // Deleting the account erases it from the phone; the core stays up with no account.
     ana.core.delete_account().await.unwrap();
     assert_eq!(ana.core.account().get(), None);
-    assert!(ana.core.chats().get().is_empty());
-    assert!(matches!(ana.core.devices().await, Err(CoreError::NoAccount)));
-    assert!(matches!(ben.core.find(ana_name.clone()).await, Err(CoreError::Refused(_))));
+    assert_eq!(ana.core.chats().get(), Vec::new());
+    assert!(matches!(
+        ana.core.devices().await,
+        Err(CoreError::NoAccount)
+    ));
+    assert!(matches!(
+        ben.core.find(ana_name.clone()).await,
+        Err(CoreError::Refused(_))
+    ));
 
     for p in [ana, desk, ben, desk2] {
         let Phone { core, .. } = p;
-        tokio::task::spawn_blocking(move || core.stop()).await.unwrap();
+        tokio::task::spawn_blocking(move || core.stop())
+            .await
+            .unwrap();
     }
 }

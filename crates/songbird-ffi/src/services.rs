@@ -3,6 +3,10 @@
 //! each (the chat list, the open conversation, the settings, the profile, the saved contacts,
 //! the sync problem); commands are methods, `async` when they wait on the network or the
 //! actor. Ids cross as 16 bytes.
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "BoltFFI's exports take their arguments as owned values from the other side"
+)]
 
 use std::sync::Arc;
 
@@ -167,7 +171,11 @@ pub enum MessageBody {
     /// A voice message.
     Voice { secs: u32, played: bool },
     /// A file.
-    File { name: String, size: u64, mime: String },
+    File {
+        name: String,
+        size: u64,
+        mime: String,
+    },
     /// A poll.
     Poll {
         question: String,
@@ -1154,7 +1162,12 @@ impl Streams {
     }
 
     pub(crate) fn feed(&self, core: &Core) {
-        feed(core, core.call_history().changes(), &self.calls, CallHistory::from);
+        feed(
+            core,
+            core.call_history().changes(),
+            &self.calls,
+            CallHistory::from,
+        );
         feed(core, core.chats().changes(), &self.chats, |c| ChatList {
             chats: c.into_iter().map(ChatEntry::from).collect(),
         });
@@ -1164,7 +1177,12 @@ impl Streams {
             &self.conversation,
             ConversationView::from,
         );
-        feed(core, core.settings().changes(), &self.settings, AppSettings::from);
+        feed(
+            core,
+            core.settings().changes(),
+            &self.settings,
+            AppSettings::from,
+        );
         feed(core, core.profile().changes(), &self.profile, Profile::from);
         feed(core, core.contacts().changes(), &self.contacts, |c| {
             ContactList {
@@ -1182,7 +1200,6 @@ fn ids(list: &[Vec<u8>], what: &str) -> Result<Vec<[u8; 16]>, CoreFailure> {
 }
 
 // ---------------------------------------------------------------------- commands
-
 
 // ---------------------------------------------------------------------- devices and linking
 
@@ -1233,7 +1250,8 @@ pub struct Device {
     pub id: Vec<u8>,
     pub name: String,
     pub primary: bool,
-    pub this_device: bool,
+    /// The device this core runs on.
+    pub current: bool,
     pub pending: bool,
 }
 
@@ -1243,12 +1261,11 @@ impl From<core::DeviceInfo> for Device {
             id: d.id.to_vec(),
             name: d.name,
             primary: d.primary,
-            this_device: d.this_device,
+            current: d.this_device,
             pending: d.pending,
         }
     }
 }
-
 
 // ---------------------------------------------------------------------- calls tab
 
@@ -1428,10 +1445,10 @@ impl SongbirdCore {
         &self,
         invite: Option<String>,
         username: String,
-    ) -> Result<crate::AccountInfo, CoreFailure> {
+    ) -> Result<AccountInfo, CoreFailure> {
         self.on_core(move |core| async move { core.register_with_username(invite, username).await })
             .await
-            .map(crate::AccountInfo::from)
+            .map(AccountInfo::from)
     }
 
     /// Claims a username (the old one is released).
@@ -1530,7 +1547,9 @@ impl SongbirdCore {
 
     /// Archives or unarchives a chat.
     pub fn set_archived(&self, chat: Vec<u8>, archived: bool) -> Result<(), CoreFailure> {
-        Ok(self.core()?.set_archived(id16(&chat, "the chat")?, archived)?)
+        Ok(self
+            .core()?
+            .set_archived(id16(&chat, "the chat")?, archived)?)
     }
 
     /// Mutes a chat until `until_ms` (`u64::MAX` always; 0 unmutes).
@@ -1556,7 +1575,9 @@ impl SongbirdCore {
 
     /// Sets a chat's conversation theme.
     pub fn set_chat_theme(&self, chat: Vec<u8>, theme: u8) -> Result<(), CoreFailure> {
-        Ok(self.core()?.set_chat_theme(id16(&chat, "the chat")?, theme)?)
+        Ok(self
+            .core()?
+            .set_chat_theme(id16(&chat, "the chat")?, theme)?)
     }
 
     /// The conversation themes' names, in the picker's order.
@@ -1566,7 +1587,9 @@ impl SongbirdCore {
 
     /// Puts a chat in custom lists.
     pub fn set_chat_lists(&self, chat: Vec<u8>, lists: Vec<String>) -> Result<(), CoreFailure> {
-        Ok(self.core()?.set_chat_lists(id16(&chat, "the chat")?, lists)?)
+        Ok(self
+            .core()?
+            .set_chat_lists(id16(&chat, "the chat")?, lists)?)
     }
 
     /// Locks or unlocks a chat on this device.
@@ -1632,7 +1655,11 @@ impl SongbirdCore {
     }
 
     /// Messages whose text has `query`.
-    pub async fn search(&self, query: String, limit: u32) -> Result<Vec<SearchResult>, CoreFailure> {
+    pub async fn search(
+        &self,
+        query: String,
+        limit: u32,
+    ) -> Result<Vec<SearchResult>, CoreFailure> {
         let hits = self
             .on_core(move |core| async move { core.search(query, limit).await })
             .await?;
@@ -1776,9 +1803,11 @@ impl SongbirdCore {
         multiple: bool,
     ) -> Result<Vec<u8>, CoreFailure> {
         let chat = id16(&chat, "the chat")?;
-        self.on_core(move |core| async move { core.send_poll(chat, question, options, multiple).await })
-            .await
-            .map(|id| id.to_vec())
+        self.on_core(
+            move |core| async move { core.send_poll(chat, question, options, multiple).await },
+        )
+        .await
+        .map(|id| id.to_vec())
     }
 
     /// Votes in a poll.
@@ -1854,9 +1883,11 @@ impl SongbirdCore {
     ) -> Result<Vec<u8>, CoreFailure> {
         let chat = id16(&chat, "the chat")?;
         let account = account.map(|a| id16(&a, "the account")).transpose()?;
-        self.on_core(move |core| async move { core.send_contact(chat, account, name, username).await })
-            .await
-            .map(|id| id.to_vec())
+        self.on_core(
+            move |core| async move { core.send_contact(chat, account, name, username).await },
+        )
+        .await
+        .map(|id| id.to_vec())
     }
 
     /// Shares an event: its id.
@@ -1928,7 +1959,11 @@ impl SongbirdCore {
     }
 
     /// Who got or read this account's message, and when.
-    pub async fn receipts(&self, author: Vec<u8>, id: Vec<u8>) -> Result<Vec<Receipt>, CoreFailure> {
+    pub async fn receipts(
+        &self,
+        author: Vec<u8>,
+        id: Vec<u8>,
+    ) -> Result<Vec<Receipt>, CoreFailure> {
         let (author, id) = (id16(&author, "the author")?, id16(&id, "the message")?);
         let list = self
             .on_core(move |core| async move { core.receipts(author, id).await })
@@ -1961,7 +1996,12 @@ impl SongbirdCore {
     }
 
     /// A message's file `idx`: from this device, else downloaded and kept.
-    pub async fn file(&self, author: Vec<u8>, id: Vec<u8>, idx: u32) -> Result<Vec<u8>, CoreFailure> {
+    pub async fn file(
+        &self,
+        author: Vec<u8>,
+        id: Vec<u8>,
+        idx: u32,
+    ) -> Result<Vec<u8>, CoreFailure> {
         let (author, id) = (id16(&author, "the author")?, id16(&id, "the message")?);
         self.on_core(move |core| async move { core.file(author, id, idx).await })
             .await
@@ -2006,7 +2046,12 @@ impl SongbirdCore {
     }
 
     /// Reports an account's last messages: how many went.
-    pub async fn report(&self, account: Vec<u8>, reason: u8, messages: u32) -> Result<u32, CoreFailure> {
+    pub async fn report(
+        &self,
+        account: Vec<u8>,
+        reason: u8,
+        messages: u32,
+    ) -> Result<u32, CoreFailure> {
         let account = id16(&account, "the account")?;
         self.on_core(move |core| async move { core.report(account, reason, messages).await })
             .await
@@ -2041,7 +2086,11 @@ impl SongbirdCore {
     // ---------------------------------------------------------------- groups
 
     /// Creates a group: its id.
-    pub async fn create_group(&self, title: String, members: Vec<Vec<u8>>) -> Result<Vec<u8>, CoreFailure> {
+    pub async fn create_group(
+        &self,
+        title: String,
+        members: Vec<Vec<u8>>,
+    ) -> Result<Vec<u8>, CoreFailure> {
         let members = ids(&members, "a member")?;
         self.on_core(move |core| async move { core.create_group(title, members).await })
             .await
@@ -2068,14 +2117,24 @@ impl SongbirdCore {
     }
 
     /// Puts a group into a community.
-    pub async fn community_add_group(&self, community: Vec<u8>, group: Vec<u8>) -> Result<(), CoreFailure> {
-        let (c, g) = (id16(&community, "the community")?, id16(&group, "the group")?);
+    pub async fn community_add_group(
+        &self,
+        community: Vec<u8>,
+        group: Vec<u8>,
+    ) -> Result<(), CoreFailure> {
+        let (c, g) = (
+            id16(&community, "the community")?,
+            id16(&group, "the group")?,
+        );
         self.on_core(move |core| async move { core.community_add_group(c, g).await })
             .await
     }
 
     /// A community's groups (none: not a community this account can read).
-    pub async fn community_groups(&self, community: Vec<u8>) -> Result<Option<Vec<Vec<u8>>>, CoreFailure> {
+    pub async fn community_groups(
+        &self,
+        community: Vec<u8>,
+    ) -> Result<Option<Vec<Vec<u8>>>, CoreFailure> {
         let c = id16(&community, "the community")?;
         self.on_core(move |core| async move { core.community_groups(c).await })
             .await
@@ -2091,14 +2150,22 @@ impl SongbirdCore {
     }
 
     /// Adds people to a group.
-    pub async fn add_members(&self, group: Vec<u8>, accounts: Vec<Vec<u8>>) -> Result<(), CoreFailure> {
+    pub async fn add_members(
+        &self,
+        group: Vec<u8>,
+        accounts: Vec<Vec<u8>>,
+    ) -> Result<(), CoreFailure> {
         let (g, a) = (id16(&group, "the group")?, ids(&accounts, "an account")?);
         self.on_core(move |core| async move { core.add_members(g, a).await })
             .await
     }
 
     /// Removes people from a group.
-    pub async fn remove_members(&self, group: Vec<u8>, accounts: Vec<Vec<u8>>) -> Result<(), CoreFailure> {
+    pub async fn remove_members(
+        &self,
+        group: Vec<u8>,
+        accounts: Vec<Vec<u8>>,
+    ) -> Result<(), CoreFailure> {
         let (g, a) = (id16(&group, "the group")?, ids(&accounts, "an account")?);
         self.on_core(move |core| async move { core.remove_members(g, a).await })
             .await
@@ -2112,14 +2179,23 @@ impl SongbirdCore {
     }
 
     /// Gives a member another role.
-    pub async fn set_role(&self, group: Vec<u8>, account: Vec<u8>, role: GroupRole) -> Result<(), CoreFailure> {
+    pub async fn set_role(
+        &self,
+        group: Vec<u8>,
+        account: Vec<u8>,
+        role: GroupRole,
+    ) -> Result<(), CoreFailure> {
         let (g, a) = (id16(&group, "the group")?, id16(&account, "the account")?);
         self.on_core(move |core| async move { core.set_role(g, a, role.into()).await })
             .await
     }
 
     /// Changes a group's rules.
-    pub async fn set_group_rules(&self, group: Vec<u8>, rules: GroupRules) -> Result<(), CoreFailure> {
+    pub async fn set_group_rules(
+        &self,
+        group: Vec<u8>,
+        rules: GroupRules,
+    ) -> Result<(), CoreFailure> {
         let g = id16(&group, "the group")?;
         self.on_core(move |core| async move { core.set_group_policy(g, rules.into()).await })
             .await
@@ -2146,8 +2222,10 @@ impl SongbirdCore {
         max_uses: u32,
     ) -> Result<String, CoreFailure> {
         let g = id16(&group, "the group")?;
-        self.on_core(move |core| async move { core.create_group_link(g, approval, ttl_s, max_uses).await })
-            .await
+        self.on_core(move |core| async move {
+            core.create_group_link(g, approval, ttl_s, max_uses).await
+        })
+        .await
     }
 
     /// Revokes a group's invite link.
@@ -2200,7 +2278,12 @@ impl SongbirdCore {
     }
 
     /// Reports a group: how many messages went.
-    pub async fn report_group(&self, group: Vec<u8>, reason: u8, messages: u32) -> Result<u32, CoreFailure> {
+    pub async fn report_group(
+        &self,
+        group: Vec<u8>,
+        reason: u8,
+        messages: u32,
+    ) -> Result<u32, CoreFailure> {
         let g = id16(&group, "the group")?;
         self.on_core(move |core| async move { core.report_group(g, reason, messages).await })
             .await
@@ -2236,7 +2319,8 @@ impl SongbirdCore {
 
     /// On a new device: the link code to show as a QR code.
     pub async fn link_code(&self) -> Result<String, CoreFailure> {
-        self.on_core(|core| async move { core.link_code().await }).await
+        self.on_core(|core| async move { core.link_code().await })
+            .await
     }
 
     /// On the new device: waits for the main phone, then links.
@@ -2329,9 +2413,9 @@ impl SongbirdCore {
 
     /// The call history now.
     pub fn call_history(&self) -> CallHistory {
-        self.core()
-            .map(|c| CallHistory::from(c.call_history().get()))
-            .unwrap_or(CallHistory { calls: Vec::new() })
+        self.core().map_or(CallHistory { calls: Vec::new() }, |c| {
+            CallHistory::from(c.call_history().get())
+        })
     }
 
     /// The call history from now on.
@@ -2405,7 +2489,8 @@ impl SongbirdCore {
 
     /// Turns the two-step PIN off.
     pub async fn clear_pin(&self) -> Result<(), CoreFailure> {
-        self.on_core(|core| async move { core.clear_pin().await }).await
+        self.on_core(|core| async move { core.clear_pin().await })
+            .await
     }
 
     /// What the server holds about the account (pretty JSON).

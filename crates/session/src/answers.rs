@@ -12,7 +12,7 @@ use crate::net::CoreNet;
 pub(crate) fn explain(status: u16, body: &[u8]) -> CoreError {
     let word = serde_json::from_slice::<Value>(body)
         .ok()
-        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_default();
     let said = match (status, word.as_str()) {
         (403, "invite") => {

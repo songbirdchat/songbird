@@ -1,4 +1,4 @@
-//! The core's own records, kept in the account's store (SQLCipher, under the vault's store key)
+//! The core's own records, kept in the account's store (`SQLCipher`, under the vault's store key)
 //! beside app-core's: what this device knows that app-core doesn't keep (contacts' names, drafts,
 //! the synced-records replica, device-only settings). Every key is under `app.`, so none can
 //! meet one of app-core's. Read and written only on the actor's thread, like the rest of the
@@ -30,10 +30,6 @@ pub(crate) mod key {
     pub(crate) const USERNAME_LINK: &str = "app.username_link";
     /// The call history.
     pub(crate) const CALL_HISTORY: &str = "app.call_history";
-    /// The backup settings and their last result.
-    pub(crate) const BACKUP: &str = "app.backup";
-    /// Onboarding's progress (the recovery key confirmed, the steps done).
-    pub(crate) const ONBOARDING: &str = "app.onboarding";
 }
 
 /// The value under `key`, or `None` when absent or not what `T` reads (a newer core's record).

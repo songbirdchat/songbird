@@ -38,6 +38,10 @@ pub struct Member {
 }
 
 /// What the group allows, by the least role for each action.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent flags a screen shows"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroupPolicy {
     /// Only admins send (an announcement group).
@@ -142,7 +146,11 @@ pub(crate) async fn sync(actor: &Actor, records: &Records) -> bool {
 }
 
 /// A change log line in words.
-fn describe(names: &Names, me: &[u8; 16], c: &songbird_app_core::mls::client::LoggedChange) -> String {
+fn describe(
+    names: &Names,
+    me: &[u8; 16],
+    c: &songbird_app_core::mls::client::LoggedChange,
+) -> String {
     use songbird_content::schema::group_update::Kind;
     let who = |a: &[u8; 16]| {
         if a == me {
@@ -154,7 +162,13 @@ fn describe(names: &Names, me: &[u8; 16], c: &songbird_app_core::mls::client::Lo
     let them = c
         .subjects
         .iter()
-        .map(|a| if a == me { "you".to_owned() } else { profile::display_name(names, a) })
+        .map(|a| {
+            if a == me {
+                "you".to_owned()
+            } else {
+                profile::display_name(names, a)
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let actor = who(&c.actor);
@@ -271,7 +285,10 @@ impl Core {
     ///
     /// # Errors
     /// [`CoreError`].
-    pub async fn community_groups(&self, cid: [u8; 16]) -> Result<Option<Vec<[u8; 16]>>, CoreError> {
+    pub async fn community_groups(
+        &self,
+        cid: [u8; 16],
+    ) -> Result<Option<Vec<[u8; 16]>>, CoreError> {
         let s = self.session()?;
         Ok(s.actor
             .run(move |m| Box::pin(async move { m.community_groups(&cid).await }))
@@ -338,7 +355,11 @@ impl Core {
     ///
     /// # Errors
     /// [`CoreError`].
-    pub async fn add_members(&self, gid: [u8; 16], accounts: Vec<[u8; 16]>) -> Result<(), CoreError> {
+    pub async fn add_members(
+        &self,
+        gid: [u8; 16],
+        accounts: Vec<[u8; 16]>,
+    ) -> Result<(), CoreError> {
         let s = self.session()?;
         s.actor
             .run(move |m| Box::pin(async move { m.add_members(&gid, &accounts).await }))
@@ -381,7 +402,12 @@ impl Core {
     ///
     /// # Errors
     /// [`CoreError`] (a role this account may not give is refused by every member too).
-    pub async fn set_role(&self, gid: [u8; 16], account: [u8; 16], role: Role) -> Result<(), CoreError> {
+    pub async fn set_role(
+        &self,
+        gid: [u8; 16],
+        account: [u8; 16],
+        role: Role,
+    ) -> Result<(), CoreError> {
         let s = self.session()?;
         Ok(s.actor
             .run(move |m| Box::pin(async move { m.set_role(&gid, &account, role).await }))
@@ -392,14 +418,14 @@ impl Core {
     ///
     /// # Errors
     /// [`CoreError`] (only admins may).
-    pub async fn set_group_policy(&self, gid: [u8; 16], policy: GroupPolicy) -> Result<(), CoreError> {
+    pub async fn set_group_policy(
+        &self,
+        gid: [u8; 16],
+        policy: GroupPolicy,
+    ) -> Result<(), CoreError> {
         let s = self.session()?;
         s.actor
-            .run(move |m| {
-                Box::pin(async move {
-                    m.set_group_policy_from(&gid, policy).await
-                })
-            })
+            .run(move |m| Box::pin(async move { m.set_group_policy_from(&gid, policy).await }))
             .await??;
         self.shared().views.touch();
         Ok(())
@@ -416,8 +442,13 @@ impl Core {
         about: Option<String>,
     ) -> Result<(), CoreError> {
         let title = title.map(|t| check_title(&t)).transpose()?;
-        if about.as_ref().is_some_and(|a| a.chars().count() > MAX_ABOUT_CHARS) {
-            return Err(CoreError::Invalid("a description is at most 2048 characters"));
+        if about
+            .as_ref()
+            .is_some_and(|a| a.chars().count() > MAX_ABOUT_CHARS)
+        {
+            return Err(CoreError::Invalid(
+                "a description is at most 2048 characters",
+            ));
         }
         let s = self.session()?;
         s.actor
@@ -556,7 +587,12 @@ impl Core {
     ///
     /// # Errors
     /// [`CoreError`].
-    pub async fn report_group(&self, gid: [u8; 16], reason: u8, messages: u32) -> Result<u32, CoreError> {
+    pub async fn report_group(
+        &self,
+        gid: [u8; 16],
+        reason: u8,
+        messages: u32,
+    ) -> Result<u32, CoreError> {
         let s = self.session()?;
         let n = s
             .actor

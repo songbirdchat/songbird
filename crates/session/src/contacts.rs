@@ -61,17 +61,26 @@ impl SavedContact {
             return None;
         }
         let v: Value = serde_json::from_str(value).ok()?;
-        let name = v["name"].as_str()?.trim().to_owned();
+        let name = v.get("name").and_then(Value::as_str)?.trim().to_owned();
         if name.is_empty() {
             return None;
         }
         Some(Self {
             id: id.to_ascii_lowercase(),
             name,
-            username: v["username"].as_str().unwrap_or_default().to_owned(),
-            notes: v["notes"].as_str().unwrap_or_default().to_owned(),
-            groups: v["groups"]
-                .as_array()
+            username: v
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            notes: v
+                .get("notes")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            groups: v
+                .get("groups")
+                .and_then(Value::as_array)
                 .map(|g| {
                     g.iter()
                         .filter_map(|x| x.as_str().map(str::to_owned))
@@ -84,7 +93,7 @@ impl SavedContact {
 
 /// Saved contacts A–Z (case ignored), the order the Contacts screen shows.
 #[must_use]
-pub fn sorted_az(mut list: Vec<SavedContact>) -> Vec<SavedContact> {
+pub(crate) fn sorted_az(mut list: Vec<SavedContact>) -> Vec<SavedContact> {
     list.sort_by(|a, b| {
         a.name
             .to_lowercase()
@@ -159,7 +168,11 @@ impl Core {
     pub fn save_contact(&self, mut contact: SavedContact) -> Result<String, CoreError> {
         let s = self.session()?;
         contact.name = contact.name.trim().to_owned();
-        contact.username = contact.username.trim().trim_start_matches('@').to_lowercase();
+        contact.username = contact
+            .username
+            .trim()
+            .trim_start_matches('@')
+            .to_lowercase();
         check(&contact)?;
         if contact.id.is_empty() {
             contact.id = wire::hex(&wire::random::<16>());
@@ -181,7 +194,8 @@ impl Core {
     /// [`CoreError`].
     pub fn delete_contact(&self, id: &str) -> Result<(), CoreError> {
         let s = self.session()?;
-        s.records.put(&format!("k/{}", id.to_ascii_lowercase()), None);
+        s.records
+            .put(&format!("k/{}", id.to_ascii_lowercase()), None);
         reload(&s.records, &self.shared().views.contacts);
         Ok(())
     }
@@ -254,7 +268,9 @@ impl Core {
     /// [`CoreError`].
     pub async fn is_blocked(&self, account: [u8; 16]) -> Result<bool, CoreError> {
         let s = self.session()?;
-        Ok(s.actor.with(move |m| m.store.is_blocked(&account)).await??)
+        Ok(s.actor
+            .with(move |m| m.store.is_blocked(&account))
+            .await??)
     }
 
     /// The accounts this account blocked.
@@ -281,7 +297,12 @@ impl Core {
     ///
     /// # Errors
     /// [`CoreError`].
-    pub async fn report(&self, account: [u8; 16], reason: u8, messages: u32) -> Result<u32, CoreError> {
+    pub async fn report(
+        &self,
+        account: [u8; 16],
+        reason: u8,
+        messages: u32,
+    ) -> Result<u32, CoreError> {
         let s = self.session()?;
         let n = s
             .actor

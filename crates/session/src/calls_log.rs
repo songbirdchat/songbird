@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::calls::{CallPhase, CallState, EndReason};
 use crate::core::{Core, CoreError};
-use crate::observable::Observable;
 use crate::kv;
+use crate::observable::Observable;
 
 /// The most calls the history keeps.
 pub const MAX_HISTORY: usize = 300;
@@ -93,7 +93,8 @@ impl Recorder {
                 None
             }
             CallPhase::Ended(reason) => {
-                let (direction, secs) = direction(reason, self.incoming, self.connected_ms, now_ms)?;
+                let (direction, secs) =
+                    direction(reason, self.incoming, self.connected_ms, now_ms)?;
                 let chat = state.group.or(state.peer)?;
                 self.call = None;
                 Some(CallRecord {
@@ -251,11 +252,9 @@ impl Core {
         let Some(link) = songbird_proto::call_link::CallLink::parse(url.trim()) else {
             return Ok(None);
         };
-        let own = self
-            .call_links()
-            .await?
-            .into_iter()
-            .find(|l| songbird_proto::call_link::CallLink::parse(&l.url).map(|x| x.root) == Some(link.root));
+        let own = self.call_links().await?.into_iter().find(|l| {
+            songbird_proto::call_link::CallLink::parse(&l.url).map(|x| x.root) == Some(link.root)
+        });
         Ok(Some(own.unwrap_or(CallLinkInfo {
             url: link.to_link(),
             name: String::new(),
@@ -296,7 +295,10 @@ mod tests {
 
     #[test]
     fn the_history_follows_the_nsh_apps_rules() {
-        assert_eq!(direction(EndReason::Missed, true, None, 9), Some((CallDirection::Missed, 0)));
+        assert_eq!(
+            direction(EndReason::Missed, true, None, 9),
+            Some((CallDirection::Missed, 0))
+        );
         assert_eq!(direction(EndReason::AnsweredElsewhere, true, None, 9), None);
         assert_eq!(
             direction(EndReason::Declined, true, None, 9),
@@ -306,7 +308,10 @@ mod tests {
             direction(EndReason::NoAnswer, false, None, 9),
             Some((CallDirection::Outgoing, 0))
         );
-        assert_eq!(direction(EndReason::Failed, false, None, 9), Some((CallDirection::Failed, 0)));
+        assert_eq!(
+            direction(EndReason::Failed, false, None, 9),
+            Some((CallDirection::Failed, 0))
+        );
         assert_eq!(
             direction(EndReason::Hangup, true, Some(1_000), 61_000),
             Some((CallDirection::Incoming, 60))
@@ -321,7 +326,10 @@ mod tests {
         let rec = r
             .see(Some(&state(1, CallPhase::Ended(EndReason::Hangup))), 32_000)
             .unwrap();
-        assert_eq!((rec.direction, rec.secs, rec.chat), (CallDirection::Outgoing, 30, [9; 16]));
+        assert_eq!(
+            (rec.direction, rec.secs, rec.chat),
+            (CallDirection::Outgoing, 30, [9; 16])
+        );
         // A new call that rang here and stopped is missed.
         assert_eq!(r.see(Some(&state(2, CallPhase::Incoming)), 40_000), None);
         let rec = r

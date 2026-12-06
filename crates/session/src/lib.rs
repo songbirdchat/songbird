@@ -48,40 +48,50 @@ pub use crate::calls::{
     CallError, CallMedia, CallPhase, CallState, Calls, EndReason, KeySource, MediaError,
     Participant, Room, RoomEvent,
 };
-pub use crate::core::{
-    Account, Config, Core, CoreError, CoreEvent, Failure, Lifecycle, StartError,
+pub use crate::calls_log::{CallDirection, CallLinkInfo, CallRecord, MAX_HISTORY, MAX_LINK_NAME};
+pub use crate::chats::MAX_LIST_CHARS;
+pub use crate::chats::{
+    CHAT_THEMES, ChatItem, ChatKind, ChatState, MAX_PINNED, MUTED_ALWAYS, SearchHit,
 };
-pub use crate::chats::{CHAT_THEMES, ChatItem, ChatKind, ChatState, MAX_PINNED, MUTED_ALWAYS, SearchHit};
 pub use crate::contacts::{DEFAULT_GROUPS, Safety, SavedContact};
+pub use crate::contacts::{MAX_NAME_CHARS as MAX_CONTACT_NAME_CHARS, MAX_NOTES_CHARS};
 pub use crate::conversation::{
     AlbumPlace, Conversation, LinkCard, MessageBody, MessageItem, PollOption, QuoteItem,
     ReactionItem, preview,
 };
+pub use crate::conversation::{MAX_OPTIONS, MAX_PAGE, MAX_QUESTION_CHARS, MAX_TEXT_CHARS};
+pub use crate::core::{
+    Account, Config, Core, CoreError, CoreEvent, Failure, Lifecycle, StartError,
+};
 pub use crate::delivery::{Delivery, Link};
+pub use crate::endpoint::{Endpoint, EndpointError};
 pub use crate::groups::{Change, GroupInfo, GroupPolicy, Member};
+pub use crate::groups::{
+    MAX_ABOUT_CHARS as MAX_GROUP_ABOUT_CHARS, MAX_START_MEMBERS,
+    MAX_TITLE_CHARS as MAX_GROUP_TITLE_CHARS,
+};
+pub use crate::http::{Http, HttpError};
 pub use crate::link::{
     DeviceInfo, LINK_SCHEME, LinkStep, MAX_DEVICE_NAME_CHARS, PasskeyAssertion, PasskeyChallenge,
     link_code, parse_link_code,
 };
-pub use crate::calls_log::{CallDirection, CallLinkInfo, CallRecord, MAX_HISTORY, MAX_LINK_NAME};
-pub use crate::media::OutgoingFile;
+pub use crate::media::{MAX_ALBUM, MAX_FILE, OutgoingFile};
 pub use crate::notify::{Notice, NoticeKind, PRIVATE_TITLE};
+pub use crate::observable::{Changes, Observable};
 pub use crate::onboarding::{Found, InviteAllowance, check_username};
+pub use crate::platform::{Platform, PlatformError, VaultKey};
 pub use crate::prefs::ServerSettings;
 pub use crate::profile::{Known, MyProfile, StatusLine};
+pub use crate::profile::{MAX_ABOUT_CHARS, MAX_NAME_CHARS, MAX_STATUS_CHARS};
 pub use crate::settings::{
     Audience, Broadcast, Disappear, LockAfter, MESSAGE_TONES, RINGTONES, Settings, ThemeChoice,
     valid_link,
 };
-/// A member's role in a group.
-pub use songbird_groups::roles::Role;
-pub use crate::endpoint::{Endpoint, EndpointError};
-pub use crate::http::{Http, HttpError};
-pub use crate::observable::{Changes, Observable};
-pub use crate::platform::{Platform, PlatformError, VaultKey};
 pub use crate::vault::VaultError;
 /// What app-core gives the app, as the core passes it on.
 pub use songbird_app_core::Error as MessengerError;
 pub use songbird_app_core::calls::HELLO_TOPIC;
 pub use songbird_app_core::messenger::Received;
 pub use songbird_app_core::store::{ChatRow, MessageRow, ReceiptTimes, Status};
+/// A member's role in a group.
+pub use songbird_groups::roles::Role;

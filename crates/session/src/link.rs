@@ -146,7 +146,8 @@ fn link_request(
     identity_seed: &[u8; 32],
     server: &str,
 ) -> Result<LinkRequest, CoreError> {
-    let auth = wire::ed25519(auth_seed).ok_or_else(|| refused("This device couldn't make a key."))?;
+    let auth =
+        wire::ed25519(auth_seed).ok_or_else(|| refused("This device couldn't make a key."))?;
     let ident = Signer::new(identity_seed);
     let mut identity_key = [0u8; 33];
     identity_key[0] = 0x05;
@@ -256,8 +257,8 @@ struct Listed {
 async fn listed(net: &crate::net::CoreNet) -> Result<Vec<Listed>, CoreError> {
     let v = answers::json(net, "GET", "/v1/devices", None).await?;
     let hexed = |x: &Value| x.as_str().and_then(wire::unhex);
-    Ok(v["devices"]
-        .as_array()
+    Ok(v.get("devices")
+        .and_then(Value::as_array)
         .map(|list| {
             list.iter()
                 .filter_map(|d| {
@@ -265,8 +266,8 @@ async fn listed(net: &crate::net::CoreNet) -> Result<Vec<Listed>, CoreError> {
                         device: hexed(&d["device"])?.try_into().ok()?,
                         auth_key: hexed(&d["auth_key"])?.try_into().ok()?,
                         identity_key: hexed(&d["identity_key"])?.try_into().ok()?,
-                        primary: d["primary"].as_bool().unwrap_or(false),
-                        pending: d["pending"].as_bool().unwrap_or(false),
+                        primary: d.get("primary").and_then(Value::as_bool).unwrap_or(false),
+                        pending: d.get("pending").and_then(Value::as_bool).unwrap_or(false),
                         confirm: hexed(&d["confirm"]).and_then(|c| c.try_into().ok()),
                     })
                 })
@@ -318,12 +319,18 @@ impl Core {
                 }
                 let api = shared.unsigned_api()?;
                 let r = api
-                    .unsigned("POST", "/v1/provisioning", None, crate::net::api_deadline(0))
+                    .unsigned(
+                        "POST",
+                        "/v1/provisioning",
+                        None,
+                        crate::net::api_deadline(0),
+                    )
                     .await
                     .map_err(|_| network())?;
                 let v = ok_json(&r)?;
-                let channel = v["channel"]
-                    .as_str()
+                let channel = v
+                    .get("channel")
+                    .and_then(Value::as_str)
                     .and_then(wire::unhex)
                     .filter(|c| !c.is_empty() && c.len() <= MAX_CHANNEL)
                     .ok_or_else(incomplete)?;
@@ -440,7 +447,9 @@ impl Core {
             .spawn(async move {
                 let _one = shared.registering.lock().await;
                 let Some(Linking::Pending(mut p)) = shared.linking.lock().await.take() else {
-                    return Err(CoreError::Invalid("no link is waiting for a PIN or passkey"));
+                    return Err(CoreError::Invalid(
+                        "no link is waiting for a PIN or passkey",
+                    ));
                 };
                 p.request.factor = factor;
                 submit(&shared, *p).await
@@ -474,7 +483,7 @@ impl Core {
             .vault()
             .and_then(|v| v.get_array::<32>(item::IDENTITY_SEED))
             .ok_or_else(|| refused("Only your main phone can link devices."))?;
-        let server = self.endpoint_name()?;
+        let server = self.endpoint_name();
         self.handle()
             .spawn(async move {
                 let identity_key =
@@ -482,12 +491,12 @@ impl Core {
                 let identity_public = wire::public(&identity_key).ok_or_else(incomplete)?;
                 // A link token and the device ID it reserves.
                 let v = answers::json(&s.net, "POST", "/v1/devices/link-token", None).await?;
-                let token = v["token"]
-                    .as_str()
+                let token = v.get("token")
+                    .and_then(Value::as_str)
                     .and_then(wire::unhex_array::<32>)
                     .ok_or_else(incomplete)?;
-                let device = v["device"]
-                    .as_str()
+                let device = v.get("device")
+                    .and_then(Value::as_str)
                     .and_then(wire::unhex_array::<16>)
                     .ok_or_else(incomplete)?;
                 let confirm_key = Zeroizing::new(wire::random::<32>());
@@ -566,15 +575,18 @@ impl Core {
             .into_iter()
             .map(|d| {
                 let this_device = d.device == me.device;
-                let name = names.get(&wire::hex(&d.device)).cloned().unwrap_or_else(|| {
-                    if this_device {
-                        "This device".to_owned()
-                    } else if d.primary {
-                        "Main phone".to_owned()
-                    } else {
-                        format!("Linked device {}", &wire::hex(&d.device)[..6])
-                    }
-                });
+                let name = names
+                    .get(&wire::hex(&d.device))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        if this_device {
+                            "This device".to_owned()
+                        } else if d.primary {
+                            "Main phone".to_owned()
+                        } else {
+                            format!("Linked device {}", &wire::hex(&d.device)[..6])
+                        }
+                    });
                 DeviceInfo {
                     id: d.device,
                     name,
@@ -650,8 +662,8 @@ impl Core {
     }
 
     /// The configured server's name.
-    fn endpoint_name(&self) -> Result<String, CoreError> {
-        Ok(self.shared().endpoint().api_name.clone())
+    fn endpoint_name(&self) -> String {
+        self.shared().endpoint().api_name.clone()
     }
 }
 
@@ -715,15 +727,38 @@ mod tests {
         };
         let r = link_request(&p, &[7; 32], &[8; 32], "api.test").expect("request");
         let tr = |c: &[u8]| {
-            link_transcript(c, "api.test", &r.token, &r.device, &r.auth_key, &r.identity_key)
-                .expect("transcript")
+            link_transcript(
+                c,
+                "api.test",
+                &r.token,
+                &r.device,
+                &r.auth_key,
+                &r.identity_key,
+            )
+            .expect("transcript")
         };
-        assert!(songbird_keys::ed25519_verify(&r.auth_key, &tr(LINK_AUTH_CONTEXT), &r.auth_sig));
+        assert!(songbird_keys::ed25519_verify(
+            &r.auth_key,
+            &tr(LINK_AUTH_CONTEXT),
+            &r.auth_sig
+        ));
         let mut x = [0u8; 32];
         x.copy_from_slice(&r.identity_key[1..]);
-        assert!(xeddsa::verify(&x, &tr(LINK_IDENTITY_CONTEXT), &r.identity_sig));
-        assert!(provisioning::confirm_ok(&[5; 32], &tr(LINK_IDENTITY_CONTEXT), &r.confirm));
-        assert!(!provisioning::confirm_ok(&[6; 32], &tr(LINK_IDENTITY_CONTEXT), &r.confirm));
+        assert!(xeddsa::verify(
+            &x,
+            &tr(LINK_IDENTITY_CONTEXT),
+            &r.identity_sig
+        ));
+        assert!(provisioning::confirm_ok(
+            &[5; 32],
+            &tr(LINK_IDENTITY_CONTEXT),
+            &r.confirm
+        ));
+        assert!(!provisioning::confirm_ok(
+            &[6; 32],
+            &tr(LINK_IDENTITY_CONTEXT),
+            &r.confirm
+        ));
         // The identity the request proves is the one the messenger will use on this device.
         let pair = songbird_app_core::crypto::X25519Pair::from_secret(&[8; 32]).expect("pair");
         assert_eq!(pair.public(), x);

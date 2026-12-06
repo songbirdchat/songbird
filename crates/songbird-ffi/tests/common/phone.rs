@@ -64,7 +64,11 @@ impl Phone {
     }
 
     /// The next event `pick` takes, within `secs`.
-    pub async fn event<T>(&mut self, secs: u64, mut pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
+    pub async fn event<T>(
+        &mut self,
+        secs: u64,
+        mut pick: impl FnMut(&CoreEvent) -> Option<T>,
+    ) -> T {
         let name = self.name;
         timeout(Duration::from_secs(secs), async {
             loop {
@@ -98,8 +102,14 @@ impl Phone {
     }
 
     /// The open conversation once `pick` takes its messages.
-    pub async fn conversation_until<R>(&self, mut pick: impl FnMut(&[MessageItem]) -> Option<R>) -> R {
-        until(&mut self.core.conversation().changes(), 30, |c| pick(&c.messages)).await
+    pub async fn conversation_until<R>(
+        &self,
+        mut pick: impl FnMut(&[MessageItem]) -> Option<R>,
+    ) -> R {
+        until(&mut self.core.conversation().changes(), 30, |c| {
+            pick(&c.messages)
+        })
+        .await
     }
 }
 
@@ -109,4 +119,3 @@ pub fn text(m: &MessageItem) -> &str {
         _ => "",
     }
 }
-

@@ -64,7 +64,11 @@ fn fresh(key: StorageKey) -> Replica {
 
 impl Records {
     /// The replica the store keeps, or a new one under a fresh storage key.
-    pub(crate) async fn load(handle: tokio::runtime::Handle, actor: Actor, net: CoreNet) -> Arc<Self> {
+    pub(crate) async fn load(
+        handle: tokio::runtime::Handle,
+        actor: Actor,
+        net: CoreNet,
+    ) -> Arc<Self> {
         let saved = actor
             .with(|m| kv::get_bytes(&m.store, kv::key::RECORDS))
             .await
@@ -353,9 +357,17 @@ impl Remote for Store<'_> {
             .call("PUT", "/v1/storage", Some(write.encode()))
             .await?;
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap_or_default();
-        match (status, v["error"].as_str()) {
-            (200, _) => Ok(WriteOutcome::Applied(v["version"].as_u64().unwrap_or(0))),
-            (409, Some("version")) => Ok(WriteOutcome::Conflict(v["version"].as_u64().unwrap_or(0))),
+        match (status, v.get("error").and_then(serde_json::Value::as_str)) {
+            (200, _) => Ok(WriteOutcome::Applied(
+                v.get("version")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+            )),
+            (409, Some("version")) => Ok(WriteOutcome::Conflict(
+                v.get("version")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+            )),
             (409, Some("full")) => Ok(WriteOutcome::Full),
             _ => Err(SyncError::Remote),
         }
@@ -364,7 +376,7 @@ impl Remote for Store<'_> {
 
 /// What a sync failure means, in words a screen can show.
 #[must_use]
-pub fn explain(e: SyncError) -> &'static str {
+pub(crate) fn explain(e: SyncError) -> &'static str {
     match e {
         SyncError::Remote => "Settings couldn't sync: the server isn't reachable.",
         SyncError::Full => "Settings couldn't sync: your settings storage is full.",

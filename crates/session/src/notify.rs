@@ -167,7 +167,11 @@ fn facts(
     let row = m.store.chats().ok()?.into_iter().find(|c| c.id == *chat)?;
     let title = if row.group {
         let t = m.group_title(chat).unwrap_or_default();
-        if t.trim().is_empty() { "Group".to_owned() } else { t }
+        if t.trim().is_empty() {
+            "Group".to_owned()
+        } else {
+            t
+        }
     } else {
         profile::display_name(&names, chat)
     };
@@ -240,7 +244,16 @@ pub(crate) async fn for_call(
     chat: [u8; 16],
     video: bool,
 ) -> Option<Notice> {
-    notice(actor, records, views, focus, chat, chat, Event::Call { video }).await
+    notice(
+        actor,
+        records,
+        views,
+        focus,
+        chat,
+        chat,
+        Event::Call { video },
+    )
+    .await
 }
 
 async fn notice(
@@ -352,7 +365,15 @@ mod tests {
             notify_calls: false,
             ..Settings::default()
         };
-        assert!(decide(&Event::Call { video: false }, &chat(false, false), &off, false).is_none());
+        assert!(
+            decide(
+                &Event::Call { video: false },
+                &chat(false, false),
+                &off,
+                false
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -376,7 +397,10 @@ mod tests {
             ..Settings::default()
         };
         let n = decide(&msg("secret"), &chat(false, false), &s, false).unwrap();
-        assert_eq!((n.title.as_str(), n.body.as_str()), (PRIVATE_TITLE, "New message"));
+        assert_eq!(
+            (n.title.as_str(), n.body.as_str()),
+            (PRIVATE_TITLE, "New message")
+        );
         assert!(n.silent);
         let locked = ChatFacts {
             locked: true,

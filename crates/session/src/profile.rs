@@ -220,8 +220,12 @@ pub(crate) async fn adopt(
     {
         let _ = actor
             .with(move |m| {
-                let same = m.profile_key().ok().is_some_and(|k| *k == key);
-                if same { Ok(()) } else { m.store.put_secret(PROFILE_KEY, &key) }
+                let same = m.profile_key().is_ok_and(|k| *k == key);
+                if same {
+                    Ok(())
+                } else {
+                    m.store.put_secret(PROFILE_KEY, &key)
+                }
             })
             .await;
     }
@@ -275,12 +279,19 @@ async fn server_version(net: &CoreNet, account: &[u8; 16]) -> Option<u64> {
     if r.status != 200 {
         return None;
     }
-    serde_json::from_slice::<serde_json::Value>(&r.body).ok()?["version"].as_u64()
+    serde_json::from_slice::<serde_json::Value>(&r.body)
+        .ok()?
+        .get("version")?
+        .as_u64()
 }
 
 /// Fetches `account`'s profile and opens it with the key they shared: (name, about, status,
 /// photo). `None` when it can't be fetched or opened (no key yet, an older key).
-pub(crate) async fn fetch(net: &CoreNet, account: &[u8; 16], key: &[u8; 32]) -> Option<ProfilePlain> {
+pub(crate) async fn fetch(
+    net: &CoreNet,
+    account: &[u8; 16],
+    key: &[u8; 32],
+) -> Option<ProfilePlain> {
     let body = serde_json::json!({ "account": wire::hex(account) })
         .to_string()
         .into_bytes();
@@ -293,15 +304,16 @@ pub(crate) async fn fetch(net: &CoreNet, account: &[u8; 16], key: &[u8; 32]) -> 
         return None;
     }
     let v: serde_json::Value = serde_json::from_slice(&r.body).ok()?;
-    let version = v["version"].as_u64()?;
-    let blob = v["profile"].as_str().and_then(wire::unhex)?;
-    match content::open(key, version, &blob) {
-        Ok(p) => Some(p),
-        Err(_) => {
-            log::info!("a contact's profile doesn't open with the key they shared");
-            None
-        }
+    let version = v.get("version").and_then(serde_json::Value::as_u64)?;
+    let blob = v
+        .get("profile")
+        .and_then(serde_json::Value::as_str)
+        .and_then(wire::unhex)?;
+    let opened = content::open(key, version, &blob).ok();
+    if opened.is_none() {
+        log::info!("a contact's profile doesn't open with the key they shared");
     }
+    opened
 }
 
 /// Keeps what `p` says about `account`.
