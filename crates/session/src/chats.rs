@@ -63,6 +63,9 @@ pub struct ChatState {
     pub theme: u8,
     /// The custom lists it is in.
     pub lists: Vec<String>,
+    /// The chat scene: an installed Scene pack drawn faintly behind the messages (MSG-13,
+    /// MSG-64); `None` for none.
+    pub scene: Option<[u8; 16]>,
 }
 
 impl ChatState {
@@ -84,7 +87,10 @@ impl ChatState {
                 .map(|l| l.replace([';', ','], " "))
                 .collect::<Vec<_>>()
                 .join(",")
-        )
+        ) + &self
+            .scene
+            .map(|p| format!(";s={}", wire::hex(&p)))
+            .unwrap_or_default()
     }
 
     /// Applies a record's value; unknown or bad fields are left alone.
@@ -113,6 +119,7 @@ impl ChatState {
                         self.theme = t;
                     }
                 }
+                "s" => self.scene = wire::unhex_array::<16>(val),
                 "l" => {
                     self.lists = val
                         .split(',')
@@ -453,6 +460,31 @@ impl Core {
         }
         self.edit_state(chat, |st| {
             st.theme = theme;
+            Ok(())
+        })
+    }
+
+    /// Sets `chat`'s scene (MSG-64): an installed Scene pack, or none. Synced to this account's
+    /// devices, as the theme is.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for a pack that isn't an installed Scene pack.
+    pub async fn set_chat_scene(
+        &self,
+        chat: [u8; 16],
+        pack: Option<[u8; 16]>,
+    ) -> Result<(), CoreError> {
+        if let Some(id) = pack
+            && !self
+                .packs()
+                .await?
+                .iter()
+                .any(|p| p.id == id && p.kind == crate::stickers::PackKind::Scene)
+        {
+            return Err(CoreError::Invalid("that scene isn't installed"));
+        }
+        self.edit_state(chat, |st| {
+            st.scene = pack;
             Ok(())
         })
     }
@@ -838,9 +870,19 @@ mod tests {
             favourite: true,
             theme: 4,
             lists: vec!["Work".into(), "Family".into()],
+            scene: None,
         };
         let v = s.encode();
         assert_eq!(v, "a=1;p=0;m=1234;u=1;f=1;t=4;l=Family,Work");
+        let with_scene = ChatState {
+            scene: Some([0xab; 16]),
+            ..s.clone()
+        };
+        let mut back = ChatState::default();
+        back.apply(&with_scene.encode());
+        assert_eq!(back.scene, Some([0xab; 16]));
+        back.apply("s=");
+        assert_eq!(back.scene, None);
         let mut d = ChatState::default();
         d.apply(&format!("{v};z=7"));
         assert_eq!(d.lists, vec!["Family".to_owned(), "Work".to_owned()]);

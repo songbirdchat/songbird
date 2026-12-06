@@ -158,6 +158,8 @@ pub struct ChatEntry {
     pub verified: bool,
     /// Unread messages mentioning this account's `@username` (groups).
     pub mentions: u32,
+    /// The chat scene: an installed Scene pack's id (16 bytes), drawn behind the messages.
+    pub scene: Option<Vec<u8>>,
 }
 
 impl From<core::ChatItem> for ChatEntry {
@@ -186,6 +188,7 @@ impl From<core::ChatItem> for ChatEntry {
             timer_secs: c.timer_secs,
             verified: c.verified,
             mentions: c.mentions,
+            scene: c.state.scene.map(|p| p.to_vec()),
         }
     }
 }
@@ -2159,6 +2162,18 @@ impl SongbirdCore {
         Ok(self
             .core()?
             .set_chat_theme(id16(&chat, "the chat")?, theme)?)
+    }
+
+    /// Sets a chat's scene (an installed Scene pack's id), or none (MSG-64).
+    pub async fn set_chat_scene(
+        &self,
+        chat: Vec<u8>,
+        pack: Option<Vec<u8>>,
+    ) -> Result<(), CoreFailure> {
+        let chat = id16(&chat, "the chat")?;
+        let pack = pack.map(|p| id16(&p, "the pack")).transpose()?;
+        self.on_core(move |core| async move { core.set_chat_scene(chat, pack).await })
+            .await
     }
 
     /// The conversation themes' names, in the picker's order.
