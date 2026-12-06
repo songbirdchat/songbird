@@ -490,6 +490,29 @@ pub enum CoreEvent {
     Lagged,
     /// Something to show as a notification (the notification rules decided it).
     Notice { notice: Notification },
+    /// Something about this account's security to show at once.
+    Security { alert: SecurityAlert },
+}
+
+/// Something about this account's security the user should know at once.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityAlert {
+    /// `count` new devices were linked to this account: if it wasn't the user, remove them in
+    /// Linked devices.
+    NewDevices { count: u32 },
+    /// Songbird's key log contradicts itself: the server may show this account something
+    /// others don't see. Check safety numbers in person.
+    KeyLogFork,
+}
+
+impl From<songbird_session::SecurityAlert> for SecurityAlert {
+    fn from(a: songbird_session::SecurityAlert) -> Self {
+        match a {
+            songbird_session::SecurityAlert::NewDevices { count } => Self::NewDevices { count },
+            songbird_session::SecurityAlert::KeyLogFork => Self::KeyLogFork,
+        }
+    }
 }
 
 /// What a notification is about.
@@ -539,6 +562,7 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
         match e {
             E::Published => Self::Published,
             E::Notice(n) => Self::Notice { notice: n.into() },
+            E::Security(a) => Self::Security { alert: a.into() },
             E::Received(r) => match r {
                 Received::Message(m) => Self::Message { message: m.into() },
                 Received::Status { id, status } => Self::Status {

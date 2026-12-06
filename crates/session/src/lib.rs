@@ -37,6 +37,7 @@ mod platform;
 mod prefs;
 mod profile;
 mod records;
+mod security;
 mod services;
 mod settings;
 mod vault;
@@ -82,6 +83,7 @@ pub use crate::observable::{Changes, Observable};
 pub use crate::onboarding::{Found, InviteAllowance, check_username};
 pub use crate::platform::{Platform, PlatformError, VaultKey};
 pub use crate::prefs::ServerSettings;
+pub use crate::security::{ChatNotice, ChatNoticeKind, SecurityAlert};
 pub use crate::profile::{Known, MyProfile, StatusLine};
 pub use crate::profile::{MAX_ABOUT_CHARS, MAX_NAME_CHARS, MAX_STATUS_CHARS};
 pub use crate::settings::{

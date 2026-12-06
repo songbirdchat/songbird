@@ -43,6 +43,8 @@ pub(crate) struct Views {
     pub(crate) focus: crate::notify::Focus,
     /// Whether the link in use is mobile or metered (auto-download).
     pub(crate) metered: crate::autoload::Metered,
+    /// The key log contradicted itself this session (security notices).
+    pub(crate) key_log_forked: Observable<bool>,
     dirty: Notify,
 }
 
@@ -58,6 +60,7 @@ impl Views {
             calls: Observable::new(Vec::new()),
             focus: crate::notify::Focus::default(),
             metered: crate::autoload::Metered::default(),
+            key_log_forked: Observable::new(false),
             dirty: Notify::new(),
         })
     }
@@ -82,5 +85,6 @@ impl Views {
         self.sync_problem.set(None);
         self.conversation.set(Conversation::default());
         self.calls.set(Vec::new());
+        self.key_log_forked.set(false);
     }
 }

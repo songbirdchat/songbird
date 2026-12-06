@@ -599,6 +599,9 @@ pub struct Conversation {
     pub chat: Option<[u8; 16]>,
     /// Its latest messages, oldest first.
     pub messages: Vec<MessageItem>,
+    /// Security lines from the oldest of those on (all of them while the chat holds fewer
+    /// than the window), oldest first: the screen places them among the messages by time.
+    pub notices: Vec<crate::security::ChatNotice>,
     /// How many of the latest it holds.
     pub window: u32,
 }
@@ -625,15 +628,23 @@ pub(crate) async fn refresh(
     let built = actor
         .with(move |m| {
             let rows = m.store.messages(&chat, None, window)?;
-            items(m, rows, &starred)
+            // A full window may have older messages, and older lines with them.
+            let since = if rows.len() >= usize::try_from(window).unwrap_or(usize::MAX) {
+                rows.first().map_or(0, |r| r.stored_ms)
+            } else {
+                0
+            };
+            let notices = crate::security::lines(m, &chat, since)?;
+            Ok::<_, songbird_app_core::Error>((items(m, rows, &starred)?, notices))
         })
         .await;
-    if let Ok(Ok(messages)) = built {
+    if let Ok(Ok((messages, notices))) = built {
         view.update(|v| {
-            if v.chat != Some(chat) || v.messages == messages {
+            if v.chat != Some(chat) || (v.messages == messages && v.notices == notices) {
                 return false;
             }
             v.messages = messages;
+            v.notices = notices;
             true
         });
     }
@@ -678,6 +689,7 @@ impl Core {
         view.set(Conversation {
             chat: Some(chat),
             messages: Vec::new(),
+            notices: Vec::new(),
             window: window.clamp(1, MAX_PAGE),
         });
         refresh(&s.actor, &s.records, view).await;

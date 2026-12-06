@@ -1675,18 +1675,28 @@ impl<N: Net> Messenger<N> {
         let _ = self.send_own(Body::Sync(sync)).await;
     }
 
+    /// Sends `body` to this account's other devices. The list is fetched when none is kept (a
+    /// device just linked), and fetched again once when the server says it changed (another
+    /// device was linked or removed since): the device then knows, and notices, its new devices.
     async fn send_own(&mut self, body: Body) -> Result<()> {
         let me = self.local.account;
-        let mine: Vec<_> = self
-            .store
-            .devices(&me)?
-            .into_iter()
-            .filter(|(d, _)| *d != self.local.device)
-            .collect();
-        if mine.is_empty() {
-            return Ok(());
+        let this = self.local.device;
+        let mut force = false;
+        loop {
+            let mine: Vec<_> = self
+                .devices_of(&me, force)
+                .await?
+                .into_iter()
+                .filter(|(d, _)| *d != this)
+                .collect();
+            if mine.is_empty() {
+                return Ok(());
+            }
+            match self.send_silent(&me, &mine, body.clone()).await {
+                Err(Error::Server(409)) if !force => force = true,
+                other => return other,
+            }
         }
-        self.send_silent(&me, &mine, body).await
     }
 
     async fn send_silent(
@@ -1739,7 +1749,12 @@ impl<N: Net> Messenger<N> {
         };
         match self.net.send(*random::<16>()?, hints, recipients).await? {
             SendStatus::Accepted => Ok(()),
-            _ => Err(Error::Server(0)),
+            // The devices changed: stale sessions go; the caller may fetch the list and retry.
+            SendStatus::DeviceMismatch(m) => {
+                self.on_mismatch(to, &m)?;
+                Err(Error::Server(409))
+            }
+            SendStatus::Rejected { .. } => Err(Error::Server(0)),
         }
     }
 

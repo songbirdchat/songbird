@@ -17,7 +17,7 @@ use crate::delivery::Link;
 use crate::net::CoreNet;
 use crate::records::{self, Records};
 use crate::views::Views;
-use crate::{chats, contacts, conversation, groups, kv, notify, prefs, profile};
+use crate::{chats, contacts, conversation, groups, kv, notify, prefs, profile, security};
 
 /// How often the views are rebuilt with nothing else happening.
 const TICK: Duration = Duration::from_secs(60);
@@ -78,11 +78,13 @@ pub(crate) async fn start(
     }
     views.touch();
 
-    // The views, rebuilt after changes (coalesced) and every minute.
+    // The views, rebuilt after changes (coalesced) and every minute, with the security
+    // notices app-core queued meanwhile.
     {
         let weak_actor = actor.downgrade();
         let weak_records = Arc::downgrade(records);
         let views = Arc::clone(&views);
+        let events = shared.events.clone();
         shared.handle.spawn(async move {
             loop {
                 let ticked = tokio::time::timeout(TICK, views.wait_dirty())
@@ -96,6 +98,8 @@ pub(crate) async fn start(
                     // Disappearing messages whose time came go now.
                     let _ = actor.with(|m| m.expire_messages().map(|_| ())).await;
                 }
+                let alerts = security::drain(&actor, &views).await;
+                security::announce(&events, alerts);
                 chats::refresh(&actor, &records, &views.chats).await;
                 conversation::refresh(&actor, &records, &views.conversation).await;
             }

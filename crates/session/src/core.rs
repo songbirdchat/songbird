@@ -146,6 +146,8 @@ pub enum CoreEvent {
     Published,
     /// Something to show as a notification, decided by the notification rules.
     Notice(crate::notify::Notice),
+    /// Something about this account's security to show at once (security notices).
+    Security(crate::security::SecurityAlert),
 }
 
 /// The core's vault items.

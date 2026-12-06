@@ -448,6 +448,9 @@ pub struct ConversationView {
     pub chat: Option<Vec<u8>>,
     /// Its latest messages, oldest first.
     pub messages: Vec<MessageEntry>,
+    /// Security lines from the oldest of those on, oldest first: placed among the messages
+    /// by time.
+    pub security: Vec<SecurityLine>,
 }
 
 impl From<core::Conversation> for ConversationView {
@@ -455,8 +458,52 @@ impl From<core::Conversation> for ConversationView {
         Self {
             chat: c.chat.map(|c| c.to_vec()),
             messages: c.messages.into_iter().map(MessageEntry::from).collect(),
+            security: c.notices.into_iter().map(SecurityLine::from).collect(),
         }
     }
+}
+
+/// What a security line in a chat says.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityLineKind {
+    /// They linked `count` new devices: their safety number changed.
+    NewDevices { count: u32 },
+    /// Songbird's key log doesn't match the devices the server lists for them: check the
+    /// safety number before sharing anything sensitive.
+    KeyLogMismatch,
+}
+
+/// A security line in a chat (this device's own, never sent).
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecurityLine {
+    /// When this device noticed it (ms).
+    pub at_ms: u64,
+    /// What it says.
+    pub kind: SecurityLineKind,
+}
+
+impl From<core::ChatNotice> for SecurityLine {
+    fn from(n: core::ChatNotice) -> Self {
+        Self {
+            at_ms: n.at_ms,
+            kind: match n.kind {
+                core::ChatNoticeKind::NewDevices { count } => {
+                    SecurityLineKind::NewDevices { count }
+                }
+                core::ChatNoticeKind::KeyLogMismatch => SecurityLineKind::KeyLogMismatch,
+            },
+        }
+    }
+}
+
+/// Whether the key log contradicted itself this session, as its stream says it.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyLogState {
+    /// A fork: the server may show this account something others don't see.
+    pub forked: bool,
 }
 
 /// Who read or got a message, and when.
@@ -1195,6 +1242,7 @@ pub(crate) struct Streams {
     contacts: Arc<EventSubscription<ContactList>>,
     sync: Arc<EventSubscription<SyncProblem>>,
     calls: Arc<EventSubscription<CallHistory>>,
+    key_log: Arc<EventSubscription<KeyLogState>>,
 }
 
 impl Streams {
@@ -1207,6 +1255,7 @@ impl Streams {
             contacts: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             sync: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             calls: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+            key_log: Arc::new(EventSubscription::new(STREAM_BUFFER)),
         }
     }
 
@@ -1241,6 +1290,12 @@ impl Streams {
         feed(core, core.sync_problem().changes(), &self.sync, |problem| {
             SyncProblem { problem }
         });
+        feed(
+            core,
+            core.key_log_forked().changes(),
+            &self.key_log,
+            |forked| KeyLogState { forked },
+        );
     }
 }
 
@@ -1422,6 +1477,7 @@ impl SongbirdCore {
             ConversationView {
                 chat: None,
                 messages: Vec::new(),
+                security: Vec::new(),
             },
             |c| c.conversation().get().into(),
         )
@@ -1480,6 +1536,19 @@ impl SongbirdCore {
     #[ffi_stream(item = SyncProblem)]
     pub fn sync_problems(&self) -> Arc<EventSubscription<SyncProblem>> {
         Arc::clone(&self.views.sync)
+    }
+
+    /// Whether the key log contradicted itself this session.
+    pub fn key_log(&self) -> KeyLogState {
+        KeyLogState {
+            forked: self.core().is_ok_and(|c| c.key_log_forked().get()),
+        }
+    }
+
+    /// The key log's state from now on.
+    #[ffi_stream(item = KeyLogState)]
+    pub fn key_log_states(&self) -> Arc<EventSubscription<KeyLogState>> {
+        Arc::clone(&self.views.key_log)
     }
 
     // ---------------------------------------------------------------- onboarding

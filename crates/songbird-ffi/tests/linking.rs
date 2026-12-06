@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use common::phone::{Phone, text};
 use common::{random_key, servers, until};
-use songbird_session::{CoreError, CoreEvent, Found, Link, LinkStep, Received};
+use songbird_session::{
+    ChatNoticeKind, CoreError, CoreEvent, Found, Link, LinkStep, Received, SecurityAlert,
+};
 use tokio::time::timeout;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -155,7 +157,7 @@ async fn the_phone_links_a_desktop_that_never_registers() {
 
     // With a two-step PIN, a second desktop needs it: the wrong one is refused, the right one
     // links. That desktop then logs itself out.
-    let desk2 = Phone::start("ana's laptop", data.path().join("desk2"), ep).await;
+    let mut desk2 = Phone::start("ana's laptop", data.path().join("desk2"), ep).await;
     ana.core.set_pin("482915".into()).await.unwrap();
     assert!(matches!(
         desk.core.set_pin("123456".into()).await,
@@ -184,6 +186,44 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     };
     assert_eq!(d2.id, a.id);
     assert_eq!(ana.core.devices().await.unwrap().len(), 3);
+
+    // Security notices (GAP-3): the laptop writes to Ben, whose chat with Ana then says she
+    // linked a new device; Ana's desktop is told a device joined the account.
+    desk2
+        .event(30, |e| (*e == CoreEvent::Published).then_some(()))
+        .await;
+    ben.core.open_chat(a.id, 50).await.unwrap();
+    let fresh = desk2
+        .core
+        .send_text(b.id, "from the laptop".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(ben.receives(a.id).await, fresh);
+    let line = until(&mut ben.core.conversation().changes(), 90, |c| {
+        c.notices.first().copied()
+    })
+    .await;
+    assert_eq!(line.kind, ChatNoticeKind::NewDevices { count: 1 });
+    let copy = timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(Some(m)) = desk.core.message(a.id, fresh).await {
+                return m;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the desktop got the laptop's copy");
+    assert!(copy.mine);
+    let alert = desk
+        .event(90, |e| match e {
+            CoreEvent::Security(a) => Some(*a),
+            _ => None,
+        })
+        .await;
+    assert_eq!(alert, SecurityAlert::NewDevices { count: 1 });
+    assert!(!desk.core.key_log_forked().get());
+    ben.core.close_chat();
     ana.core.clear_pin().await.unwrap();
     assert!(matches!(
         ana.core.forget_this_device(),

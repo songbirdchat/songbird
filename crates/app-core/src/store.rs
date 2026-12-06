@@ -62,7 +62,7 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
 }
 
 /// The schema version this code writes.
-pub const SCHEMA: i64 = 11;
+pub const SCHEMA: i64 = 12;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -449,6 +449,17 @@ impl Store {
                    answer INTEGER NOT NULL, counter INTEGER NOT NULL,
                    PRIMARY KEY (author, id, responder));
                  PRAGMA user_version = 11;",
+            ))?;
+            db(tx.commit())?;
+        }
+        if v < 12 {
+            // Security lines in a chat (GAP-3, D-0218): this device's own, never sent or synced.
+            let tx = db(self.db.transaction())?;
+            db(tx.execute_batch(
+                "CREATE TABLE chat_notices (chat BLOB NOT NULL, at_ms INTEGER NOT NULL,
+                   kind INTEGER NOT NULL, count INTEGER NOT NULL);
+                 CREATE INDEX chat_notices_by_chat ON chat_notices (chat, at_ms);
+                 PRAGMA user_version = 12;",
             ))?;
             db(tx.commit())?;
         }
@@ -877,6 +888,7 @@ impl Store {
             "franks",
             "poll_votes",
             "poll_closes",
+            "rsvps",
         ] {
             db(tx.execute(
                 &format!(
@@ -885,7 +897,7 @@ impl Store {
                 [&chat[..]],
             ))?;
         }
-        for table in ["messages", "pins", "outbox"] {
+        for table in ["messages", "pins", "outbox", "chat_notices"] {
             db(tx.execute(&format!("DELETE FROM {table} WHERE chat = ?1"), [&chat[..]]))?;
         }
         if keep {
@@ -919,6 +931,7 @@ impl Store {
             "franks",
             "poll_votes",
             "poll_closes",
+            "rsvps",
             "pins",
             "messages",
         ] {
@@ -1092,6 +1105,39 @@ impl Store {
         rows.map(|r| {
             let (a, x) = db(r)?;
             Ok((arr16(&a)?, x))
+        })
+        .collect()
+    }
+
+    /// Keeps a security line for `chat` (GAP-3): `kind` and `count` as the session reads them.
+    /// The newest 100 of a chat are kept.
+    pub fn add_chat_notice(&self, chat: &[u8; 16], at_ms: u64, kind: u8, count: u32) -> Result<()> {
+        let at = i64::try_from(at_ms).unwrap_or(i64::MAX);
+        db(self.db.execute(
+            "INSERT INTO chat_notices (chat, at_ms, kind, count) VALUES (?1, ?2, ?3, ?4)",
+            params![&chat[..], at, kind, count],
+        ))?;
+        db(self.db.execute(
+            "DELETE FROM chat_notices WHERE chat = ?1 AND rowid NOT IN
+               (SELECT rowid FROM chat_notices WHERE chat = ?1 ORDER BY at_ms DESC LIMIT 100)",
+            [&chat[..]],
+        ))?;
+        Ok(())
+    }
+
+    /// `chat`'s security lines since `since_ms`, oldest first: (`at_ms`, kind, count).
+    pub fn chat_notices(&self, chat: &[u8; 16], since_ms: u64) -> Result<Vec<(u64, u8, u32)>> {
+        let since = i64::try_from(since_ms).unwrap_or(i64::MAX);
+        let mut st = db(self.db.prepare(
+            "SELECT at_ms, kind, count FROM chat_notices WHERE chat = ?1 AND at_ms >= ?2
+             ORDER BY at_ms",
+        ))?;
+        let rows = db(st.query_map(params![&chat[..], since], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, u8>(1)?, r.get::<_, u32>(2)?))
+        }))?;
+        rows.map(|r| {
+            let (at, kind, count) = db(r)?;
+            Ok((u64::try_from(at).unwrap_or(0), kind, count))
         })
         .collect()
     }
@@ -2013,6 +2059,27 @@ mod tests {
     }
 
     #[test]
+    fn security_lines_are_kept_per_chat_and_go_with_it() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let (chat, other) = ([3; 16], [4; 16]);
+        s.add_chat_notice(&chat, 10, 1, 2).unwrap();
+        s.add_chat_notice(&chat, 20, 2, 0).unwrap();
+        s.add_chat_notice(&other, 15, 1, 1).unwrap();
+        assert_eq!(s.chat_notices(&chat, 0).unwrap(), [(10, 1, 2), (20, 2, 0)]);
+        assert_eq!(s.chat_notices(&chat, 11).unwrap(), [(20, 2, 0)]);
+        // The newest 100 stay.
+        for at in 100..250 {
+            s.add_chat_notice(&chat, at, 1, 1).unwrap();
+        }
+        let kept = s.chat_notices(&chat, 0).unwrap();
+        assert_eq!(kept.len(), 100);
+        assert_eq!(kept.first().map(|k| k.0), Some(150));
+        s.clear_chat(&chat).unwrap();
+        assert_eq!(s.chat_notices(&chat, 0).unwrap(), []);
+        assert_eq!(s.chat_notices(&other, 0).unwrap().len(), 1);
+    }
+
+    #[test]
     fn requests_are_accepted_once_written_to_and_old_accounts_stay_accepted() {
         let mut s = Store::memory(&[1; 32]).unwrap();
         let (stranger, friend) = ([5; 16], [6; 16]);
@@ -2036,6 +2103,7 @@ mod tests {
              DROP TABLE pending_media;
              DROP TABLE group_outbox;
              DROP TABLE rsvps;
+             DROP TABLE chat_notices;
              PRAGMA user_version = 7;",
         )
         .unwrap();

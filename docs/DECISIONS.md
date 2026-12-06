@@ -199,6 +199,43 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0218 — Security notices: chat lines kept on the device, account alerts always (GAP-3)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: owner (direction: every §15 gap implemented, no inert settings), agent (design)
+- Context: GAP-3. app-core queues key-transparency and device-list notices (D-0168:
+  `NewDevices`, `ListNotInLog`, `Fork`), but the PHX core never took them. In the NSH app the
+  "Security notifications" switch changed nothing. Two more things kept a linked device from
+  noticing its own account's new devices:
+  - the session opens app-core with no system key, so the server's signed `DeviceListChanged`
+    is dropped. That was already so in the NSH app; pinning the system key is left open;
+  - a linked device sent its sync copies only to the own devices it had stored (none, just
+    after linking), and a device mismatch on them was never refreshed.
+- Decision:
+  - **Chat lines.** A contact's new devices become a line in your direct chat with them, only
+    while Security notifications is on. A device list the key log doesn't vouch for becomes a
+    line whatever the setting: it may mean the server lies about someone's devices, and no
+    switch should hide that. A line goes only into a direct chat that already exists, as in the
+    NSH app.
+  - **Where lines live.** Migration 12 adds `chat_notices` to app-core's store (chat, time,
+    kind, count), keeping the newest 100 per chat. They are this device's own: never sent or
+    synced, and removed when the chat is cleared or deleted. The conversation carries them in
+    `notices`, from its oldest loaded message on. The screen places them by time.
+  - **Account alerts.** This account's own new devices and a key-log fork are always
+    `CoreEvent::Security`. A fork also stays in `key_log_forked` for the session.
+  - **When.** The views loop takes the notices on each rebuild: after any change, and every
+    minute.
+  - **Own devices.** `send_own` fetches this account's list when none is kept. When the server
+    reports a mismatch, it fetches the list again and retries once, as ordinary sends do. So a
+    linked device gets its sync copies to a new device right, and notices that device.
+  - **Also.** Deleting a message or a chat now deletes its RSVPs (D-0217 left them).
+- Consequences: the wire is unchanged, and the store gains one table. The NSH app keeps its own
+  `show_notices`, and its sync copies now reach a newly linked device. `linking.rs` checks a
+  new laptop's copy reaching the desktop, Ben's chat line, and the desktop's alert. The store
+  test checks the 100-line cap and clearing. Pinning the server's system key (so
+  `DeviceListChanged` and "key packages low" work) is left for a later milestone.
+
 ## D-0217 — Event answers (RSVPs) are kept in app-core's store (GAP-16)
 
 - Date: 2026-12-06
