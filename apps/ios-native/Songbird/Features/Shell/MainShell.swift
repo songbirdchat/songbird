@@ -199,8 +199,19 @@ struct MainShell: View {
         }
     }
 
+    /// The tab bar's selection: choosing the tab that's already showing takes it back to its
+    /// first page (SH-3), as every iOS app's tab bar does.
+    private var selection: Binding<Tab> {
+        Binding(get: { nav.tab }, set: { chosen in
+            if chosen == nav.tab, !(nav.paths[chosen] ?? []).isEmpty {
+                withAnimation { nav.paths[chosen] = [] }
+            }
+            nav.tab = chosen
+        })
+    }
+
     private var tabs: some View {
-        TabView(selection: $nav.tab) {
+        TabView(selection: selection) {
             ForEach(Tab.allCases, id: \.self) { tab in
                 Group {
                     if wide {
