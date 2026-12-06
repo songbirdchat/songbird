@@ -1611,7 +1611,9 @@ impl<N: Net> Messenger<N> {
             let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
             self.deliver(idem, &chat, &id, &content).await?;
         }
-        self.flush_group_outbox().await
+        self.flush_group_outbox().await?;
+        // Leaves whose commit failed when they arrived (D-0220).
+        self.commit_pending_all().await
     }
 
     async fn deliver(

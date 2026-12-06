@@ -1068,7 +1068,6 @@ pub struct AppSettings {
     /// The default disappearing timer for new chats (s; 0 off).
     pub default_timer_secs: u32,
     pub link_previews: bool,
-    pub protect_ip_in_calls: bool,
     pub security_notifications: bool,
     pub discoverable: bool,
     pub message_requests: bool,
@@ -1130,7 +1129,6 @@ impl From<core::Settings> for AppSettings {
             typing_indicators: s.typing_indicators,
             default_timer_secs: s.default_timer.map_or(0, core::Disappear::secs),
             link_previews: s.link_previews,
-            protect_ip_in_calls: s.protect_ip_in_calls,
             security_notifications: s.security_notifications,
             discoverable: s.discoverable,
             message_requests: s.message_requests,
@@ -1209,7 +1207,6 @@ impl TryFrom<AppSettings> for core::Settings {
             typing_indicators: s.typing_indicators,
             default_timer,
             link_previews: s.link_previews,
-            protect_ip_in_calls: s.protect_ip_in_calls,
             security_notifications: s.security_notifications,
             discoverable: s.discoverable,
             message_requests: s.message_requests,

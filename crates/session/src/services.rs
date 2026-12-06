@@ -97,6 +97,10 @@ pub(crate) async fn start(
                 if ticked {
                     // Disappearing messages whose time came go now.
                     let _ = actor.with(|m| m.expire_messages().map(|_| ())).await;
+                    // A leave whose commit the server's budget refused goes again (D-0220).
+                    let _ = actor
+                        .run(|m| Box::pin(async move { m.commit_pending_all().await }))
+                        .await;
                 }
                 let alerts = security::drain(&actor, &views).await;
                 security::announce(&events, alerts);

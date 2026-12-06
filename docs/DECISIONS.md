@@ -199,6 +199,32 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0220 — The core drops the IP setting, and retries a leave's commit
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent, following D-0177 and D-0214
+- Context: two loose ends of M2. First, the session's settings still stored
+  `protect_ip_in_calls`, an NSH-era toggle that nothing read. D-0177 already turned it into a
+  plain statement in the app: every call's media goes through Songbird's call server, so nobody
+  in a call sees anyone else's IP. Second, D-0214 left a leave's commit unretried: it runs once,
+  on receipt, and its error (a 429 from the per-device commit budget, or no connection) was
+  dropped.
+- Decision:
+  - **The IP setting goes.** `AppSettings` loses `protect_ip_in_calls`, in the session and in
+    the FFI. The settings screens (M3) show D-0177's statement and store nothing. A stored
+    `s/protect_ip` key is ignored. Forcing relay-only ICE through TURN would hide the IP from
+    the SFU node, but not from Songbird's own TURN, and costs latency. It's not offered.
+  - **A leave's commit is retried.** openmls keeps a received `SelfRemove` among the group's
+    pending proposals until a commit takes it in. app-core's `commit_pending_all` commits every
+    group's pending proposals. It runs after each reconnect's flush (`flush_queued`, in app-core,
+    so the NSH host gets it too) and on the core's 60-second tick. It stops at the first network
+    failure. A group with nothing pending costs one store read.
+- Consequences: no change on the wire or in what members accept. Two members retrying the same
+  leave race as any two commits do: the server takes one, and the other device's proposal is
+  gone once it processes that commit. The stack test can't force a 429, so the retry path is
+  checked by the existing leave tests running it on every reconnect, not by a failure.
+
 ## D-0219 — Uploads show how far they've gone, and go on after a reconnect (GAP-24)
 
 - Date: 2026-12-06

@@ -424,6 +424,28 @@ impl<N: Net> Messenger<N> {
         self.commit(gid, Vec::new(), leaves, Some(line)).await
     }
 
+    /// Commits every group's queued proposals: a member's leave whose commit failed when it
+    /// arrived (the server's commit budget answered 429, or there was no connection) is kept in
+    /// the group's state, and goes now (D-0220). Stops at the first network failure.
+    pub async fn commit_pending_all(&mut self) -> Result<()> {
+        let groups: Vec<[u8; 16]> = self
+            .store
+            .chats()?
+            .into_iter()
+            .filter(|c| c.group)
+            .map(|c| c.id)
+            .collect();
+        for gid in groups {
+            if !self.is_group(&gid) {
+                continue;
+            }
+            if let Err(Error::Network) = self.commit_pending(&gid).await {
+                return Err(Error::Network);
+            }
+        }
+        Ok(())
+    }
+
     /// Commits proposals others queued (a member leaving): no role is needed (§6.7).
     pub async fn commit_pending(&mut self, gid: &[u8; 16]) -> Result<()> {
         let group = self.load_group(gid)?;

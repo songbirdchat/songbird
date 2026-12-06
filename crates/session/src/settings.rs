@@ -136,8 +136,6 @@ pub struct Settings {
     pub default_timer: Option<Disappear>,
     /// Link previews.
     pub link_previews: bool,
-    /// Calls relayed so peers never see this device's IP address.
-    pub protect_ip_in_calls: bool,
     /// Security notices (new devices, a changed safety number) shown.
     pub security_notifications: bool,
     // Server-enforced (a copy to show; the server is the truth)
@@ -240,7 +238,6 @@ impl Default for Settings {
             typing_indicators: true,
             default_timer: None,
             link_previews: true,
-            protect_ip_in_calls: false,
             security_notifications: true,
             discoverable: true,
             message_requests: true,
@@ -478,7 +475,6 @@ pub(crate) const SYNCED: &[(&str, Get, Set)] = &[
     flag!("s/typing", typing_indicators),
     field!("s/default_timer", default_timer, timer, p_timer),
     flag!("s/link_previews", link_previews),
-    flag!("s/protect_ip", protect_ip_in_calls),
     flag!("s/security_notices", security_notifications),
     flag!("s/notify_messages", notify_messages),
     flag!("s/notify_groups", notify_groups),

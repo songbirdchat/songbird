@@ -12,7 +12,7 @@ compose stack, and the tests run in CI's `core` job. Both phone shells reach Rea
 core: the iOS simulator, the owner's iPhone and the Android emulator.
 
 **The core's gaps from `PHX-features.md` §15 are closed where the core can close them alone:**
-GAP-16, GAP-18, GAP-21, GAP-22 and GAP-24 in full, and GAP-3 except `protect_ip_in_calls`. The
+GAP-16, GAP-18, GAP-21, GAP-22 and GAP-24 in full, and GAP-3. The
 section "The §15 gaps" lists each gap ID: closed here, left for M3 or later, or waiting on an
 owner decision, and why.
 
@@ -242,9 +242,6 @@ say so.
   delivery, and the development builds' pinned CA.
 - **Joining a call link's room.** Links are made, listed and revoked. Joining one is the call
   controller's work (lobby, admitting people), next to group calls.
-- **Retrying a leave commit.** app-core commits a leave as it arrives and drops any error (a
-  429 from the server's commit budget, for one). The leave is then committed with that member's
-  next commit, or by another member. A retry belongs in app-core (D-0214).
 
 ## The §15 gaps: closed in M2, left, and why
 
@@ -259,7 +256,7 @@ really implemented, never mocked. M2 closed the ones the core can close by itsel
 | GAP-18 | the pinned list beside the pin mark | `conversation.rs` |
 | GAP-21 | a reaction to your message makes a notice, under the notification rules | `notify.rs` |
 | GAP-22 | moderators and above delete others' group messages for everyone; recipients check the role | app-core, D-0216 |
-| GAP-3, except `protect_ip_in_calls` | auto-download for photos, audio, video and documents, by Wi-Fi or metered link; Security notifications, with the lines that can't be switched off | `autoload.rs`, `security.rs`, D-0218 |
+| GAP-3 | auto-download for photos, audio, video and documents, by Wi-Fi or metered link; Security notifications, with the lines that can't be switched off | `autoload.rs`, `security.rs`, D-0218; the IP setting dropped per D-0177, D-0220 |
 | GAP-24 | upload progress per file message, paused offline, resumed on reconnect or on request | `uploads.rs`, D-0219 |
 
 **Waiting on an owner decision** (the core can't pick one without changing what users are
@@ -274,12 +271,6 @@ told):
   - Songbird runs a CONNECT-only content proxy, as Signal does. TLS goes end to end with the
     site, so the proxy sees only the host. This is a new service and a PROTOCOL change;
   - keep cards made from the URL alone.
-- **GAP-3, `protect_ip_in_calls`.** Every Songbird call goes through the LiveKit SFU, so other
-  participants never see anyone's IP. Only Songbird's media server does. LiveKit can force
-  relay-only ICE through its TURN (`RoomOptions.rtc_config`), which hides the IP from the SFU
-  node but not from Songbird's TURN. The setting needs a meaning first: drop it, reword it, or
-  relay through TURN at the cost of latency.
-
 **Left for M3 and later, and why:**
 
 - **GAP-4, decrypting in the NotificationService.** A push is one constant wake-up with no
