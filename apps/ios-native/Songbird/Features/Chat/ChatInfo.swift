@@ -314,6 +314,8 @@ struct ChatSettingsGroup: View {
     @State private var model = AppModel.shared
     /// Whether nudges are on with them (read from the core; `nil` until read).
     @State private var nudges: Bool?
+    /// The chat scene's pack title, or nil for none (MSG-64).
+    @State private var sceneName: String?
 
     var body: some View {
         SBGroup {
@@ -343,6 +345,10 @@ struct ChatSettingsGroup: View {
                 SBRow("Chat theme", icon: .palette, end: .value(chat.theme == 0 ? "Default" : Tokens.chatThemes[Int(chat.theme) - 1].name))
             }
             .buttonStyle(.plain)
+            NavigationLink { ChatScenePage(chat: chat) } label: {
+                SBRow("Chat scene", icon: .image, end: .value(sceneName ?? "None"))
+            }
+            .buttonStyle(.plain)
             ToggleRow("Lock chat", subtitle: "Hide this chat behind your device lock", icon: .lock, isOn: Binding(get: { chat.locked }, set: { _ in ChatActions.toggleLock(chat) }))
             // Per person (SET-20): only while nudges are allowed at all, in a direct chat.
             if chat.kind == .direct, model.settings?.nudges ?? true, let on = nudges {
@@ -350,6 +356,10 @@ struct ChatSettingsGroup: View {
             }
         }
         .padding(.top, 20)
+        .task(id: chat.scene) {
+            guard let scene = chat.scene else { sceneName = nil; return }
+            sceneName = (try? await model.core?.packs())?.first { $0.id == scene }?.title
+        }
         .task(id: chat.id) {
             guard chat.kind == .direct, let off = try? await model.core?.nudgesOff() else { return }
             nudges = !off.contains(chat.id)
@@ -363,6 +373,70 @@ struct ChatSettingsGroup: View {
             nudges = on
         } catch {
             toast(explain(error))
+        }
+    }
+}
+
+/// A chat's scene (MSG-64): none, or one of the installed Scene packs, drawn faintly behind the
+/// messages. Synced to this account's devices; the other person doesn't see it.
+struct ChatScenePage: View {
+    let chat: ChatEntry
+    @State private var scenes: [PackInfo]?
+    @State private var thumbs: [Data: UIImage] = [:]
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        SBPage {
+            SBGroup {
+                choice(nil, "None")
+                ForEach(scenes ?? [], id: \.id) { p in choice(p, p.title) }
+            }
+            .padding(.top, 20)
+            if scenes?.isEmpty == true {
+                Footnote("No scenes installed. Add a Scene pack from a link in Stickers and packs.")
+                NavigationLink { PacksPage() } label: {
+                    SBRow("Stickers and packs", icon: .sticker, end: .chevron)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+            } else {
+                Footnote("Only your devices show the scene you choose.")
+            }
+        }
+        .navigationTitle("Chat scene")
+        .task { await load() }
+    }
+
+    private func choice(_ pack: PackInfo?, _ title: String) -> some View {
+        let subtitle = pack.map { $0.author.isEmpty ? "\($0.items.count) artworks" : "By \($0.author)" }
+        return SBRow(title: title, subtitle: subtitle, end: .check(chat.scene == pack?.id), action: {
+            Task { await AppModel.shared.run { try await $0.setChatScene(chat: chat.id, pack: pack?.id) } }
+        }, leading: {
+            if let pack {
+                Group {
+                    if let image = thumbs[pack.id] {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    } else {
+                        sb.muted
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            } else {
+                IconTile(icon: .close)
+            }
+        }, trailing: { EmptyView() })
+    }
+
+    private func load() async {
+        guard let core = AppModel.shared.core else { return }
+        let all = (try? await core.packs())?.filter { $0.kind == .scene } ?? []
+        scenes = all
+        for p in all {
+            if let item = p.items.first, let data = try? await core.packItem(pack: p.id, object: item.object), let image = UIImage(data: data) {
+                thumbs[p.id] = image
+            }
         }
     }
 }
