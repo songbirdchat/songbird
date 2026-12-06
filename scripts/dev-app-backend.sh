@@ -115,6 +115,28 @@ YAML
   livekit_api="http://127.0.0.1:17880"
 fi
 
+# 1:1 and group calls and PUT /v1/messages go through the API's send path (D-0044): without it
+# they answer 503. So delivery runs as a one-node cluster on compose's Iggy, the deployed shape,
+# and the API links to it with a node certificate from a development link CA (made once; the
+# leaves are issued on every start). A stream per database, so two backends never share one.
+link=$dir/link
+link_port=${SONGBIRD_DEV_LINK_PORT:-$((delivery_port + 10))}
+stream=dev_${SONGBIRD_DEV_DATABASE:-songbird}
+delivery_node=delivery.dev.songbird.internal
+api_node=api.dev.songbird.internal
+admin() { cargo run -q -p songbird-admin -- "$@" >/dev/null; }
+if [ ! -f "$link/ca/intermediate.key" ]; then
+  rm -rf "$link"
+  admin ca init-root --out "$link/root" --env dev
+  # Its own directory: written into the root's, it would truncate root.crt as it copies it.
+  admin ca init-intermediate --root "$link/root" --out "$link/ca" --env dev --days 3650
+fi
+for node in "$delivery_node" "$api_node"; do
+  admin ca issue --ca "$link/ca" --name "$node" --san "$node" --out "$link"
+done
+mkdir -p "$dir/mailbox-keys"
+chmod 700 "$dir/mailbox-keys"
+
 push_pub=$(openssl rand -hex 32)
 cat > "$dir/api.toml" <<TOML
 [common]
@@ -169,6 +191,19 @@ secret = { file = "$(secret storage)" }
 secret = { file = "$(secret media)" }
 [api.requests]
 secret = { file = "$(secret requests)" }
+[api.send]
+stream = "$stream"
+topic = "mailbox"
+partitions = 2
+idempotency_secret = { file = "$(secret idempotency)" }
+cluster_secret = { file = "$(secret cluster)" }
+node_name = "$api_node"
+cert_chain = "$PWD/$link/$api_node.crt"
+key = { file = "$PWD/$link/$api_node.key" }
+ca = "$PWD/$link/ca.crt"
+[api.send.valkey]
+addr = "127.0.0.1:47379"
+pass = { env = "VALKEY_HOT_PASSWORD" }
 [api.calls]
 secret = { file = "$(secret calls)" }
 livekit_url = "$livekit_url"
@@ -191,6 +226,32 @@ filter = "info"
 listen = "$host:$delivery_port"
 server_name = "$delivery_name"
 franking_key = { file = "$(secret franking)" }
+[delivery.mailbox]
+backend = "iggy"
+[delivery.mailbox.iggy]
+addr = "127.0.0.1:${SB_PORT_IGGY:-47890}"
+user = "$IGGY_ROOT_USERNAME"
+pass = { env = "IGGY_ROOT_PASSWORD" }
+stream = "$stream"
+topic = "mailbox"
+partitions = 2
+idempotency_secret = { file = "$(secret idempotency)" }
+key_dir = "$PWD/$dir/mailbox-keys"
+master_key = { file = "$(secret mailbox-master)" }
+[delivery.router]
+backend = "valkey"
+[delivery.router.valkey]
+addr = "127.0.0.1:47379"
+pass = { env = "VALKEY_HOT_PASSWORD" }
+cluster_secret = { file = "$(secret cluster)" }
+[delivery.cluster]
+node_name = "$delivery_node"
+link_listen = "127.0.0.1:$link_port"
+link_advertise = "127.0.0.1:$link_port"
+cert_chain = "$PWD/$link/$delivery_node.crt"
+key = { file = "$PWD/$link/$delivery_node.key" }
+ca = "$PWD/$link/ca.crt"
+senders = ["api."]
 [delivery.requests]
 secret = { file = "$(secret requests)" }
 [delivery.requests.valkey]
