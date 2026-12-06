@@ -1,3 +1,4 @@
+import PhotosUI
 import SongbirdCore
 import SwiftUI
 
@@ -15,15 +16,32 @@ extension GroupRole {
     var isAdmin: Bool { self == .admin || self == .owner }
 }
 
-/// A group's or channel's info (GR-2..11): members and roles, the link, permissions, requests.
+/// Who to ask when a member can't do something (MSG-84): the owner, else an admin.
+enum GroupAsk {
+    static func line(_ d: GroupDetails, _ what: String) -> String {
+        let pick = d.members.first { $0.role == .owner && !$0.me } ?? d.members.first { $0.role == .admin && !$0.me }
+        guard let p = pick else { return "Only admins can \(what)." }
+        return "Only admins can \(what). Ask \(p.name) (\(p.role.label))."
+    }
+
+    static func mayCall(_ d: GroupDetails) -> Bool { !d.rules.adminsCall || d.myRole.isAdmin }
+    static func mayAdd(_ d: GroupDetails) -> Bool { d.mayModerate || !d.rules.adminsAdd || d.myRole.isAdmin }
+}
+
+/// A group's or channel's info (GR-2..11, MSG-84..86): members and roles, the link, permissions,
+/// requests.
 struct GroupInfoScreen: View {
     let chatId: Data
     @State private var details: GroupDetails?
     @State private var requests: [JoinRequest] = []
     @State private var editing = false
     @State private var adding = false
+    @State private var searching = false
+    @State private var encryption = false
     @State private var member: GroupMember?
     @State private var query = ""
+    /// The group's photo (GAP-20), read from the core.
+    @State private var photo: UIImage?
     @Environment(\.sb) private var sb
 
     private var model: AppModel { AppModel.shared }
@@ -32,21 +50,24 @@ struct GroupInfoScreen: View {
         let chat = model.chat(chatId)
         SBPage {
             VStack(spacing: 8) {
-                Avatar(name: details?.title ?? chat?.displayTitle ?? "", id: chatId, size: 104, group: true)
+                Avatar(name: details?.title ?? chat?.displayTitle ?? "", id: chatId, size: 104, photo: photo, group: true)
                 Text(details?.title ?? chat?.displayTitle ?? "").sbFont(.heading, .bold).foregroundStyle(sb.fg).multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
                 if let d = details {
                     Text(d.channel ? (d.members.count == 1 ? "Channel · 1 follower" : "Channel · \(d.members.count) followers") : (d.members.count == 1 ? "Group · 1 member" : "Group · \(d.members.count) members"))
                         .sbFont(.small).foregroundStyle(sb.mutedFg)
                 }
                 HStack(spacing: 12) {
                     if details?.channel != true {
-                        tile(.phone, "Audio") { Task { await CallCenter.shared.place(chat: chatId, group: true, name: model.chat(chatId)?.displayTitle ?? "Group call", video: false) } }
-                        tile(.video, "Video") { Task { await CallCenter.shared.place(chat: chatId, group: true, name: model.chat(chatId)?.displayTitle ?? "Group call", video: true) } }
+                        InfoTile(icon: .phone, title: "Audio") { call(video: false) }
+                        InfoTile(icon: .video, title: "Video") { call(video: true) }
+                        InfoTile(icon: .userPlus, title: "Add") { add() }
+                    } else if let link = details?.link {
+                        InfoTile(icon: .share, title: "Share link") { Nav.shared.sheet = .share(link) }
                     }
-                    if let link = details?.link {
-                        tile(.share, "Share link") { Nav.shared.sheet = .share(link) }
-                    }
+                    InfoTile(icon: .search, title: "Search") { searching = true }
                 }
+                .padding(.horizontal, 16)
                 .padding(.top, 8)
             }
             .frame(maxWidth: .infinity)
@@ -56,63 +77,62 @@ struct GroupInfoScreen: View {
                 SBCard { Text(about).sbFont(.body).foregroundStyle(sb.fg).textSelection(.enabled) }.padding(.top, 16)
             }
 
-            SBGroup {
-                SBRow("Media, links and docs", icon: .image, end: .chevron) { Nav.shared.push(.media(chatId)) }
-                SBRow("Starred messages", icon: .star, end: .chevron) { Nav.shared.push(.starred) }
-            }
-            .padding(.top, 20)
+            ChatShelfCard(chatId: chatId).padding(.top, 20)
             if let chat { ChatSettingsGroup(chat: chat) }
 
+            SBGroup {
+                SBRow("Encryption", icon: .shieldCheck, subtitle: "Messages and calls are end-to-end encrypted. Tap to learn more.", end: .chevron) { encryption = true }
+            }
+            .padding(.top, 20)
+
             if let d = details {
-                if d.mayEdit || d.mayManageLinks || d.mayModerate || true {
-                    SectionTitle("Admin")
-                    SBGroup {
-                        NavigationLink { GroupPermissionsPage(groupId: chatId, details: d) { details = $0 } } label: {
-                            SBRow("Group permissions", icon: .sliders, subtitle: d.myRole.isAdmin ? "Choose what members can do" : "See what members can do", end: .chevron)
-                        }
-                        .buttonStyle(.plain)
-                        if d.mayManageLinks {
-                            NavigationLink { GroupLinkPage(groupId: chatId, details: d) { details = $0 } } label: {
-                                SBRow("Invite via link", icon: .link, subtitle: d.link == nil ? "Off" : "On", end: .chevron)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if d.mayModerate && d.rules.approval {
-                            NavigationLink { JoinRequestsPage(groupId: chatId) } label: {
-                                SBRow("Join requests", icon: .userPlus, end: requests.isEmpty ? .chevron : .value("\(requests.count)"))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        NavigationLink { GroupChangesPage(groupId: chatId) } label: {
-                            SBRow("View member changes", icon: .clock, end: .chevron)
+                SectionTitle("Admin")
+                SBGroup {
+                    NavigationLink { GroupPermissionsPage(groupId: chatId, details: d) { details = $0 } } label: {
+                        SBRow("Group permissions", icon: .sliders, subtitle: d.myRole.isAdmin ? "Choose what members can do" : "See what members can do", end: .chevron)
+                    }
+                    .buttonStyle(.plain)
+                    if d.mayManageLinks {
+                        NavigationLink { GroupLinkPage(groupId: chatId, details: d) { details = $0 } } label: {
+                            SBRow("Invite via link", icon: .link, subtitle: d.link == nil ? "Off" : "On", end: .chevron)
                         }
                         .buttonStyle(.plain)
                     }
+                    if d.mayModerate && d.rules.approval {
+                        NavigationLink { JoinRequestsPage(groupId: chatId) } label: {
+                            SBRow("Join requests", icon: .userPlus, end: requests.isEmpty ? .chevron : .value("\(requests.count)"))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    NavigationLink { GroupChangesPage(groupId: chatId) } label: {
+                        SBRow("View member changes", icon: .clock, end: .chevron)
+                    }
+                    .buttonStyle(.plain)
                 }
 
-                SectionTitle(d.channel ? "Followers" : "\(d.members.count) members")
+                let shown = membersShown(d)
+                SectionTitle(d.channel ? (d.members.count == 1 ? "1 follower" : "\(d.members.count) followers") : (d.members.count == 1 ? "1 member" : "\(d.members.count) members"))
+                SBSearchField(placeholder: d.channel ? "Search followers" : "Search members", text: $query)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 SBGroup {
-                    if d.mayModerate || !d.rules.adminsAdd || d.myRole.isAdmin {
+                    if GroupAsk.mayAdd(d) && !d.channel {
                         SBRow("Add members", icon: .userPlus) { adding = true }
                     }
-                    ForEach(sortedMembers(d), id: \.account) { m in
+                    ForEach(shown, id: \.account) { m in
                         SBRow(title: m.me ? "You" : m.name, subtitle: m.role == .member ? nil : m.role.label, action: m.me ? nil : { member = m }) {
                             Avatar(name: m.name, id: m.account, size: 36, photo: model.photo(of: m.account))
                         } trailing: { EmptyView() }
                     }
                 }
-            }
-
-            SBGroup {
-                SBRow("Encryption", icon: .lock, subtitle: "Messages and calls are end-to-end encrypted. Tap to learn more.", end: .chevron) {
-                    toast("Only the people in this group can read what's sent here. When someone joins or leaves, the keys change.")
+                if shown.isEmpty && !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Footnote("No one matches \u{201C}\(query.trimmingCharacters(in: .whitespaces))\u{201D}.")
                 }
             }
-            .padding(.top, 20)
 
             SBGroup {
                 if let chat {
-                    DangerRow(title: details?.channel == true ? "Unfollow channel" : "Exit group", icon: .logOut, confirm: (details?.channel == true ? "Unfollow “\(chat.displayTitle)”?" : "Exit “\(chat.displayTitle)”?", leaveMessage, details?.channel == true ? "Unfollow" : "Exit group")) {
+                    DangerRow(title: details?.channel == true ? "Unfollow channel" : "Exit group", icon: .logOut, confirm: (details?.channel == true ? "Unfollow \u{201C}\(chat.displayTitle)\u{201D}?" : "Exit \u{201C}\(chat.displayTitle)\u{201D}?", leaveMessage, details?.channel == true ? "Unfollow" : "Exit group")) {
                         Task {
                             if await model.run({ try await $0.leaveGroup(group: chatId) }) {
                                 toast(details?.channel == true ? "Unfollowed" : "You left the group")
@@ -120,7 +140,7 @@ struct GroupInfoScreen: View {
                             }
                         }
                     }
-                    DangerRow(title: details?.channel == true ? "Report channel" : "Report group", icon: .flag, confirm: ("Report “\(chat.displayTitle)”?", "The last five messages in this chat are sent to Songbird so we can review them. Nobody in the group is told.", "Report")) {
+                    DangerRow(title: details?.channel == true ? "Report channel" : "Report group", icon: .flag, confirm: ("Report \u{201C}\(chat.displayTitle)\u{201D}?", "The last five messages in this chat are sent to Songbird so we can review them. Nobody in the group is told.", "Report")) {
                         Task { if await model.ask({ try await $0.reportGroup(group: chatId, reason: ReportReason.other.rawValue, messages: 5) }) != nil { toast("Reported. Thank you.") } }
                     }
                 }
@@ -134,15 +154,31 @@ struct GroupInfoScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Edit") { editing = true } }
             }
         }
+        .navigationDestination(isPresented: $searching) { ChatSearchPage(chatId: chatId) }
         .task { await load() }
         .sheet(isPresented: $editing) {
-            if let d = details { GroupEditSheet(details: d) { Task { await load() } } }
+            if let d = details { GroupEditSheet(details: d, photo: photo) { Task { await load() } } }
         }
         .sheet(isPresented: $adding) { AddMembersSheet(groupId: chatId, existing: Set(details?.members.map(\.account) ?? [])) { Task { await load() } } }
+        .sheet(isPresented: $encryption) { GroupEncryptionSheet(members: details?.members.count ?? 0) }
         .sheet(item: Binding(get: { member.map { IdentifiedMember(m: $0) } }, set: { member = $0?.m })) { item in
             MemberSheet(groupId: chatId, member: item.m, myRole: details?.myRole ?? .member) { Task { await load() } }
                 .presentationDetents([.medium])
         }
+    }
+
+    /// Starts a call when the group lets this member; otherwise says who to ask.
+    private func call(video: Bool) {
+        if let d = details, !GroupAsk.mayCall(d) {
+            toast(GroupAsk.line(d, "start calls"))
+            return
+        }
+        Task { await CallCenter.shared.place(chat: chatId, group: true, name: model.chat(chatId)?.displayTitle ?? "Group call", video: video) }
+    }
+
+    private func add() {
+        guard let d = details else { return }
+        if GroupAsk.mayAdd(d) { adding = true } else { toast(GroupAsk.line(d, "add members")) }
     }
 
     private var leaveMessage: String {
@@ -154,29 +190,53 @@ struct GroupInfoScreen: View {
         return "You won't get new messages from this group. Members will see that you left."
     }
 
-    private func sortedMembers(_ d: GroupDetails) -> [GroupMember] {
-        d.members.sorted { a, b in
-            if a.me != b.me { return a.me }
-            if a.role.rawValue != b.role.rawValue { return a.role.rawValue > b.role.rawValue }
-            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-        }
-    }
-
-    private func tile(_ icon: Icon, _ title: String, run: @escaping () -> Void) -> some View {
-        Button(action: run) {
-            VStack(spacing: 6) {
-                Glyph(icon, size: 22).foregroundStyle(sb.primary)
-                Text(title).sbFont(.caption, .medium).foregroundStyle(sb.fg)
+    /// The members matching the search (by name, ignoring case and accents), you first, then by
+    /// role and name.
+    private func membersShown(_ d: GroupDetails) -> [GroupMember] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return d.members
+            .filter { q.isEmpty || $0.name.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil || ($0.me && "You".localizedCaseInsensitiveContains(q)) }
+            .sorted { a, b in
+                if a.me != b.me { return a.me }
+                if a.role.rawValue != b.role.rawValue { return a.role.rawValue > b.role.rawValue }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
-            .frame(width: 92, height: 64)
-            .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
-        }
-        .buttonStyle(PressDim())
     }
 
     private func load() async {
         details = try? await model.core?.groupInfo(group: chatId)
+        let bytes = (try? await model.core?.groupPhoto(group: chatId)) ?? nil
+        photo = bytes.flatMap { UIImage(data: $0) }
         if details?.mayModerate == true { requests = (try? await model.core?.joinRequests(group: chatId)) ?? [] }
+    }
+}
+
+/// What a group's encryption means (MSG-84): who can read it, and that keys change when people
+/// join or leave.
+struct GroupEncryptionSheet: View {
+    let members: Int
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        NavigationStack {
+            SBPage {
+                VStack(alignment: .leading, spacing: 16) {
+                    Banner(tone: .secure, icon: .lock, text: "Messages and calls in this group are end-to-end encrypted.")
+                    Text("Only the \(members) people in this group can read, listen to or share what's sent here. Not Songbird, not anyone else. When someone joins or leaves, the keys change, so new members can't read earlier messages.")
+                        .sbFont(.body).foregroundStyle(sb.fg).fixedSize(horizontal: false, vertical: true)
+                    Text("To check you're talking to the right people, compare safety numbers with a member: open them in the member list.")
+                        .sbFont(.small).foregroundStyle(sb.mutedFg).fixedSize(horizontal: false, vertical: true)
+                    NavigationLink { PrivacyCentrePage() } label: { Text("What Songbird can see") }
+                        .buttonStyle(.sb(.secondary, .medium))
+                }
+                .padding(16)
+            }
+            .navigationTitle("Encryption")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -248,17 +308,36 @@ struct MemberSheet: View {
     }
 }
 
-/// Edit a group's name and description (GR-3).
+/// Edit a group's photo, name and description (GR-3, GAP-20). Opened only for those who may
+/// edit the group's info; a photo change applies at once.
 struct GroupEditSheet: View {
     let details: GroupDetails
+    @State var photo: UIImage?
     let saved: () -> Void
     @State private var title = ""
     @State private var about = ""
+    @State private var item: PhotosPickerItem?
+    @State private var picking = false
+    @State private var busy = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    HStack(spacing: 16) {
+                        Avatar(name: details.title, id: details.id, size: 64, photo: photo, group: true)
+                            .overlay { if busy { ProgressView().frame(width: 64, height: 64).background(.black.opacity(0.35), in: Circle()) } }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button(photo == nil ? "Add photo" : "Change photo") { picking = true }
+                            if photo != nil {
+                                Button("Remove photo", role: .destructive) { Task { await setPhoto(nil) } }
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .disabled(busy)
+                } footer: { Text("Everyone in the group sees it. It's encrypted like the group's messages.") }
                 Section { TextField("Group name", text: $title) } footer: { Text("Everyone in the group sees it.") }
                 Section { TextField("Add a description", text: $about, axis: .vertical).lineLimit(3...8) } footer: { Text("Shown at the top of the group's info.") }
             }
@@ -280,6 +359,36 @@ struct GroupEditSheet: View {
                 }
             }
             .onAppear { title = details.title; about = details.about }
+            .photosPicker(isPresented: $picking, selection: $item, matching: .images, photoLibrary: .shared())
+            .onChange(of: item) { _, new in
+                guard let new else { return }
+                Task {
+                    defer { item = nil }
+                    guard let data = try? await new.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
+                        toast("That photo couldn't be read.")
+                        return
+                    }
+                    await setPhoto(image)
+                }
+            }
+        }
+    }
+
+    /// Sets the group's photo, made small (640 px a side) as JPEG like the profile photo, or
+    /// takes it away (`nil`).
+    private func setPhoto(_ image: UIImage?) async {
+        busy = true
+        defer { busy = false }
+        var jpeg: Data?
+        if let image {
+            let small = image.fitted(maxSide: 640)
+            guard let data = small.jpegData(compressionQuality: 0.82) else { toast("That photo couldn't be read."); return }
+            jpeg = data
+        }
+        let (group, bytes) = (details.id, jpeg)
+        if await AppModel.shared.run({ try await $0.setGroupPhoto(group: group, image: bytes) }) {
+            photo = image.map { $0.fitted(maxSide: 640) }
+            saved()
         }
     }
 }
@@ -328,27 +437,61 @@ struct AddMembersSheet: View {
     }
 }
 
-/// What members may do (GR-6).
+/// What members may do (GR-6, MSG-87). Pinning and deleting others' messages are fixed by the
+/// protocol in every group (moderators and admins), so they show but don't switch. Members see
+/// the page read-only, with who to ask.
 struct GroupPermissionsPage: View {
     let groupId: Data
     @State var details: GroupDetails
     let changed: (GroupDetails) -> Void
+    @Environment(\.sb) private var sb
+
+    private static let fixed = "Set by Songbird for every group: admins pin and delete others' messages."
 
     var body: some View {
         let admin = details.myRole.isAdmin
-        Form {
-            Section {
-                Toggle("Only admins send messages", isOn: rule(\.adminsSend))
-                Toggle("Only admins add members", isOn: rule(\.adminsAdd))
-                Toggle("Only admins edit group info", isOn: rule(\.adminsEdit))
-                Toggle("Only admins start calls", isOn: rule(\.adminsCall))
-                Toggle("Admins approve new members", isOn: rule(\.approval))
-            } footer: {
-                Text(admin ? "Admins can always do all of these." : "Only admins can change these.")
+        SBPage {
+            if !admin {
+                Banner(tone: .info, icon: .lock, text: GroupAsk.line(details, "change these"))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+            }
+            SectionTitle("Members can")
+            SBGroup(inset: 16) {
+                ToggleRow("Edit group info", subtitle: "Change the group's name, photo, description and disappearing messages.", isOn: allowed(\.adminsEdit))
+                ToggleRow("Add members", subtitle: "Add people and share the invite link. When off, only admins can.", isOn: allowed(\.adminsAdd))
+                ToggleRow("Send messages", subtitle: "When off, only admins can send. Members can still read and react.", isOn: allowed(\.adminsSend))
+                ToggleRow("Pin messages", subtitle: Self.fixed, isOn: .constant(false)).disabled(true)
+                ToggleRow("Start calls", subtitle: "Start a voice or video call with the whole group.", isOn: allowed(\.adminsCall))
             }
             .disabled(!admin)
+            SectionTitle("Admins")
+            SBGroup(inset: 16) {
+                ToggleRow("Approve new members", subtitle: "An admin approves anyone who joins with the invite link.", isOn: rule(\.approval))
+                ToggleRow("Admins can delete others' messages", subtitle: Self.fixed, isOn: .constant(true)).disabled(true)
+            }
+            .disabled(!admin)
+            SectionTitle("Announcement group")
+            SBGroup(inset: 16) {
+                ToggleRow("Only admins can send", subtitle: "Turns the group into announcements. Members read and react; admins post.", isOn: rule(\.adminsSend))
+            }
+            .disabled(!admin)
+            SectionTitle("Roles")
+            SBGroup {
+                SBRow("Owner", icon: .key, subtitle: "Everything, including choosing admins. Nobody can remove the owner.")
+                SBRow("Admins", icon: .shield, subtitle: "Add and remove people, approve requests, manage the link and these settings.")
+                SBRow("Members", icon: .users, subtitle: "What's switched on above.")
+            }
+            Footnote("Roles and these settings are part of the group's encrypted state. Every member's app checks them; Songbird's servers can't change them.")
         }
         .navigationTitle("Group permissions")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// "Members can …": on when the admins-only rule is off.
+    private func allowed(_ path: WritableKeyPath<GroupRules, Bool>) -> Binding<Bool> {
+        let r = rule(path)
+        return Binding(get: { !r.wrappedValue }, set: { r.wrappedValue = !$0 })
     }
 
     private func rule(_ path: WritableKeyPath<GroupRules, Bool>) -> Binding<Bool> {
@@ -364,64 +507,157 @@ struct GroupPermissionsPage: View {
     }
 }
 
-/// The group's invite link (GR-7): on with how long and how many, shared, or turned off.
+/// The group's invite link (GR-7, MSG-88): the link and its code, Copy, Share…, Reset (asked
+/// first), how long it works and how many can join, and whether an admin approves each person.
+/// The limits are the server's, set when a link is made: changing them while a link is on makes
+/// a new one.
 struct GroupLinkPage: View {
     let groupId: Data
     @State var details: GroupDetails
     let changed: (GroupDetails) -> Void
-    @State private var approval = false
     @State private var ttl: UInt64 = 7 * 86400
     @State private var uses: UInt32 = 0
+    /// A change waiting for the reset to be confirmed (the limits, or approval).
+    @State private var pending: Pending?
+    @State private var resetting = false
+    @State private var working = false
+    @Environment(\.sb) private var sb
+
+    private struct Pending {
+        var ttl: UInt64?
+        var uses: UInt32?
+        var approval: Bool?
+    }
 
     var body: some View {
-        Form {
+        SBPage {
             if let link = details.link {
-                Section {
-                    HStack { Spacer(); QRCode(link, size: 180); Spacer() }
-                    Text(link).font(.footnote.monospaced()).textSelection(.enabled)
-                    Button("Copy link") { copyText(link, done: "Link copied") }
-                    ShareLink("Share link", item: link)
-                } footer: { Text("Anyone with this link can join\(details.rules.approval ? " once an admin approves" : ""). Share it only with people you trust.") }
-                Section {
-                    Button("Turn off the link", role: .destructive) {
-                        Task {
-                            if await AppModel.shared.run({ try await $0.revokeGroupLink(group: groupId) }) {
-                                details.link = nil
-                                changed(details)
-                                toast("The link no longer works")
-                            }
-                        }
-                    }
+                VStack(spacing: 12) {
+                    QRCode(link, size: 180)
+                    Text(link).sbFont(.small).monospaced().foregroundStyle(sb.fg).textSelection(.enabled).multilineTextAlignment(.center)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                SBGroup {
+                    SBRow("Copy link", icon: .copy) { copyText(link, done: "Link copied") }
+                    ShareLink(item: link) { SBRow("Share link…", icon: .share) }
+                        .buttonStyle(RowPress())
+                    SBRow("Reset link", icon: .refresh, danger: true) { pending = Pending(); resetting = true }
+                    DangerRow(title: "Turn off the link", icon: .ban, confirm: ("Turn off the link?", "It stops working at once. You can make a new one any time.", "Turn off")) { turnOff() }
+                }
+                .padding(.top, 16)
+                .disabled(working)
             } else {
-                Section {
-                    Toggle("Admins approve who joins", isOn: $approval)
-                    Picker("Works for", selection: $ttl) {
-                        Text("1 day").tag(UInt64(86400))
-                        Text("7 days").tag(UInt64(7 * 86400))
-                        Text("30 days").tag(UInt64(30 * 86400))
-                        Text("Until turned off").tag(UInt64(0))
-                    }
-                    Picker("Can be used", selection: $uses) {
-                        Text("Any number of times").tag(UInt32(0))
-                        Text("Once").tag(UInt32(1))
-                        Text("10 times").tag(UInt32(10))
-                        Text("50 times").tag(UInt32(50))
-                    }
-                }
-                Section {
-                    Button("Create link") {
-                        Task {
-                            if let link = await AppModel.shared.ask({ [approval, ttl, uses] in try await $0.createGroupLink(group: groupId, approval: approval, ttlS: ttl, maxUses: uses) }) {
-                                details.link = link
-                                changed(details)
-                            }
-                        }
-                    }
+                EmptyState(icon: .link, title: "No invite link", message: "Make a link anyone can use to join. Share it only with people you trust.") {
+                    Button("Create link") { Task { await make() } }
+                        .buttonStyle(.sb(.primary, .medium, fill: false))
+                        .disabled(working)
                 }
             }
+
+            SectionTitle("Link expires")
+            Picker("Link expires", selection: choice(\.ttl, ttl) { ttl = $0 }) {
+                Text("Never").tag(UInt64(0))
+                Text("1 day").tag(UInt64(86400))
+                Text("7 days").tag(UInt64(7 * 86400))
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            SectionTitle("People who can join")
+            Picker("People who can join", selection: choice(\.uses, uses) { uses = $0 }) {
+                Text("No limit").tag(UInt32(0))
+                Text("1").tag(UInt32(1))
+                Text("10").tag(UInt32(10))
+                Text("100").tag(UInt32(100))
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            if details.link != nil {
+                Footnote("Changing these makes a new link. The current one stops working.")
+            }
+            SBGroup {
+                ToggleRow("Approve new members", subtitle: "An admin approves each person who uses the link.", isOn: Binding(get: { details.rules.approval }, set: { on in
+                    if details.link == nil { Task { await setApproval(on) } } else { pending = Pending(approval: on); resetting = true }
+                }))
+            }
+            .padding(.top, 20)
+            .disabled(!details.myRole.isAdmin || working)
+            Footnote("Anyone with the link sees the group's name and photo and can ask to join. The link itself never shows the group's messages.")
         }
         .navigationTitle("Invite via link")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Reset the invite link?", isPresented: $resetting, titleVisibility: .visible) {
+            Button("Reset link", role: .destructive) { Task { await reset() } }
+            Button("Cancel", role: .cancel) { pending = nil }
+        } message: {
+            Text("The current link stops working at once. Anyone who has it will need the new one.")
+        }
+    }
+
+    /// A limit's picker: with no link it only chooses; with a link on it asks to reset.
+    private func choice<T: Hashable>(_ path: WritableKeyPath<Pending, T?>, _ current: T, set: @escaping (T) -> Void) -> Binding<T> {
+        Binding(get: { current }, set: { v in
+            if details.link == nil {
+                set(v)
+            } else if v != current {
+                var p = Pending()
+                p[keyPath: path] = v
+                pending = p
+                resetting = true
+            }
+        })
+    }
+
+    private func make() async {
+        working = true
+        defer { working = false }
+        let (approval, ttl, uses) = (details.rules.approval, ttl, uses)
+        if let link = await AppModel.shared.ask({ try await $0.createGroupLink(group: groupId, approval: approval, ttlS: ttl, maxUses: uses) }) {
+            details.link = link
+            changed(details)
+        }
+    }
+
+    /// The pending change applied, then the old link revoked and a new one made with it.
+    private func reset() async {
+        let p = pending ?? Pending()
+        pending = nil
+        working = true
+        if let a = p.approval, a != details.rules.approval {
+            guard await setApproval(a) else { working = false; return }
+        }
+        guard await AppModel.shared.run({ try await $0.revokeGroupLink(group: groupId) }) else { working = false; return }
+        details.link = nil
+        changed(details)
+        if let t = p.ttl { ttl = t }
+        if let u = p.uses { uses = u }
+        working = false
+        await make()
+        if details.link != nil { toast("New link made") }
+    }
+
+    @discardableResult
+    private func setApproval(_ on: Bool) async -> Bool {
+        var rules = details.rules
+        rules.approval = on
+        let chosen = rules
+        guard await AppModel.shared.run({ try await $0.setGroupRules(group: groupId, rules: chosen) }) else { return false }
+        details.rules = chosen
+        changed(details)
+        return true
+    }
+
+    private func turnOff() {
+        Task {
+            working = true
+            defer { working = false }
+            if await AppModel.shared.run({ try await $0.revokeGroupLink(group: groupId) }) {
+                details.link = nil
+                changed(details)
+                toast("The link no longer works")
+            }
+        }
     }
 }
 
