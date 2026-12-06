@@ -14,6 +14,28 @@ use songbird_session::Core;
 
 use crate::{CoreFailure, STREAM_BUFFER, SongbirdCore, feed};
 
+/// A help article: shipped in the app, read without asking a server.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpArticle {
+    /// Stable, for links from other pages.
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub paragraphs: Vec<String>,
+}
+
+impl From<&core::Article> for HelpArticle {
+    fn from(a: &core::Article) -> Self {
+        Self {
+            id: a.id.to_owned(),
+            title: a.title.to_owned(),
+            summary: a.summary.to_owned(),
+            paragraphs: a.body.iter().map(|p| (*p).to_owned()).collect(),
+        }
+    }
+}
+
 /// A plan's level.
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +225,19 @@ impl Streams {
 
 #[export]
 impl SongbirdCore {
+    /// The help articles matching `query`, best first; all of them for an empty query.
+    pub fn help_articles(&self, query: String) -> Vec<HelpArticle> {
+        core::search_help(&query)
+            .into_iter()
+            .map(HelpArticle::from)
+            .collect()
+    }
+
+    /// The help article with this id.
+    pub fn help_article(&self, id: String) -> Option<HelpArticle> {
+        core::help_article(&id).map(HelpArticle::from)
+    }
+
     /// The plan as last read.
     pub fn plan(&self) -> PlanInfo {
         PlanInfo::from(self.core().map(|c| c.plan().get()).unwrap_or_default())

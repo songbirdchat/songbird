@@ -26,6 +26,7 @@ mod core;
 mod delivery;
 mod endpoint;
 mod groups;
+mod help;
 mod http;
 mod kv;
 mod leaving;
@@ -54,6 +55,7 @@ mod views;
 mod wire;
 
 pub use crate::account::RegisterError;
+pub use crate::help::{Article, help_article, search_help};
 pub use crate::applock::{FREE_TRIES, LockStatus, PASSCODE_DIGITS, Unlock};
 pub use crate::actor::{Actor, Stopped};
 pub use crate::backup::{
