@@ -120,6 +120,7 @@ struct ConversationScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sb) private var sb
     @Environment(\.scenePhase) private var phase
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     init(chatId: Data) {
         self.chatId = chatId
@@ -144,9 +145,11 @@ struct ConversationScreen: View {
                 messages: all,
                 security: model.conversation.chat == chatId ? model.conversation.security : [],
                 changes: state.changes,
+                calls: model.callHistory.filter { $0.chat == chatId },
                 group: chat?.isGroup ?? false,
                 ink: ink,
                 onAction: act,
+                onCallBack: callable ? { call(video: $0) } : nil,
                 onSafety: chat?.kind == .direct ? { checkingSafety = true } : nil
             )
             .environment(\.openURL, OpenURLAction { open($0) })
@@ -263,8 +266,12 @@ struct ConversationScreen: View {
                 .accessibilityLabel("\(chat?.displayTitle ?? "")\(verified ? ", verified" : ""), \(subtitle). Opens chat info")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if chat?.kind == .direct || chat?.kind == .group, chat?.request != true, chat?.blocked != true {
-                    Button { call(video: true) } label: { Glyph(.video, size: 22) }.accessibilityLabel("Video call")
+                if callable {
+                    // Phones keep the row for the name: the voice call here, the video call in
+                    // More (MSG-3). Wide screens show both.
+                    if sizeClass == .regular {
+                        Button { call(video: true) } label: { Glyph(.video, size: 22) }.accessibilityLabel("Video call")
+                    }
                     Button { call(video: false) } label: { Glyph(.phone, size: 21) }.accessibilityLabel("Voice call")
                 }
                 Menu { headerMenu } label: { Glyph(.more, size: 22).accessibilityLabel("More options") }
@@ -294,6 +301,9 @@ struct ConversationScreen: View {
 
     @ViewBuilder private var headerMenu: some View {
         if let chat {
+            if callable, sizeClass != .regular {
+                Button { call(video: true) } label: { Label("Video call", image: Icon.video.rawValue) }
+            }
             Button { state.searching = true } label: { Label("Search", image: Icon.search.rawValue) }
             Button { Nav.shared.push(.chatInfo(chatId)) } label: { Label(chat.isGroup ? "Group info" : "Contact info", image: Icon.info.rawValue) }
             Button { state.selecting = true } label: { Label("Select messages", image: Icon.check.rawValue) }
@@ -335,6 +345,12 @@ struct ConversationScreen: View {
                 toast(left == 0 ? "Nudge sent. That's all for today." : "Nudge sent")
             }
         }
+    }
+
+    /// A person or a group, not a request or a blocked contact: it can be called.
+    private var callable: Bool {
+        guard let chat else { return false }
+        return (chat.kind == .direct || chat.kind == .group) && !chat.request && !chat.blocked
     }
 
     private func call(video: Bool) {
@@ -515,9 +531,13 @@ struct MessageList: View {
     let security: [SecurityLine]
     /// The group's member changes (MSG-7), placed by time like the security lines.
     var changes: [GroupChange] = []
+    /// The chat's calls from the call history (MSG-40), placed by time the same way.
+    var calls: [CallEntry] = []
     let group: Bool
     let ink: BubbleInk
     let onAction: (MessageAction, [MessageEntry]) -> Void
+    /// Starts a call with the given media (true: video); nil when the chat can't be called.
+    var onCallBack: ((Bool) -> Void)?
     /// Opens the safety number (direct chats): the encryption notice and key notices lead there.
     var onSafety: (() -> Void)?
     @State private var atBottom = true
@@ -529,6 +549,10 @@ struct MessageList: View {
     var body: some View {
         let items = Self.items(messages)
         let latestMine = messages.last(where: \.mine)?.id
+        // Calls older than the loaded messages wait until those are loaded, unless the chat's
+        // start is shown.
+        let start = state.noMoreOlder || messages.count < 40
+        let shownCalls = start ? calls : calls.filter { $0.atMs > (messages.first?.sentMs ?? 0) }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -556,6 +580,9 @@ struct MessageList: View {
                         ForEach(changes.filter { isBetween($0.atMs, before: item.m, in: items) }, id: \.self) { change in
                             ChangeNotice(text: change.text)
                         }
+                        ForEach(shownCalls.filter { isBetween($0.atMs, before: item.m, in: items) }.reversed(), id: \.id) { call in
+                            CallRecord(call: call, ink: ink, onCallBack: onCallBack)
+                        }
                         row(item, latestMine: latestMine)
                             .id(item.id)
                     }
@@ -566,6 +593,10 @@ struct MessageList: View {
                     }
                     ForEach(changes.filter { $0.atMs > after }, id: \.self) { change in
                         ChangeNotice(text: change.text)
+                    }
+                    // The history is newest first; the list reads oldest first.
+                    ForEach(shownCalls.filter { $0.atMs > after }.reversed(), id: \.id) { call in
+                        CallRecord(call: call, ink: ink, onCallBack: onCallBack)
                     }
                     if typing { TypingBubble(ink: ink).id("typing") }
                     Color.clear.frame(height: 8).id("bottom")
@@ -921,6 +952,99 @@ struct SecurityNotice: View {
         default: secs % 86_400 == 0 ? "\(secs / 86_400) days" : secs % 3600 == 0 ? "\(secs / 3600) hours" : "\(secs / 60) minutes"
         }
         return "\(who) set messages to disappear after \(span)"
+    }
+}
+
+/// A call in the conversation (MSG-40), from the core's call history, as the NSH app draws it:
+/// voice or video, which way it went, missed in red with its own glyph, the length or "Tap to
+/// call back", and Call back, which starts a call with the same media. Outgoing calls sit on
+/// your side, the others on theirs.
+struct CallRecord: View {
+    let call: CallEntry
+    let ink: BubbleInk
+    /// Nil when this chat can't be called (a request, a blocked contact).
+    var onCallBack: ((Bool) -> Void)?
+    @Environment(\.sb) private var sb
+
+    private var mine: Bool { call.direction == .outgoing }
+    private var missed: Bool { call.direction == .missed || call.direction == .failed }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if mine { Spacer(minLength: 48) }
+            card
+                .frame(width: 250, alignment: .leading)
+                .background(mine ? ink.outFill : ink.inFill, in: BubbleShape(mine: mine, first: true, last: true))
+            if !mine { Spacer(minLength: 48) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private var card: some View {
+        let text = mine ? ink.outText : ink.inText
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 12) {
+                Glyph(glyph, size: 18)
+                    .foregroundStyle(missed ? sb.destructive : sb.primary)
+                    .frame(width: 38, height: 38)
+                    .background(missed ? sb.destructive.opacity(0.12) : text.opacity(0.07), in: Circle())
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .sbFont(.body, .semibold)
+                        .foregroundStyle(missed ? sb.destructive : text)
+                    Text(detail)
+                        .sbFont(.caption)
+                        .foregroundStyle(ink.meta)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, onCallBack == nil ? 10 : 0)
+            .contentShape(Rectangle())
+            // A missed call says "Tap to call back", so the line calls back too.
+            .onTapGesture { if missed { onCallBack?(call.video) } }
+            .accessibilityElement(children: .combine)
+            if let onCallBack {
+                Button { onCallBack(call.video) } label: {
+                    Label("Call back", image: Icon.phone.rawValue)
+                }
+                .buttonStyle(.sb(.ghost, .small))
+                .padding(.horizontal, 4)
+                .padding(.bottom, 4)
+                .accessibilityHint(call.video ? "Starts a video call" : "Starts a voice call")
+            }
+        }
+    }
+
+    private var glyph: Icon {
+        if missed { return .phoneMissed }
+        if call.video { return .video }
+        return mine ? .phoneOutgoing : .phoneIncoming
+    }
+
+    /// "Missed video call", "Outgoing voice call", "Incoming video call".
+    private var title: String {
+        let media = call.video ? "video" : "voice"
+        switch call.direction {
+        case .missed: return "Missed \(media) call"
+        case .failed: return call.video ? "Video call" : "Voice call"
+        case .outgoing: return "Outgoing \(media) call"
+        case .incoming: return "Incoming \(media) call"
+        }
+    }
+
+    /// The length, or why there is none, and when.
+    private var detail: String {
+        let what: String = switch call.direction {
+        case .missed: "Tap to call back"
+        case .failed: "Couldn't connect"
+        case .incoming: call.secs == 0 ? "Declined" : callLength(call.secs)
+        case .outgoing: call.secs == 0 ? "No answer" : callLength(call.secs)
+        }
+        return "\(what) · \(Times.clock(call.atMs))"
     }
 }
 
