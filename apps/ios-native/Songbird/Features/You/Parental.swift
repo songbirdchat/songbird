@@ -167,7 +167,7 @@ struct ParentalPage: View {
 /// code, scan the child's, then show the signed first rules and the six digits to compare.
 /// Nothing passes through the server between the two accounts.
 struct LinkChildPage: View {
-    private enum Phase: Equatable { case loading, already, show(String), compare(FirstPolicyCode) }
+    private enum Phase: Equatable { case loading, already, failed, show(String), compare(FirstPolicyCode) }
     @State private var model = AppModel.shared
     @State private var phase = Phase.loading
     @State private var scanning = false
@@ -182,6 +182,14 @@ struct LinkChildPage: View {
                     ProgressView().padding(.vertical, 40)
                 case .already:
                     Banner(tone: .info, icon: .users, text: "You already supervise a child from this phone. Unlink them first to link another.")
+                case .failed:
+                    Banner(tone: .warning, icon: .alert, text: problem ?? "Linking couldn't start.")
+                    Button("Try again") {
+                        problem = nil
+                        phase = .loading
+                        Task { await start() }
+                    }
+                    .buttonStyle(.sb(.primary, .large))
                 case .show(let code):
                     CodeForScanning(code: code, label: "Linking code for your child's phone to scan", size: 168)
                     VStack(alignment: .leading, spacing: 12) {
@@ -230,7 +238,7 @@ struct LinkChildPage: View {
             phase = .show(try await core.startSupervising())
         } catch {
             problem = explain(error)
-            phase = .already
+            phase = .failed
         }
     }
 

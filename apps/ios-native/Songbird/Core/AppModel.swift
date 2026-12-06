@@ -387,7 +387,9 @@ final class AppModel {
         do {
             return try await work(core)
         } catch CoreFailure.explained(let message) where message == Supervision.needsApproval {
-            // A supervised child looked someone new up: their parent approves in person.
+            // A supervised child looked someone new up: their parent approves in person. The
+            // page goes on the You tab, so a sheet that asked (New chat) closes first.
+            Nav.shared.sheet = nil
             SettingsIndex.push(.askParent)
             return nil
         } catch {
