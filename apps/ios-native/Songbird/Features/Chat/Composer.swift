@@ -751,7 +751,7 @@ struct AttachSheet: View {
                 case .poll: PollComposer(chatId: chatId, done: done)
                 case .event: EventComposer(chatId: chatId, done: done)
                 case .contact: ContactPicker(chatId: chatId, done: done)
-                case .location: LocationShare(chatId: chatId, done: done)
+                case .location: LocationPicker(chatId: chatId, done: done)
                 case .sticker: StickerPicker(chatId: chatId, done: done)
                 }
             }
@@ -1085,53 +1085,6 @@ struct ContactPicker: View {
             }
             blocked = names
         }
-    }
-}
-
-/// Share a place (MSG-17): this device's location, once, after asking.
-struct LocationShare: View {
-    let chatId: Data
-    let done: () -> Void
-    @State private var finder = LocationFinder()
-    @State private var label = ""
-    @Environment(\.sb) private var sb
-
-    var body: some View {
-        VStack(spacing: 16) {
-            switch finder.state {
-            case .idle, .finding:
-                ProgressView()
-                Text("Finding where you are…").sbFont(.small).foregroundStyle(sb.mutedFg)
-            case .denied:
-                EmptyState(icon: .mapPin, title: "Location is off for Songbird", message: "Allow location in Settings to share where you are.") {
-                    Button("Open Settings") { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }
-                        .buttonStyle(.sb(.secondary, .medium, fill: false))
-                }
-            case .found(let lat, let lon, let accuracy):
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Your location").sbFont(.title, .semibold)
-                    Text(String(format: "%.5f, %.5f · within %.0f m", lat, lon, accuracy)).font(.footnote.monospacedDigit()).foregroundStyle(sb.mutedFg)
-                    SBField(placeholder: "Name this place (optional)", text: $label, autocap: .words, limit: 80)
-                    Banner(tone: .secure, icon: .lock, text: "Only the people in this chat see it. It's sent once; it doesn't follow you.")
-                    Button("Send this location") {
-                        let id = chatId
-                        let name = label
-                        done()
-                        Task { await AppModel.shared.run { _ = try await $0.sendLocation(chat: id, lat: lat, lon: lon, name: name) } }
-                    }
-                    .buttonStyle(.sbPrimary)
-                }
-                .padding(20)
-            case .failed:
-                EmptyState(icon: .mapPin, title: "Couldn't find your location", message: "Check that location services are on, then try again.") {
-                    Button("Try again") { finder.find() }.buttonStyle(.sb(.secondary, .medium, fill: false))
-                }
-            }
-            Spacer()
-        }
-        .padding(.top, 24)
-        .navigationTitle("Location")
-        .onAppear { finder.find() }
     }
 }
 

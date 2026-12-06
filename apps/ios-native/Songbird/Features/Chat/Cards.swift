@@ -1,6 +1,5 @@
 import AVFoundation
 import AVKit
-import MapKit
 import Photos
 import SongbirdCore
 import SwiftUI
@@ -340,36 +339,47 @@ struct ContactCard: View {
     }
 }
 
-/// A place: its name and coordinates. No map is fetched here, so no map service learns where
-/// anyone is (D-0228); "Open in Maps" hands it to the maps app on a tap.
+/// A place (MSG-37): a still map of it at zoom 15 from Songbird's own map server (D-0142), its
+/// pin at the centre, then its name. A tap opens the map full screen; "Open in Maps" hands the
+/// place to the maps app only when the person chooses it.
 struct LocationCard: View {
     let label: String
     let lat: Double
     let lon: Double
     let ink: Color
+    @State private var open = false
     @Environment(\.sb) private var sb
+
+    private var name: String { label.isEmpty ? "Location" : label }
+    private var coordinates: String { String(format: "%.5f, %.5f", lat, lon) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Glyph(.mapPin, size: 22).foregroundStyle(sb.primary)
-                    .frame(width: 44, height: 44)
-                    .background(sb.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label.isEmpty ? "Location" : label).sbFont(.body, .semibold).foregroundStyle(ink)
-                    Text(String(format: "%.5f, %.5f", lat, lon)).font(.caption.monospacedDigit()).foregroundStyle(ink.opacity(0.7)).textSelection(.enabled)
+            Button { open = true } label: {
+                StillMap(place: GeoPoint(lat: lat, lon: lon))
+                    .frame(width: 240, height: 140)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(PressDim())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Map of \(name)")
+            .accessibilityAddTraits(.isImage)
+            .accessibilityHint("Opens the map")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).sbFont(.small, .medium).foregroundStyle(ink)
+                if label != coordinates {
+                    Text(coordinates).font(.caption.monospacedDigit()).foregroundStyle(ink.opacity(0.7)).textSelection(.enabled)
                 }
             }
-            Button("Open in Maps") {
-                let item = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)))
-                item.name = label.isEmpty ? nil : label
-                item.openInMaps()
-            }
-            .buttonStyle(.sb(.secondary, .small))
+            Button("Open in Maps") { openInMaps(GeoPoint(lat: lat, lon: lon), label: label) }
+                .buttonStyle(.sb(.secondary, .small))
         }
-        .frame(minWidth: 220)
+        .frame(width: 240, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Location: \(label)")
+        .accessibilityLabel("Location: \(name)")
+        .fullScreenCover(isPresented: $open) {
+            PlaceMap(label: label, place: GeoPoint(lat: lat, lon: lon))
+        }
     }
 }
 
