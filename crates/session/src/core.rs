@@ -742,6 +742,8 @@ pub(crate) async fn open_session(
         SpawnError::Thread(_) => CoreError::Stopped(Stopped),
         SpawnError::Open(e) => CoreError::Messenger(e),
     })?;
+    // The app lock's state first, before any job that waits on the network.
+    crate::applock::load(&actor, &shared.views.app_lock).await;
     let calls = Calls::new(
         actor.clone(),
         shared.media.clone(),

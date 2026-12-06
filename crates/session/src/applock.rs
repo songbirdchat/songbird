@@ -78,6 +78,8 @@ pub(crate) struct AppLock {
 
 #[derive(Debug, Default)]
 struct State {
+    /// Whether a passcode is stored, once read from the store.
+    set: Option<bool>,
     /// Wrong guesses and when their wait ends, once read from the store.
     tries: Option<(u32, Instant)>,
     /// When the app went away: the wall clock (ms) and the monotonic one.
@@ -92,6 +94,28 @@ impl AppLock {
     /// Another account, or none: forget this one's guesses.
     pub(crate) fn reset(&self) {
         *self.state() = State::default();
+    }
+}
+
+/// Reads whether a passcode is stored, and the guesses, as the session opens: first in the
+/// actor's queue, so the lock's status never waits behind a network job (a slow server once
+/// held a cold start on a blank screen for 51 s).
+pub(crate) async fn load(actor: &crate::actor::Actor, lock: &AppLock) {
+    let read = actor
+        .with(|m| {
+            let set =
+                kv::get_bytes(&m.store, kv::key::APP_LOCK).is_some_and(|v| v.len() == SALT + HASH);
+            let kept: Option<Tries> = kv::get(&m.store, kv::key::APP_LOCK_TRIES);
+            (set, kept)
+        })
+        .await;
+    if let Ok((set, kept)) = read {
+        let mut state = lock.state();
+        state.set = Some(set);
+        let t = kept.unwrap_or_default();
+        state
+            .tries
+            .get_or_insert_with(|| (t.wrong, Instant::now() + Duration::from_millis(t.left_ms)));
     }
 }
 
@@ -177,7 +201,11 @@ impl Core {
                 kv::clear(&m.store, kv::key::APP_LOCK_TRIES)
             })
             .await??;
-        self.shared().views.app_lock.state().tries = Some((0, Instant::now()));
+        {
+            let mut state = self.shared().views.app_lock.state();
+            state.set = Some(true);
+            state.tries = Some((0, Instant::now()));
+        }
         let mut next = self.shared().views.settings.get();
         next.app_lock = true;
         self.set_settings(next).await
@@ -206,20 +234,18 @@ impl Core {
             (hash.len() == HASH).then(|| (*salt, Zeroizing::new(hash.to_vec())))
         });
         let right = match parts {
-            Some((salt, hash)) if valid(&code) => {
-                tokio::task::spawn_blocking(move || {
-                    pbkdf2::verify(
-                        pbkdf2::PBKDF2_HMAC_SHA256,
-                        rounds(),
-                        &salt,
-                        code.as_bytes(),
-                        &hash,
-                    )
-                    .is_ok()
-                })
-                .await
-                .unwrap_or(false)
-            }
+            Some((salt, hash)) if valid(&code) => tokio::task::spawn_blocking(move || {
+                pbkdf2::verify(
+                    pbkdf2::PBKDF2_HMAC_SHA256,
+                    rounds(),
+                    &salt,
+                    code.as_bytes(),
+                    &hash,
+                )
+                .is_ok()
+            })
+            .await
+            .unwrap_or(false),
             _ => false,
         };
         if right {
@@ -266,6 +292,7 @@ impl Core {
                 kv::clear(&m.store, kv::key::APP_LOCK_TRIES)
             })
             .await??;
+        self.shared().views.app_lock.state().set = Some(false);
         let mut next = self.shared().views.settings.get();
         next.app_lock = false;
         next.app_lock_biometrics = false;
@@ -300,23 +327,23 @@ impl Core {
     /// left so a restart resumes it.
     async fn lock_tries(&self) -> Result<(bool, u32, u64), CoreError> {
         let s = self.session()?;
-        let (set, kept) = s
-            .actor
-            .with(|m| {
-                let set = kv::get_bytes(&m.store, kv::key::APP_LOCK)
-                    .is_some_and(|v| v.len() == SALT + HASH);
-                let kept: Option<Tries> = kv::get(&m.store, kv::key::APP_LOCK_TRIES);
-                (set, kept)
-            })
-            .await?;
-        let now = Instant::now();
-        let (wrong, until) = {
-            let mut state = self.shared().views.app_lock.state();
-            *state.tries.get_or_insert_with(|| {
-                let t = kept.unwrap_or_default();
-                (t.wrong, now + Duration::from_millis(t.left_ms))
-            })
+        // Read as the session opened (`load`); the store only if that read failed.
+        let known = {
+            let state = self.shared().views.app_lock.state();
+            state.set.zip(state.tries)
         };
+        let (set, (wrong, until)) = if let Some(k) = known {
+            k
+        } else {
+            load(&s.actor, &self.shared().views.app_lock).await;
+            let state = self.shared().views.app_lock.state();
+            // Still unread: the store failed. Never answer "off" for a lock we couldn't read.
+            state
+                .set
+                .zip(state.tries)
+                .ok_or(CoreError::Stopped(crate::actor::Stopped))?
+        };
+        let now = Instant::now();
         let left = millis(until.saturating_duration_since(now));
         if wrong > 0 {
             self.keep_tries(Tries {
