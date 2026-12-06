@@ -19,8 +19,57 @@ final class ConversationState {
     var jumpTo: Data?
     var highlight: Data?
     var searching = false
+    var query = ""
+    var hits: [SearchResult] = []
+    /// The match shown, counted from the newest (0).
+    var hit = 0
 
     init(chatId: Data) { self.chatId = chatId }
+
+    /// Scrolls to a message and flashes it (MSG-12), loading older pages until it's there.
+    /// One that was deleted or has expired says so instead.
+    func reveal(_ id: Data) async {
+        func shown() -> Bool {
+            older.contains { $0.id == id } || (AppModel.shared.conversation.chat == chatId && AppModel.shared.conversation.messages.contains { $0.id == id })
+        }
+        var pages = 0
+        while !shown(), !noMoreOlder, pages < 40 {
+            let live = AppModel.shared.conversation.chat == chatId ? AppModel.shared.conversation.messages : []
+            guard let first = messages(live).first else { break }
+            await loadOlder(before: first.sentMs)
+            pages += 1
+        }
+        if shown() {
+            jumpTo = id
+        } else {
+            toast("That message is no longer in this chat.")
+        }
+    }
+
+    /// The chat's matches for `query`, newest first (MSG-5): two characters at least; case and
+    /// accents don't matter (the core's index folds them).
+    func search() async {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard q.count >= 2, let core = AppModel.shared.core else { hits = []; hit = 0; return }
+        let all = (try? await core.search(query: q, limit: 500)) ?? []
+        guard q == query.trimmingCharacters(in: .whitespaces) else { return }
+        hits = all.filter { $0.chat == chatId }
+        hit = 0
+        if let first = hits.first { await reveal(first.id) }
+    }
+
+    func step(older: Bool) async {
+        guard !hits.isEmpty else { return }
+        hit = older ? min(hit + 1, hits.count - 1) : max(hit - 1, 0)
+        await reveal(hits[hit].id)
+    }
+
+    func endSearch() {
+        searching = false
+        query = ""
+        hits = []
+        hit = 0
+    }
 
     /// The core's window, with what was loaded above it.
     func messages(_ live: [MessageEntry]) -> [MessageEntry] {
@@ -54,6 +103,8 @@ struct ConversationScreen: View {
     @State private var forwarding: [MessageEntry] = []
     @State private var info: MessageEntry?
     @State private var shaking = false
+    @State private var verified = false
+    @State private var askNudge = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sb) private var sb
     @Environment(\.scenePhase) private var phase
@@ -71,8 +122,10 @@ struct ConversationScreen: View {
         let live = model.conversation.chat == chatId ? model.conversation.messages : []
         let all = state.messages(live)
         VStack(spacing: 0) {
-            if let first = state.pinned.first {
-                PinnedBar(message: first, count: state.pinned.count) { state.jumpTo = first.id }
+            if state.searching {
+                ChatSearchBar(state: state)
+            } else if let first = state.pinned.first {
+                PinnedBar(message: first, count: state.pinned.count) { Task { await state.reveal(first.id) } }
             }
             MessageList(
                 state: state,
@@ -95,7 +148,7 @@ struct ConversationScreen: View {
             // Opened at a message (Starred messages): scroll to it once the window is in.
             if let target = Nav.shared.takeJump(for: chatId) {
                 try? await Task.sleep(for: .milliseconds(350))
-                state.jumpTo = target
+                await state.reveal(target)
             }
         }
         .onDisappear { try? model.core?.closeChat() }
@@ -124,7 +177,20 @@ struct ConversationScreen: View {
         .sheet(item: Binding(get: { info.map { IdentifiedMessage(m: $0) } }, set: { info = $0?.m })) { item in
             MessageInfoSheet(m: item.m, group: chat?.isGroup ?? false)
         }
-        .sheet(isPresented: $state.searching) { ChatSearchSheet(chatId: chatId) { state.jumpTo = $0; state.searching = false } }
+        .confirmationDialog("Send a nudge?", isPresented: $askNudge, titleVisibility: .visible) {
+            Button("Send nudge") { sendNudge() }
+        } message: {
+            Text("\(firstWord(chat?.displayTitle ?? "They"))'s chat window shakes, or their phone vibrates, to get their attention. They can turn nudges off for you. Songbird only asks this once.")
+        }
+        .task(id: chatId) {
+            if chat?.kind == .direct { verified = (try? await model.core?.safetyNumber(account: chatId))?.verified ?? false }
+        }
+        .task(id: state.query) {
+            guard state.searching else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            await state.search()
+        }
     }
 
     private var deleteTitle: String { deleting.count == 1 ? "Delete message?" : "Delete \(deleting.count) messages?" }
@@ -143,15 +209,20 @@ struct ConversationScreen: View {
             ToolbarItem(placement: .principal) {
                 Button { Nav.shared.push(.chatInfo(chatId)) } label: {
                     HStack(spacing: 8) {
-                        Avatar(name: chat?.displayTitle ?? "", id: chatId, size: 34, photo: chat?.isGroup == true ? nil : model.photo(of: chatId), group: chat?.isGroup ?? false)
+                        PresenceAvatar(name: chat?.displayTitle ?? "", id: chatId, size: 34, photo: chat?.isGroup == true ? nil : model.photo(of: chatId), online: chat?.kind == .direct && model.contactPresence[chatId]?.state == .online, group: chat?.isGroup ?? false)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(chat?.displayTitle ?? model.name(of: chatId)).sbFont(.body, .semibold).foregroundStyle(sb.fg).lineLimit(1)
+                            HStack(spacing: 4) {
+                                Text(chat?.displayTitle ?? model.name(of: chatId)).sbFont(.body, .semibold).foregroundStyle(sb.fg).lineLimit(1)
+                                if verified { Glyph(.shieldCheck, size: 13).foregroundStyle(sb.primary).accessibilityLabel("Verified") }
+                                if chat?.muted == true { Glyph(.bellOff, size: 13).foregroundStyle(sb.mutedFg).accessibilityLabel("Muted") }
+                                if (chat?.timerSecs ?? 0) > 0 { Glyph(.timer, size: 13).foregroundStyle(sb.mutedFg).accessibilityLabel("Disappearing messages on") }
+                            }
                             Text(subtitle).sbFont(.caption).foregroundStyle(model.isTyping(chatId) ? sb.primary : sb.mutedFg).lineLimit(1)
                         }
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(chat?.displayTitle ?? ""), \(subtitle). Opens chat info")
+                .accessibilityLabel("\(chat?.displayTitle ?? "")\(verified ? ", verified" : ""), \(subtitle). Opens chat info")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if chat?.kind == .direct || chat?.kind == .group, chat?.request != true, chat?.blocked != true {
@@ -176,8 +247,10 @@ struct ConversationScreen: View {
             let n = state.details?.members.count ?? 0
             return n == 1 ? "Channel · 1 follower" : "Channel · \(n) followers"
         case .group:
-            let names = state.details?.members.filter { !$0.me }.map { firstWord($0.name) } ?? []
-            return names.isEmpty ? "Tap here for group info" : (["You"] + names).joined(separator: ", ")
+            guard let members = state.details?.members, !members.isEmpty else { return "Tap here for group info" }
+            let online = members.filter { !$0.me && model.contactPresence[$0.account]?.state == .online }.count
+            let people = members.count == 1 ? "1 person" : "\(members.count) people"
+            return online == 0 ? people : "\(people) · \(online) online"
         }
     }
 
@@ -204,11 +277,7 @@ struct ConversationScreen: View {
             } label: { Label("Disappearing messages", image: Icon.timer.rawValue) }
             if chat.kind == .direct && (model.settings?.nudges ?? true) {
                 Button {
-                    Task {
-                        if let left = await model.ask({ try await $0.nudge(account: chat.id) }) {
-                            toast(left == 0 ? "Nudge sent. That's all for today." : "Nudge sent")
-                        }
-                    }
+                    if UserDefaults.standard.bool(forKey: "nudge.asked") { sendNudge() } else { askNudge = true }
                 } label: { Label("Send a nudge", image: Icon.zap.rawValue) }
             }
             Divider()
@@ -220,6 +289,16 @@ struct ConversationScreen: View {
         }
     }
 
+    /// Asked once per device (MSG-60), then sent straight away.
+    private func sendNudge() {
+        UserDefaults.standard.set(true, forKey: "nudge.asked")
+        Task {
+            if let left = await model.ask({ try await $0.nudge(account: chatId) }) {
+                toast(left == 0 ? "Nudge sent. That's all for today." : "Nudge sent")
+            }
+        }
+    }
+
     private func call(video: Bool) {
         guard let chat else { return }
         CallCenter.shared.call(chat, video: video)
@@ -228,7 +307,9 @@ struct ConversationScreen: View {
     // MARK: Bottom
 
     @ViewBuilder private var bottom: some View {
-        if state.selecting {
+        if state.searching {
+            ChatSearchSteps(state: state)
+        } else if state.selecting {
             SelectionBar(state: state, all: state.messages(model.conversation.messages), onDelete: { deleting = $0 }, onForward: { forwarding = $0 })
         } else if let chat, chat.request {
             RequestBar(chat: chat)
@@ -344,7 +425,11 @@ struct MessageList: View {
     let group: Bool
     let ink: BubbleInk
     let onAction: (MessageAction, MessageEntry) -> Void
+    @State private var atBottom = true
+    @State private var unseen = 0
     @Environment(\.sb) private var sb
+
+    private var typing: Bool { !group && AppModel.shared.isTyping(state.chatId) }
 
     var body: some View {
         let items = Self.items(messages)
@@ -376,13 +461,40 @@ struct MessageList: View {
                         row(item, latestMine: latestMine)
                             .id(item.id)
                     }
+                    if typing { TypingBubble(ink: ink).id("typing") }
                     Color.clear.frame(height: 8).id("bottom")
+                        .onAppear {
+                            atBottom = true
+                            unseen = 0
+                            Task { try? await AppModel.shared.core?.markRead(chat: state.chatId) }
+                        }
+                        .onDisappear { atBottom = false }
                 }
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: messages.last?.id) { _, _ in
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .overlay(alignment: .bottomTrailing) {
+                if !atBottom {
+                    JumpToLatest(unseen: unseen) {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                    .padding(16)
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .animation(.snappy(duration: 0.2), value: atBottom)
+            .onChange(of: messages.last?.id) { old, _ in
+                // Follows the newest message while at the end, or when it's your own;
+                // otherwise counts it on the jump button (MSG-11).
+                guard old != nil, let last = messages.last else { return }
+                if atBottom || last.mine {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                } else {
+                    unseen += 1
+                }
+            }
+            .onChange(of: typing) { _, now in
+                if now && atBottom { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } }
             }
             .onChange(of: state.jumpTo) { _, target in
                 guard let target else { return }
@@ -410,7 +522,7 @@ struct MessageList: View {
                     .padding(.leading, 12)
                     .accessibilityLabel(picked ? "Selected" : "Not selected")
             }
-            MessageBubble(item: item, group: group, ink: ink, latestMine: item.id == latestMine, onReply: { onAction(.reply, $0) }, onJump: { state.jumpTo = $0 })
+            MessageBubble(item: item, group: group, ink: ink, latestMine: item.id == latestMine, onReply: { onAction(.reply, $0) }, onJump: { id in Task { await state.reveal(id) } })
                 .contentShape(Rectangle())
                 .contextMenu(state.selecting || item.m.body == .deleted ? nil : ContextMenu { MessageMenu(m: item.m, group: group, mayModerate: state.details?.mayModerate ?? false, onAction: onAction) })
                 .swipeToReply(enabled: !state.selecting && item.m.body != .deleted) { onAction(.reply, item.m) }
@@ -651,5 +763,133 @@ struct Shake: GeometryEffect {
 
     func effectValue(size: CGSize) -> ProjectionTransform {
         ProjectionTransform(CGAffineTransform(translationX: 10 * sin(amount * .pi * 6), y: 0))
+    }
+}
+
+/// Three dots in a bubble at the end of the chat while the other person types (MSG-10).
+struct TypingBubble: View {
+    let ink: BubbleInk
+    @Environment(\.sb) private var sb
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack {
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                HStack(spacing: 4) {
+                    ForEach(0 ..< 3, id: \.self) { i in
+                        let phase = reduceMotion ? 0.5 : (sin((t * 2 * .pi / 1.2) - Double(i) * 0.9) + 1) / 2
+                        Circle()
+                            .fill(ink.meta)
+                            .frame(width: 7, height: 7)
+                            .opacity(0.35 + 0.65 * phase)
+                            .offset(y: reduceMotion ? 0 : -3 * phase)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(ink.inFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .accessibilityElement()
+        .accessibilityLabel("Typing")
+    }
+}
+
+/// Back to the newest message, with how many arrived while scrolled up (MSG-11).
+struct JumpToLatest: View {
+    let unseen: Int
+    let action: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        Button(action: action) {
+            Glyph(.chevronDown, size: 20)
+                .foregroundStyle(sb.fg)
+                .frame(width: 44, height: 44)
+                .background(.regularMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(sb.border, lineWidth: 0.5))
+                .overlay(alignment: .topTrailing) {
+                    if unseen > 0 {
+                        Text(unseen > 99 ? "99+" : "\(unseen)")
+                            .sbFont(.caption, .semibold)
+                            .foregroundStyle(sb.onPrimary)
+                            .padding(.horizontal, 6)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(sb.primary, in: Capsule())
+                            .offset(x: 6, y: -6)
+                    }
+                }
+        }
+        .buttonStyle(PressDim())
+        .accessibilityLabel(unseen > 0 ? "Jump to latest, \(unseen) new" : "Jump to latest")
+    }
+}
+
+/// Searching the open chat (MSG-5): the field over the messages.
+struct ChatSearchBar: View {
+    @Bindable var state: ConversationState
+    @FocusState private var focused: Bool
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Glyph(.search, size: 16).foregroundStyle(sb.mutedFg)
+                TextField("Search this chat", text: $state.query)
+                    .sbFont(.body)
+                    .focused($focused)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .onSubmit { Task { await state.step(older: true) } }
+                if !state.query.isEmpty {
+                    IconButton(.close, "Clear search", size: 16) { state.query = "" }
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(sb.muted, in: RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
+            Button("Cancel") { state.endSearch() }
+                .sbFont(.body)
+                .foregroundStyle(sb.primary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .onAppear { focused = true }
+    }
+}
+
+/// Where the search is: "2 of 7", "No results", and Older and Newer.
+struct ChatSearchSteps: View {
+    let state: ConversationState
+    @Environment(\.sb) private var sb
+
+    private var line: String {
+        let q = state.query.trimmingCharacters(in: .whitespaces)
+        if q.count < 2 { return q.isEmpty ? "Search for words in this chat" : "Type at least 2 characters" }
+        if state.hits.isEmpty { return "No results" }
+        return "\(state.hit + 1) of \(state.hits.count)"
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(line)
+                .sbFont(.small)
+                .foregroundStyle(sb.mutedFg)
+                .monospacedDigit()
+                .accessibilityAddTraits(.updatesFrequently)
+            Spacer()
+            IconButton(.chevronUp, "Older", size: 22) { Task { await state.step(older: true) } }
+                .disabled(state.hits.isEmpty || state.hit >= state.hits.count - 1)
+            IconButton(.chevronDown, "Newer", size: 22) { Task { await state.step(older: false) } }
+                .disabled(state.hits.isEmpty || state.hit == 0)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 52)
+        .background(.bar)
     }
 }

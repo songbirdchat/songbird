@@ -235,46 +235,6 @@ struct MessageInfoSheet: View {
     }
 }
 
-/// Search in one chat (MSG-4).
-struct ChatSearchSheet: View {
-    let chatId: Data
-    let jump: (Data) -> Void
-    @State private var query = ""
-    @State private var results: [SearchResult] = []
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List(results, id: \.id) { r in
-                Button { jump(r.id) } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(AppModel.shared.name(of: r.author)).font(.footnote.weight(.semibold))
-                            Spacer()
-                            Text(Times.when(r.sentMs)).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Highlighted(text: r.text, query: query).lineLimit(3)
-                    }
-                }
-            }
-            .overlay {
-                if !query.isEmpty && results.isEmpty { ContentUnavailableView.search(text: query) }
-            }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search this chat")
-            .navigationTitle("Search")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-            .task(id: query) {
-                let q = query.trimmingCharacters(in: .whitespaces)
-                guard !q.isEmpty else { results = []; return }
-                try? await Task.sleep(for: .milliseconds(180))
-                let all = (try? await AppModel.shared.core?.search(query: q, limit: 200)) ?? []
-                results = all.filter { $0.chat == chatId }
-            }
-        }
-    }
-}
-
 /// A chat's last messages, for the list's long-press preview.
 struct ChatPeek: View {
     let chatId: Data

@@ -270,11 +270,19 @@ struct RichText: View {
     }
 
     private var attributed: AttributedString {
-        var a = AttributedString(text)
+        let size = Tokens.FontSize.bodyMobile
+        var a = AttributedString()
+        for run in Self.emphasis(text) {
+            var piece = AttributedString(run.text)
+            if run.bold { piece.font = .system(size: big ? 44 : size, weight: .bold) }
+            if run.italic { piece.font = .system(size: big ? 44 : size).italic() }
+            a += piece
+        }
+        let shown = String(a.characters)
         if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
-            let ns = text as NSString
-            for match in detector.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                guard let url = match.url, let r = Range(match.range, in: text), let ar = Range(r, in: a) else { continue }
+            let ns = shown as NSString
+            for match in detector.matches(in: shown, range: NSRange(location: 0, length: ns.length)) {
+                guard let url = match.url, let r = Range(match.range, in: shown), let ar = Range(r, in: a) else { continue }
                 a[ar].link = url
                 a[ar].underlineStyle = .single
             }
@@ -292,6 +300,46 @@ struct RichText: View {
             if search >= a.endIndex { break }
         }
         return a
+    }
+
+    struct Run: Equatable { var text: String; var bold = false; var italic = false }
+
+    /// `*bold*` and `_italic_` by WhatsApp's rules, as the NSH app reads them (MSG-27): a
+    /// marker opens at the start of a word, before a non-space, and closes after a non-space,
+    /// not followed by a letter or digit. The markers themselves aren't shown.
+    static func emphasis(_ text: String) -> [Run] {
+        let chars = Array(text)
+        var out: [Run] = []
+        var plain = ""
+        var i = 0
+        func closing(_ open: Int, _ marker: Character) -> Int? {
+            let startsWord = open == 0 || chars[open - 1].isWhitespace
+            guard startsWord, open + 1 < chars.count else { return nil }
+            let next = chars[open + 1]
+            guard !next.isWhitespace, next != marker else { return nil }
+            var j = open + 2
+            while j < chars.count {
+                if chars[j] == marker, !chars[j - 1].isWhitespace,
+                   j + 1 >= chars.count || !(chars[j + 1].isLetter || chars[j + 1].isNumber) {
+                    return j
+                }
+                j += 1
+            }
+            return nil
+        }
+        while i < chars.count {
+            let c = chars[i]
+            if c == "*" || c == "_", let j = closing(i, c) {
+                if !plain.isEmpty { out.append(Run(text: plain)); plain = "" }
+                out.append(Run(text: String(chars[(i + 1) ..< j]), bold: c == "*", italic: c == "_"))
+                i = j + 1
+                continue
+            }
+            plain.append(c)
+            i += 1
+        }
+        if !plain.isEmpty { out.append(Run(text: plain)) }
+        return out
     }
 }
 
@@ -484,6 +532,8 @@ struct ReactionChips: View {
 struct StatusLine: View {
     let m: MessageEntry
     let group: Bool
+    /// In a group, how many have read it (MSG-21), from the message's receipts.
+    @State private var readBy = 0
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -502,10 +552,16 @@ struct StatusLine: View {
         }
         .padding(.horizontal, 4)
         .transition(.opacity)
+        .task(id: "\(m.status)\(m.reactions.count)") {
+            guard group, m.status != .sending, m.status != .failed else { return }
+            let receipts = (try? await AppModel.shared.core?.receipts(author: m.author, id: m.id)) ?? []
+            readBy = receipts.filter { $0.readMs != nil || $0.playedMs != nil }.count
+        }
     }
 
     private var words: String {
-        switch m.status {
+        if group, readBy > 0 { return "Read by \(readBy)" }
+        return switch m.status {
         case .sending: "Sending…"
         case .sent: "Sent"
         case .delivered: "Delivered"
