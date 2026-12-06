@@ -57,6 +57,10 @@ struct PrivacyCentrePage: View {
             topic(.bell, "Notifications",
                   "Apple only learns that something arrived for your phone. The message is fetched and opened on your device.",
                   "The wake-up Apple delivers carries no name, no text and no chat. Your phone fetches the locked message from Songbird and opens it itself.")
+            SBGroup {
+                SBRow("Notification settings", icon: .bell, end: .chevron) { SettingsIndex.push(.notifications) }
+            }
+            .padding(.top, 8)
             topic(.ban, "No ads, no trackers, no analytics",
                   "Songbird has no advertising, no tracking code and no usage analytics.",
                   "We're paid by subscriptions, not by your attention.")
