@@ -212,6 +212,9 @@ struct CallTile: View {
             HStack(spacing: 4) {
                 if muted { Glyph(.micOff, size: 12) }
                 Text(name).sbFont(.caption, .semibold).lineLimit(1)
+                if case .me = person, !muted {
+                    MicLevelMeter(level: video.level, muted: false, height: 10, tint: ink)
+                }
             }
             .foregroundStyle(ink)
             .padding(.horizontal, 8).padding(.vertical, 4)
@@ -387,7 +390,13 @@ struct CallDevicesSheet: View {
     var body: some View {
         NavigationStack {
             SBPage {
-                SectionTitle("Microphone")
+                HStack(alignment: .bottom) {
+                    SectionTitle("Microphone")
+                    Spacer(minLength: 0)
+                    MicLevelMeter(level: video.level, muted: AppModel.shared.call?.muted ?? false, height: 16, tint: sb.primary)
+                        .padding(.trailing, 32)
+                        .padding(.bottom, 10)
+                }
                 SBGroup(inset: 16) {
                     if inputs.isEmpty {
                         SBRow("Devices appear once the call's audio is on.")
@@ -439,4 +448,32 @@ private struct RoutePicker: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+/// The microphone's level as five bars (CL-6), following what the room measures while you
+/// speak; low and still when muted. Without motion when Reduce Motion is on.
+struct MicLevelMeter: View {
+    /// 0 to 100.
+    let level: Int
+    let muted: Bool
+    var height: CGFloat = 16
+    var tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let peaks: [Double] = [0.9, 0.6, 1.0, 0.5, 0.8]
+
+    var body: some View {
+        let l = muted ? 0 : min(1, Double(max(0, level)) / 100)
+        HStack(alignment: .bottom, spacing: height > 12 ? 3 : 2) {
+            ForEach(Self.peaks.indices, id: \.self) { i in
+                Capsule()
+                    .fill(tint.opacity(muted ? 0.4 : 1))
+                    .frame(width: height > 12 ? 4 : 3, height: height * min(1, max(0.2, 0.2 + 0.8 * l * Self.peaks[i])))
+            }
+        }
+        .frame(height: height, alignment: .bottom)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: l)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(muted ? "Microphone off" : "Microphone level \(Int((l * 100).rounded())) percent")
+    }
 }

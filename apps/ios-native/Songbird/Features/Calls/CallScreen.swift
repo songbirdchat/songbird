@@ -132,6 +132,10 @@ struct CallLayer: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
             }
+            if center.permission != nil {
+                MicPermissionScreen()
+                    .transition(.opacity)
+            }
         }
         // Pinned to the top as NSH's phone bar is; empty space here takes no touches.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -143,6 +147,65 @@ struct CallLayer: View {
             Task {
                 try? await Task.sleep(for: .seconds(2))
                 if lingering == id { lingering = nil }
+            }
+        }
+    }
+}
+
+/// The Permission phase (CL-1): the microphone is off for Songbird, so the call waits here
+/// until it's allowed in Settings, instead of failing with a toast.
+struct MicPermissionScreen: View {
+    @State private var center = CallCenter.shared
+    @State private var stillOff = false
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        ZStack {
+            sb.overlay.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 16) {
+                Glyph(.mic, size: 26)
+                    .foregroundStyle(sb.primary)
+                    .frame(width: 56, height: 56)
+                    .background(sb.accent, in: Circle())
+                    .accessibilityHidden(true)
+                Text("Songbird needs your microphone for calls")
+                    .sbFont(.heading, .semibold)
+                    .foregroundStyle(sb.fg)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Songbird uses the microphone only while you're in a call, and calls are end-to-end encrypted.")
+                    .sbFont(.body)
+                    .foregroundStyle(sb.mutedFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                Banner(tone: stillOff ? .warning : .info, icon: .helpCircle, text: "Microphone access is off. Open Settings, allow Songbird to use the microphone, then tap Continue.")
+                VStack(spacing: 8) {
+                    Button("Continue", action: retry)
+                        .buttonStyle(.sb(.primary))
+                    Button("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                    .buttonStyle(.sb(.secondary))
+                    Button("Not now") { center.dismissPermission() }
+                        .buttonStyle(.sb(.ghost))
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: 420)
+            .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.sheet, style: .continuous))
+            .padding(.horizontal, 20)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Microphone access")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            stillOff = false
+        }
+    }
+
+    private func retry() {
+        Task {
+            if await !center.retryPermission() {
+                stillOff = true
+                UIAccessibility.post(notification: .announcement, argument: "Microphone access is still off")
             }
         }
     }

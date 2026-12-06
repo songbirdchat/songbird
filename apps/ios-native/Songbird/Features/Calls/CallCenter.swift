@@ -30,6 +30,9 @@ final class CallCenter: NSObject {
     var minimised = false
     /// Sound goes to the loudspeaker.
     private(set) var speaker = false
+    /// The microphone is off for Songbird: the call waits on the Permission phase (CL-1), which
+    /// tries it again once allowed.
+    private(set) var permission: MicPermission?
 
     /// How long a ring's push waits for its offer.
     private static let offerWait: Duration = .seconds(30)
@@ -87,7 +90,7 @@ final class CallCenter: NSObject {
 
     func place(chat: Data, group: Bool, name: String, video: Bool) async {
         guard await Self.microphoneAllowed() else {
-            toast("Calls need your microphone. Allow it in Settings, then call again.")
+            permission = MicPermission(call: nil) { await CallCenter.shared.place(chat: chat, group: group, name: name, video: video) }
             return
         }
         Self.manualAudio(true)
@@ -115,7 +118,7 @@ final class CallCenter: NSObject {
     /// Joins a call link's call.
     func join(link url: String) async {
         guard await Self.microphoneAllowed() else {
-            toast("Calls need your microphone. Allow it in Settings, then join again.")
+            permission = MicPermission(call: nil) { await CallCenter.shared.join(link: url) }
             return
         }
         Self.manualAudio(true)
@@ -138,7 +141,7 @@ final class CallCenter: NSObject {
         let uuid = bound?.uuid ?? Self.uuid(call.id)
         Task {
             guard await Self.microphoneAllowed() else {
-                toast("Calls need your microphone. Allow it in Settings, then call back.")
+                permission = MicPermission(call: call.id) { CallCenter.shared.answer() }
                 return
             }
             controller.request(CXTransaction(action: CXAnswerCallAction(call: uuid))) { error in
@@ -154,6 +157,20 @@ final class CallCenter: NSObject {
         controller.request(CXTransaction(action: CXEndCallAction(call: uuid))) { error in
             if error != nil { Task { @MainActor in CallCenter.shared.endInCore() } }
         }
+    }
+
+    /// Continue on the Permission phase: the call goes on if the microphone is allowed now.
+    /// `false`: still off.
+    func retryPermission() async -> Bool {
+        guard let ask = permission, AVAudioApplication.shared.recordPermission == .granted else { return false }
+        permission = nil
+        await ask.retry()
+        return true
+    }
+
+    /// Not now on the Permission phase; a call ringing here keeps ringing.
+    func dismissPermission() {
+        permission = nil
     }
 
     func setMuted(_ muted: Bool) {
@@ -187,6 +204,7 @@ final class CallCenter: NSObject {
             if connectedAt == nil || call.id != lastId { connectedAt = Date() }
             reportOutgoing(call)
         case .ended(let reason):
+            if permission?.call == call.id { permission = nil }
             lastLength = connectedAt.map { UInt32(max(0, Date().timeIntervalSince($0))) } ?? 0
             connectedAt = nil
             speaker = false
@@ -459,4 +477,11 @@ extension CallCenter: PKPushRegistryDelegate {
             Self.manualAudio(false)
         }
     }
+}
+
+/// A call waiting for the microphone (CL-1's Permission phase): what to do once it's allowed.
+struct MicPermission {
+    /// The ringing call it would answer (`nil`: a call being placed or joined).
+    let call: Data?
+    let retry: @MainActor () async -> Void
 }
