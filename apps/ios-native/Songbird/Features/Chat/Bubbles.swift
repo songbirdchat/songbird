@@ -128,7 +128,7 @@ struct MessageBubble: View {
                     .padding(.top, -4)
             }
             if m.mine && (latestMine || m.status == .failed) {
-                StatusLine(m: m, group: group)
+                StatusLine(m: m, group: group, ink: ink)
             }
         }
         .padding(.horizontal, 12)
@@ -662,31 +662,39 @@ struct ReactionChips: View {
     }
 }
 
-/// Under the user's latest message: its status in words with the mark; a failed one says so
-/// with Retry.
+/// Under the user's latest message: Signal-style receipt circles, the words ("Sent",
+/// "Delivered", "Read", "Read by 4" in a group) for VoiceOver; a failed one says "Not sent ·
+/// Retry" (as NSH's status line). A new status fades in as it changes.
 struct StatusLine: View {
     let m: MessageEntry
     let group: Bool
+    let ink: BubbleInk
     /// In a group, how many have read it (MSG-21), from the message's receipts.
     @State private var readBy = 0
     @Environment(\.sb) private var sb
+    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
         HStack(spacing: 4) {
             if m.status == .failed {
                 Text("Not sent").sbFont(.caption, .medium).foregroundStyle(sb.destructive)
-                Text("·").sbFont(.caption).foregroundStyle(sb.mutedFg)
+                Text("·").sbFont(.caption).foregroundStyle(sb.destructive)
                 Button("Retry") { Task { await Resend.message(m) } }
                     .sbFont(.caption, .semibold)
-                    .foregroundStyle(sb.primary)
+                    .foregroundStyle(sb.destructive)
                     .accessibilityLabel("Retry sending")
             } else {
-                TickMark(tick: Tick(m.status), size: 14, meta: sb.mutedFg)
-                Text(words).sbFont(.caption).foregroundStyle(sb.mutedFg)
+                ReceiptMark(status: m.status, ink: ink)
+                    .id(m.status)
+                    .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+                    .accessibilityElement()
+                    .accessibilityLabel(words)
             }
         }
-        .padding(.horizontal, 4)
-        .transition(.opacity)
+        .frame(height: 16)
+        .padding(.top, 2)
+        .padding(.trailing, 4)
+        .animation(.easeOut(duration: 0.2), value: m.status)
         .task(id: "\(m.status)\(m.reactions.count)") {
             guard group, m.status != .sending, m.status != .failed else { return }
             let receipts = (try? await AppModel.shared.core?.receipts(author: m.author, id: m.id)) ?? []
@@ -704,6 +712,50 @@ struct StatusLine: View {
         case .played: "Played"
         case .failed: "Not sent"
         }
+    }
+}
+
+/// Signal-style receipt circles, as NSH draws them (not WhatsApp's ticks): a faint ring while
+/// sending, a ring with a check once sent, two overlapping rings once delivered, both filled in
+/// the chat theme's bubble colour once read or played. The front circle sits in a ring of the
+/// chat's canvas, so two filled circles read as a pair; only it carries the check.
+struct ReceiptMark: View {
+    let status: MessageStatus
+    let ink: BubbleInk
+    @Environment(\.sb) private var sb
+
+    private static let side: CGFloat = 12
+    private static let overlap: CGFloat = 5
+    private static let cut: CGFloat = 1.5
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if pair {
+                circle(check: false)
+                circle(check: true)
+                    .padding(Self.cut)
+                    .background(ink.canvas, in: Circle())
+                    .padding(.leading, -Self.overlap - Self.cut)
+            } else {
+                circle(check: status != .sending)
+            }
+        }
+    }
+
+    private var read: Bool { status == .read || status == .played }
+    private var pair: Bool { status == .delivered || read }
+
+    private func circle(check: Bool) -> some View {
+        Circle()
+            .fill(read ? ink.outFill : ink.canvas)
+            .overlay { Circle().strokeBorder(read ? ink.outFill : sb.mutedFg, lineWidth: 1) }
+            .overlay {
+                if check {
+                    Glyph(.check, size: 8).foregroundStyle(read ? ink.outText : sb.mutedFg)
+                }
+            }
+            .frame(width: Self.side, height: Self.side)
+            .opacity(status == .sending ? 0.5 : 1)
     }
 }
 
