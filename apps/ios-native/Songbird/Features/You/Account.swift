@@ -25,6 +25,7 @@ struct AccountPage: View {
             SectionTitle("Your data")
             SBGroup {
                 if main {
+                    SBRow("Invites", icon: .gift, end: Invites.shared.leftLine.map { .value($0) } ?? .chevron) { SettingsIndex.push(.invites) }
                     SBRow("Request account info", icon: .file, end: .chevron) { SettingsIndex.push(.accountInfo) }
                     SBRow("Delete if I'm away", icon: .timer, end: .value("After \(model.settings?.inactivityMonths ?? 12) months")) { SettingsIndex.push(.inactivity) }
                     SBRow(deleting ? "Deleting…" : "Delete my account", icon: .trash, danger: true) { confirmDelete = true }

@@ -49,6 +49,8 @@ enum SettingsIndex {
         SettingsEntry(title: "Transfer to a new phone", keywords: "backups move migrate new phone wifi", icon: .smartphone) { push(.transfer) },
         SettingsEntry(title: "Subscription", keywords: "plan plus family premium pay billing price restore purchases manage cancel app store", icon: .feather, value: { PlanName.current }) { push(.subscription) },
         SettingsEntry(title: "Manage subscription", keywords: "plan billing cancel renew app store", icon: .settings) { push(.manageSubscription) },
+        SettingsEntry(title: "Invite a friend", keywords: "invite link qr share friend join beta", icon: .heart) { push(.inviteFriend) },
+        SettingsEntry(title: "Invites", keywords: "invite codes beta friends joined left", icon: .gift) { push(.invites) },
         SettingsEntry(title: "Help and feedback", keywords: "help support faq articles contact us question problem bug feedback ticket", icon: .helpCircle) { push(.help) },
         SettingsEntry(title: "Contact us", keywords: "help support message ticket bug problem logs", icon: .send) { push(.contactUs) },
         SettingsEntry(title: "App version and licences", keywords: "about version build open source licenses licences credits", icon: .info) { push(.licences) },

@@ -23,6 +23,9 @@ struct RootView: View {
 
     var body: some View {
         content
+            // Whatever is marked privacy-sensitive (secret links, their QR codes) blanks while the
+            // app isn't in front, so the app switcher's snapshot never holds it.
+            .redacted(reason: phase == .active ? [] : .privacy)
             .background { SceneReader { TopWindow.install(in: $0) } }
             .modifier(ThemeRoot(choice: model.settings?.theme ?? .system))
             .preferredColorScheme((model.settings?.theme ?? .system).scheme)
