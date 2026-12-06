@@ -907,6 +907,15 @@ impl SongbirdCore {
 
 #[export]
 impl SongbirdCore {
+    /// The proxy address (`host:port`) in a proxy link (`songbird://proxy#host[:port]`, or
+    /// the web form on songbird.chat; PROTOCOL §1.1), or `None` when it isn't one. Set it as
+    /// `CoreConfig.proxy` to send every connection through that proxy.
+    #[must_use]
+    #[allow(clippy::needless_pass_by_value, reason = "BoltFFI hands strings over owned")]
+    pub fn proxy_address(link: String) -> Option<String> {
+        songbird_session::proxy_address(&link)
+    }
+
     /// The development backend this core was built for (`scripts/build-core.sh` with
     /// `SONGBIRD_DEV_BACKEND`, D-0221): the Mac's LAN api and delivery, and the CA pinned to
     /// them, with `data_dir` and `media`. `None` in every build without `dev-tls`, and in one
@@ -1280,6 +1289,23 @@ fn dev_endpoint() -> Option<Endpoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_links_give_their_address() {
+        let addr = |l: &str| SongbirdCore::proxy_address(l.into());
+        assert_eq!(
+            addr("songbird://proxy#proxy.example"),
+            Some("proxy.example:443".into())
+        );
+        assert_eq!(
+            addr(" https://songbird.chat/proxy#p.example:8443 "),
+            Some("p.example:8443".into())
+        );
+        // Another site's web form, a bare host, and junk are not proxy links.
+        assert_eq!(addr("https://evil.example/proxy#p.example"), None);
+        assert_eq!(addr("p.example"), None);
+        assert_eq!(addr("songbird://proxy#"), None);
+    }
 
     struct Answer(KeyAnswer);
 

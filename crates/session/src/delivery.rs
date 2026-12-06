@@ -92,6 +92,18 @@ impl std::fmt::Debug for Delivery {
     }
 }
 
+/// The domains a web proxy link may use (`https://<domain>/proxy#host`).
+pub const PROXY_WEB_DOMAINS: &[&str] = &["songbird.chat"];
+
+/// The proxy address (`host:port`) in a proxy link (`songbird://proxy#host[:port]`, or the
+/// web form on one of [`PROXY_WEB_DOMAINS`]; PROTOCOL §1.1), or `None` when it isn't one. As
+/// [`Endpoint::proxy`] it sends every connection through that proxy.
+#[must_use]
+pub fn proxy_address(link: &str) -> Option<String> {
+    let p = songbird_types::proxy_link::ProxyLink::parse(link.trim(), PROXY_WEB_DOMAINS).ok()?;
+    Some(format!("{}:{}", p.host, p.port))
+}
+
 /// The proxy route of `endpoint`'s proxy (PROTOCOL §1.1), with the system's roots outside.
 ///
 /// # Errors
