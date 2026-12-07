@@ -149,15 +149,16 @@ pub fn pop_to_root(cx: &mut App) {
     change(cx, |nav, _| nav.stack.clear());
 }
 
-/// Shows a destination; its pushed pages belong to the one left, so they close, and so does
-/// the info pane.
+/// Shows a destination with no pages pushed over it: the pages of the one left close, and so
+/// does the info pane; choosing the one already showing goes back to its start.
 pub fn set_tab(tab: Tab, cx: &mut App) {
     change(cx, |nav, _| {
         if nav.tab != tab {
             nav.tab = tab;
-            nav.stack.clear();
             nav.info = None;
         }
+        // Choosing the destination already showing goes back to its start (SH-3).
+        nav.stack.clear();
     });
 }
 
