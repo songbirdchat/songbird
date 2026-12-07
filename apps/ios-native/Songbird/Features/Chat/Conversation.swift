@@ -173,6 +173,10 @@ struct ConversationScreen: View {
                 await state.reveal(target)
             }
         }
+        // Search from the info pane beside this conversation (SH-4, MSG-61).
+        .onChange(of: Nav.shared.searchFor) { _, wanted in
+            if wanted == chatId, Nav.shared.takeSearch(for: chatId) { state.searching = true }
+        }
         .onDisappear { try? model.core?.closeChat() }
         .modifier(Shake(amount: shaking ? 1 : 0))
         .onChange(of: model.nudge?.at) { _, _ in
@@ -248,7 +252,7 @@ struct ConversationScreen: View {
             }
         } else {
             ToolbarItem(placement: .principal) {
-                Button { Nav.shared.push(.chatInfo(chatId)) } label: {
+                Button { Nav.shared.showInfo(chatId) } label: {
                     HStack(spacing: 8) {
                         PresenceAvatar(name: chat?.displayTitle ?? "", id: chatId, size: 34, photo: chat?.avatarPhoto, online: chat?.kind == .direct && model.contactPresence[chatId]?.state == .online, group: chat?.isGroup ?? false)
                         VStack(alignment: .leading, spacing: 0) {
@@ -305,7 +309,7 @@ struct ConversationScreen: View {
                 Button { call(video: true) } label: { Label("Video call", image: Icon.video.rawValue) }
             }
             Button { state.searching = true } label: { Label("Search", image: Icon.search.rawValue) }
-            Button { Nav.shared.push(.chatInfo(chatId)) } label: { Label(chat.isGroup ? "Group info" : "Contact info", image: Icon.info.rawValue) }
+            Button { Nav.shared.showInfo(chatId) } label: { Label(chat.isGroup ? "Group info" : "Contact info", image: Icon.info.rawValue) }
             Button { state.selecting = true } label: { Label("Select messages", image: Icon.check.rawValue) }
             if chat.muted {
                 Button { ChatActions.setMuted(chat, for: nil) } label: { Label("Unmute notifications", image: Icon.bell.rawValue) }
@@ -914,7 +918,7 @@ struct SecurityNotice: View {
     }
 
     private var securityLine: some View {
-        Button { if let onVerify { onVerify() } else { Nav.shared.push(.chatInfo(chat)) } } label: {
+        Button { if let onVerify { onVerify() } else { Nav.shared.showInfo(chat) } } label: {
             HStack(spacing: 6) {
                 Glyph(line.kind == .keyLogMismatch ? .alert : .shield, size: 13)
                 Text(text)

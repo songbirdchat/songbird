@@ -199,6 +199,41 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0261 — The iPad info pane is iOS's inspector column, with NSH's rules
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (D-0248 applied)
+- Context: SH-4 asks for a third column for chat, group and space info on wide windows. NSH
+  draws it as a floating card of its own. iOS has a native third column, the inspector
+  (`.inspector`), with the system's divider, width and animation.
+- Options considered: copy NSH's floating card; push info on the detail stack (as before);
+  the inspector with NSH's behaviour.
+- Decision: the inspector, 320pt wide, shown from 1104pt (NSH's sum: margins, the 340pt list,
+  the gaps, the pane and a 400pt conversation). NSH's rules stand: the header that opened it
+  closes it; it folds onto the stack when the window narrows; another chat, space or tab closes
+  it; its header has a close button where Back would be. What it opens is pushed beside it.
+- Consequences: iPhones and narrow iPads keep the pushed page. iOS numbers its decisions from
+  D-0260 while Android (M4) uses D-0250 to D-0259, so the two branches don't collide.
+
+## D-0260 — No channel directory until public channels are decided
+
+- Date: 2026-12-07
+- Status: accepted (until the owner decides public channels)
+- Decided by: agent; the open decision is the owner's
+- Context: GAP-23 lists the channel directory as display only the demo reaches. A directory
+  needs channels anyone can find and join without an invitation. These are public channels,
+  which D-0065 §4 left out of Prompt 5. Whether to build them stays the owner's, after legal
+  review (Open decisions). Channels today are MLS groups joined by invitation or link, and no
+  server endpoint lists them.
+- Options considered: a directory over a server-side list of public channels (needs public
+  channels and moderation first); a curated static list (a placeholder, against the no-mocks
+  rule); no directory.
+- Decision: no directory. Find channels says there is none and follows a channel by its link,
+  as it does now. The native apps add the directory when the owner decides public channels.
+- Consequences: GAP-23 stays open, waiting on the owner. MSG-91 is done apart from the
+  directory.
+
 ## D-0249 — The native wallpapers are named for the hue each one shows
 
 - Date: 2026-12-06

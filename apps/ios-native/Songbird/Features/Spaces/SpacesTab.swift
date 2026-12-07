@@ -332,7 +332,7 @@ struct CommunityScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { Nav.shared.push(.chatInfo(communityId)) } label: { Glyph(.info, size: 22).accessibilityLabel("Space info") }
+                Button { Nav.shared.showInfo(communityId) } label: { Glyph(.info, size: 22).accessibilityLabel("Space info") }
             }
         }
         .task { await load() }

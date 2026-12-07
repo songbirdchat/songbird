@@ -11,9 +11,9 @@ Of the 287 feature IDs in `PHX-features.md`:
 | Status | Count | Meaning |
 | --- | --- | --- |
 | done | 243 | built, on the real core, checked on the simulator (the flagged ones below excepted) |
-| decided | 8 | built, with part of the spec changed or dropped by a D-entry |
+| decided | 9 | built, with part of the spec changed or dropped by a D-entry |
 | n/a | 24 | desktop-only (M5) or Android-only (M4), each with its reason |
-| open | 12 | blocked on the owner (10), or not built (SH-4, GAP-23) |
+| open | 11 | blocked on the owner, each with its reason |
 
 Nothing is mocked. Where a feature waits on the owner, the screen says so in plain words; no
 setting is inert. The section "Every feature ID" lists each ID with its status and evidence.
@@ -23,7 +23,7 @@ The owner then asked for the design to be **very good**, keeping **the best of t
 platform's controls where NSH only imitated them. It was done screen by screen, with a commit
 and a screenshot for each.
 
-Decisions D-0226 to D-0249.
+Decisions D-0226 to D-0249, then D-0260 and D-0261 (Android, M4, numbers D-0250 to D-0259).
 
 ## What was done
 
@@ -99,6 +99,13 @@ Screenshots: `docs/reports/PHX-M3/` (`conversation-quote-reaction.png`, `compose
 - Flow rows placed a line on two rows after sizing it as one, so the presence pills overlapped
   "Set a status" (ecd5dc4).
 - The minimised call bar covered the navigation header; it now pushes the app down (8f551c3).
+- An incoming call was declined at once on the simulator, where CallKit ends every reported
+  call. Now it rings on Songbird's own screen whenever CallKit can't show it. Only a Do Not
+  Disturb or block-list refusal declines it (9bfbdc0).
+- The call screen opened under a keyboard left up by the chat; the Verify sheet sat on glass,
+  with the red End button glowing through (9bfbdc0).
+- The Spaces badge covered a space's initials, and the space page used a round avatar instead
+  of the rounded-square mark (463820a, D-0248).
 
 Found, not fixed: `songbird-admin ca init-intermediate --out <root dir>` truncates `root.crt`.
 
@@ -110,7 +117,7 @@ Found, not fixed: `songbird-admin ca init-intermediate --out <root dir>` truncat
 - **App Store Connect.** Products and a sandbox tester for purchases (PL-3, PL-6).
 - **Product calls.**
   - Multi-account (GAP-6), the language and accent picker (GAP-9), the channel directory
-    (GAP-23), the WhatsApp bridge (GAP-1, with MSG-58, MSG-99, SET-22).
+    (GAP-23, D-0260: waits on public channels), the WhatsApp bridge (GAP-1, with MSG-58, MSG-99, SET-22).
   - Cloud drives' OAuth apps (GAP-7), the release token and support keys (GAP-10).
   - The default chat theme: NSH opens on Dusk, the native app on Default (the pale bubbles).
 - **Crabkit.** LAN SFU ports, and the audio bug above, before it can replace LiveKit.
@@ -123,11 +130,29 @@ Found, not fixed: `songbird-admin ca init-intermediate --out <root dir>` truncat
 
 - **Needs an iPhone or provisioning.** SET-8, BK-7 (two phones), BK-8 (background backup),
   PL-3, PL-6, CL-13, CL-20, CL-21 (earpiece), NT-1, NT-2, NT-3, GAP-4.
-- **From the design pass.** Each builds, but nothing on the test account showed it:
-  - the ringing pulse: calls to an offline peer end at once;
-  - the incoming-call layout;
-  - group sender names: no group with messages;
-  - the space mark and View all: no space on the test account.
+- **Needs a camera.** The self-view's flip button: the simulator has no camera ("No camera
+  found."), so it waits for the phone check.
+
+The design pass's pieces that had not been seen are now checked on the simulator, against
+headless peer accounts on the dev backend (a scratch test, not committed). The peers message,
+call back, send a camera and make a group and a space:
+
+- the ringing pulse (animated) and the incoming-call layout (`incoming-call.png`);
+- the connected 1:1 call, the dark More sheet, and the Verify sheet with its four emoji
+  (`verify-call.png`);
+- direct remote video (`direct-video.png`);
+- a four-person group call, every peer decrypting, with the speaking ring
+  (`group-call-tiles.png`). Tiles are square, two to a row, from the top, as NSH lays them out.
+  The dots after "You" are the microphone level;
+- group sender names (`group-sender-names.png`);
+- the space mark and View all (`spaces-tab.png`, `space-page.png`).
+
+Simulator notes: CallKit ends every incoming call it is told about on the simulator, so
+incoming calls ring in-app there. On a phone, CallKit's own screen shows. Location cards show
+only their background on the dev backend: it has no OpenStreetMap import (D-0142), so the tile
+endpoint answers 204, as D-0246 expects outside the hosted region.
+
+Found, not fixed: creating a group shows "You changed the group's settings" more than once.
 
 ## Every feature ID
 
@@ -142,7 +167,7 @@ device*.
 | SH-1 | Onboarding, then phone or wide shell | done | ea2a7c7; `Features/Shell/MainShell.swift` (onboarded gate in `App/SongbirdApp.swift`; wide at 900pt = `NavigationSplitView`) |
 | SH-2 | Layers over everything | done | `Design/TopWindow.swift` (toast window above sheets; shield window with lock screen and privacy cover; app hidden from VoiceOver while locked), `CallLayer` overlay in MainShell. The jump-to palette is desktop (DT-9) |
 | SH-3 | One push stack, no double push, re-tap pops | done | 3e23846: choosing the tab that is showing takes it back to its first page (MainShell.swift `selection`); `Nav.push` skips a route equal to the top, so nothing is pushed twice |
-| SH-4 | Info pane (third column) | open | iPhone: chat/contact/group info is a pushed page (`Route.chatInfo`), matching the folded behaviour. iPad (wide): no third column, no same-key toggle, no close-instead-of-back header; info pushes onto the detail stack |
+| SH-4 | Info pane (third column) | decided | D-0261: iOS's inspector column, 320pt, from 1104pt wide (NSH's sum). `Nav.showInfo` toggles it from the same header, `foldInfo` moves it onto the stack when the window narrows, another chat, space or tab closes it, and its header closes it (`InfoPane` in MainShell.swift). iPhone and narrow iPad: the pushed page, as before |
 | SH-5 | Tabs, kept mounted, 999+ badge, SF Symbols | done | ea2a7c7, e49160b, a8e31ef; MainShell.swift `badge()` ("999+"), `TabView` with four `NavigationStack`s |
 | SH-6 | Floating panes on a canvas | n/a | [desktop] DT shell. iPad uses a list + pane split instead (MainShell.swift) |
 | SH-7 | Empty-pane states | n/a | [desktop]. iPad mirrors it anyway: `EmptyPane` in MainShell.swift ("Songbird for desktop", "Choose a space or a channel.", "Choose a setting.") |
@@ -393,7 +418,7 @@ device*.
 | GAP-20 | Group photo | done | 86f71e6, 6ce998d, 0fae12e, b04b0d1, e973dec (D-0240) |
 | GAP-21 | Reaction notifications | done | Core `notify.rs` (M2); shown by `Notices.show` |
 | GAP-22 | Admins delete others' messages | done | b402416 (D-0216); `mayModerate` in Conversation.swift |
-| GAP-23 | Demo-only display | open (needs owner) | HD badge done (a34c07e); viewer plays real video (AVPlayer, Cards.swift). The channel directory isn't built (public channels, D-0065): Find channels says so and follows by link only. Needs building or dropping by the owner |
+| GAP-23 | Demo-only display | open (needs owner) | HD badge done (a34c07e); viewer plays real video (AVPlayer, Cards.swift). D-0260: no channel directory until the owner decides public channels (D-0065 §4, after legal review). Find channels says so and follows by link only |
 | GAP-24 | Upload progress ring unused | done | 5442d90 (D-0219), 371f175 (`UploadRing` in Media.swift) |
 | GAP-25 | Starred rows can't be pressed | done | `StarredPage` rows open the chat at the message (ChatSheets.swift `Nav.push(chat:at:)`) |
 | GAP-26 | Fixed 48 emoji, no formatting, no row swipes | done | 2d0f6de (every emoji, searchable), f4b4d07 (bold/italic), swipe actions in ChatsTab.swift |

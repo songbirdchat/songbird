@@ -76,15 +76,50 @@ final class Nav {
         push(.chat(chat))
     }
 
-    /// A chat whose own search opens when it shows next (MSG-61).
-    @ObservationIgnored private var searchFor: Data?
+    /// A chat whose own search opens when it shows next (MSG-61). Observed, so a conversation
+    /// already showing beside its info pane starts its search too.
+    private(set) var searchFor: Data?
 
     /// Opens `chat` with its search started (MSG-61, contact and group info's Search): back to
-    /// the chat when it's just below the info, else the chat anew.
+    /// the chat when it's just below the info, else the chat anew. From the info pane the chat
+    /// is already beside it.
     func search(chat: Data) {
         searchFor = chat
+        if info == chat { return }
         let p = paths[tab] ?? []
         if p.count >= 2, p[p.count - 2] == .chat(chat) { pop() } else { push(.chat(chat)) }
+    }
+
+    /// The chat or space whose info shows in the wide shell's third column (SH-4), or nil.
+    var info: Data?
+    /// Whether the window has room for the info pane beside the conversation (SH-4), as NSH
+    /// measures it: margins, the list, the gaps, the pane and the narrowest conversation.
+    var infoFits = false
+    static let infoFrom: CGFloat = 2 * 12 + 340 + 2 * 10 + 320 + 400
+
+    /// Opens a chat's (or a space's) info (SH-4): in the info pane where there's room beside
+    /// the conversation, where the same chat's again closes it, so the header that opened it
+    /// toggles it; pushed on the stack elsewhere.
+    func showInfo(_ chat: Data) {
+        guard infoFits else { push(.chatInfo(chat)); return }
+        info = info == chat ? nil : chat
+    }
+
+    func closeInfo() {
+        if info != nil { info = nil }
+    }
+
+    /// The window got too narrow for the info pane: its page moves onto the stack, over the
+    /// conversation, so it stays open.
+    func foldInfo() {
+        guard let chat = info else { return }
+        info = nil
+        push(.chatInfo(chat))
+    }
+
+    /// Leaves an info page after it removed its chat: closes the pane, or pops the pushed page.
+    func leaveInfo() {
+        if info != nil { info = nil } else { pop() }
     }
 
     /// Whether `chat` opens with its search started, once.
@@ -134,6 +169,7 @@ final class Nav {
     /// Opens a chat on the Chats tab, over its root.
     func open(chat: Data) {
         sheet = nil
+        if info != chat { closeInfo() }
         tab = .chats
         paths[.chats] = [.chat(chat)]
     }
@@ -223,6 +259,12 @@ struct MainShell: View {
                                 EmptyPane(tab: tab)
                                     .navigationDestination(for: Route.self) { destination($0) }
                             }
+                            // The info pane (SH-4): iOS's own third column, beside the page.
+                            .inspector(isPresented: infoShown(tab)) {
+                                if let chat = nav.info {
+                                    InfoPane(chatId: chat).inspectorColumnWidth(320)
+                                }
+                            }
                         }
                         .navigationSplitViewStyle(.balanced)
                     } else {
@@ -243,6 +285,14 @@ struct MainShell: View {
         }
         .tint(sb.primary)
         .onGeometryChange(for: Bool.self) { $0.size.width >= Self.wideFrom } action: { wide = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= Nav.infoFrom } action: { fits in
+            nav.infoFits = fits
+            // Narrowed past room for three columns, the info page moves over the conversation
+            // rather than squeezing it.
+            if !fits { nav.foldInfo() }
+        }
+        // Another chat, or another destination, closes the info pane (NSH's rule).
+        .onChange(of: anchor) { _, _ in nav.closeInfo() }
         .sheet(item: $nav.sheet) { sheet in
             switch sheet {
             case .newChat: NewChatSheet()
@@ -264,6 +314,7 @@ struct MainShell: View {
             }
         }
         .onChange(of: nav.tab) { _, tab in
+            nav.closeInfo()
             if tab == .calls { UserDefaults.standard.set(Date().timeIntervalSince1970 * 1000, forKey: "callsSeenMs") }
         }
         .onChange(of: model.openRequest) { _, chat in
@@ -276,6 +327,21 @@ struct MainShell: View {
             if let chat = model.openRequest { nav.open(chat: chat); model.openRequest = nil }
             if let link = model.pendingLink { nav.follow(link); model.pendingLink = nil }
         }
+    }
+
+    /// Whether `tab`'s info pane shows: open, room for it, and on the tab that's showing.
+    private func infoShown(_ tab: Tab) -> Binding<Bool> {
+        Binding(get: { nav.info != nil && nav.infoFits && nav.tab == tab }, set: { if !$0 { nav.closeInfo() } })
+    }
+
+    /// The chat or space the showing tab's pages are about: the last one on its stack.
+    private var anchor: Data? {
+        (nav.paths[nav.tab] ?? []).reversed().lazy.compactMap { route -> Data? in
+            switch route {
+            case .chat(let id), .community(let id): id
+            default: nil
+            }
+        }.first
     }
 
     /// Calls missed since the Calls tab was last opened (CL-7).
@@ -409,6 +475,26 @@ private struct YourLinkCard: View {
             }
         }
         .task { link = (try? await AppModel.shared.core?.usernameLink()) ?? nil }
+    }
+}
+
+/// The info pane (SH-4): a chat's or a space's info in the third column, under a header that
+/// closes it instead of going back. What it opens goes on the page's stack, beside it.
+private struct InfoPane: View {
+    let chatId: Data
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        NavigationStack {
+            ChatInfoScreen(chatId: chatId)
+                .id(chatId)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        IconButton(.close, "Close info", size: 20) { Nav.shared.closeInfo() }
+                    }
+                }
+        }
+        .background(sb.bg)
     }
 }
 

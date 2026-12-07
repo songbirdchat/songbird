@@ -130,7 +130,7 @@ struct PersonScreen: View {
                             if await model.ask({ try await $0.report(account: account, reason: ReportReason.other.rawValue, messages: 5) }) != nil { toast("Reported. Thank you.") }
                         }
                     }
-                    DangerRow(title: "Delete chat", icon: .trash, confirm: ("Delete chat with \(chat.displayTitle)?", "Its messages are deleted from this device. Others in the chat keep their copy.", "Delete chat")) { ChatActions.delete(chat); Nav.shared.pop() }
+                    DangerRow(title: "Delete chat", icon: .trash, confirm: ("Delete chat with \(chat.displayTitle)?", "Its messages are deleted from this device. Others in the chat keep their copy.", "Delete chat")) { ChatActions.delete(chat); Nav.shared.leaveInfo() }
                 }
                 .padding(.top, 20)
                 Footnote("An exported chat is a file on this device. Once you share it, it's no longer protected by Songbird.")
