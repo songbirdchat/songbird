@@ -1,13 +1,13 @@
-//! Welcome, then "Link this device": the code a phone reads, the wait for it, and the
-//! account's second factor when it has one, its PIN or one of its passkeys (ON-1, ON-14;
-//! D-0208).
+//! Welcome, then "Link this device": the code a phone reads, the wait for it, the account's
+//! second factor when it has one, its PIN or one of its passkeys, and "Linked" with Continue
+//! (ON-1, ON-14; D-0208).
 
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Role,
-    SharedString, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, FontWeight, Global, KeyDownEvent,
+    Role, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_device::passkeys::{self, Failure as PasskeyFailure};
@@ -41,6 +41,22 @@ const PAGES: [(&str, &str); 3] = [
     ),
 ];
 
+/// This device is being linked in the flow: the window keeps the flow, so "Linked" and its
+/// Continue show once the account is there, until Continue is pressed.
+#[derive(Default)]
+struct Linking(bool);
+
+impl Global for Linking {}
+
+/// Whether the flow keeps the window while this device is linked.
+pub(super) fn linking(cx: &App) -> bool {
+    cx.try_global::<Linking>().is_some_and(|l| l.0)
+}
+
+fn set_linking(on: bool, cx: &mut App) {
+    cx.set_global(Linking(on));
+}
+
 /// Where the flow is.
 enum Step {
     /// The three pages and "Link this device".
@@ -58,6 +74,8 @@ enum Step {
         by_passkey: bool,
         problem: Option<SharedString>,
     },
+    /// The account is here: "Linked", and Continue to the app.
+    Linked,
 }
 
 /// The flow shown while this device has no account.
@@ -121,6 +139,7 @@ impl Flow {
 
     /// Asks the core for a code and waits for the phone.
     fn start_link(&mut self, cx: &mut Context<Self>) {
+        set_linking(true, cx);
         self.attempt += 1;
         let attempt = self.attempt;
         self.step = Step::Link {
@@ -173,8 +192,8 @@ impl Flow {
     /// What the core said after the phone's message or a factor.
     fn answered(&mut self, step: Result<LinkStep, CoreError>, cx: &mut Context<Self>) {
         match step {
-            // The account shows in the model; the window leaves this flow by itself.
-            Ok(LinkStep::Linked(_)) => {}
+            // The account shows in the model; the window keeps this flow until Continue.
+            Ok(LinkStep::Linked(_)) => self.step = Step::Linked,
             Ok(LinkStep::NeedsFactor) => {
                 self.step = Step::Factor {
                     wrong: false,
@@ -324,9 +343,10 @@ impl Flow {
 
     /// Back to Welcome: the code on screen stops working.
     fn back(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.step, Step::Welcome) {
+        if matches!(self.step, Step::Welcome | Step::Linked) {
             return;
         }
+        set_linking(false, cx);
         self.attempt += 1;
         self.step = Step::Welcome;
         let core = core(cx);
@@ -430,6 +450,62 @@ impl Flow {
                     ),
             )
             .into_any_element()
+    }
+
+    /// "Linked": the account is on this device; Continue opens the app.
+    fn linked(l: Look, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("linked-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap_4()
+                    .px_6()
+                    .pb_6()
+                    .child(
+                        div()
+                            .size(px(64.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(c(l.p.accent))
+                            .child(icon(Icon::ShieldCheck, 30., l.p.accent_foreground)),
+                    )
+                    .child(heading("Linked", l).text_size(px(dt::font::DISPLAY)).line_height(px(34.)))
+                    .child(muted(
+                        "This device is linked to your phone. Your chats appear here as they sync, still end-to-end encrypted.",
+                        l,
+                    )),
+            )
+            .child(
+                div().px_6().pt_3().pb_4().child(
+                    button("linked-continue", "Continue")
+                        .primary()
+                        .large()
+                        .full()
+                        .on_click(cx.listener(|this, _, window, cx| this.finish(window, cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// Continue: the window leaves the flow for the app.
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        set_linking(false, cx);
+        let name = crate::core::model::model(cx).read(cx).profile.name.trim().to_owned();
+        if !name.is_empty() {
+            crate::design::toast::show(format!("Welcome back, {name}"), cx);
+        }
+        window.refresh();
     }
 
     fn link(
@@ -649,7 +725,7 @@ impl Render for Flow {
         let l = look(window, cx);
         let reduced = !crate::core::model::model(cx).read(cx).settings.animations;
         let wide = crate::shell::root::is_wide(window);
-        let can_go_back = !matches!(self.step, Step::Welcome);
+        let can_go_back = !matches!(self.step, Step::Welcome | Step::Linked);
         let body = match &self.step {
             Step::Welcome => self.welcome(l, cx),
             Step::Link { code, problem } => {
@@ -665,6 +741,7 @@ impl Render for Flow {
                 let (wrong, busy, by_passkey, problem) = (*wrong, *busy, *by_passkey, problem.clone());
                 self.factor(wrong, busy, by_passkey, problem, l, cx)
             }
+            Step::Linked => Self::linked(l, cx),
         };
         let bar = div()
             .h(px(52.))

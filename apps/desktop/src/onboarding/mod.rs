@@ -9,6 +9,12 @@ pub fn flow(window: &mut Window, cx: &mut App) -> AnyView {
     flow::build(window, cx)
 }
 
+/// Whether the flow keeps the window although the account is here: this device was just
+/// linked, and "Linked" waits for Continue.
+pub fn linking(cx: &App) -> bool {
+    flow::linking(cx)
+}
+
 /// What the window shows when the core can't run, and how to start it again.
 pub fn failed(failure: &Failure, window: &mut Window, cx: &mut App) -> AnyElement {
     flow::failed(failure, window, cx)
