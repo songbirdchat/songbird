@@ -506,10 +506,14 @@ mod platform {
         format!("focused {}", node.role)
     }
 
-    /// Presses the first pressable element whose name starts with `name`.
+    /// Presses the first pressable element named exactly `name`, else the first whose name
+    /// starts with it (so an alert's "Turn off" is reachable beside "Turn off backups").
     pub fn press(name: &str) -> String {
         let nodes = nodes();
-        let Some(node) = nodes.iter().find(|n| n.can_press && n.name().starts_with(name)) else {
+        let exact = nodes.iter().find(|n| n.can_press && n.name() == name);
+        let Some(node) =
+            exact.or_else(|| nodes.iter().find(|n| n.can_press && n.name().starts_with(name)))
+        else {
             return format!("nothing pressable is named {name}");
         };
         // SAFETY: the element answered that it allows accessibilityPerformPress.
