@@ -53,13 +53,15 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
-    // CameraX (Apache-2.0, AndroidX): the scanner, photos and calls' camera, on the device,
+    // CameraX (Apache-2.0, AndroidX): the scanner, photos, videos and calls' camera, on the device,
     // no Play Services, no ML Kit (as the NSH app's host, D-0176).
     val camerax = "1.6.2"
     implementation("androidx.camera:camera-core:$camerax")
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+    // Videos taken in the composer's camera (MSG-50, BE-26).
+    implementation("androidx.camera:camera-video:$camerax")
     // ZXing's core (Apache-2.0, plain Java): QR codes drawn and read on the device (D-0250).
     implementation("com.google.zxing:core:3.5.3")
     // UnifiedPush (Apache-2.0): pushes through the user's own distributor, no Google services
