@@ -18,4 +18,30 @@ pub fn reveal(chat: [u8; 16], author: [u8; 16], id: [u8; 16], window: &mut Windo
     view::reveal(chat, author, id, window, cx);
 }
 
+/// Opens `chat` with a reply to the message `id` by `author` already set (the media viewer's
+/// Reply).
+pub fn reply_to(chat: [u8; 16], author: [u8; 16], id: [u8; 16], window: &mut Window, cx: &mut App) {
+    view::reply_to(chat, author, id, window, cx);
+}
+
+/// Opens `chat` with its search already started (contact or group info's Search).
+pub fn search_in(chat: [u8; 16], window: &mut Window, cx: &mut App) {
+    view::search_in(chat, window, cx);
+}
+
+/// Puts `text` into the composer of `chat` where the caret is (the emoji picker).
+pub fn insert_text(chat: [u8; 16], text: &str, window: &mut Window, cx: &mut App) {
+    view::insert_text(chat, text, window, cx);
+}
+
+mod bubble;
+mod composer;
+mod header;
+mod ink;
+mod links;
+mod menu;
+mod parts;
+mod rows;
+mod sheets;
 mod view;
+mod words;
