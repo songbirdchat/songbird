@@ -220,7 +220,7 @@ fn component_row(index: usize, place: usize, count: usize, l: Look) -> AnyElemen
     } else {
         format!("{} {}", component.name, component.version)
     };
-    div()
+    let line = div()
         .id(("licence", index))
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{name}, {}", component.licence)))
@@ -230,7 +230,7 @@ fn component_row(index: usize, place: usize, count: usize, l: Look) -> AnyElemen
         .tab_stop(true)
         .cursor_pointer()
         .h(px(ROW_H))
-        .mx_4()
+        .w_full()
         .px_3()
         .flex()
         .items_center()
@@ -248,8 +248,23 @@ fn component_row(index: usize, place: usize, count: usize, l: Look) -> AnyElemen
                 .child(text(name, dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
                 .child(text(component.licence, dt::font::SMALL, 18., l.p.muted_foreground).truncate()),
         )
-        .child(icon(Icon::ChevronRight, 16., l.p.muted_foreground))
-        .into_any_element()
+        .child(icon(Icon::ChevronRight, 16., l.p.muted_foreground));
+    div().w_full().px_4().child(line).into_any_element()
+}
+
+/// A licence text as a person reads it: the Markdown fences and heading marks some notices
+/// carry (libwebrtc's) and their HTML escapes taken out.
+fn readable(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("```"))
+        .map(|line| line.strip_prefix("# ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 impl Render for Licences {
@@ -325,8 +340,13 @@ fn licence_text(index: usize, cx: &mut App) {
     let paragraphs: Vec<SharedString> = component
         .texts
         .iter()
-        .flat_map(|text| text.split("\n\n").chain(["· · ·"]))
-        .map(str::trim_end)
+        .map(|text| readable(text))
+        .flat_map(|text| {
+            text.split("\n\n")
+                .map(|paragraph| paragraph.trim_end().to_owned())
+                .chain(["· · ·".to_owned()])
+                .collect::<Vec<_>>()
+        })
         .filter(|paragraph| !paragraph.trim().is_empty())
         .map(SharedString::from)
         .collect();

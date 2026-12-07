@@ -417,6 +417,7 @@ impl List {
             .gap_3()
             .rounded(px(l.r.card))
             .bg(c(if chosen { l.p.sidebar_accent } else { l.p.info_bg }))
+            .when(chosen, |el| el.border_1().border_color(c(l.p.primary)))
             .hover(|s| s.opacity(0.9))
             .focus_visible(move |s| s.shadow(ring(l)))
             .on_click(|_, window, cx| open(Setting::WhatSongbirdSees, window, cx))
