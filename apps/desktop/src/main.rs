@@ -56,6 +56,7 @@ fn main() {
         songbird_desktop::lock::install(cx);
         songbird_desktop::calls::install(cx);
         songbird_desktop::desktop::install(cx);
+        songbird_desktop::prefs::install(cx);
 
         let bounds = Bounds::centered(None, size(px(WINDOW.0), px(WINDOW.1)), cx);
         let options = WindowOptions {
