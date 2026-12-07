@@ -322,7 +322,7 @@ fun LinkChildPage() {
             Small("Linking only works in person, so nobody can take over a child's account remotely. Songbird's servers never learn who the parent is.")
         }
     }
-    if (scanning) ScannerSheet({ scanning = false }) { text ->
+    if (scanning) ScannerSheet({ scanning = false }, title = "Your child's code") { text ->
         scanning = false
         scanned(text)
     }
@@ -480,7 +480,7 @@ fun ApproveContactPage() {
             Small("A code approves this one person only, and only for your child's phone.")
         }
     }
-    if (scanning) ScannerSheet({ scanning = false }) { text ->
+    if (scanning) ScannerSheet({ scanning = false }, title = "Your child's code") { text ->
         scanning = false
         val core = AppModel.core ?: return@ScannerSheet
         if (core.codeKind(text) != CodeKind.APPROVE) {
@@ -652,7 +652,7 @@ fun LinkParentPage() {
         }
         (phase as? ChildPhase.Done)?.let { RulesList(it.lines) }
     }
-    if (scanning) ScannerSheet({ scanning = false }) { text ->
+    if (scanning) ScannerSheet({ scanning = false }, title = if (phase == ChildPhase.Scan) "Your parent's code" else "Your parent's rules") { text ->
         scanning = false
         scanned(text)
     }

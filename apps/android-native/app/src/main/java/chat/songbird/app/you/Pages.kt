@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Nav
 import chat.songbird.core.AppSettings
-import chat.songbird.core.PlanTier
 import chat.songbird.design.Icon
 import chat.songbird.design.IconButton
 import chat.songbird.design.SBPage
@@ -161,15 +160,14 @@ fun SettingToggle(
  * call those.
  */
 object PlanLines {
-    /** "Free" or "Plus" ("Family" needs the plans area's Play state). */
-    val plan: String get() = if (AppModel.plan?.tier == PlanTier.PLUS) "Plus" else "Free"
+    /** "Free", "Plus" or "Family" (the plans area's own name for it). */
+    val plan: String get() = chat.songbird.app.plans.PlanName.current
 
     /** "4 left": unused codes plus what the server would still make; null until known. */
-    suspend fun invitesLeft(): String? = runCatching {
-        val core = AppModel.core ?: return null
-        val left = core.inviteCodes().count { !it.used } + core.inviteAllowance().allowance.toInt()
-        "$left left"
-    }.getOrNull()
+    suspend fun invitesLeft(): String? {
+        chat.songbird.app.plans.Invites.load()
+        return chat.songbird.app.plans.Invites.leftLine
+    }
 }
 
 /** The first 8 hex of an id, for display ("—" with none). */

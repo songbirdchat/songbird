@@ -157,7 +157,7 @@ fun LinkedDevicesPage(scanned: String? = null) {
         }
     }
 
-    if (scanning) ScannerSheet({ scanning = false }) { text ->
+    if (scanning) ScannerSheet({ scanning = false }, title = "Link a device") { text ->
         scanning = false
         if (LinkCode.matches(text)) confirming = text
         else toast("That isn't a Songbird link code. Open Songbird on the new device and choose Link to another device.")

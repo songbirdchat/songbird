@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Badge
@@ -91,7 +93,9 @@ fun MainShell() {
     Box(Modifier.fillMaxSize().background(t.bg)) {
         Column(Modifier.fillMaxSize()) {
             CallBarSlot()
-            Row(Modifier.weight(1f)) {
+            // The bar already sits in the status bar's place: the app under it doesn't pad for it again.
+            val barUp = AppModel.call.let { it != null && it.stage !is chat.songbird.core.CallStage.Ended } && chat.songbird.app.calls.CallCenter.minimised
+            Row(Modifier.weight(1f).then(if (barUp) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
                 if (wide) Rail()
                 Box(Modifier.weight(1f)) {
                     val tab = Nav.tab

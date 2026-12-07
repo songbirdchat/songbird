@@ -254,7 +254,7 @@ fun TransferPage() {
     }
 
     if (scanning) {
-        ScannerSheet(onDismiss = { scanning = false }) { text ->
+        ScannerSheet(onDismiss = { scanning = false }, title = "Scan your new phone's code") { text ->
             scanning = false
             connect(text)
         }

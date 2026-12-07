@@ -75,7 +75,12 @@ fun RootView() {
                 onDismissRequest = {},
                 properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
             ) {
-                ToastScope { LockScreen() }
+                ToastScope {
+                    LockScreen()
+                    // Calls still ring and carry on above the lock (LK-2); folding one shows the
+                    // lock again, never the app behind it.
+                    chat.songbird.app.calls.CallLayer()
+                }
             }
         }
     }
