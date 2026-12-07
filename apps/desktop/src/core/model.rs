@@ -155,8 +155,15 @@ impl AppModel {
     /// What an event changes in what this model keeps.
     fn heard(&mut self, event: &CoreEvent) {
         use songbird_session::Received;
-        if let CoreEvent::Received(Received::ProfileChanged { account, .. }) = event {
-            self.photos.remove(account);
+        match event {
+            CoreEvent::Received(Received::ProfileChanged { account, .. }) => {
+                self.photos.remove(account);
+            }
+            // A group's photo may be what changed.
+            CoreEvent::Received(Received::GroupUpdated { group, .. }) => {
+                self.photos.remove(group);
+            }
+            _ => {}
         }
     }
 
@@ -191,9 +198,19 @@ impl AppModel {
             None => {}
         }
         self.photos.insert(id, Photo::Loading);
+        // A group keeps its photo in its own encrypted state, not in a profile.
+        let group = self
+            .chat(id)
+            .is_some_and(|c| c.kind != songbird_session::ChatKind::Direct);
         run(
             cx,
-            move |core| async move { core.avatar(id).await },
+            move |core| async move {
+                if group {
+                    core.group_photo(id).await
+                } else {
+                    core.avatar(id).await
+                }
+            },
             move |this, bytes, cx| {
                 let photo = match bytes {
                     Ok(Some(bytes)) => image_of(bytes).map_or(Photo::None, Photo::Some),
