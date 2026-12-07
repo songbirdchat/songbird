@@ -1,5 +1,6 @@
 //! Welcome, then "Link this device": the code a phone reads, the wait for it, and the
-//! account's second factor when it has one (ON-1, ON-14; D-0208).
+//! account's second factor when it has one, its PIN or one of its passkeys (ON-1, ON-14;
+//! D-0208).
 
 use std::time::Duration;
 
@@ -9,7 +10,8 @@ use gpui_kit::{
     SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{CoreError, Failure, LinkStep};
+use songbird_device::passkeys::{self, Failure as PasskeyFailure};
+use songbird_session::{CoreError, Failure, LinkStep, PasskeyAssertion, PasskeyChallenge};
 
 use crate::core::model::{core, run};
 use crate::design::qr::qr_code;
@@ -48,10 +50,12 @@ enum Step {
         code: Option<String>,
         problem: Option<SharedString>,
     },
-    /// The phone answered; the account asks for its two-step PIN.
+    /// The phone answered; the account asks for its two-step PIN or one of its passkeys.
     Factor {
         wrong: bool,
         busy: bool,
+        /// The last try, or the one in flight, was a passkey's.
+        by_passkey: bool,
         problem: Option<SharedString>,
     },
 }
@@ -175,13 +179,16 @@ impl Flow {
                 self.step = Step::Factor {
                     wrong: false,
                     busy: false,
+                    by_passkey: false,
                     problem: None,
                 };
             }
             Ok(LinkStep::WrongFactor) => {
+                let by_passkey = matches!(self.step, Step::Factor { by_passkey: true, .. });
                 self.step = Step::Factor {
                     wrong: true,
                     busy: false,
+                    by_passkey,
                     problem: None,
                 };
             }
@@ -204,13 +211,20 @@ impl Flow {
     /// Sends the PIN in the field.
     fn submit_pin(&mut self, cx: &mut Context<Self>) {
         let pin = self.pin.read(cx).value().to_string();
-        let Step::Factor { busy, problem, .. } = &mut self.step else {
+        let Step::Factor {
+            busy,
+            by_passkey,
+            problem,
+            ..
+        } = &mut self.step
+        else {
             return;
         };
         if *busy || !(6..=12).contains(&pin.len()) {
             return;
         }
         *busy = true;
+        *by_passkey = false;
         *problem = None;
         let attempt = self.attempt;
         cx.notify();
@@ -223,6 +237,89 @@ impl Flow {
                 }
             },
         );
+    }
+
+    /// Asks one of the account's passkeys to approve this link instead of the PIN: the core's
+    /// challenge, the system's passkey sheet, then the assertion to the core.
+    fn use_passkey(&mut self, cx: &mut Context<Self>) {
+        let Step::Factor {
+            busy,
+            by_passkey,
+            problem,
+            ..
+        } = &mut self.step
+        else {
+            return;
+        };
+        if *busy {
+            return;
+        }
+        *busy = true;
+        *by_passkey = true;
+        *problem = None;
+        let attempt = self.attempt;
+        cx.notify();
+        run(
+            cx,
+            |core| async move { core.link_passkey_challenge().await },
+            move |this: &mut Self, challenge: Result<PasskeyChallenge, CoreError>, cx| {
+                if this.attempt != attempt {
+                    return;
+                }
+                match challenge {
+                    Ok(challenge) => this.ask_passkey(&challenge, attempt, cx),
+                    Err(e) => this.answered(Err(e), cx),
+                }
+            },
+        );
+    }
+
+    /// The system's passkey sheet over `challenge`; its answer goes to the core.
+    fn ask_passkey(&mut self, challenge: &PasskeyChallenge, attempt: u64, cx: &mut Context<Self>) {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        passkeys::assert(
+            &challenge.rp_id,
+            &challenge.challenge,
+            &[],
+            Box::new(move |result| {
+                let _gone = answer.send(result);
+            }),
+        );
+        cx.spawn(async move |this, cx| {
+            let result = answered.await.unwrap_or(Err(PasskeyFailure::Unavailable));
+            let _gone = this.update(cx, |this: &mut Self, cx| {
+                if this.attempt != attempt {
+                    return;
+                }
+                match result {
+                    Ok(a) => run(
+                        cx,
+                        move |core| async move {
+                            core.link_with_passkey(PasskeyAssertion {
+                                credential_id: a.credential_id,
+                                authenticator_data: a.authenticator_data,
+                                client_data_json: a.client_data_json,
+                                signature: a.signature,
+                            })
+                            .await
+                        },
+                        move |this: &mut Self, step: Result<LinkStep, CoreError>, cx| {
+                            if this.attempt == attempt {
+                                this.answered(step, cx);
+                            }
+                        },
+                    ),
+                    Err(failure) => {
+                        if let Step::Factor { busy, problem, .. } = &mut this.step {
+                            *busy = false;
+                            *problem = passkey_words(failure).map(SharedString::from);
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Back to Welcome: the code on screen stops working.
@@ -461,13 +558,20 @@ impl Flow {
         &self,
         wrong: bool,
         busy: bool,
+        by_passkey: bool,
         problem: Option<SharedString>,
         l: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let length = self.pin.read(cx).value().len();
         let problem = problem.or_else(|| {
-            wrong.then(|| SharedString::from("That PIN isn't right. Try again."))
+            wrong.then(|| {
+                SharedString::from(if by_passkey {
+                    "That passkey wasn't accepted. Try again, or enter your PIN."
+                } else {
+                    "That PIN isn't right. Try again."
+                })
+            })
         });
         div()
             .size_full()
@@ -489,7 +593,7 @@ impl Flow {
                             .line_height(px(34.)),
                     )
                     .child(muted(
-                        "Your account has two-step verification. Enter the PIN you chose on your phone to finish linking this device.",
+                        "Your account has two-step verification. Enter the PIN you chose on your phone, or use one of your passkeys, to finish linking this device.",
                         l,
                     ))
                     .child(labelled_field(
@@ -501,14 +605,38 @@ impl Flow {
                     )),
             )
             .child(
-                div().px_6().pt_3().pb_4().child(
-                    button("link-pin", if busy { "Linking…" } else { "Link this device" })
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .px_6()
+                    .pt_3()
+                    .pb_4()
+                    .child(
+                        button(
+                            "link-pin",
+                            if busy && !by_passkey { "Linking…" } else { "Link this device" },
+                        )
                         .primary()
                         .large()
                         .full()
                         .disabled(busy || !(6..=12).contains(&length))
                         .on_click(cx.listener(|this, _, _, cx| this.submit_pin(cx))),
-                ),
+                    )
+                    .children(passkeys::available().then(|| {
+                        button(
+                            "link-passkey",
+                            if busy && by_passkey {
+                                "Waiting for your passkey…"
+                            } else {
+                                "Use a passkey instead"
+                            },
+                        )
+                        .ghost()
+                        .full()
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.use_passkey(cx)))
+                    })),
             )
             .into_any_element()
     }
@@ -531,10 +659,11 @@ impl Render for Flow {
             Step::Factor {
                 wrong,
                 busy,
+                by_passkey,
                 problem,
             } => {
-                let (wrong, busy, problem) = (*wrong, *busy, problem.clone());
-                self.factor(wrong, busy, problem, l, cx)
+                let (wrong, busy, by_passkey, problem) = (*wrong, *busy, *by_passkey, problem.clone());
+                self.factor(wrong, busy, by_passkey, problem, l, cx)
             }
         };
         let bar = div()
@@ -587,6 +716,19 @@ impl Render for Flow {
             .when(wide, |el| el.p_6())
             .bg(c(l.p.chat_bg))
             .child(card)
+    }
+}
+
+/// Why no passkey answered, in words; nothing when the person cancelled.
+const fn passkey_words(failure: PasskeyFailure) -> Option<&'static str> {
+    match failure {
+        PasskeyFailure::Cancelled => None,
+        PasskeyFailure::NotAllowed => {
+            Some("None of your passkeys could be used on this computer. Enter your PIN instead.")
+        }
+        PasskeyFailure::Unavailable => {
+            Some("This computer can't use passkeys. Enter your PIN instead.")
+        }
     }
 }
 
