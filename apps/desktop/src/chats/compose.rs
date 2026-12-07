@@ -824,10 +824,10 @@ impl Render for Details {
         let body = div()
             .flex()
             .flex_col()
-            .child(section_title("Group name", l))
             .child(
                 div()
                     .px_4()
+                    .pt_4()
                     .flex()
                     .items_center()
                     .gap_4()

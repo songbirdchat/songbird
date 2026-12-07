@@ -9,17 +9,19 @@ pub fn list(window: &mut Window, cx: &mut App) -> AnyView {
 
 /// Opens the New space flow.
 pub fn new_space(window: &mut Window, cx: &mut App) {
-    list::new_space(window, cx);
+    compose::new_space(window, cx);
 }
 
 /// Opens the home of `space`.
 pub fn open(space: [u8; 16], window: &mut Window, cx: &mut App) {
-    list::open(space, window, cx);
+    home::open(space, window, cx);
 }
 
 /// Opens Find channels.
 pub fn find_channels(window: &mut Window, cx: &mut App) {
-    list::find_channels(window, cx);
+    compose::find_channels(window, cx);
 }
 
+mod compose;
+mod home;
 mod list;
