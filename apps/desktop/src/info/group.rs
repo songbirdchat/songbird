@@ -337,9 +337,13 @@ impl Render for Group {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
         let chat = self.chat;
-        let (item, reduced) = {
+        let (item, reduced, my_name) = {
             let model = self.model.read(cx);
-            (model.chat(chat).cloned(), !model.settings.animations)
+            (
+                model.chat(chat).cloned(),
+                !model.settings.animations,
+                model.profile.name.clone(),
+            )
         };
         let info = self.read.as_ref().map(|r| r.info.clone());
         let channel = info.as_ref().is_some_and(|i| i.channel)
@@ -468,7 +472,7 @@ impl Render for Group {
             let my_role = info.my_role;
             for m in &shown {
                 let mut r = row(el("member", &m.account), if m.me { "You".to_owned() } else { m.name.clone() })
-                    .lead(avatar(m.account, &m.name, 36., l, cx));
+                    .lead(avatar(m.account, if m.me { &my_name } else { &m.name }, 36., l, cx));
                 if m.role != GroupRole::Member {
                     r = r.subtitle(role_label(m.role));
                 }
@@ -1003,6 +1007,8 @@ impl Render for AddMembers {
                         "add-confirm",
                         if self.busy {
                             "Adding…".to_owned()
+                        } else if n == 0 {
+                            "Add".to_owned()
                         } else if n == 1 {
                             "Add 1 person".to_owned()
                         } else {
@@ -1201,7 +1207,7 @@ impl Render for Edit {
                     .child(photo_buttons),
             )
             .child(said(
-                "Everyone in the group sees it. It's encrypted like the group's messages.",
+                "Everyone in the group sees the photo, the name and the description. They're encrypted like the group's messages.",
                 dt::font::SMALL,
                 18.,
                 l.p.muted_foreground,
@@ -1209,7 +1215,7 @@ impl Render for Edit {
             .child(labelled_field(
                 &self.title,
                 "Group name",
-                Some("Everyone in the group sees it.".into()),
+                None,
                 self.problem.clone(),
                 l,
             ))
