@@ -63,6 +63,10 @@ qrcode = { version = "0.14.1", default-features = false }
 # Decodes and scales pictures: a profile or group photo made small before it is set, a photo's
 # size and blurhash before it is sent. Already in the tree under GPUI (D-0286).
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# Voice messages and sound stickers, played: phones record AAC in .m4a, desktops WAV (D-0244).
+# Symphonia decodes both in Rust, so audio that comes from other people never reaches a
+# platform decoder; cpal (above) plays the samples.
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "isomp4", "wav", "pcm"] }
 # Randomness for a key the system's store can't keep (Linux with no keyring): AWS-LC, as
 # everywhere in Songbird, never OpenSSL.
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }

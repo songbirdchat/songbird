@@ -50,6 +50,16 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "hpke-rs" },
     { allow = ["MPL-2.0"], crate = "hpke-rs-crypto" },
     { allow = ["MPL-2.0"], crate = "hpke-rs-rust-crypto" },
+    # The desktop app plays voice messages with Symphonia (pure Rust; AAC in .m4a from phones,
+    # WAV from desktops): MPL-2.0, file-level copyleft, used unmodified.
+    { allow = ["MPL-2.0"], crate = "symphonia" },
+    { allow = ["MPL-2.0"], crate = "symphonia-codec-aac" },
+    { allow = ["MPL-2.0"], crate = "symphonia-codec-pcm" },
+    { allow = ["MPL-2.0"], crate = "symphonia-common" },
+    { allow = ["MPL-2.0"], crate = "symphonia-core" },
+    { allow = ["MPL-2.0"], crate = "symphonia-format-isomp4" },
+    { allow = ["MPL-2.0"], crate = "symphonia-format-riff" },
+    { allow = ["MPL-2.0"], crate = "symphonia-metadata" },
     # D-0117: the camera's pure-Rust JPEG encoder for desktop stills; its acknowledgement is on
     # the app's licences page.
     { allow = ["IJG"], crate = "jpeg-encoder" },
