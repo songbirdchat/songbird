@@ -12,8 +12,8 @@ use super::places::{Places, draft, watch};
 use super::wizard::sentence;
 use crate::core::model::{model, run};
 use crate::design::{
-    Icon, Look, Tone, banner, button, heading, hero_icon, labelled_field, look, muted, section_title,
-    small, spinner,
+    Icon, Look, Tone, banner, button, heading, hero_icon, icon, labelled_field, look, muted,
+    section_title, small, spinner, text,
 };
 use crate::shell::{nav, page::page};
 
@@ -144,12 +144,12 @@ impl Restore {
             .flex_col()
             .gap_4()
             .child(div().flex().justify_center().child(hero_icon(Icon::Download, l)))
-            .child(div().px_4().flex().flex_col().gap_4().child(heading("Restore from a backup", l).text_size(px(dt::font::TITLE)))
-            .child(muted(
+            .child(div().px_4().flex().flex_col().gap_4().child(muted(
                 "Enter your recovery key. It's the 64 characters, in 16 groups of four, you saved when you made your account. Messages already on this computer are kept.",
                 l,
             ))
-            .child(div().font_family(mono()).child(labelled_field(&self.key, "Recovery key", Some(help), typo, l)))
+            .child(div().font_family(mono()).child(labelled_field(&self.key, "Recovery key", None, None, l)))
+            .child(line("restore-key-line", typo.clone().unwrap_or(help), typo.is_some(), l))
             .children(self.needs_pin.then(|| {
                 labelled_field(
                     &self.pin,
@@ -180,6 +180,26 @@ impl Restore {
     }
 }
 
+/// "1 message", "12,480 messages".
+fn count(n: u32, one: &str, many: &str) -> String {
+    format!("{} {}", thousands(u64::from(n)), if n == 1 { one } else { many })
+}
+
+/// The line under the key: what to know, or the typo the core found. A screen reader hears
+/// it too.
+fn line(id: &'static str, words: SharedString, problem: bool, l: Look) -> impl IntoElement {
+    let ink = if problem { l.p.destructive } else { l.p.muted_foreground };
+    div()
+        .id(id)
+        .role(gpui_kit::Role::Label)
+        .aria_label(words.clone())
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .children(problem.then(|| icon(Icon::Alert, 16., ink)))
+        .child(text(words, dt::font::SMALL, 18., ink))
+}
+
 impl Render for Restore {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
@@ -199,9 +219,10 @@ impl Render for Restore {
                 .into_any_element(),
             Phase::Done(summary) => {
                 let words = format!(
-                    "{} messages in {} chats were restored. Photos and videos download as you open them.",
-                    thousands(u64::from(summary.messages)),
-                    thousands(u64::from(summary.chats))
+                    "{} in {} {} restored. Photos and videos download as you open them.",
+                    count(summary.messages, "message", "messages"),
+                    count(summary.chats, "chat", "chats"),
+                    if summary.messages == 1 { "was" } else { "were" }
                 );
                 div()
                     .flex()
