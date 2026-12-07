@@ -701,7 +701,7 @@ impl Conversation {
         // The newest pin shows first.
         let shown = self.pinned.get(count - 1 - self.pinned_at)?.clone();
         let words = match &shown.body {
-            MessageBody::Text { text, .. } => text.clone(),
+            MessageBody::Text { text, .. } => super::words::plain(text),
             other => preview(other),
         };
         let label = if count > 1 {

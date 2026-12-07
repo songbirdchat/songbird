@@ -27,7 +27,7 @@ const FORWARD_LIMIT: usize = 5;
 /// The words that stand for a message in a list.
 fn words_of(m: &MessageItem) -> String {
     match &m.body {
-        MessageBody::Text { text, .. } => text.clone(),
+        MessageBody::Text { text, .. } => super::words::plain(text),
         other => preview(other),
     }
 }
@@ -35,6 +35,23 @@ fn words_of(m: &MessageItem) -> String {
 /// "Today, 09:24".
 fn sent_at(ms: u64) -> String {
     format!("{}, {}", day_label(ms), clock(ms))
+}
+
+/// A line of facts in a group: a title and its value, read as one.
+fn fact(id: &'static str, title: &str, value: String, l: crate::design::Look) -> AnyElement {
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(SharedString::from(format!("{title}, {value}")))
+        .min_h(px(l.m.row_h))
+        .px_4()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(text(title.to_owned(), dt::font::BODY_DESKTOP, 20., l.p.foreground))
+        .child(text(value, dt::font::BODY_DESKTOP, 20., l.p.muted_foreground).whitespace_nowrap())
+        .into_any_element()
 }
 
 // ---------------------------------------------------------------- forward
@@ -281,25 +298,43 @@ impl Render for Info {
             let reached = |s: Status| level as u8 >= s as u8;
             let mut rows = Vec::new();
             if r.and_then(|r| r.played_ms).is_some() || level == Status::Played {
-                rows.push(row("info-played", "Played").value(at(r.and_then(|r| r.played_ms), true)).into_any_element());
+                rows.push(fact("info-played", "Played", at(r.and_then(|r| r.played_ms), true), l));
             }
-            rows.push(row("info-read", "Read").value(at(r.and_then(|r| r.read_ms), reached(Status::Read))).into_any_element());
-            rows.push(
-                row("info-delivered", "Delivered")
-                    .value(at(r.and_then(|r| r.delivered_ms), reached(Status::Delivered)))
-                    .into_any_element(),
-            );
-            rows.push(row("info-sent", "Sent").value(sent).into_any_element());
+            rows.push(fact("info-read", "Read", at(r.and_then(|r| r.read_ms), reached(Status::Read)), l));
+            rows.push(fact("info-delivered", "Delivered", at(r.and_then(|r| r.delivered_ms), reached(Status::Delivered)), l));
+            rows.push(fact("info-sent", "Sent", sent, l));
             return body.child(div().pt_4().child(group(rows, 16., l)));
         }
-        body = body.child(div().pt_4().child(group([row("info-sent", "Sent").value(sent).into_any_element()], 16., l)));
+        body = body.child(div().pt_4().child(group([fact("info-sent", "Sent", sent.clone(), l)], 16., l)));
         let person = |id: &str, account: [u8; 16], name: String, at: Option<String>, cx: &mut Context<Self>| {
-            let line = row(SharedString::from(format!("{id}-{}", nav::hex(&account))), name.clone())
-                .lead(avatar(account, &name, 32., l, cx));
-            match at {
-                Some(at) => line.value(at).into_any_element(),
-                None => line.subtitle("Their devices may be off").into_any_element(),
-            }
+            let said = match &at {
+                Some(at) => format!("{name}, {at}"),
+                None => format!("{name}, their devices may be off"),
+            };
+            div()
+                .id(SharedString::from(format!("{id}-{}", nav::hex(&account))))
+                .role(Role::Label)
+                .aria_label(SharedString::from(said))
+                .min_h(px(l.m.row_h))
+                .px_4()
+                .py_1()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(avatar(account, &name, 32., l, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(text(name, dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
+                        .when(at.is_none(), |el| {
+                            el.child(text("Their devices may be off", dt::font::SMALL, 18., l.p.muted_foreground))
+                        }),
+                )
+                .children(at.map(|at| text(at, dt::font::BODY_DESKTOP, 20., l.p.muted_foreground).whitespace_nowrap()))
+                .into_any_element()
         };
         let when = |ms: Option<u64>| Some(ms.map_or_else(|| "Earlier".to_owned(), sent_at));
         let played: Vec<&ReceiptTimes> = receipts.iter().filter(|r| r.level == Status::Played).collect();

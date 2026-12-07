@@ -19,7 +19,7 @@ use super::parts::EMOJI;
 use super::rows::{Name, name};
 use super::view::{Conversation, MessageMenu};
 use crate::design::time::now_ms;
-use crate::design::{Icon, Look, c, icon, popup, ring, text, toast, toggled, wash};
+use crate::design::{Icon, Look, c, icon, popup, ring, text, toast, wash};
 
 /// How long after it was sent a message can still be deleted for everyone (two days).
 const EVERYONE_WINDOW_MS: u64 = 2 * 24 * 3_600_000;
@@ -454,7 +454,6 @@ impl Conversation {
                 .id(("react", i))
                 .role(Role::Button)
                 .aria_label(SharedString::from(label))
-                .aria_toggled(toggled(on))
                 .focusable()
                 .tab_stop(true)
                 .focus_visible(move |s| s.shadow(ring(l)))

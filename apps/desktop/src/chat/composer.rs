@@ -323,7 +323,7 @@ impl Conversation {
         self.composer.update(cx, |state, cx| {
             let caret = state.cursor();
             state.set_selected_range(at..caret.max(at), cx);
-            state.insert(mention, window, cx);
+            state.replace(mention, window, cx);
             state.focus(window, cx);
         });
         self.typed(window, cx);
@@ -546,7 +546,7 @@ impl Conversation {
             (None, None) => return None,
         };
         let words = match &message.body {
-            MessageBody::Text { text, .. } => text.clone(),
+            MessageBody::Text { text, .. } => super::words::plain(text),
             other => preview(other),
         };
         Some(

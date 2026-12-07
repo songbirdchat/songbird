@@ -129,6 +129,7 @@ impl Conversation {
                     .cursor_pointer()
                     .on_click(move |_, window, cx| crate::info::open(chat, window, cx))
                     .max_w(px(420.))
+                    .min_w_0()
                     .flex()
                     .items_start()
                     .gap_2()
@@ -137,7 +138,7 @@ impl Conversation {
                     .rounded(px(l.r.card))
                     .bg(wash(l.p.foreground, 0.05))
                     .child(div().pt(px(1.)).child(icon(Icon::Lock, 14., ink.meta)))
-                    .child(text(note, dt::font::CAPTION, 16., ink.meta).flex_1()),
+                    .child(text(note, dt::font::CAPTION, 16., ink.meta).flex_1().min_w_0()),
             )
             .into_any_element()
     }
@@ -243,7 +244,7 @@ impl Conversation {
     /// The bubble with three dots at the end while someone is typing.
     fn typing_row(&self, ink: Ink, l: Look, cx: &mut Context<Self>) -> AnyElement {
         let reduced = !self.model.read(cx).settings.animations;
-        let label = SharedString::from(self.typing_words(cx));
+        let label = SharedString::from(self.typing_said(cx));
         let dot = |i: usize| {
             let dot = div().size(px(7.)).rounded_full().bg(c(ink.quiet(false)));
             if reduced {
@@ -286,6 +287,19 @@ impl Conversation {
         if !self.is_group(cx) {
             return "typing…".to_owned();
         }
+        self.group_typing_words(cx)
+    }
+
+    /// Who is typing, said alone: "Mara is typing…".
+    fn typing_said(&self, cx: &Context<Self>) -> String {
+        if self.is_group(cx) {
+            return self.group_typing_words(cx);
+        }
+        let name = self.author_name(self.chat, cx);
+        format!("{} is typing…", super::parts::first_name(&name))
+    }
+
+    fn group_typing_words(&self, cx: &Context<Self>) -> String {
         match self.typing.as_slice() {
             [(one, _)] => {
                 let name = self.author_name(*one, cx);
@@ -304,7 +318,7 @@ impl Conversation {
         let words = match &m.body {
             MessageBody::Deleted if m.mine => "You deleted this message".to_owned(),
             MessageBody::Deleted => "This message was deleted".to_owned(),
-            MessageBody::Text { text, .. } => words::emphasis(text).into_iter().map(|p| p.text).collect(),
+            MessageBody::Text { text, .. } => words::plain(text),
             other => preview(other),
         };
         let mut spoken = format!("{author}, {}: ", time_label(m.sent_ms, false));
@@ -431,7 +445,7 @@ impl Conversation {
         let quote = m.reply_to.as_ref().filter(|_| !deleted).map(|quote| {
             let who = self.author_name(quote.author, cx);
             let to = (quote.author, quote.id);
-            let label = SharedString::from(format!("Replying to {who}: {}", quote.text));
+            let label = SharedString::from(format!("Replying to {who}: {}", words::plain(&quote.text)));
             div()
                 .id(SharedString::from(format!("quote-{hex}")))
                 .role(Role::Button)
@@ -454,7 +468,7 @@ impl Conversation {
                         .flex_col()
                         .child(text(who, dt::font::CAPTION, 16., on).font_weight(FontWeight::SEMIBOLD))
                         .child(
-                            text(quote.text.clone(), dt::font::SMALL, 18., quiet)
+                            text(words::plain(&quote.text), dt::font::SMALL, 18., quiet)
                                 .line_clamp(2)
                                 .text_ellipsis(),
                         ),
@@ -639,7 +653,6 @@ impl Conversation {
                     .id(SharedString::from(format!("chip-{hex}-{i}")))
                     .role(Role::Button)
                     .aria_label(SharedString::from(label))
-                    .aria_toggled(crate::design::toggled(theirs))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();

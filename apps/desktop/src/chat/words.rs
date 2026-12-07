@@ -62,6 +62,11 @@ pub(super) fn emphasis(text: &str) -> Vec<Piece> {
     out
 }
 
+/// `text` as it reads, without the emphasis markers.
+pub(super) fn plain(text: &str) -> String {
+    emphasis(text).into_iter().map(|p| p.text).collect()
+}
+
 /// The web addresses in `text`, as byte ranges: `http://`, `https://` and `www.` up to the
 /// next space, without the sentence's own punctuation at the end.
 pub(super) fn links(text: &str) -> Vec<Range<usize>> {
