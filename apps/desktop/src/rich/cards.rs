@@ -362,7 +362,12 @@ fn contact(message: &MessageItem, name: &str, account: Option<[u8; 16]>, usernam
     let save: AnyElement = if username.is_empty() {
         div().into_any_element()
     } else if saved {
-        text("Saved", dt::font::CAPTION, 16., ink.opacity(0.7)).into_any_element()
+        div()
+            .id(SharedString::from(format!("contact-saved-{hexed}")))
+            .role(Role::Label)
+            .aria_label(SharedString::from(format!("{shown} is in your contacts")))
+            .child(text("Saved", dt::font::CAPTION, 16., ink.opacity(0.7)))
+            .into_any_element()
     } else {
         pressable(format!("contact-save-{hexed}"), Role::Button, format!("Save {shown} to contacts"), l)
             .h(px(28.))

@@ -403,6 +403,11 @@ fn action(id: &'static str, glyph: Icon, label: &'static str, l: Look) -> gpui_k
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
+        // A sheet over it (Forward) took the keys and gave them to nobody: Escape and the
+        // arrows come back here.
+        if window.focused(cx).is_none() && !overlay::is_open(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let ink = l.p.call_foreground;
         let viewport = window.viewport_size();
         let wide = crate::shell::root::is_wide(window);
@@ -524,8 +529,19 @@ impl Render for Forward {
         let rows = chats.into_iter().enumerate().map(|(i, (chat, title))| {
             let face = avatar(chat, &title, 36., l, cx);
             let name = title.clone();
-            crate::design::row(("forward-to", i), title)
-                .lead(face)
+            // Its own row, so what it does is read with the name: "Forward to Mara".
+            super::bubbles::pressable(format!("forward-to-{i}"), Role::Button, format!("Forward to {title}"), l)
+                .aria_position_in_set(i + 1)
+                .aria_size_of_set(count)
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded(px(l.r.control))
+                .hover(move |s| s.bg(c(l.p.accent)))
+                .child(face)
+                .child(text(title, dt::font::BODY_DESKTOP, 20., l.p.foreground).flex_1().min_w_0().truncate())
                 .on_click(move |_, window, cx| {
                     overlay::close_sheet(window, cx);
                     let name = name.clone();
@@ -554,9 +570,9 @@ impl Render for Forward {
                     .role(Role::List)
                     .aria_label("Chats")
                     .aria_size_of_set(count)
-                    .child(crate::design::group(rows, crate::design::INSET_AVATAR, l)),
+                    .child(crate::design::group(rows, crate::design::INSET_AVATAR, l).mx_0()),
             )
-            .child(crate::design::footnote("Forwarded media is marked as forwarded. It stays end-to-end encrypted.", l))
+            .child(crate::design::footnote("Forwarded media is marked as forwarded. It stays end-to-end encrypted.", l).mx_0())
     }
 }
 
