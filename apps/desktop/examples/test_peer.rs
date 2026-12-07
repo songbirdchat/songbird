@@ -42,6 +42,10 @@
 //! joingroup <group link>      join a group by its invite link, or ask to
 //! grouphoto <group hex> <file> set that group's photo from a picture file
 //! star                        star the last message received (synced to linked devices)
+//! unblock                     unblock everyone this account blocked
+//! settings                    print the synced settings and the contacts' names
+//! set <setting> <value>       change one synced setting
+//! savecontact <name>          save the open chat's person as a contact named <name>
 //! photo [caption]             a photo (a picture drawn here), with a caption
 //! album <n> [caption]         n photos as one album (2 to 30)
 //! document                    a text document
@@ -358,26 +362,7 @@ async fn run() {
                             None => Err("nothing to star".to_owned()),
                         },
                         (_, None) => Err("no chat yet: find <username> first".to_owned()),
-                        ("photo", Some(c)) => {
-                            let bytes = include_bytes!("../assets/icon/songbird-512.png").to_vec();
-                            match songbird_desktop::core::picture::facts(&bytes) {
-                                Some(facts) => core.send_files(c, vec![songbird_session::OutgoingFile {
-                                    bytes,
-                                    mime: "image/png".to_owned(),
-                                    name: "songbird.png".to_owned(),
-                                    width: facts.width,
-                                    height: facts.height,
-                                    duration_ms: 0,
-                                    voice: false,
-                                    gif: false,
-                                    waveform: Vec::new(),
-                                    blurhash: facts.blurhash,
-                                }], rest.to_owned()).await
-                                    .map(|_| "sent a photo".to_owned()).map_err(|e| e.to_string()),
-                                None => Err("the picture couldn't be read".to_owned()),
-                            }
-                        }
-                        ("contact", Some(c)) => {
+                        ("savecontact", Some(c)) => {
                             let username = core.known(c).await.map(|k| k.username).unwrap_or_default();
                             core.save_contact(songbird_session::SavedContact {
                                 name: rest.to_owned(),
