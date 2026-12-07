@@ -25,6 +25,7 @@ pub mod info;
 pub mod lock;
 pub mod onboarding;
 pub mod plans;
+pub mod prefs;
 pub mod rich;
 pub mod shell;
 pub mod spaces;

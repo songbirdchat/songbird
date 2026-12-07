@@ -16,6 +16,10 @@
 //! - `key <keystroke>`: a key as GPUI writes it (`cmd-k`, `enter`, `escape`, `shift-tab`);
 //! - `type <text>`: types the text into whatever has the focus;
 //! - `tab <chats|calls|spaces|you>`, `chat <title>`: goes there;
+//! - `setting <name>`: opens that settings page (`profile`, `privacy`, `linkeddevices`, …);
+//! - `open <what>`: opens a page by its area's own function: `plans`, `invite`, `backups`,
+//!   `help`, `lock`, `desktop`, `shortcuts`, `new-chat`, `new-group`, `new-space`, `channels`,
+//!   and for the open chat `info`, `pop-out`, `voice`, `video`;
 //! - `size <width> <height>`: resizes the main window;
 //! - `tree <name>`: writes the accessibility tree to `<dir>/<name>.txt`;
 //! - `shot <name>`: writes the main window's picture to `<dir>/<name>.png`;
@@ -279,6 +283,43 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
                 }
             });
             typed.map_or_else(|e| e.to_string(), |()| "ok".to_owned())
+        }
+        "setting" => {
+            use crate::you::Setting;
+            let wanted = rest.trim().to_lowercase();
+            let found = Setting::ALL
+                .into_iter()
+                .find(|s| format!("{s:?}").to_lowercase() == wanted.replace([' ', '-'], ""));
+            match found {
+                Some(setting) => window
+                    .update(cx, |_, window, cx| crate::you::open(setting, window, cx))
+                    .map_or_else(|e| e.to_string(), |()| "ok".to_owned()),
+                None => format!("no setting {wanted}"),
+            }
+        }
+        "open" => {
+            let chat = nav::current_chat(cx);
+            let what = rest.trim().to_owned();
+            window
+                .update(cx, |_, window, cx| match (what.as_str(), chat) {
+                    ("plans", _) => crate::plans::open(window, cx),
+                    ("invite", _) => crate::plans::invite(window, cx),
+                    ("backups", _) => crate::backups::open(window, cx),
+                    ("help", _) => crate::help::open(window, cx),
+                    ("lock", _) => crate::lock::open_settings(window, cx),
+                    ("desktop", _) => crate::desktop::open_settings(window, cx),
+                    ("shortcuts", _) => crate::desktop::shortcuts(window, cx),
+                    ("new-chat", _) => crate::chats::new_chat(window, cx),
+                    ("new-group", _) => crate::chats::new_group(window, cx),
+                    ("new-space", _) => crate::spaces::new_space(window, cx),
+                    ("channels", _) => crate::spaces::find_channels(window, cx),
+                    ("info", Some(chat)) => crate::info::open(chat, window, cx),
+                    ("pop-out", Some(chat)) => crate::desktop::pop_out(chat, cx),
+                    ("voice", Some(chat)) => crate::calls::start(chat, false, window, cx),
+                    ("video", Some(chat)) => crate::calls::start(chat, true, window, cx),
+                    _ => {}
+                })
+                .map_or_else(|e| e.to_string(), |()| "ok".to_owned())
         }
         "tab" => {
             let tab = match rest.trim() {

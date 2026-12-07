@@ -4,6 +4,7 @@ use gpui_kit::{AnyView, App, Context, Window, div, prelude::*};
 
 use super::Setting;
 use crate::design::look;
+use crate::shell::nav;
 use crate::shell::page::list_header;
 
 struct List;
@@ -19,7 +20,12 @@ pub fn build(_window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|_| List).into()
 }
 
-pub fn open(_setting: Setting, _window: &mut Window, _cx: &mut App) {}
+pub fn open(setting: Setting, window: &mut Window, cx: &mut App) {
+    if let Some(view) = crate::prefs::page(setting, window, cx) {
+        nav::set_tab(nav::Tab::You, cx);
+        nav::show(describe(setting).0, view, cx);
+    }
+}
 
 pub fn describe(setting: Setting) -> (&'static str, &'static str) {
     match setting {
