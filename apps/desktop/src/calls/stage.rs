@@ -63,6 +63,7 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
     if !t.decrypting {
         spoken.push_str(", can't decrypt");
     }
+    let cropped = t.decrypting && t.video.as_ref().is_some_and(|(_, screen)| !screen);
     let picture: AnyElement = match t.video {
         Some((frame, screen)) if t.decrypting => img(frame)
             .size_full()
@@ -90,9 +91,22 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
         .rounded(px(l.r.card))
         .overflow_hidden()
         .bg(wash(l.p.call_foreground, 0.06))
-        .border_2()
-        .border_color(if t.speaking { c(l.p.primary) } else { wash(l.p.call_foreground, 0.) })
         .child(picture)
+        // GPUI rounds a cropped picture's own bounds, which reach past the tile, and the tile
+        // clips square: the stage's colour goes over the corners, a ring whose inner edge is
+        // the tile's round edge.
+        .children(cropped.then(|| {
+            let r = l.r.card;
+            div()
+                .absolute()
+                .top(px(-r))
+                .left(px(-r))
+                .right(px(-r))
+                .bottom(px(-r))
+                .rounded(px(2. * r))
+                .border(px(r))
+                .border_color(c(l.p.call_bg))
+        }))
         .children(t.hand.then(|| {
             div()
                 .absolute()
@@ -127,6 +141,15 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
                         .font_weight(FontWeight::MEDIUM)
                         .truncate(),
                 ),
+        )
+        // Who is speaking: a ring drawn over everything, inside the tile's edge.
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(l.r.card))
+                .border_2()
+                .border_color(if t.speaking { c(l.p.primary) } else { wash(l.p.call_foreground, 0.) }),
         )
 }
 
