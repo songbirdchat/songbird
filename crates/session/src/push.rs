@@ -43,6 +43,37 @@ impl Core {
             .await
     }
 
+    /// Registers this device's Web Push subscription (Android with UnifiedPush, D-0176): the
+    /// distributor's endpoint, and the subscription's P-256 public key (65 bytes, uncompressed)
+    /// and auth secret (16 bytes), which the push service encrypts each wake-up to (RFC 8291).
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for an empty endpoint or keys of the wrong length; as
+    /// [`Self::set_apns_tokens`] otherwise.
+    pub async fn set_web_push(
+        &self,
+        endpoint: String,
+        p256dh: Vec<u8>,
+        auth: Vec<u8>,
+    ) -> Result<(), CoreError> {
+        let endpoint = endpoint.trim();
+        if endpoint.is_empty() || !endpoint.starts_with("https://") {
+            return Err(CoreError::Invalid("a push endpoint that isn't an https address"));
+        }
+        if p256dh.len() != 65 || p256dh[0] != 4 {
+            return Err(CoreError::Invalid("a push key that isn't an uncompressed P-256 point"));
+        }
+        if auth.len() != 16 {
+            return Err(CoreError::Invalid("a push auth secret that isn't 16 bytes"));
+        }
+        self.put_push(json!({ "webpush": {
+            "endpoint": endpoint,
+            "p256dh": wire::hex(&p256dh),
+            "auth": wire::hex(&auth),
+        } }))
+        .await
+    }
+
     /// Stops pushes to this device.
     ///
     /// # Errors

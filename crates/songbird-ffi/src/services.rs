@@ -2067,6 +2067,18 @@ impl SongbirdCore {
             .await
     }
 
+    /// Registers this device's Web Push subscription (UnifiedPush on Android): the endpoint,
+    /// the P-256 public key (65 bytes) and the auth secret (16 bytes).
+    pub async fn set_web_push(
+        &self,
+        endpoint: String,
+        p256dh: Vec<u8>,
+        auth: Vec<u8>,
+    ) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.set_web_push(endpoint, p256dh, auth).await })
+            .await
+    }
+
     /// Stops pushes to this device.
     pub async fn clear_push(&self) -> Result<(), CoreFailure> {
         self.on_core(|core| async move { core.clear_push().await })
