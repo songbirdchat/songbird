@@ -5,6 +5,7 @@ import chat.songbird.app.backups.BackgroundBackup
 import chat.songbird.app.calls.CallCenter
 import chat.songbird.app.calls.WebRtc
 import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.CrashReports
 import chat.songbird.app.core.Push
 import chat.songbird.app.you.Shield
 import java.io.File
@@ -13,6 +14,7 @@ import java.io.File
 class SongbirdApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        CrashReports.install(this)
         sweepCache()
         CallCenter.start(this)
         Shield.start()

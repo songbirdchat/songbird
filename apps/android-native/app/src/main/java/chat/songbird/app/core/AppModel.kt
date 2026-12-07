@@ -124,6 +124,8 @@ object AppModel {
     var backup by mutableStateOf<BackupState?>(null); private set
     var transfer by mutableStateOf<TransferStage?>(null); private set
     var plan by mutableStateOf<PlanInfo?>(null); private set
+    /** What the last run left of a crash went to the core (once a process). */
+    private var crashesHandedOver = false
     /** What the user chose for themselves: online, away, busy, invisible. */
     var presence by mutableStateOf(PresenceChoice.ONLINE); private set
     /** The contacts' presence as their apps last said. */
@@ -241,6 +243,10 @@ object AppModel {
                 is CoreState.Ready -> {
                     Shield.coreReady()
                     sendUtcOffset()
+                    if (!crashesHandedOver) {
+                        crashesHandedOver = true
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) { CrashReports.deliver(app, core) }
+                    }
                 }
                 is CoreState.Failed, is CoreState.Stopped -> Shield.noCore()
                 else -> {}

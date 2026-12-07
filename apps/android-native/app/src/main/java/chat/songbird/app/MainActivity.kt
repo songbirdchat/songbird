@@ -58,6 +58,11 @@ fun RootView() {
         LaunchedEffect(AppModel.settings?.blockScreenshots, AppModel.settings?.hideInSwitcher, AppModel.onboarded) {
             Shield.applySecure()
         }
+        // The synced app icon on this device's launcher, and the main one back when Plus ends.
+        val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        LaunchedEffect(AppModel.settings?.appIcon, AppModel.plan?.tier, AppModel.onboarded) {
+            chat.songbird.app.you.AppIcons.sync(context)
+        }
         Box(Modifier.fillMaxSize().background(sb.bg)) {
             val failure = AppModel.startFailure ?: (AppModel.state as? CoreState.Failed)?.reason
             when {

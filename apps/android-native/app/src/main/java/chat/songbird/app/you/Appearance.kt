@@ -159,6 +159,27 @@ object AppIcons {
         }
         current(c) == index
     }.getOrDefault(false)
+
+    /**
+     * The icon the account chose (`s/app_icon`, synced) kept on this device's launcher (BE-22).
+     * Icons other than the main one come with Plus: when the plan has ended, the main icon comes
+     * back and the setting with it. A revert waits for the server to confirm the plan, so a
+     * device that hasn't read it yet never undoes the choice for every device.
+     */
+    suspend fun sync(c: Context) {
+        if (!AppModel.onboarded) return
+        val settings = AppModel.settings ?: return
+        val chosen = settings.appIcon.toInt().takeIf { it < all.size } ?: 0
+        var want = chosen
+        if (chosen > 0 && AppModel.plan?.tier != PlanTier.PLUS) {
+            // Quietly: a plan that can't be read now is read again at the next start.
+            val core = AppModel.core ?: return
+            val fresh = runCatching { core.refreshPlan() }.getOrNull() ?: return
+            if (fresh.tier != PlanTier.PLUS) want = 0
+        }
+        if (want != current(c) && !set(c, want)) return
+        if (want != settings.appIcon.toInt()) AppModel.change { it.copy(appIcon = want.toUByte()) }
+    }
 }
 
 /** Four tiles: the main icon for everyone, the others with Plus. */
