@@ -1,0 +1,32 @@
+//! The Chats destination: the list with its search, lists capsule, pinned grid, "Needs a
+//! reply", requests and archive; New chat, New group, contacts and chat lists.
+
+use gpui_kit::{AnyView, App, Window};
+
+/// The Chats destination's content in the list pane (header included).
+pub fn list(window: &mut Window, cx: &mut App) -> AnyView {
+    list::build(window, cx)
+}
+
+/// Opens the New chat page.
+pub fn new_chat(window: &mut Window, cx: &mut App) {
+    compose::new_chat(window, cx);
+}
+
+/// Opens the New group flow.
+pub fn new_group(window: &mut Window, cx: &mut App) {
+    compose::new_group(window, cx);
+}
+
+/// Marks every inbox chat read (the menu's and the palette's "Mark all as read").
+pub fn mark_all_read(cx: &mut App) {
+    list::mark_all_read(cx);
+}
+
+/// The inbox in the order the list shows it, for Next chat and Previous chat.
+pub fn inbox(cx: &mut App) -> Vec<[u8; 16]> {
+    list::inbox(cx)
+}
+
+mod compose;
+mod list;

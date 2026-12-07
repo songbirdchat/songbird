@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::{
     AppContext as _, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
-use songbird_desktop::chats::{ChatRow, ChatsView, Message, bind_keys};
+use songbird_desktop::gate::{ChatRow, ChatsView, Message, bind_keys};
 
 fn row(id: u64, title: &str, preview: &str, unread: u32, time: &str) -> ChatRow {
     ChatRow {
