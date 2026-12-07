@@ -97,7 +97,8 @@ fn show(notice: &Notice, cx: &mut App) {
             .is_some_and(|(chat, at)| chat == notice.chat && now.duration_since(at) < TONE_GAP);
         if !again {
             notices.last_tone = Some((notice.chat, now));
-            sound::play(&notice.tone);
+            // Songbird's own tones through cpal, the same on the three systems (D-0292).
+            let _started = crate::prefs::play_tone(&notice.tone);
         }
     }
     #[cfg(feature = "dev-tls")]
@@ -204,47 +205,6 @@ pub fn bundled() -> bool {
     {
         true
     }
-}
-
-#[cfg(target_os = "macos")]
-mod sound {
-    use std::cell::RefCell;
-
-    use objc2::AnyThread as _;
-    use objc2::rc::Retained;
-    use objc2_app_kit::NSSound;
-    use objc2_foundation::NSData;
-
-    /// Songbird's message tones (Settings → Notifications), NSH's own sounds.
-    const TONES: [(&str, &[u8]); 4] = [
-        ("Chirp", include_bytes!("../../assets/sounds/chirp.wav")),
-        ("Tweet", include_bytes!("../../assets/sounds/tweet.wav")),
-        ("Flutter", include_bytes!("../../assets/sounds/flutter.wav")),
-        ("Pip", include_bytes!("../../assets/sounds/pip.wav")),
-    ];
-
-    thread_local! {
-        /// The tone playing: a sound stops when it is let go.
-        static PLAYING: RefCell<Option<Retained<NSSound>>> = const { RefCell::new(None) };
-    }
-
-    /// Plays the message tone named `tone`; "None" or an unknown name plays nothing.
-    pub fn play(tone: &str) {
-        let Some((_, bytes)) = TONES.iter().find(|(name, _)| *name == tone) else {
-            return;
-        };
-        let data = NSData::with_bytes(bytes);
-        if let Some(sound) = NSSound::initWithData(NSSound::alloc(), &data) {
-            sound.play();
-            PLAYING.with(|playing| *playing.borrow_mut() = Some(sound));
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod sound {
-    /// Windows and Linux play the system's own notification sound.
-    pub fn play(_tone: &str) {}
 }
 
 #[cfg(test)]
