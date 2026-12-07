@@ -22,6 +22,10 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Sharing the screen in a call (D-0180): MediaProjection in a foreground service. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- The call's service keeps the microphone and the camera while Songbird is in the
+         background (Android 14 asks for each type a foreground service uses). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <!-- Scanning link and safety-number codes, photos and videos to send, video calls. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Calls and voice messages (D-0176): the microphone, and the audio route of a call. -->
@@ -149,6 +153,40 @@
         <service
             android:name=".backups.BackupJob"
             android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+
+        <!-- Calls (D-0251): Telecom's self-managed ConnectionService, the call's foreground
+             service (its CallStyle notification), the call screen over the lock screen, and the
+             notification's Decline and Hang up. -->
+        <service
+            android:name=".calls.SongbirdConnectionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".calls.CallService"
+            android:exported="false"
+            android:foregroundServiceType="phoneCall|microphone|camera" />
+        <!-- Sharing the screen in a call (D-0180): MediaProjection in its own foreground service. -->
+        <service
+            android:name=".calls.ScreenShareService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <activity
+            android:name=".calls.CallActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="chat.songbird.app.call"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <receiver
+            android:name=".calls.CallActionReceiver"
             android:exported="false" />
     </application>
 </manifest>
