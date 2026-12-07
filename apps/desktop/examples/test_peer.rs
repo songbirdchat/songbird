@@ -29,6 +29,8 @@
 //! camera on                   a moving test pattern as this peer's camera
 //! hangup                      end the call
 //! pin <digits>                set the account's PIN (the link then asks for it)
+//! join <group link>           join a group by its invite link, or ask to
+//! grouphoto <group hex> <file> set that group's photo from a picture file
 //! ```
 #![allow(
     clippy::unwrap_used,
@@ -200,6 +202,22 @@ async fn run() {
                             Ok(other) => Err(format!("found {other:?}")),
                             Err(e) => Err(e.to_string()),
                         },
+                        ("join", _) => core.join_by_link(rest.to_owned()).await
+                            .map(|found| format!("joined or asked: {found:?}")).map_err(|e| e.to_string()),
+                        ("grouphoto", _) => {
+                            let (id, path) = rest.split_once(' ').unwrap_or((rest, ""));
+                            let gid: Option<[u8; 16]> = (0..16)
+                                .map(|i| id.get(i * 2..i * 2 + 2).and_then(|b| u8::from_str_radix(b, 16).ok()))
+                                .collect::<Option<Vec<u8>>>()
+                                .and_then(|v| v.try_into().ok());
+                            let jpeg = std::fs::read(path.trim()).ok()
+                                .and_then(|bytes| songbird_desktop::core::picture::avatar_jpeg(&bytes));
+                            match (gid, jpeg) {
+                                (Some(gid), Some(jpeg)) => core.set_group_photo(gid, Some(jpeg)).await
+                                    .map(|()| "set the group photo".to_owned()).map_err(|e| e.to_string()),
+                                _ => Err("grouphoto <group hex> <picture file>".to_owned()),
+                            }
+                        }
                         ("hangup", _) => core.hang_up()
                             .map(|()| "hung up".to_owned()).map_err(|e| e.to_string()),
                         ("camera", _) => {
