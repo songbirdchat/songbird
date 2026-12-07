@@ -243,15 +243,25 @@ final class CallCenter: NSObject {
             if p.answered { Task { await answerInCore() } }
             return
         }
+        #if targetEnvironment(simulator)
+        // The simulator's call host has no incoming-call screen and ends a reported call within
+        // a second, so there the call rings on Songbird's own screen alone.
+        bound = nil
+        return
+        #endif
         let uuid = Self.uuid(call.id)
         bound = (uuid, call.id, true)
         provider?.reportNewIncomingCall(with: uuid, update: update) { error in
-            guard error != nil else { return }
-            // Do Not Disturb or a blocked caller at the system's level: the core's call is
-            // declined so the caller hears it.
+            guard let error else { return }
+            let code = (error as? CXErrorCodeIncomingCallError)?.code
+            let filtered = code == .filteredByDoNotDisturb || code == .filteredByBlockList
             Task { @MainActor in
                 CallCenter.shared.bound = nil
-                AppModel.shared.now { try $0.declineCall() }
+                // Do Not Disturb or a blocked caller at the system's level: the core's call is
+                // declined so the caller hears it. Any other refusal (no CallKit, as on the
+                // simulator) leaves it ringing on Songbird's own screen, whose Accept and
+                // Decline go to the core when CallKit has no call to act on.
+                if filtered { AppModel.shared.now { try $0.declineCall() } }
             }
         }
     }

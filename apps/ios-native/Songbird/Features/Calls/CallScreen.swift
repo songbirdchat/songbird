@@ -128,6 +128,11 @@ struct CallLayer: View {
                 if !(center.minimised && call.live) {
                     CallScreen(call: call)
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                        // The call covers the app: a keyboard left up under it (a chat's
+                        // composer) would sit over the call's controls.
+                        .onAppear {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
                 }
             }
             if center.permission != nil {
@@ -589,6 +594,10 @@ struct VerifyCallSheet: View {
                 Spacer()
             }
             .padding(24)
+            // The page's ground, as More's: on bare glass the call's red End button glows
+            // through under the code.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(sb.bg.ignoresSafeArea())
             .navigationTitle("Verify this call")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
