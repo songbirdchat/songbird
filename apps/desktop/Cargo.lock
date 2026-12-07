@@ -9418,6 +9418,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "chrono",
+ "cpal",
  "futures-util",
  "gpui-kit",
  "image",
