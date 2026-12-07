@@ -48,26 +48,8 @@ internal fun AreaPage(
     refresh: (suspend () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val t = sb
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Text(
-                    title,
-                    style = sbStyle(SBText.Title, FontWeight.SemiBold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
-                )
-            },
-            navigationIcon = { IconButton(Icon.ArrowLeft, "Back", { Nav.pop() }) },
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = t.bg,
-                scrolledContainerColor = t.bg,
-                titleContentColor = t.fg,
-                navigationIconContentColor = t.fg,
-            ),
-        )
+        AreaBar(title)
         if (refresh == null) {
             SBPage(Modifier.weight(1f), content = content)
         } else {
@@ -91,6 +73,31 @@ internal fun AreaPage(
             }
         }
     }
+}
+
+/** Material's top app bar with the page's title and Back. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AreaBar(title: String) {
+    val t = sb
+    TopAppBar(
+        title = {
+            Text(
+                title,
+                style = sbStyle(SBText.Title, FontWeight.SemiBold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
+            )
+        },
+        navigationIcon = { IconButton(Icon.ArrowLeft, "Back", { Nav.pop() }) },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = t.bg,
+            scrolledContainerColor = t.bg,
+            titleContentColor = t.fg,
+            navigationIconContentColor = t.fg,
+        ),
+    )
 }
 
 /** Material's segmented buttons for a few-way choice (D-0248), in Songbird's colours. */
