@@ -477,6 +477,7 @@ pub fn open_main_window(cx: &mut App) -> Option<AnyWindowHandle> {
     };
     match gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(window, cx))) {
         Ok((window, _)) => {
+            crate::lock::window_opened(cx);
             let desk = desk(cx);
             desk.main = Some(window);
             desk.hidden = false;
@@ -721,7 +722,10 @@ pub fn pop_out(chat: [u8; 16], cx: &mut App) {
             cx.new(|cx| ChatWindow::new(chat, window, cx))
         });
         match opened {
-            Ok((window, _)) => desk(cx).chat_windows.push((chat, window)),
+            Ok((window, _)) => {
+                crate::lock::window_opened(cx);
+                desk(cx).chat_windows.push((chat, window));
+            }
             Err(e) => {
                 log::error!("a chat's window: {e}");
                 toast::show("Couldn't open the chat in a new window", cx);

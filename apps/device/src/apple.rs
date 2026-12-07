@@ -15,8 +15,10 @@ use block2::RcBlock;
 use objc2::{rc::Retained, runtime::Bool};
 use objc2_foundation::{NSError, NSString};
 use objc2_local_authentication::{LABiometryType, LAContext, LAPolicy};
+use security_framework::access_control::{ProtectionMode, SecAccessControl};
 use security_framework::passwords::{
-    PasswordOptions, generic_password, set_generic_password_options,
+    PasswordOptions, delete_generic_password_options, generic_password,
+    set_generic_password_options,
 };
 use zeroize::Zeroizing;
 
@@ -29,27 +31,81 @@ const SERVICE: &str = "chat.songbird.app";
 const ACCOUNT: &str = "vault";
 /// `errSecItemNotFound`.
 const NOT_FOUND: i32 = -25300;
+/// `errSecMissingEntitlement`: the data-protection keychain needs the signed app's
+/// application identifier, which an unsigned or ad-hoc signed build doesn't have.
+const MISSING_ENTITLEMENT: i32 = -34018;
 
-fn options() -> PasswordOptions {
-    PasswordOptions::new_generic_password(SERVICE, ACCOUNT)
+/// The vault key's item in the login keychain (local, unlocked with the session, never synced).
+fn login() -> PasswordOptions {
+    let mut o = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
+    o.set_access_synchronized(Some(false));
+    o
 }
 
+/// The vault key's item in the data-protection keychain, as on iOS: this device only, readable
+/// after the first unlock, never synced or backed up. `make` adds the item's protection, which
+/// is set when it is written and isn't part of a search.
+fn protected(make: bool) -> PasswordOptions {
+    let mut o = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
+    o.use_protected_keychain();
+    if make
+        && let Ok(access) = SecAccessControl::create_with_protection(
+            Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+            0,
+        )
+    {
+        o.set_access_control(access);
+    }
+    o
+}
+
+fn key_of(bytes: Vec<u8>) -> Result<Zeroizing<[u8; 32]>, Error> {
+    let bytes = Zeroizing::new(bytes);
+    let k: [u8; 32] = bytes.as_slice().try_into().map_err(|_| Error::Refused)?;
+    Ok(Zeroizing::new(k))
+}
+
+/// The vault key: in the data-protection keychain where the signed app may use it (PHX-M6),
+/// moved there from the login keychain the first time; in the login keychain for a build
+/// without the entitlement. A failed read never makes a new key.
 pub(crate) fn vault_key() -> Result<Zeroizing<[u8; 32]>, Error> {
-    match generic_password(options()) {
-        Ok(v) => {
-            let v = Zeroizing::new(v);
-            let k: [u8; 32] = v.as_slice().try_into().map_err(|_| Error::Refused)?;
-            Ok(Zeroizing::new(k))
+    match generic_password(protected(false)) {
+        Ok(v) => key_of(v),
+        Err(e) if e.code() == MISSING_ENTITLEMENT => login_key(),
+        Err(e) if e.code() == NOT_FOUND => {
+            // Kept in the login keychain by an earlier build: moved, then removed there once
+            // the new item reads back the same.
+            match generic_password(login()) {
+                Ok(v) => {
+                    let k = key_of(v)?;
+                    let kept = set_generic_password_options(&k[..], protected(true)).is_ok()
+                        && generic_password(protected(false))
+                            .is_ok_and(|back| Zeroizing::new(back).as_slice() == &k[..]);
+                    if kept {
+                        let _ = delete_generic_password_options(login());
+                    }
+                    Ok(k)
+                }
+                Err(e) if e.code() == NOT_FOUND => {
+                    let k = fresh()?;
+                    set_generic_password_options(&k[..], protected(true))
+                        .map_err(|_| Error::Unavailable)?;
+                    Ok(k)
+                }
+                Err(_) => Err(Error::Unavailable),
+            }
         }
+        Err(_) => Err(Error::Unavailable),
+    }
+}
+
+/// The login keychain's key, made there when there is none.
+fn login_key() -> Result<Zeroizing<[u8; 32]>, Error> {
+    match generic_password(login()) {
+        Ok(v) => key_of(v),
         Err(e) if e.code() == NOT_FOUND => {
             let k = fresh()?;
-            let mut o = options();
-            // Never synced to iCloud Keychain.
-            o.set_access_synchronized(Some(false));
-            // macOS keeps it in the login keychain (local, unlocked with the session): the
-            // data-protection keychain, with this-device-only access, needs a signing
-            // entitlement the unsigned build doesn't have (PHX-M6, waits on signing).
-            set_generic_password_options(&k[..], o).map_err(|_| Error::Unavailable)?;
+            set_generic_password_options(&k[..], login()).map_err(|_| Error::Unavailable)?;
             Ok(k)
         }
         Err(_) => Err(Error::Unavailable),

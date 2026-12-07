@@ -1,6 +1,6 @@
 //! The app lock, the privacy cover and screen-capture protection (SET-12 to SET-15).
 
-use gpui_kit::{AnyElement, App, Window};
+use gpui_kit::{AnyElement, App, Subscription, Window};
 
 /// Starts following the lock: call once, after the core is installed.
 pub fn install(cx: &mut App) {
@@ -10,6 +10,17 @@ pub fn install(cx: &mut App) {
 /// The window came to the front or went away: the lock's clock and the privacy cover follow.
 pub fn window_active(active: bool, window: &mut Window, cx: &mut App) {
     state::window_active(active, window, cx);
+}
+
+/// A window of the app's own was just opened: with "Block screenshots" on, it is kept out of
+/// capture now, not at the next check (PHX-M6).
+pub fn window_opened(cx: &mut App) {
+    state::window_opened(cx);
+}
+
+/// Calls `then` whenever the app is locked or unlocked. Call after [`install`].
+pub fn observe(cx: &mut App, then: impl Fn(&mut App) + 'static) -> Subscription {
+    state::observe(cx, then)
 }
 
 /// Whether the app is locked now (its content is hidden from screen readers too).

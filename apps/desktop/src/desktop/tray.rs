@@ -45,7 +45,10 @@ impl Global for Tray {}
 
 pub fn install(cx: &mut App) {
     let model = model(cx);
-    let subscriptions = vec![cx.observe(&model, |_, cx| follow_count(cx))];
+    let subscriptions = vec![
+        cx.observe(&model, |_, cx| follow_count(cx)),
+        crate::lock::observe(cx, follow_count),
+    ];
     cx.set_global(Tray { icon: None, count: 0, _subscriptions: subscriptions });
     let (picks, mut heard) = tokio::sync::mpsc::unbounded_channel();
     cx.set_global(Picks(picks));
@@ -84,9 +87,10 @@ pub fn is_shown(cx: &App) -> bool {
     cx.global::<Tray>().icon.is_some()
 }
 
-/// The unread count beside the feather, and the tooltip, follow the chats.
+/// The unread count beside the feather, and the tooltip, follow the chats. While the app is
+/// locked the icon shows no count: how many are waiting is the app's to say (PHX-M6).
 fn follow_count(cx: &mut App) {
-    let count = core(cx).badge();
+    let count = if crate::lock::is_locked(cx) { 0 } else { core(cx).badge() };
     let tray = cx.global_mut::<Tray>();
     if tray.count == count {
         return;

@@ -197,6 +197,7 @@ impl Lock {
                 self.read(cx);
             }
             cx.refresh_windows();
+            cx.notify();
         }
         self.protect(block, cx);
     }
@@ -217,6 +218,7 @@ impl Lock {
                         this.known = true;
                         this.locked = on;
                         cx.refresh_windows();
+                        cx.notify();
                     }
                     Err(e) => {
                         log::warn!("the app lock couldn't be read: {e}");
@@ -331,6 +333,8 @@ impl Lock {
             }
         });
         cx.refresh_windows();
+        // Observers of the lock (the tray's count) follow it.
+        cx.notify();
     }
 
     /// The passcode was right, or the device knew the person.
@@ -344,6 +348,7 @@ impl Lock {
             self.away_from_now(cx);
         }
         cx.refresh_windows();
+        cx.notify();
     }
 
     /// Whether Songbird is in front, as far as the lock knows.
@@ -377,7 +382,8 @@ impl Lock {
         }
     }
 
-    /// A window opened since is kept out of screen capture too.
+    /// Keeps windows opened since the last check out of capture too: called on every check and
+    /// when the app opens a window of its own.
     fn protect_new(&mut self, cx: &App) {
         let open = cx.windows().len();
         if self.protecting && open != self.protected {
@@ -385,6 +391,30 @@ impl Lock {
             songbird_device::screen::protect(true);
         }
     }
+
+    /// The app just opened a window: covered now, whatever the count says (a window closed
+    /// and another opened between two checks leave it unchanged).
+    fn protect_opened(&mut self, cx: &App) {
+        if self.protecting {
+            self.protected = cx.windows().len();
+            songbird_device::screen::protect(true);
+        }
+    }
+}
+
+pub fn window_opened(cx: &mut App) {
+    // Before the lock is installed nothing is protected yet: `protect` covers every window.
+    let Some(shared) = cx.try_global::<Shared>() else {
+        return;
+    };
+    let lock = shared.0.clone();
+    lock.update(cx, |lock, cx| lock.protect_opened(cx));
+}
+
+/// Calls `then` whenever the lock changes.
+pub fn observe(cx: &mut App, then: impl Fn(&mut App) + 'static) -> Subscription {
+    let lock = lock(cx);
+    cx.observe(&lock, move |_, cx| then(cx))
 }
 
 pub fn window_active(active: bool, _window: &mut Window, cx: &mut App) {
