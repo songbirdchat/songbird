@@ -37,8 +37,10 @@ secret() { # a 64-hex secret file, made once
 }
 
 if [ "${1:-}" = "invite" ]; then
+  # Into the backend's own database when SONGBIRD_DEV_DATABASE names one.
+  db=${SONGBIRD_DEV_DATABASE:-songbird}
   cargo run -q -p songbird-admin -- invites create --addr 127.0.0.1:47800 --count 1 \
-    --confirm songbird/songbird --audit-log "$PWD/$dir/admin-audit.jsonl"
+    --database "$db" --confirm "songbird/$db" --audit-log "$PWD/$dir/admin-audit.jsonl"
   exit 0
 fi
 

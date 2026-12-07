@@ -34,6 +34,8 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +56,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -223,9 +227,18 @@ fun SBField(
     label: String? = null,
 ) {
     val t = sb
+    // The field keeps its own cursor; when the owner rewrites what was typed (an invite code
+    // regrouped with dashes, a cap), the cursor goes to the end instead of staying before the
+    // characters the rewrite added.
+    var edit by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    val shown = if (edit.text == value) edit else TextFieldValue(value, TextRange(value.length))
     BasicTextField(
-        value = value,
-        onValueChange = { v -> onValueChange(if (limit != null && v.length > limit) v.take(limit) else v) },
+        value = shown,
+        onValueChange = { v ->
+            val capped = if (limit != null && v.text.length > limit) v.text.take(limit) else v.text
+            edit = if (capped == v.text) v else TextFieldValue(capped, TextRange(capped.length))
+            if (capped != value) onValueChange(capped)
+        },
         modifier = modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
