@@ -157,7 +157,7 @@ mod tests {
     fn the_settings_name_every_bundled_tone() {
         for tone in songbird_session::RINGTONES {
             assert!(
-                *tone == "None" || TONES.iter().any(|(name, _)| name == tone),
+                tone == "None" || TONES.iter().any(|(name, _)| *name == tone),
                 "{tone}"
             );
         }
