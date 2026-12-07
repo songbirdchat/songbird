@@ -1,6 +1,6 @@
 //! Makes (or reads) the vault key twice and checks both reads agree; prints the biometric
-//! this device offers. `cargo run --example vault` on a Mac; Android and Windows keep the
-//! wrapped key in a file here.
+//! this device offers. `cargo run --example vault` on a Mac; Windows keeps the wrapped key
+//! in a file here.
 use std::cell::RefCell;
 
 struct File(RefCell<Option<Vec<u8>>>);

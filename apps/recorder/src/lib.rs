@@ -2,7 +2,7 @@
 //!
 //! - **Capture**: the default microphone through `cpal` (CoreAudio on macOS and iOS, WASAPI on
 //!   Windows, ALSA on Linux, AAudio on Android). The system asks for the microphone the first
-//!   time (the purpose strings are in `nsh.json`).
+//!   time (the purpose strings are in each app's manifest).
 //! - **Format**: whatever the device gives (any rate, any channels, `f32`, `i16` or `u16`) is
 //!   mixed to mono and brought to 16 kHz by averaging each output sample's span (a box filter,
 //!   enough for speech), then kept as 16-bit PCM. A voice note is a WAV file of that: no codec

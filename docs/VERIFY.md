@@ -55,7 +55,8 @@ Two iPhones, plus the Android emulator or an Android phone.
 
 **Screens not seen on a phone**
 
-- [ ] The settings motion inventory (`apps/ui/MOTION_settings.md`), frame by frame (`P09-gate.md`).
+- [x] ~~The settings motion inventory (`apps/ui/MOTION_settings.md`), frame by frame~~: went with
+      the NSH app (D-0306); the native apps' screens are checked in `PHX-M3.md` to `PHX-M5.md`.
 - [ ] Prompt 10's screens (`P10-gate.md`).
 
 ## 2. Here, with tests or tooling
@@ -68,9 +69,11 @@ Two iPhones, plus the Android emulator or an Android phone.
       `call_records`, waiting for the owner's go-ahead (`P07-gate.md`).
 - [ ] Desktop notifications shown on screen on macOS, Windows and Linux (D-0098).
 - [ ] A full app build on Windows ARM64, which needs `clang-cl` for `aws-lc-sys` (`CAM-gate.md`).
-- [ ] The Linux camera portal and PipeWire, needed only for a Flatpak build (`CAM-gate.md`).
-- [ ] A CI job for the app workspaces (`apps/ui`, `apps/camera`): test, clippy, deny, audit
-      (`CAM-gate.md`). `apps/ui` has about 825 clippy warnings today, mostly redundant closures.
+- [ ] A camera on the Windows and Linux desktop (D-0299); NSH's `apps/camera` went with it
+      (D-0306), the portal and PipeWire question with it.
+- [ ] A CI job for the desktop's own path crates (`apps/device`, `apps/recorder`, each its own
+      workspace): test, clippy, deny, audit. The desktop job lints only `apps/desktop`; both had
+      zero warnings at `PHX-M6.md`. (`apps/ui` and `apps/camera` went with the NSH app, D-0306.)
 
 ## 3. Blocked on the owner's accounts and registrations
 

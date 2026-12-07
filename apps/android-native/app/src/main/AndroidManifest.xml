@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Songbird for Android (D-0190), the Compose app on the core. The permissions are the NSH host's
-  (apps/android), each for the feature named beside it, plus what a self-managed call needs
+  (removed with it, D-0306), each for the feature named beside it, plus what a self-managed call needs
   (D-0251): the calls are Android's own (ConnectionService), shown with CallStyle.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">

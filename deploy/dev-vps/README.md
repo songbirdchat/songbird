@@ -21,12 +21,7 @@ pointing at the server, and inbound TCP 7881, UDP 7882, TCP 5349 and UDP 3478 in
 
 No HTTP router may match `ws.<domain>`: Traefik would answer it instead of passing it through.
 
-The app, built for this server:
-
-```bash
-cd apps/ui
-IPHONEOS_DEPLOYMENT_TARGET=17.0 SONGBIRD_SERVER=<domain> nsh package --target ios \
-  --sign "Apple Development: …" --profile <profile.mobileprovision>
-```
-
-Then You → Server connection: turn it on, enter an invite code and a username, Register.
+The apps reach this server without a special build: in onboarding, Choose a server takes its
+addresses (`api.<domain>`, `ws.<domain>:443`; D-0235), then an invite code and a username
+register the device. Build the apps as `apps/ios-native`, `apps/android-native` and
+`apps/desktop` describe.

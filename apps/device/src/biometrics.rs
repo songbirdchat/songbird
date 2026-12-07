@@ -12,8 +12,6 @@ pub enum Kind {
     TouchId,
     /// Optic ID (Vision Pro).
     OpticId,
-    /// A fingerprint, face or iris on Android (the system's strong class).
-    Android,
     /// Windows Hello (face, fingerprint or the device's PIN).
     WindowsHello,
 }
@@ -26,7 +24,6 @@ impl Kind {
             Self::FaceId => "Face ID",
             Self::TouchId => "Touch ID",
             Self::OpticId => "Optic ID",
-            Self::Android => "fingerprint or face",
             Self::WindowsHello => "Windows Hello",
         }
     }
@@ -49,10 +46,8 @@ pub type Done = Box<dyn FnOnce(Result<(), Failure>) + Send>;
 /// The biometric the device offers and the app may use, if any.
 #[must_use]
 pub fn available() -> Option<Kind> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     return crate::apple::biometrics();
-    #[cfg(target_os = "android")]
-    return crate::android::biometrics();
     #[cfg(target_os = "windows")]
     return crate::windows::biometrics();
     #[allow(unreachable_code, reason = "other platforms")]
@@ -61,10 +56,8 @@ pub fn available() -> Option<Kind> {
 
 /// Shows the system's prompt with `reason` (why the app asks).
 pub fn authenticate(reason: &str, done: Done) {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     return crate::apple::authenticate(reason, done);
-    #[cfg(target_os = "android")]
-    return crate::android::authenticate(reason, done);
     #[cfg(target_os = "windows")]
     return crate::windows::authenticate(reason, done);
     #[allow(unreachable_code, reason = "other platforms")]

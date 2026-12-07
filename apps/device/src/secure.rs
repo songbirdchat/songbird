@@ -2,10 +2,8 @@
 //! (D-0172). The app encrypts its device secrets (identity seeds, the message store's key, the
 //! recovery key, …) under it, so app storage alone opens nothing.
 //!
-//! - **Apple**: a Keychain item, this device only, readable after the first unlock (never in
-//!   backups or iCloud Keychain).
-//! - **Android**: wrapped by a non-exportable AES key in the Android Keystore (hardware-backed
-//!   where the device has it); the wrapped bytes are the app's to keep.
+//! - **macOS**: an item in the login keychain, never synced to iCloud Keychain (the
+//!   data-protection keychain needs the signed app; PHX-M6).
 //! - **Windows**: wrapped by DPAPI for this user; the wrapped bytes are the app's to keep.
 //! - **Linux**: an item in the Secret Service (GNOME Keyring, KWallet).
 
@@ -23,7 +21,7 @@ pub enum Error {
     Refused,
 }
 
-/// Where a platform that wraps the key (Android, Windows) keeps the wrapped bytes: the app's
+/// Where a platform that wraps the key (Windows) keeps the wrapped bytes: the app's
 /// own storage.
 pub trait Keep {
     /// The wrapped key kept, if any.
@@ -38,10 +36,8 @@ pub trait Keep {
 /// [`Error`].
 #[allow(unused_variables, reason = "only the wrapping platforms use `keep`")]
 pub fn vault_key(keep: &dyn Keep) -> Result<Zeroizing<[u8; 32]>, Error> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     return crate::apple::vault_key();
-    #[cfg(target_os = "android")]
-    return crate::android::vault_key(keep);
     #[cfg(target_os = "windows")]
     return crate::windows::vault_key(keep);
     #[cfg(target_os = "linux")]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the api and delivery services locally for the app (apps/ui) to talk to:
+# Runs the api and delivery services locally for the apps (apps/ios-native, apps/android-native, apps/desktop) to talk to:
 # registration with proof of work, usernames, devices, invites and the delivery
 # WebSocket, against the docker compose stores. Development only.
 #

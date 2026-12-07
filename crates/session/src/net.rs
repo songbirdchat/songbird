@@ -1,6 +1,6 @@
 //! The network as app-core's `Messenger` needs it ([`CoreNet`]): the api over the core's HTTP
 //! client, signed by this device, and the delivery connection. Carried over from the NSH app's
-//! `AppNet` (`apps/ui/src/backend/chat.rs`), with its lessons: reads sent as POSTs go once more
+//! `AppNet` (the NSH app's `src/backend/chat.rs`, in git history at `a8fd6c6`), with its lessons: reads sent as POSTs go once more
 //! when a dead connection runs them out of time, and a send the server doesn't answer reconnects.
 
 use std::sync::Arc;

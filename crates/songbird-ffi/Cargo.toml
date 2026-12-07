@@ -7,7 +7,7 @@ rust-version = "1.95"
 publish = false
 license = "LicenseRef-Proprietary"
 
-# Its own workspace (D-0194), as apps/calls-media and apps/ui are: call media links libwebrtc,
+# Its own workspace (D-0194), as apps/calls-media and apps/desktop are: call media links libwebrtc,
 # which stays out of the servers' workspace and its lockfile.
 [workspace]
 

@@ -6,7 +6,7 @@ edition = "2024"
 publish = false
 license = "LicenseRef-Proprietary"
 
-# Its own workspace, as apps/ui is: GPUI's tree stays out of the server's lockfile and its
+# Its own workspace, as crates/songbird-ffi is: GPUI's tree stays out of the server's lockfile and its
 # cargo-deny run (D-0192 records the licences).
 [workspace]
 

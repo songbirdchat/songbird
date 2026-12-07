@@ -3,8 +3,8 @@
 //! - colours, radii and type sizes are the generated tokens (`songbird-design-tokens`, from
 //!   `tools/gen-tokens`); [`look`] picks the palette for this desktop's skin, the person's
 //!   theme and the window's appearance;
-//! - the glyphs are NSH's own ([`icon`], generated from `apps/ui/src/ui/icons.rs`);
-//! - the measures are NSH's desktop ones (`apps/ui/src/ui`), per skin.
+//! - the glyphs are NSH's own ([`icon`], generated from `design/source/ui/icons.rs`);
+//! - the measures are NSH's desktop ones (its `src/ui`, kept in git history at `a8fd6c6`), per skin.
 //!
 //! A screen never sets a colour, a radius or a control size itself: it composes these.
 

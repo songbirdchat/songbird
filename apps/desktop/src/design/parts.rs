@@ -1,6 +1,6 @@
 //! The pieces every screen is built from: glyphs, text, the floating panes and capsules,
-//! separators, banners, empty states. Measures are NSH's (`apps/ui/src/ui/parts.rs`,
-//! `floating.rs`); colours and radii come from [`Look`].
+//! separators, banners, empty states. Measures are NSH's (its `src/ui/parts.rs` and
+//! `floating.rs`, in git history at `a8fd6c6`); colours and radii come from [`Look`].
 
 use std::time::Duration;
 

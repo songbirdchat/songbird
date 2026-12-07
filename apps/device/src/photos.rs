@@ -1,6 +1,5 @@
-//! Saving a photo or video to where the person keeps them (D-0174): the Photos library on iOS
-//! (asking for add-only access, so Songbird can't read the library), the shared Pictures and
-//! Movies collections on Android, and the Pictures folder on a computer (`Songbird` inside it).
+//! Saving a photo or video to where the person keeps them (D-0174): the Pictures folder
+//! (`Songbird` inside it).
 
 #![forbid(unsafe_code)]
 
@@ -30,15 +29,8 @@ pub type Done = Box<dyn FnOnce(Result<(), Failure>) + Send>;
 /// Saves `bytes` (a file named `name`, of `mime`).
 pub fn save(bytes: Vec<u8>, kind: Kind, name: &str, mime: &str, done: Done) {
     let _ = mime;
-    #[cfg(target_os = "ios")]
-    return crate::apple::save_media(&bytes, kind, name, done);
-    #[cfg(target_os = "android")]
-    return crate::android::save_media(&bytes, kind, name, mime, done);
-    #[allow(unreachable_code, reason = "the computers save to a folder")]
-    {
-        let name = safe_name(name);
-        std::thread::spawn(move || done(save_to_folder(&bytes, kind, &name)));
-    }
+    let name = safe_name(name);
+    std::thread::spawn(move || done(save_to_folder(&bytes, kind, &name)));
 }
 
 /// A file name with nothing that names a folder or a device.
@@ -77,7 +69,6 @@ fn pictures() -> Option<PathBuf> {
     Some(home.join("Pictures"))
 }
 
-#[allow(dead_code, reason = "phones save to their libraries")]
 fn save_to_folder(bytes: &[u8], kind: Kind, name: &str) -> Result<(), Failure> {
     let _ = kind;
     let dir = pictures().ok_or(Failure::Failed)?.join("Songbird");
