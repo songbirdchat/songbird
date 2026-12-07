@@ -107,8 +107,10 @@ impl Conversation {
     /// Replaces what is written.
     fn write(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_owned();
+        let end = text.len();
         self.composer.update(cx, |state, cx| {
             state.set_value(text, window, cx);
+            state.set_selected_range(end..end, cx);
             state.focus(window, cx);
         });
         self.mention = None;

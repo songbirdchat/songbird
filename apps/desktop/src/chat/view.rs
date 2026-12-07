@@ -227,7 +227,11 @@ impl Conversation {
         });
         let draft = item.as_ref().map(|c| c.draft.clone()).unwrap_or_default();
         if !draft.is_empty() {
-            composer.update(cx, |state, cx| state.set_value(draft, window, cx));
+            let end = draft.len();
+            composer.update(cx, |state, cx| {
+                state.set_value(draft, window, cx);
+                state.set_selected_range(end..end, cx);
+            });
         }
         let weak = cx.entity().downgrade();
         let subscriptions = vec![

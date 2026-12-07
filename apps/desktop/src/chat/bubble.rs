@@ -619,7 +619,7 @@ impl Conversation {
                     .flex()
                     .items_end()
                     .gap_2()
-                    .children(selecting.then(|| self_check(chosen, l)))
+                    .children(selecting.then(|| div().self_center().child(self_check(chosen, l))))
                     .when(mine, |el| el.child(div().flex_1()))
                     .children(face)
                     .child(stack),

@@ -285,10 +285,11 @@ impl Conversation {
         let weak = cx.entity().downgrade();
         let count = messages.len();
         let title = if count > 1 { format!("Delete {count} messages?") } else { "Delete message?".to_owned() };
-        let detail = if for_everyone {
-            "Delete for everyone removes it from everyone's devices in this chat. They'll see that a message was deleted."
-        } else {
-            "It will be removed from this device only."
+        let detail = match (for_everyone, count > 1) {
+            (true, false) => "Delete for everyone removes it from everyone's devices in this chat. They'll see that a message was deleted.",
+            (true, true) => "Delete for everyone removes them from everyone's devices in this chat. They'll see that messages were deleted.",
+            (false, false) => "It will be removed from this device only.",
+            (false, true) => "They will be removed from this device only.",
         };
         let mut choices = Vec::new();
         if for_everyone {
