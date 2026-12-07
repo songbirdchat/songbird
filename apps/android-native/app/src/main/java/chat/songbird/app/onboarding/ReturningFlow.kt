@@ -369,7 +369,7 @@ internal fun LinkDeviceStep(flow: Onboarding) {
 
     fun passkey() {
         val activity = context.activity() ?: return
-        if (!Passkeys.available) return
+        if (android.os.Build.VERSION.SDK_INT < 34) return
         scope.launch {
             val challenge = AppModel.ask { it.linkPasskeyChallenge() } ?: return@launch
             val assertion = try {

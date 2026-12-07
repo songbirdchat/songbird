@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -271,7 +272,7 @@ fun placeReady(s: BackupSettings): Boolean = when (s.place) {
 fun BackupPlacePicker(settings: BackupSettings, onChange: (BackupSettings) -> Unit, modifier: Modifier = Modifier, edge: Boolean = true) {
     val t = sb
     val pickFolder = rememberFolderPicker { onChange(settings.copy(place = BackupPlace.FOLDER)) }
-    remember { BackupFolder.refreshName() }
+    LaunchedEffect(Unit) { BackupFolder.refreshName() }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Group(edge) {
             shownPlaces.forEach { place ->
