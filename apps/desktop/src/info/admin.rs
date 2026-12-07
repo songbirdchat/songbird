@@ -3,6 +3,8 @@
 //! the log of member changes (MSG-89). Everyone may look; a member who may not change
 //! something sees who to ask.
 
+use std::rc::Rc;
+
 use gpui_kit::{
     AnyElement, App, Context, Role, SharedString, Window, div, prelude::*, px,
 };
@@ -19,6 +21,20 @@ use crate::design::{
 };
 use crate::shell::nav;
 use crate::shell::page::page;
+
+/// What a page calls after it changed the group, so the group's own page beside it reads it
+/// again.
+pub type Changed = Rc<dyn Fn(&mut App)>;
+
+/// The group as the pages show it: a link the core keeps as an empty string after it was
+/// turned off is no link.
+pub(super) fn settled(mut info: GroupInfo) -> GroupInfo {
+    if info.link.as_deref().is_some_and(str::is_empty) {
+        info.link = None;
+        info.link_terms = None;
+    }
+    info
+}
 
 /// A page's body while the core reads.
 fn loading(window: &Window, cx: &mut App) -> AnyElement {
@@ -37,16 +53,18 @@ struct Permissions {
     chat: [u8; 16],
     key: SharedString,
     info: Option<GroupInfo>,
+    changed: Changed,
 }
 
 /// Opens the permissions of group `chat`.
-pub fn open_permissions(chat: [u8; 16], _window: &mut Window, cx: &mut App) {
+pub fn open_permissions(chat: [u8; 16], changed: Changed, _window: &mut Window, cx: &mut App) {
     let key: SharedString = format!("group-permissions:{}", nav::hex(&chat)).into();
     let view = cx.new(|cx| {
         let mut this = Permissions {
             chat,
             key: key.clone(),
             info: None,
+            changed,
         };
         this.load(cx);
         this
@@ -80,8 +98,9 @@ impl Permissions {
         run(
             cx,
             move |core| async move { core.set_group_policy(chat, policy).await },
-            move |this: &mut Self, done, cx| {
-                if let Err(e) = done {
+            move |this: &mut Self, done, cx| match done {
+                Ok(()) => (this.changed)(cx),
+                Err(e) => {
                     if let Some(info) = &mut this.info {
                         info.policy = before;
                     }
@@ -264,6 +283,7 @@ struct Link {
     ttl: u64,
     uses: u32,
     working: bool,
+    changed: Changed,
 }
 
 /// A change to a live link, made by making a new one.
@@ -275,7 +295,7 @@ struct Pending {
 }
 
 /// Opens the invite link of group `chat`.
-pub fn open_link(chat: [u8; 16], _window: &mut Window, cx: &mut App) {
+pub fn open_link(chat: [u8; 16], changed: Changed, _window: &mut Window, cx: &mut App) {
     let key: SharedString = format!("group-link:{}", nav::hex(&chat)).into();
     let view = cx.new(|cx| {
         let mut this = Link {
@@ -285,6 +305,7 @@ pub fn open_link(chat: [u8; 16], _window: &mut Window, cx: &mut App) {
             ttl: 7 * 86_400,
             uses: 0,
             working: false,
+            changed,
         };
         this.load(true, cx);
         this
@@ -298,7 +319,7 @@ impl Link {
         let chat = self.chat;
         run(
             cx,
-            move |core| async move { core.group_info(chat).await },
+            move |core| async move { core.group_info(chat).await.map(settled) },
             move |this: &mut Self, info, cx| {
                 match info {
                     Ok(info) => {
@@ -306,7 +327,10 @@ impl Link {
                             this.uses = terms.max_uses;
                             this.ttl = ttl_of(terms.expires_ms, now_ms());
                         }
-                        this.info = Some(info);
+                        // Read again after a change made here: the group's page follows.
+                        if this.info.replace(info).is_some() {
+                            (this.changed)(cx);
+                        }
                     }
                     Err(e) => toast::show(e.to_string(), cx),
                 }
@@ -383,7 +407,7 @@ impl Link {
         overlay::confirm(
             "Reset the invite link?",
             "The current link stops working at once. Anyone who has it will need the new one.",
-            "Reset link",
+            "Reset",
             window,
             cx,
             move |_, cx| {

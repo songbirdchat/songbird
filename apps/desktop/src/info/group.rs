@@ -165,7 +165,7 @@ impl Group {
         run(
             cx,
             move |core| async move {
-                let info = core.group_info(chat).await?;
+                let info = super::admin::settled(core.group_info(chat).await?);
                 let requests = if info.may_moderate && info.policy.approval {
                     core.join_requests(chat).await.map(|r| r.len()).unwrap_or(0)
                 } else {
@@ -412,6 +412,10 @@ impl Render for Group {
 
         if let (Some(info), Some(read)) = (&info, &self.read) {
             // The admin pages: everyone may look, admins may change.
+            let me = cx.weak_entity();
+            let changed: super::admin::Changed = std::rc::Rc::new(move |cx| {
+                let _gone = me.update(cx, |page, cx| page.load(cx));
+            });
             let mut admin: Vec<AnyElement> = vec![
                 row("info-permissions", "Group permissions")
                     .tile(Icon::Sliders)
@@ -421,7 +425,10 @@ impl Render for Group {
                         "See what members can do"
                     })
                     .chevron()
-                    .on_click(move |_, window, cx| super::admin::open_permissions(chat, window, cx))
+                    .on_click({
+                        let changed = changed.clone();
+                        move |_, window, cx| super::admin::open_permissions(chat, changed.clone(), window, cx)
+                    })
                     .into_any_element(),
             ];
             if info.may_manage_links {
@@ -429,7 +436,10 @@ impl Render for Group {
                     row("info-link", "Invite via link")
                         .tile(Icon::Link)
                         .value(if info.link.is_some() { "On" } else { "Off" })
-                        .on_click(move |_, window, cx| super::admin::open_link(chat, window, cx))
+                        .on_click({
+                            let changed = changed.clone();
+                            move |_, window, cx| super::admin::open_link(chat, changed.clone(), window, cx)
+                        })
                         .into_any_element(),
                 );
             }
