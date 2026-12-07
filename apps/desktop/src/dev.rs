@@ -24,6 +24,8 @@
 //! - `tree <name>`: writes the accessibility tree to `<dir>/<name>.txt`;
 //! - `shot <name>`: writes the main window's picture to `<dir>/<name>.png`;
 //! - `a11y <name>`: writes GPUI's own accessibility tree to `<dir>/<name>.json`;
+//! - `desk <command>`: the menu bar, the menu bar icon, notifications and the windows
+//!   (`src/desktop/dev.rs` lists them);
 //! - `state`: says where the core and the window are;
 //! - `sleep <ms>`: waits.
 
@@ -87,6 +89,8 @@ async fn follow(dir: PathBuf, window: AnyWindowHandle, cx: &mut AsyncApp) {
                 continue;
             }
             let (verb, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+            // A chat's own window, once `desk window chat` chose it.
+            let window = cx.update(|cx| crate::desktop::driven_window(cx)).unwrap_or(window);
             let outcome = match verb {
                 "sleep" => {
                     let ms = rest.trim().parse().unwrap_or(300);
@@ -247,15 +251,22 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
         }
         "state" => {
             let tab = nav::state(cx).read(cx).tab;
-            let m = model(cx).read(cx);
-            format!(
-                "lifecycle={:?} linked={} link={:?} chats={} tab={:?}",
-                m.lifecycle,
-                m.account.is_some(),
-                m.link,
-                m.chats.len(),
-                tab,
-            )
+            let said = {
+                let m = model(cx).read(cx);
+                format!(
+                    "lifecycle={:?} linked={} link={:?} chats={} tab={:?}",
+                    m.lifecycle,
+                    m.account.is_some(),
+                    m.link,
+                    m.chats.len(),
+                    tab,
+                )
+            };
+            format!("{said} {}", crate::desktop::drive("state", "", cx))
+        }
+        "desk" => {
+            let (command, rest) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+            crate::desktop::drive(command, rest, cx)
         }
         "tree" => {
             let tree = platform::tree();
