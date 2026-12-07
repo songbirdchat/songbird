@@ -40,7 +40,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -111,6 +112,7 @@ import chat.songbird.design.SBButton
 import chat.songbird.design.SBField
 import chat.songbird.design.SBMotion
 import chat.songbird.design.SBText
+import chat.songbird.design.rememberOwnedText
 import chat.songbird.design.Spinner
 import chat.songbird.design.ToastLayer
 import chat.songbird.design.Tokens
@@ -476,6 +478,7 @@ private fun UsernameStep(flow: Onboarding) {
 @Composable
 fun UsernameField(text: String, onChange: (String) -> Unit, taken: String? = null, submit: () -> Unit, focus: FocusRequester? = null) {
     val t = sb
+    val (field, typing) = rememberOwnedText(text, { onChange(it.replace("@", "").take(40)) })
     Column {
         Row(
             Modifier
@@ -490,9 +493,9 @@ fun UsernameField(text: String, onChange: (String) -> Unit, taken: String? = nul
         ) {
             Text("@", style = sbStyle(SBText.Body), color = t.mutedFg, modifier = Modifier.clearAndSetSemantics {})
             BasicTextField(
-                value = text,
-                onValueChange = { onChange(it.replace("@", "").take(40)) },
-                singleLine = true,
+                state = field,
+                inputTransformation = typing,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = sbStyle(SBText.Body).copy(color = t.fg),
                 cursorBrush = SolidColor(t.primary),
                 keyboardOptions = KeyboardOptions(
@@ -501,13 +504,13 @@ fun UsernameField(text: String, onChange: (String) -> Unit, taken: String? = nul
                     keyboardType = KeyboardType.Ascii,
                     imeAction = ImeAction.Next,
                 ),
-                keyboardActions = KeyboardActions(onAny = { submit() }),
+                onKeyboardAction = KeyboardActionHandler { submit() },
                 modifier = Modifier
                     .weight(1f)
                     .padding(vertical = 12.dp)
                     .then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
                     .semantics { contentDescription = "Username" },
-                decorationBox = { inner ->
+                decorator = { inner ->
                     if (text.isEmpty()) Text("e.g. ana.popescu", style = sbStyle(SBText.Body), color = t.mutedFg)
                     inner()
                 },

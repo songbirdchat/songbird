@@ -254,10 +254,13 @@ private fun VoiceBars(samples: ByteArray, progress: Float, ink: Color, modifier:
 @Composable
 fun PollCard(m: MessageEntry, poll: MessageBody.Poll, ink: Color, modifier: Modifier = Modifier) {
     val t = sb
+    // The core's bindings hand votes over as UIntArray, still experimental in Kotlin.
+    @OptIn(ExperimentalUnsignedTypes::class)
     val mine = poll.mine.toList()
     var picked by remember(m.id.contentHashCode()) { mutableStateOf<Set<UInt>>(emptySet()) }
     val total = maxOf(1u, poll.options.fold(0u) { a, o -> a + o.votes })
     val voted = mine.isNotEmpty()
+    @OptIn(ExperimentalUnsignedTypes::class)
     fun vote(idx: UInt) {
         var chosen = mine.toMutableSet()
         if (poll.multiple) {

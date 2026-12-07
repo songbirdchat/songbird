@@ -200,6 +200,7 @@ private object MapTiles {
     }
 
     /** A shape's path in tile units; none for place names. */
+    @OptIn(ExperimentalUnsignedTypes::class) // the core's bindings hand the line ends over as UIntArray
     private fun path(s: MapShape): Path? {
         if (s.`class` == MapClass.PLACE) return null
         val p = Path()
@@ -298,7 +299,9 @@ private class MapScene(
                 for ((s, path) in tile.ready.shapes) {
                     if (s.`class` == MapClass.PLACE) {
                         val label = s.label
-                        if (pass == 1 && label != null && s.points.size >= 2 && (s.ends.firstOrNull() ?: 0u) > 0u) {
+                        @OptIn(ExperimentalUnsignedTypes::class)
+                        val located = (s.ends.firstOrNull() ?: 0u) > 0u
+                        if (pass == 1 && label != null && s.points.size >= 2 && located) {
                             labels += Label(s.rank, labels.size, label, Offset(ox + s.points[0] * px, oy + s.points[1] * px))
                         }
                         continue

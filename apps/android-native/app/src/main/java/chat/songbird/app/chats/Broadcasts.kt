@@ -112,9 +112,13 @@ fun BroadcastsPage() {
     }
 }
 
-/** How the broadcast pages name a list's members. */
+/**
+ * How the broadcast pages name a list's members. The core's bindings hand the members over as a
+ * ULongArray, still experimental in Kotlin: its few uses opt in where they stand.
+ */
 object BroadcastBook {
     /** The direct chats a list's members (kept by their NSH ids) are, in the list's order. */
+    @OptIn(ExperimentalUnsignedTypes::class)
     fun chats(list: BroadcastList): List<ChatEntry> {
         val direct = AppModel.chats.filter { it.kind == ChatKind.DIRECT }
         return list.members.mapNotNull { m -> direct.firstOrNull { uiId(it.id).toULong() == m } }
@@ -123,6 +127,7 @@ object BroadcastBook {
     /** The members' names, as a row's subtitle. */
     fun names(list: BroadcastList): String {
         val known = chats(list).map { it.displayTitle }
+        @OptIn(ExperimentalUnsignedTypes::class)
         val missing = list.members.size - known.size
         val parts = known.toMutableList()
         if (missing > 0) parts += if (missing == 1) "1 other" else "$missing others"
@@ -166,10 +171,12 @@ private fun BroadcastSendSheet(list: BroadcastList, onDismiss: () -> Unit) {
         }
     }
 
+    @OptIn(ExperimentalUnsignedTypes::class)
+    val people = list.members.size
     SBSheet(onDismiss) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())) {
             SheetHeader(list.name) { CloseButton(onDismiss) }
-            SectionTitle("To ${list.members.size} people")
+            SectionTitle("To $people people")
             Footnote(BroadcastBook.names(list))
             SectionTitle("Message")
             SBTextArea(draft, { draft = it }, "Message", Modifier.padding(horizontal = 16.dp), minLines = 3, maxLines = 10, limit = 4000)

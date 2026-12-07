@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.Dialog
@@ -24,10 +25,13 @@ import chat.songbird.core.CoreState
 import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
 import chat.songbird.design.EmptyState
+import chat.songbird.design.HideWindowWhileCovered
 import chat.songbird.design.Icon
+import chat.songbird.design.LocalCovered
 import chat.songbird.design.SBButton
 import chat.songbird.design.SongbirdTheme
 import chat.songbird.design.ToastScope
+import chat.songbird.design.hiddenWhileCovered
 import chat.songbird.design.sb
 
 /** The one activity: the theme, onboarding or the shell, and the lock over them. */
@@ -63,19 +67,25 @@ fun RootView() {
         LaunchedEffect(AppModel.settings?.appIcon, AppModel.plan?.tier, AppModel.onboarded) {
             chat.songbird.app.you.AppIcons.sync(context)
         }
-        Box(Modifier.fillMaxSize().background(sb.bg)) {
-            val failure = AppModel.startFailure ?: (AppModel.state as? CoreState.Failed)?.reason
-            when {
-                failure != null -> StartFailure(failure)
-                // Until the core said whether the app lock is on, nothing of the account shows.
-                (AppModel.state is CoreState.Starting && !AppModel.restarting) || (AppModel.onboarded && Shield.checking) -> {}
-                // The same branch while the core starts again, so the screens keep their state.
-                AppModel.onboarded -> MainShell()
-                else -> OnboardingView()
+        // While the lock is up, everything beneath it (this window, and the sheets and dialogs
+        // it opened) is out of the accessibility tree: TalkBack reads the lock alone.
+        val covered = Shield.locked && AppModel.onboarded
+        CompositionLocalProvider(LocalCovered provides covered) {
+            HideWindowWhileCovered()
+            Box(Modifier.fillMaxSize().background(sb.bg).hiddenWhileCovered(covered)) {
+                val failure = AppModel.startFailure ?: (AppModel.state as? CoreState.Failed)?.reason
+                when {
+                    failure != null -> StartFailure(failure)
+                    // Until the core said whether the app lock is on, nothing of the account shows.
+                    (AppModel.state is CoreState.Starting && !AppModel.restarting) || (AppModel.onboarded && Shield.checking) -> {}
+                    // The same branch while the core starts again, so the screens keep their state.
+                    AppModel.onboarded -> MainShell()
+                    else -> OnboardingView()
+                }
             }
         }
-        if (Shield.locked && AppModel.onboarded) {
-            // Its own window, over every sheet and dialog; TalkBack reads nothing beneath it.
+        if (covered) {
+            // Its own window, over every sheet and dialog, and outside the cover's reach.
             Dialog(
                 onDismissRequest = {},
                 properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false),

@@ -15,6 +15,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.IBinder
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.core.app.NotificationCompat
@@ -230,7 +231,13 @@ internal object Ringer {
         c.getSystemService(Vibrator::class.java)?.let { v ->
             if (v.hasVibrator()) {
                 buzzing = true
-                v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 1200), 0), AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+                val buzz = VibrationEffect.createWaveform(longArrayOf(0, 800, 1200), 0)
+                if (Build.VERSION.SDK_INT >= 33) {
+                    v.vibrate(buzz, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_RINGTONE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(buzz, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+                }
             }
         }
     }

@@ -124,7 +124,7 @@ fun LinkedDevicesPage(scanned: String? = null) {
             )
             if (main) {
                 SBButton("Link a device", { scanning = true }, kind = ButtonKind.Primary, size = ButtonSize.Medium, fill = false, icon = Icon.QrCode, enabled = !linking && !full)
-                if (full && limit != null) {
+                if (full) {
                     Text("You've linked $limit devices. Log one out to link another.", style = sbStyle(SBText.Small), color = t.mutedFg, textAlign = TextAlign.Center)
                 }
             } else {

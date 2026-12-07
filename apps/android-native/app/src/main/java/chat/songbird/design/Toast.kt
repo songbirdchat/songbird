@@ -20,7 +20,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -32,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -62,6 +62,7 @@ object Toasts {
 
     fun show(text: String, action: String? = null, run: (() -> Unit)? = null) {
         current = Item(text, action, run)
+        Announcer.say(text)
         hide?.cancel()
         hide = AppModel.scope.launch {
             delay(if (action == null) 2600 else 4500)
@@ -85,13 +86,9 @@ private val LocalLayer = compositionLocalOf { 0 }
 fun BoxScope.ToastLayer(lift: Dp = Toasts.lift) {
     val layer = LocalLayer.current
     val item = Toasts.current
-    val view = LocalView.current
     val t = sb
     if (layer != Toasts.depth) return
-    DisposableEffect(item?.id) {
-        if (item != null) view.announceForAccessibility(item.text)
-        onDispose {}
-    }
+    AnnounceRegion(Modifier.align(Alignment.TopStart))
     AnimatedVisibility(
         visible = item != null,
         enter = fadeIn(settle<Float>()) + slideInVertically(settle<IntOffset>()) { it / 2 },
@@ -130,7 +127,7 @@ fun BoxScope.ToastLayer(lift: Dp = Toasts.lift) {
 @Composable
 fun SBSheet(
     onDismiss: () -> Unit,
-    state: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    state: SheetState = rememberBottomSheetState(SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
     content: @Composable BoxScope.() -> Unit,
 ) {
     val t = sb
@@ -139,13 +136,17 @@ fun SBSheet(
         Toasts.depth = maxOf(Toasts.depth, layer)
         onDispose { Toasts.depth = layer - 1 }
     }
+    val covered = LocalCovered.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.hiddenWhileCovered(covered),
         sheetState = state,
         containerColor = t.bg,
         contentColor = t.fg,
         scrimColor = t.overlay,
     ) {
+        // Under the app lock, the sheet's window (its scrim too) is out of TalkBack's reach.
+        HideWindowWhileCovered()
         CompositionLocalProvider(LocalLayer provides layer) {
             Box {
                 content()
@@ -164,7 +165,10 @@ fun ToastScope(content: @Composable BoxScope.() -> Unit) {
         onDispose { Toasts.depth = layer - 1 }
     }
     CompositionLocalProvider(LocalLayer provides layer) {
-        Box(Modifier.fillMaxSize()) {
+        // A full-screen window opened from beneath the app lock is out of TalkBack's reach
+        // while it's up (the lock's own window isn't covered).
+        HideWindowWhileCovered()
+        Box(Modifier.fillMaxSize().hiddenWhileCovered(LocalCovered.current)) {
             content()
             ToastLayer(lift = 32.dp)
         }

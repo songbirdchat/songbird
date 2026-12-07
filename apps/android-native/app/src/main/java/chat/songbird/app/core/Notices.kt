@@ -17,12 +17,15 @@ import android.os.Build
 import android.os.PowerManager
 import android.util.Base64
 import androidx.core.content.ContextCompat
+import chat.songbird.app.KeystoreSeal
 import chat.songbird.app.MainActivity
 import chat.songbird.app.R
 import chat.songbird.core.CallStage
 import chat.songbird.core.NoticeKind
 import chat.songbird.core.Notification as CoreNotice
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.PushService
 import org.unifiedpush.android.connector.UnifiedPush
@@ -117,8 +120,15 @@ object Notices {
             val ch = NotificationChannel(id, name, importance)
             if (!silent) {
                 val uri = Tones.uri(AppModel.app, tone)
+                // Android 13 folded the "communication" notification usages into USAGE_NOTIFICATION.
+                val usage = if (Build.VERSION.SDK_INT >= 33) {
+                    AudioAttributes.USAGE_NOTIFICATION
+                } else {
+                    @Suppress("DEPRECATION")
+                    AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT
+                }
                 val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                    .setUsage(usage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 when {
@@ -186,6 +196,22 @@ object Notices {
  */
 object Push {
     private const val PREFS = "songbird.push"
+    /** The Keystore key the Web Push keys are sealed with: theirs alone, not the vault's. */
+    private const val ALIAS = "chat.songbird.push"
+    private const val ENDPOINT = "endpoint"
+    private const val P256DH = "p256dh.sealed"
+    private const val AUTH = "auth.sealed"
+    /** Where versions before the sealing kept the keys, in plain. */
+    private const val PLAIN_P256DH = "p256dh"
+    private const val PLAIN_AUTH = "auth"
+    private val P256DH_AAD = "songbird.push.p256dh".toByteArray()
+    private val AUTH_AAD = "songbird.push.auth".toByteArray()
+
+    @Volatile private var sealer: KeystoreSeal? = null
+    private fun seal(c: Context): KeystoreSeal =
+        sealer ?: KeystoreSeal(c.applicationContext, ALIAS).also { sealer = it }
+
+    private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Registers with the distributor the person has (or picks the only one), once allowed. */
     fun register(c: Context) {
@@ -211,33 +237,97 @@ object Push {
         UnifiedPush.register(c)
     }
 
+    /**
+     * The distributor's endpoint and its Web Push keys: the endpoint as it is, the p256dh key and
+     * the auth secret sealed under their own Keystore key. If the Keystore can't seal them now,
+     * they're sent for this run and not kept (the next start registers again for them). The
+     * Keystore's work (StrongBox can take a while) is off the main thread.
+     */
     fun keep(c: Context, url: String, p256dh: ByteArray, auth: ByteArray) {
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("endpoint", url)
-            .putString("p256dh", Base64.encodeToString(p256dh, Base64.NO_WRAP))
-            .putString("auth", Base64.encodeToString(auth, Base64.NO_WRAP))
-            .apply()
-        send()
+        val app = c.applicationContext
+        AppModel.scope.launch {
+            withContext(Dispatchers.IO) { store(app, url, p256dh, auth) }
+            send(url, p256dh, auth)
+        }
+    }
+
+    private fun store(c: Context, url: String, p256dh: ByteArray, auth: ByteArray) {
+        val sealed = runCatching {
+            val s = seal(c)
+            s.seal(p256dh, P256DH_AAD) to s.seal(auth, AUTH_AAD)
+        }.getOrNull()
+        val edit = prefs(c).edit()
+            .putString(ENDPOINT, url)
+            .remove(PLAIN_P256DH)
+            .remove(PLAIN_AUTH)
+        if (sealed != null) {
+            edit.putString(P256DH, Base64.encodeToString(sealed.first, Base64.NO_WRAP))
+                .putString(AUTH, Base64.encodeToString(sealed.second, Base64.NO_WRAP))
+        } else {
+            edit.remove(P256DH).remove(AUTH)
+        }
+        edit.apply()
     }
 
     fun clear(c: Context) {
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        prefs(c).edit().clear().apply()
         AppModel.launch { it.clearPush() }
     }
 
     /** Whether a push endpoint is registered on this device. */
-    fun registered(c: Context): Boolean =
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("endpoint", null) != null
+    fun registered(c: Context): Boolean = prefs(c).getString(ENDPOINT, null) != null
 
     /** Sends the endpoint once there's an account; again whenever an account appears. */
     fun send() {
+        if (AppModel.core == null || AppModel.account == null) return
+        val c = AppModel.app
+        val url = prefs(c).getString(ENDPOINT, null) ?: return
+        AppModel.scope.launch {
+            val keys = withContext(Dispatchers.IO) { runCatching { keys(c) }.getOrNull() }
+            if (keys == null) {
+                // Not kept, or not readable any more (the Keystore lost its key): nothing
+                // half-kept stays, and the distributor hands the keys over again (onNewEndpoint,
+                // then keep).
+                prefs(c).edit().remove(P256DH).remove(AUTH).remove(PLAIN_P256DH).remove(PLAIN_AUTH).apply()
+                register(c)
+                return@launch
+            }
+            send(url, keys.first, keys.second)
+        }
+    }
+
+    private fun send(url: String, key: ByteArray, auth: ByteArray) {
         val core = AppModel.core ?: return
         if (AppModel.account == null) return
-        val p = AppModel.app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val url = p.getString("endpoint", null) ?: return
-        val key = Base64.decode(p.getString("p256dh", "") ?: "", Base64.NO_WRAP)
-        val auth = Base64.decode(p.getString("auth", "") ?: "", Base64.NO_WRAP)
         AppModel.scope.launch { runCatching { core.setWebPush(url, key, auth) } }
+    }
+
+    /**
+     * The p256dh key and the auth secret, opened. Kept in plain by an earlier version, they're
+     * sealed on this first read and the plain copies go.
+     */
+    private fun keys(c: Context): Pair<ByteArray, ByteArray>? {
+        val p = prefs(c)
+        val plainKey = p.getString(PLAIN_P256DH, null)
+        val plainAuth = p.getString(PLAIN_AUTH, null)
+        if (plainKey != null || plainAuth != null) {
+            if (plainKey == null || plainAuth == null) return null
+            val key = Base64.decode(plainKey, Base64.NO_WRAP)
+            val auth = Base64.decode(plainAuth, Base64.NO_WRAP)
+            val s = seal(c)
+            p.edit()
+                .putString(P256DH, Base64.encodeToString(s.seal(key, P256DH_AAD), Base64.NO_WRAP))
+                .putString(AUTH, Base64.encodeToString(s.seal(auth, AUTH_AAD), Base64.NO_WRAP))
+                .remove(PLAIN_P256DH)
+                .remove(PLAIN_AUTH)
+                .apply()
+            return key to auth
+        }
+        val sealedKey = p.getString(P256DH, null) ?: return null
+        val sealedAuth = p.getString(AUTH, null) ?: return null
+        val s = seal(c)
+        return s.open(Base64.decode(sealedKey, Base64.NO_WRAP), P256DH_AAD) to
+            s.open(Base64.decode(sealedAuth, Base64.NO_WRAP), AUTH_AAD)
     }
 
     /** A push came: connect and fetch, with the CPU kept awake for a moment while it does. */

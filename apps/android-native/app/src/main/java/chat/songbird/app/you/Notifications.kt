@@ -6,8 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +31,7 @@ import chat.songbird.app.core.Notices
 import chat.songbird.app.core.Push
 import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Tones
+import chat.songbird.design.Announcer
 import chat.songbird.design.Banner
 import chat.songbird.design.Footnote
 import chat.songbird.design.Icon
@@ -195,7 +194,6 @@ private fun openNotificationSettings(c: Context) {
 /** The ringtone or the message tone: each choice plays as it's chosen. */
 @Composable
 fun TonePage(ring: Boolean) {
-    val context = LocalContext.current
     val tones = if (ring) Tones.ringtones else Tones.messageTones
     val chosen = if (ring) AppModel.settings?.ringtone ?: Tones.ringtones[0] else AppModel.settings?.messageTone ?: Tones.messageTones[0]
     DisposableEffect(Unit) { onDispose { Tones.stop() } }
@@ -204,7 +202,7 @@ fun TonePage(ring: Boolean) {
         AppModel.change { if (ring) it.copy(ringtone = tone) else it.copy(messageTone = tone) }
         if (tone == "None") Tones.stop() else {
             Tones.play(tone)
-            announce(context, "Playing $tone")
+            Announcer.say("Playing $tone")
         }
     }
 
@@ -217,12 +215,3 @@ fun TonePage(ring: Boolean) {
     }
 }
 
-/** Tells TalkBack what's playing, since the sound itself has no words. */
-private fun announce(c: Context, text: String) {
-    val am = c.getSystemService(AccessibilityManager::class.java) ?: return
-    if (!am.isEnabled) return
-    @Suppress("DEPRECATION")
-    val event = if (Build.VERSION.SDK_INT >= 30) AccessibilityEvent(AccessibilityEvent.TYPE_ANNOUNCEMENT) else AccessibilityEvent.obtain(AccessibilityEvent.TYPE_ANNOUNCEMENT)
-    event.text.add(text)
-    am.sendAccessibilityEvent(event)
-}

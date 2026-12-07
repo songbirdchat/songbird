@@ -316,7 +316,7 @@ private fun On(
                 s.second?.let { Text("A second copy in ${it.label}", style = sbStyle(SBText.Small), color = t.mutedFg) }
             }
         }
-        if (running && state != null) {
+        if (running) {
             val fraction = if (state.total > 0u) state.done.toFloat() / state.total.toFloat() else 0f
             val percent = Math.round(fraction * 100)
             LinearProgressIndicator(

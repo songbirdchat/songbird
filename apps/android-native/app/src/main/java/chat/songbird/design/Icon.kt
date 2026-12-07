@@ -7,7 +7,7 @@ import androidx.annotation.DrawableRes
 import chat.songbird.app.R
 
 /** Songbird's in-app glyphs: today's Lucide set, 24 x 24 with a 2dp stroke. */
-enum class Icon(@DrawableRes val res: Int) {
+enum class Icon(@param:DrawableRes val res: Int) {
     Alert(R.drawable.sb_icon_alert),
     Archive(R.drawable.sb_icon_archive),
     ArrowLeft(R.drawable.sb_icon_arrow_left),

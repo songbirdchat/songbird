@@ -84,6 +84,8 @@ import chat.songbird.design.Footnote
 import chat.songbird.design.Glyph
 import chat.songbird.design.Icon
 import chat.songbird.design.IconButton
+import chat.songbird.design.LocalCovered
+import chat.songbird.design.hiddenWhileCovered
 import chat.songbird.design.RowEnd
 import chat.songbird.design.SBButton
 import chat.songbird.design.SBGroup
@@ -126,6 +128,8 @@ internal fun ConvChoiceDialog(title: String, message: String?, choices: List<Con
     val t = sb
     AlertDialog(
         onDismissRequest = onDismiss,
+        // Under the app lock, out of TalkBack's reach.
+        modifier = Modifier.hiddenWhileCovered(LocalCovered.current),
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {

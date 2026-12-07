@@ -44,7 +44,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -116,6 +117,7 @@ import chat.songbird.design.SBButton
 import chat.songbird.design.SBGroup
 import chat.songbird.design.SBSheet
 import chat.songbird.design.SBText
+import chat.songbird.design.rememberOwnedText
 import chat.songbird.design.Spinner
 import chat.songbird.design.Tokens
 import chat.songbird.design.sb
@@ -832,6 +834,7 @@ fun ChatSearchBar(state: ConversationState) {
     val t = sb
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
+    val (query, typing) = rememberOwnedText(state.query, { state.query = it })
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Column {
         Row(Modifier.fillMaxWidth().background(t.bg).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -842,13 +845,14 @@ fun ChatSearchBar(state: ConversationState) {
                 Glyph(Icon.Search, 18.dp, t.mutedFg)
                 Box(Modifier.weight(1f).padding(start = 10.dp)) {
                     BasicTextField(
-                        state.query, { state.query = it },
+                        query,
                         Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Search this chat" },
+                        inputTransformation = typing,
                         textStyle = sbStyle(SBText.Body).copy(color = t.fg),
                         cursorBrush = SolidColor(t.primary),
-                        singleLine = true,
+                        lineLimits = TextFieldLineLimits.SingleLine,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { scope.launch { state.step(older = true) } }),
+                        onKeyboardAction = KeyboardActionHandler { scope.launch { state.step(older = true) } },
                     )
                     if (state.query.isEmpty()) Text("Search this chat", style = sbStyle(SBText.Body), color = t.mutedFg)
                 }

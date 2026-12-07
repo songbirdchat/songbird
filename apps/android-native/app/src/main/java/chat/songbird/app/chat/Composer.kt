@@ -39,10 +39,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -83,7 +89,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -95,7 +100,6 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +115,7 @@ import chat.songbird.core.LinkPreview
 import chat.songbird.core.MessageBody
 import chat.songbird.core.MessageEntry
 import chat.songbird.core.MessageStatus
+import chat.songbird.design.Announcer
 import chat.songbird.design.Avatar
 import chat.songbird.design.Glyph
 import chat.songbird.design.Icon
@@ -146,12 +151,12 @@ private const val MAX_LINES = 6
 fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modifier: Modifier = Modifier) {
     val t = sb
     val context = LocalContext.current
-    val view = LocalView.current
     val haptics = LocalHapticFeedback.current
     val reduce = LocalReduceMotion.current
     val scope = rememberCoroutineScope()
 
-    var value by remember(Id.of(chatId)) { mutableStateOf(TextFieldValue(chat?.draft ?: "")) }
+    // The draft as it was left, the cursor at its start.
+    val field = remember(Id.of(chatId)) { TextFieldState(chat?.draft ?: "", TextRange.Zero) }
     var attaching by remember { mutableStateOf(false) }
     var choosingEmoji by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<LinkPreview?>(null) }
@@ -164,12 +169,12 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     val recorder = remember { VoiceRecorder(context) }
     val typing = remember { TypingState() }
 
-    val text = value.text
+    val text = field.text.toString()
     val editing = state.editing
     val reply = state.replyTo
     val sendable = text.isNotBlank() || editing != null
 
-    fun say(words: String) = view.announceForAccessibility(words)
+    fun say(words: String) = Announcer.say(words)
 
     fun stopTyping() {
         typing.stop?.cancel()
@@ -197,7 +202,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     fun send() {
         val body = text.trim()
         if (body.isEmpty()) return
-        value = TextFieldValue("")
+        field.clearText()
         preview = null
         stopTyping()
         if (editing != null) {
@@ -223,15 +228,14 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     // What the field shows follows an edit being started; a reply focuses the field.
     LaunchedEffect(editing?.id?.hex()) {
         val e = state.editing ?: return@LaunchedEffect
-        val words = e.composerText()
-        value = TextFieldValue(words, TextRange(words.length))
+        field.setTextAndPlaceCursorAtEnd(e.composerText())
         runCatching { focus.requestFocus() }
     }
     LaunchedEffect(reply?.id?.hex()) { if (state.replyTo != null) runCatching { focus.requestFocus() } }
 
     // Typing (MSG-15/43), the draft and the link preview, as the text changes.
     LaunchedEffect(Id.of(chatId)) {
-        snapshotFlow { value.text }.drop(1).collect { new ->
+        snapshotFlow { field.text.toString() }.drop(1).collect { new ->
             if (AppModel.settings?.typingIndicators ?: true) {
                 if (new.isNotEmpty() && !typing.sent) {
                     typing.sent = true
@@ -257,7 +261,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                 if (!hasLink) preview = null
                 else if (preview == null) launch {
                     delay(600)
-                    if (value.text != new) return@launch
+                    if (field.text.toString() != new) return@launch
                     preview = runCatching { AppModel.core?.linkPreview(new) }.getOrNull()
                 }
             }
@@ -269,7 +273,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             stopTyping()
             typing.draft?.cancel()
             if (recorder.recording) recorder.stop(send = false, quiet = true)
-            val draft = if (state.editing == null) value.text else ""
+            val draft = if (state.editing == null) field.text.toString() else ""
             AppModel.scope.launch { runCatching { AppModel.core?.setDraft(chatId, draft) } }
         }
     }
@@ -303,7 +307,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         if (recorder.capped) recorder.stop(send = true)?.let { (f, ms) -> sendVoice(f, ms) }
     }
 
-    val typed = typedMention(value)
+    val typed = typedMention(text, field.selection)
     val suggestions = if (!focused || typed == null) emptyList() else suggestions(typed.second, mentionable, handles)
 
     // The microphone, asked for when first needed.
@@ -332,7 +336,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             if (e != null) {
                 ContextCard("Edit message", "Editing", e.composerText(), Icon.Edit, t.primary, "Cancel edit") {
                     state.editing = null
-                    value = TextFieldValue("")
+                    field.clearText()
                 }
             } else if (r != null) {
                 val name = AppModel.name(r.author)
@@ -346,8 +350,10 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             MentionList(suggestions) { p ->
                 val (start, end) = typed?.first ?: return@MentionList
                 val insert = "@${p.username} "
-                val next = value.text.replaceRange(start, end, insert)
-                value = TextFieldValue(next, TextRange(start + insert.length))
+                field.edit {
+                    replace(start, end, insert)
+                    selection = TextRange(start + insert.length)
+                }
             }
         }
 
@@ -412,8 +418,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                 Row(verticalAlignment = Alignment.Bottom) {
                     CapsuleButton(Icon.Plus, "Attach", enabled = editing == null) { attaching = true }
                     MessageField(
-                        value = value,
-                        onValue = { value = it },
+                        state = field,
                         returnSends = AppModel.settings?.enterSends == true,
                         focus = focus,
                         onFocus = { focused = it },
@@ -433,11 +438,11 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
 
     if (choosingEmoji) {
         EmojiSheet(pick = { e ->
-            val v = value
-            val start = minOf(v.selection.start, v.selection.end)
-            val end = maxOf(v.selection.start, v.selection.end)
-            val next = v.text.replaceRange(start, end, e)
-            value = TextFieldValue(next, TextRange(start + e.length))
+            field.edit {
+                val start = selection.min
+                replace(start, selection.max, e)
+                selection = TextRange(start + e.length)
+            }
         }, onDismiss = { choosingEmoji = false })
     }
     if (attaching) ComposerAttachSheet(chatId) { attaching = false }
@@ -529,8 +534,7 @@ private fun SendOrMic(sendable: Boolean, editing: Boolean, reduce: Boolean, onSe
  */
 @Composable
 private fun MessageField(
-    value: TextFieldValue,
-    onValue: (TextFieldValue) -> Unit,
+    state: TextFieldState,
     returnSends: Boolean,
     focus: FocusRequester,
     onFocus: (Boolean) -> Unit,
@@ -538,12 +542,9 @@ private fun MessageField(
     modifier: Modifier = Modifier,
 ) {
     val t = sb
-    val view = LocalView.current
-    val current by rememberUpdatedState(value)
     val pad = (CapsuleHeight - 22.dp) / 2
     BasicTextField(
-        value = value,
-        onValueChange = onValue,
+        state = state,
         modifier = modifier
             .focusRequester(focus)
             .onFocusChanged { onFocus(it.isFocused) }
@@ -551,15 +552,14 @@ private fun MessageField(
                 if (returnSends && e.type == KeyEventType.KeyDown && e.key == Key.Enter && !e.isShiftPressed) { onSend(); true } else false
             }
             .appendTextContextMenuComponents {
-                val v = current
-                if (!v.selection.collapsed) {
+                if (!state.selection.collapsed) {
                     separator()
                     item(key = "sb-bold", label = "Bold") {
-                        wrap(current, "*")?.let { (next, said) -> onValue(next); view.announceForAccessibility(said) }
+                        wrap(state, "*")
                         close()
                     }
                     item(key = "sb-italic", label = "Italic") {
-                        wrap(current, "_")?.let { (next, said) -> onValue(next); view.announceForAccessibility(said) }
+                        wrap(state, "_")
                         close()
                     }
                     separator()
@@ -569,15 +569,16 @@ private fun MessageField(
             .padding(vertical = pad),
         textStyle = sbStyle(SBText.Body).copy(color = t.fg),
         cursorBrush = SolidColor(t.primary),
-        maxLines = MAX_LINES,
+        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = MAX_LINES),
         keyboardOptions = KeyboardOptions(
             capitalization = KeyboardCapitalization.Sentences,
             imeAction = if (returnSends) ImeAction.Send else ImeAction.Default,
         ),
-        keyboardActions = KeyboardActions(onSend = { onSend() }),
-        decorationBox = { inner ->
+        // The keyboard's Send key (shown only when Enter sends).
+        onKeyboardAction = if (returnSends) KeyboardActionHandler { onSend() } else null,
+        decorator = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
-                if (value.text.isEmpty()) Text("Message", style = sbStyle(SBText.Body), color = t.mutedFg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+                if (state.text.isEmpty()) Text("Message", style = sbStyle(SBText.Body), color = t.mutedFg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
                 inner()
             }
         },
@@ -586,22 +587,31 @@ private fun MessageField(
 
 /**
  * Wraps the selection, less any spaces at its ends, in `marker`; or unwraps it when it's already
- * wrapped. The text stays selected. Answers the new value and what to tell TalkBack.
+ * wrapped. The text stays selected, and TalkBack is told what happened.
  */
-private fun wrap(v: TextFieldValue, marker: String): Pair<TextFieldValue, String>? {
-    val s = v.text
-    var a = minOf(v.selection.start, v.selection.end)
-    var b = maxOf(v.selection.start, v.selection.end)
+private fun wrap(state: TextFieldState, marker: String) {
+    val s = state.text.toString()
+    var a = state.selection.min
+    var b = state.selection.max
     while (a < b && s[a].isWhitespace()) a++
     while (b > a && s[b - 1].isWhitespace()) b--
-    if (a >= b) return null
+    if (a >= b) return
     val m = marker.length
-    val inner = s.substring(a, b)
     val wrapped = a >= m && b + m <= s.length && s.substring(a - m, a) == marker && s.substring(b, b + m) == marker
-    return if (wrapped) {
-        TextFieldValue(s.substring(0, a - m) + inner + s.substring(b + m), TextRange(a - m, b - m)) to "Formatting removed"
+    if (wrapped) {
+        state.edit {
+            replace(b, b + m, "")
+            replace(a - m, a, "")
+            selection = TextRange(a - m, b - m)
+        }
+        Announcer.say("Formatting removed")
     } else {
-        TextFieldValue(s.substring(0, a) + marker + inner + marker + s.substring(b), TextRange(a + m, b + m)) to if (marker == "*") "Bold" else "Italic"
+        state.edit {
+            replace(b, b, marker)
+            replace(a, a, marker)
+            selection = TextRange(a + m, b + m)
+        }
+        Announcer.say(if (marker == "*") "Bold" else "Italic")
     }
 }
 
@@ -670,9 +680,8 @@ private fun LinkPreviewCard(p: LinkPreview) {
 private class MentionPerson(val account: ByteArray, val name: String, val username: String)
 
 /** The "@name" being typed where the caret stands: its range (start, end) and what follows the "@". */
-private fun typedMention(v: TextFieldValue): Pair<Pair<Int, Int>, String>? {
-    val s = v.text
-    val end = minOf(v.selection.end, s.length)
+private fun typedMention(s: String, selection: TextRange): Pair<Pair<Int, Int>, String>? {
+    val end = minOf(selection.end, s.length)
     var start = end
     while (start > 0 && !s[start - 1].isWhitespace()) start--
     if (start >= end || s[start] != '@') return null
@@ -970,15 +979,25 @@ fun EmojiSheet(pick: (String) -> Unit, onDismiss: () -> Unit) {
 @Composable
 private fun EmojiField(modifier: Modifier = Modifier, pick: (String) -> Unit) {
     val t = sb
-    var v by remember { mutableStateOf(TextFieldValue("")) }
+    val v = rememberTextFieldState()
+    // What's typed is never kept: the first emoji in it is taken, and the field stays empty.
+    var chosen by remember { mutableStateOf<String?>(null) }
+    val take = remember {
+        InputTransformation {
+            val e = firstEmoji(toString())
+            revertAllChanges()
+            if (e != null) chosen = e
+        }
+    }
+    LaunchedEffect(chosen) {
+        val e = chosen ?: return@LaunchedEffect
+        chosen = null
+        pick(e)
+    }
     BasicTextField(
-        value = v,
-        onValueChange = { next ->
-            val e = firstEmoji(next.text)
-            v = TextFieldValue("")
-            if (e != null) pick(e)
-        },
-        singleLine = true,
+        state = v,
+        inputTransformation = take,
+        lineLimits = TextFieldLineLimits.SingleLine,
         textStyle = sbStyle(SBText.Body).copy(color = t.fg),
         cursorBrush = SolidColor(t.primary),
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
@@ -988,7 +1007,7 @@ private fun EmojiField(modifier: Modifier = Modifier, pick: (String) -> Unit) {
             .clip(RoundedCornerShape(12.dp))
             .background(t.secondary)
             .semantics { contentDescription = "All emoji. Opens the keyboard: choose any emoji" },
-        decorationBox = { inner ->
+        decorator = { inner ->
             Row(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                 Glyph(Icon.Smile, 18.dp, t.mutedFg)
                 Box(Modifier.padding(start = 10.dp).widthIn(min = 1.dp)) {

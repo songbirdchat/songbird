@@ -1,18 +1,16 @@
 package chat.songbird.app.calls
 
-import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import chat.songbird.design.Announcer
 import chat.songbird.design.toast
 
 /** What a route is. */
@@ -163,12 +161,5 @@ object CallAudio {
     }
 
     /** Says `text` to TalkBack (a state that changed without moving focus). */
-    fun announce(text: String, c: Context = CallCenter.context) {
-        val a11y = c.getSystemService(AccessibilityManager::class.java) ?: return
-        if (!a11y.isEnabled) return
-        val event = if (Build.VERSION.SDK_INT >= 30) AccessibilityEvent(AccessibilityEvent.TYPE_ANNOUNCEMENT)
-        else @Suppress("DEPRECATION") AccessibilityEvent.obtain(AccessibilityEvent.TYPE_ANNOUNCEMENT)
-        event.text.add(text)
-        runCatching { a11y.sendAccessibilityEvent(event) }
-    }
+    fun announce(text: String) = Announcer.say(text)
 }

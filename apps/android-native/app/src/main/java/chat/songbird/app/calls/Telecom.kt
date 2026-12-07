@@ -29,12 +29,25 @@ internal object Telecom {
 
     /** Registers the account; `null` where the device has no `ConnectionService` or refuses. */
     fun register(c: Context): PhoneAccountHandle? {
-        if (!c.packageManager.hasSystemFeature(PackageManager.FEATURE_CONNECTION_SERVICE)) return null
+        val feature = if (Build.VERSION.SDK_INT >= 33) {
+            PackageManager.FEATURE_TELECOM
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.FEATURE_CONNECTION_SERVICE
+        }
+        if (!c.packageManager.hasSystemFeature(feature)) return null
         val tm = c.getSystemService(TelecomManager::class.java) ?: return null
         val handle = PhoneAccountHandle(ComponentName(c, SongbirdConnectionService::class.java), "songbird")
+        // Self-managed: Songbird draws its own call screen and its calls stay out of the dialler.
+        // Android 17 (API 37) deprecates the self-managed ConnectionService in favour of Core
+        // Telecom's transactional calls (CallsManager); the app targets 36, where it's the
+        // supported path, and moving the calls to CallsManager is a change of its own, to be
+        // verified on phones (incoming ring, headset and car buttons, audio routes).
+        @Suppress("DEPRECATION")
+        val selfManaged = PhoneAccount.CAPABILITY_SELF_MANAGED
         val account = PhoneAccount.builder(handle, "Songbird")
             .setCapabilities(
-                PhoneAccount.CAPABILITY_SELF_MANAGED or
+                selfManaged or
                     PhoneAccount.CAPABILITY_VIDEO_CALLING or
                     PhoneAccount.CAPABILITY_SUPPORTS_VIDEO_CALLING,
             )

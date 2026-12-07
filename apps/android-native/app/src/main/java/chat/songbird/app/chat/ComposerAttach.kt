@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import chat.songbird.app.core.Times
+import chat.songbird.design.Announcer
 import chat.songbird.design.LocalReduceMotion
 import chat.songbird.design.settle
 import kotlinx.coroutines.delay
@@ -523,7 +524,7 @@ private fun CameraCapture(onDismiss: () -> Unit, onShot: (Shot) -> Unit) {
                     else -> onShot(Shot.Movie(file))
                 }
             }
-            view(context)?.announceForAccessibility("Recording video")
+            Announcer.say("Recording video")
         }
 
         // The microphone, asked for the first time a video is recorded; a tap in Video goes on
@@ -689,16 +690,6 @@ private fun CameraCapture(onDismiss: () -> Unit, onShot: (Shot) -> Unit) {
             }
         }
     }
-}
-
-/** The view to announce through, from a context that may be wrapped. */
-private fun view(c: Context): android.view.View? {
-    var x: Context? = c
-    while (x is android.content.ContextWrapper) {
-        if (x is android.app.Activity) return x.window?.decorView
-        x = x.baseContext
-    }
-    return null
 }
 
 /** The camera's JPEG decoded, turned upright and drawn again: no EXIF, no place, no device. */

@@ -52,7 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -84,6 +83,7 @@ import chat.songbird.core.BroadcastList
 import chat.songbird.core.ChatKind
 import chat.songbird.core.Contact
 import chat.songbird.core.Found
+import chat.songbird.design.Announcer
 import chat.songbird.design.Avatar
 import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
@@ -399,7 +399,6 @@ private val TIMERS = listOf(0u to "Off", 86400u to "24 hours", (7u * 86400u) to 
 @Composable
 private fun ColumnScope.NewGroupDetails(community: ByteArray?, members: List<GroupCandidate>, close: () -> Unit, back: () -> Unit) {
     val t = sb
-    val view = LocalView.current
     val scope = rememberCoroutineScope()
     var name by rememberSaveable { mutableStateOf("") }
     var timer by rememberSaveable { mutableStateOf(AppModel.settings?.defaultTimerSecs ?: 0u) }
@@ -447,7 +446,7 @@ private fun ColumnScope.NewGroupDetails(community: ByteArray?, members: List<Gro
                 if (community != null) model.run { it.communityAddGroup(community, id) }
                 val link = model.ask { it.createGroupLink(id, appr, GROUP_LINK_TTL, 0u) }
                 made = id to link
-                view.announceForAccessibility("$title is ready. Share its invite link.")
+                Announcer.say("$title is ready. Share its invite link.")
             } finally {
                 creating = false
             }

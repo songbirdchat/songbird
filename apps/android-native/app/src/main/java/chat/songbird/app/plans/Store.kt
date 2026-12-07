@@ -128,7 +128,8 @@ object PlayStore {
             }
             BillingResponseCode.BILLING_UNAVAILABLE ->
                 null.also { problem = "Google Play isn't available on this device, or you're not signed in to it. Plans are sold through Google Play." }
-            null, BillingResponseCode.SERVICE_UNAVAILABLE, BillingResponseCode.SERVICE_TIMEOUT, BillingResponseCode.SERVICE_DISCONNECTED ->
+            // SERVICE_TIMEOUT is no longer returned: Play Billing reports SERVICE_UNAVAILABLE instead.
+            null, BillingResponseCode.SERVICE_UNAVAILABLE, BillingResponseCode.SERVICE_DISCONNECTED ->
                 null.also { problem = "Google Play isn't answering on this device. Check that the Play Store is installed and you're signed in." }
             else -> null.also { problem = "Google Play couldn't be reached (${result.responseCode})." }
         }
@@ -346,7 +347,7 @@ object PlayStore {
     private fun failure(r: BillingResult): String = when (r.responseCode) {
         BillingResponseCode.BILLING_UNAVAILABLE -> "Google Play isn't available on this device, or you're not signed in to it."
         BillingResponseCode.ITEM_UNAVAILABLE -> StoreProblem.UNAVAILABLE
-        BillingResponseCode.NETWORK_ERROR, BillingResponseCode.SERVICE_UNAVAILABLE, BillingResponseCode.SERVICE_TIMEOUT ->
+        BillingResponseCode.NETWORK_ERROR, BillingResponseCode.SERVICE_UNAVAILABLE ->
             "Google Play couldn't be reached. Check your connection and try again."
         BillingResponseCode.ITEM_ALREADY_OWNED -> "This Google account already has this plan."
         else -> "Google Play couldn't finish the purchase (${r.responseCode})."

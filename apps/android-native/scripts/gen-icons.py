@@ -125,7 +125,7 @@ def main() -> None:
         "import androidx.annotation.DrawableRes\n"
         "import chat.songbird.app.R\n\n"
         "/** Songbird's in-app glyphs: today's Lucide set, 24 x 24 with a 2dp stroke. */\n"
-        "enum class Icon(@DrawableRes val res: Int) {\n" + "\n".join(cases) + "\n}\n"
+        "enum class Icon(@param:DrawableRes val res: Int) {\n" + "\n".join(cases) + "\n}\n"
     )
     print(f"{len(set(names))} glyphs")
 

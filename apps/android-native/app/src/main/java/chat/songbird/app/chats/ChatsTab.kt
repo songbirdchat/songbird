@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,8 +30,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExpandedFullScreenSearchBar
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SearchBarValue
+import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
@@ -40,6 +42,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -158,8 +162,11 @@ internal fun fold(s: String): String =
 fun ChatsTab() {
     val t = sb
     val model = AppModel
-    var query by rememberSaveable { mutableStateOf("") }
-    var searching by rememberSaveable { mutableStateOf(false) }
+    val search = rememberSearchBarState()
+    val typed = rememberTextFieldState()
+    val query = typed.text.toString()
+    val searching = search.currentValue == SearchBarValue.Expanded
+    val scope = rememberCoroutineScope()
     var unreadOnly by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<ChatEntry?>(null) }
     var results by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
@@ -176,6 +183,8 @@ fun ChatsTab() {
         val core = model.core ?: return@LaunchedEffect
         results = runCatching { core.search(q, 50u) }.getOrDefault(emptyList())
     }
+    // Search closed (Back, the arrow): what was typed goes with it.
+    LaunchedEffect(searching) { if (!searching) typed.clearText() }
     // A list that's gone takes the tab back to All.
     LaunchedEffect(lists) {
         val f = Nav.chatsFilter
@@ -184,54 +193,56 @@ fun ChatsTab() {
 
     Box(Modifier.fillMaxSize().background(t.bg)) {
         Column(Modifier.fillMaxSize()) {
-            if (!searching) ChatsBar(filter)
+            ChatsBar(filter)
+            // Material's search: the bar in place, and full screen while searching, over the
+            // tab (its own window, so Back closes it).
+            val inputField: @Composable () -> Unit = {
+                SearchBarDefaults.InputField(
+                    typed,
+                    search,
+                    onSearch = {},
+                    placeholder = { Text("Search chats and messages", style = sbStyle(SBText.Body), color = t.mutedFg, maxLines = 1) },
+                    leadingIcon = {
+                        if (searching) IconButton(Icon.ArrowLeft, "Close search", { scope.launch { search.animateToCollapsed() } })
+                        else Glyph(Icon.Search, 20.dp, t.mutedFg)
+                    },
+                    trailingIcon = if (query.isNotEmpty()) ({ IconButton(Icon.Close, "Clear search", { typed.clearText() }, size = 18.dp, tint = t.mutedFg) }) else null,
+                    colors = TextFieldDefaults.colors(
+                        focusedTextColor = t.fg,
+                        unfocusedTextColor = t.fg,
+                        cursorColor = t.primary,
+                        focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                        unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                    ),
+                )
+            }
             SearchBar(
-                inputField = {
-                    SearchBarDefaults.InputField(
-                        query = query,
-                        onQueryChange = { query = it },
-                        onSearch = {},
-                        expanded = searching,
-                        onExpandedChange = { searching = it },
-                        placeholder = { Text("Search chats and messages", style = sbStyle(SBText.Body), color = t.mutedFg, maxLines = 1) },
-                        leadingIcon = {
-                            if (searching) IconButton(Icon.ArrowLeft, "Close search", { searching = false; query = "" })
-                            else Glyph(Icon.Search, 20.dp, t.mutedFg)
-                        },
-                        trailingIcon = if (query.isNotEmpty()) ({ IconButton(Icon.Close, "Clear search", { query = "" }, size = 18.dp, tint = t.mutedFg) }) else null,
-                        colors = TextFieldDefaults.colors(
-                            focusedTextColor = t.fg,
-                            unfocusedTextColor = t.fg,
-                            cursorColor = t.primary,
-                            focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                            unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                            focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                            unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                        ),
-                    )
-                },
-                expanded = searching,
-                onExpandedChange = { searching = it; if (!it) query = "" },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = if (searching) 0.dp else 16.dp),
-                colors = SearchBarDefaults.colors(containerColor = if (searching) t.bg else t.secondary, dividerColor = t.border),
-                windowInsets = if (searching) SearchBarDefaults.windowInsets else WindowInsets(0),
+                state = search,
+                inputField = inputField,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                colors = SearchBarDefaults.colors(containerColor = t.secondary, dividerColor = t.border),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            )
+            ExpandedFullScreenSearchBar(
+                state = search,
+                inputField = inputField,
+                colors = SearchBarDefaults.colors(containerColor = t.bg, dividerColor = t.border),
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
             ) {
                 SearchResults(query, results)
             }
-            if (!searching) {
-                ChatList(filter, unreadOnly, { unreadOnly = it }, { deleting = it })
-            }
+            ChatList(filter, unreadOnly, { unreadOnly = it }, { deleting = it })
         }
-        if (!searching) {
-            FloatingActionButton(
-                onClick = { Nav.sheet = Sheet.NewChat },
-                containerColor = t.primary,
-                contentColor = t.onPrimary,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).semantics { contentDescription = "New chat" },
-            ) { Glyph(Icon.Compose, 24.dp, t.onPrimary) }
-        }
+        FloatingActionButton(
+            onClick = { Nav.sheet = Sheet.NewChat },
+            containerColor = t.primary,
+            contentColor = t.onPrimary,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).semantics { contentDescription = "New chat" },
+        ) { Glyph(Icon.Compose, 24.dp, t.onPrimary) }
     }
     DeleteChatDialog(deleting) { deleting = null }
 }

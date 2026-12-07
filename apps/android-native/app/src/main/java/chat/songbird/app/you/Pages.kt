@@ -32,6 +32,8 @@ import chat.songbird.app.core.Nav
 import chat.songbird.core.AppSettings
 import chat.songbird.design.Icon
 import chat.songbird.design.IconButton
+import chat.songbird.design.LocalCovered
+import chat.songbird.design.hiddenWhileCovered
 import chat.songbird.design.SBPage
 import chat.songbird.design.SBText
 import chat.songbird.design.ToggleRow
@@ -124,6 +126,8 @@ fun ConfirmDialog(
     val t = sb
     AlertDialog(
         onDismissRequest = onDismiss,
+        // Under the app lock, out of TalkBack's reach.
+        modifier = Modifier.hiddenWhileCovered(LocalCovered.current),
         title = { Text(title, style = sbStyle(SBText.Title, FontWeight.SemiBold)) },
         text = message?.let { m -> { Text(m, style = sbStyle(SBText.Preview)) } },
         confirmButton = {

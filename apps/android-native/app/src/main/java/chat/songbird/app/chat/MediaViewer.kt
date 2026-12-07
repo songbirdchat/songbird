@@ -320,7 +320,8 @@ private fun ViewerImage(ref: FileRef, onZoom: (Boolean) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     LaunchedEffect(ref) { if (image == null) image = MediaCache.image(ref) }
-    val state = rememberTransformableState { zoom, pan, _ ->
+    // The pinch's centre isn't needed: the photo zooms about its own centre, as before.
+    val state = rememberTransformableState { _, zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 4f)
         offset = if (scale > 1f) offset + pan else Offset.Zero
         onZoom(scale > 1f)

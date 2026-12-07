@@ -24,19 +24,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.placeCursorAtEnd
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon as MaterialIcon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -56,13 +64,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -227,51 +231,92 @@ fun SBField(
     label: String? = null,
 ) {
     val t = sb
-    // The field keeps its own cursor; when the owner rewrites what was typed (an invite code
-    // regrouped with dashes, a cap), the cursor goes to the end instead of staying before the
-    // characters the rewrite added.
-    var edit by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
-    val shown = if (edit.text == value) edit else TextFieldValue(value, TextRange(value.length))
-    BasicTextField(
-        value = shown,
-        onValueChange = { v ->
-            val capped = if (limit != null && v.text.length > limit) v.text.take(limit) else v.text
-            edit = if (capped == v.text) v else TextFieldValue(capped, TextRange(capped.length))
-            if (capped != value) onValueChange(capped)
-        },
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .semantics { if (label != null) contentDescription = label },
-        textStyle = sbStyle(SBText.Body, mono = mono).copy(color = t.fg),
-        cursorBrush = SolidColor(t.primary),
-        singleLine = singleLine,
-        minLines = minLines,
-        maxLines = if (singleLine) 1 else maxLines,
-        visualTransformation = if (secure) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(
-            capitalization = if (mono) KeyboardCapitalization.None else capitalization,
-            autoCorrectEnabled = autocorrect && !mono && !secure,
-            keyboardType = if (secure && keyboard == KeyboardType.Text) KeyboardType.Password else keyboard,
-            imeAction = imeAction,
-        ),
-        keyboardActions = KeyboardActions(onAny = { onSubmit?.invoke() }),
-        decorationBox = { inner ->
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(t.controlShape)
-                    .background(t.control)
-                    .border(1.dp, t.border, t.controlShape)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
-            ) {
-                if (value.isEmpty()) Text(placeholder, style = sbStyle(SBText.Body, mono = mono), color = t.mutedFg)
-                inner()
-            }
-        },
+    val (state, typing) = rememberOwnedText(value, onValueChange, limit)
+    val fieldModifier = modifier
+        .fillMaxWidth()
+        .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+        .semantics { if (label != null) contentDescription = label }
+    val style = sbStyle(SBText.Body, mono = mono).copy(color = t.fg)
+    val keyboardOptions = KeyboardOptions(
+        capitalization = if (mono) KeyboardCapitalization.None else capitalization,
+        autoCorrectEnabled = autocorrect && !mono && !secure,
+        keyboardType = if (secure && keyboard == KeyboardType.Text) KeyboardType.Password else keyboard,
+        imeAction = imeAction,
     )
+    // Every key of the keyboard's (Done, Next, Search) is the submit, as before.
+    val onKeyboardAction = KeyboardActionHandler { onSubmit?.invoke() }
+    val decorator = TextFieldDecorator { inner ->
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(t.controlShape)
+                .background(t.control)
+                .border(1.dp, t.border, t.controlShape)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+        ) {
+            if (value.isEmpty()) Text(placeholder, style = sbStyle(SBText.Body, mono = mono), color = t.mutedFg)
+            inner()
+        }
+    }
+    if (secure) {
+        // Every character hidden, none shown as it's typed; no copying out.
+        BasicSecureTextField(
+            state = state,
+            modifier = fieldModifier,
+            inputTransformation = typing,
+            textStyle = style,
+            keyboardOptions = keyboardOptions,
+            onKeyboardAction = onKeyboardAction,
+            cursorBrush = SolidColor(t.primary),
+            decorator = decorator,
+            textObfuscationMode = TextObfuscationMode.Hidden,
+        )
+    } else {
+        BasicTextField(
+            state = state,
+            modifier = fieldModifier,
+            inputTransformation = typing,
+            textStyle = style,
+            keyboardOptions = keyboardOptions,
+            onKeyboardAction = onKeyboardAction,
+            lineLimits = if (singleLine) TextFieldLineLimits.SingleLine else TextFieldLineLimits.MultiLine(minLines, maxLines),
+            cursorBrush = SolidColor(t.primary),
+            decorator = decorator,
+        )
+    }
+}
+
+/**
+ * The text of a field whose owner keeps it as a String (`value` and `onValueChange`, as every
+ * form here does). What's typed goes to the owner as it's typed, cut to `limit`; and whenever
+ * the owner's value differs from the field's (it rewrote what was typed, as an invite code
+ * regrouped with dashes, refused it, as a PIN's letters, or set a new one) the field shows the
+ * owner's, the cursor at its end, instead of staying before the characters the rewrite added.
+ * Kept in memory only, never in saved state (some of these are passwords and PINs).
+ */
+@Composable
+internal fun rememberOwnedText(value: String, onValueChange: (String) -> Unit, limit: Int? = null): Pair<TextFieldState, InputTransformation> {
+    val state = remember { TextFieldState(value) }
+    val tell by rememberUpdatedState(onValueChange)
+    val typing = remember(limit) {
+        InputTransformation {
+            if (limit != null && length > limit) {
+                replace(limit, length, "")
+                placeCursorAtEnd()
+            }
+            // Every change to the text, as it's made (the field and the owner agree before it).
+            val typed = toString()
+            if (typed != originalText.toString()) tell(typed)
+        }
+    }
+    // Read here, so a refused edit (the owner's value unchanged) still brings the owner's back.
+    val shown = state.text.toString()
+    SideEffect {
+        if (shown != value) state.setTextAndPlaceCursorAtEnd(value)
+    }
+    return state to typing
 }
 
 /** A multi-line field growing with its text. */
@@ -299,6 +344,7 @@ fun SBSearchField(
     focusRequester: FocusRequester? = null,
 ) {
     val t = sb
+    val (state, typing) = rememberOwnedText(value, onValueChange)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -311,9 +357,9 @@ fun SBSearchField(
         Glyph(Icon.Search, 18.dp, t.mutedFg)
         Box(Modifier.weight(1f).padding(start = 10.dp)) {
             BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
+                state = state,
+                inputTransformation = typing,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = sbStyle(SBText.Body).copy(color = t.fg),
                 cursorBrush = SolidColor(t.primary),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
@@ -321,7 +367,7 @@ fun SBSearchField(
                     .fillMaxWidth()
                     .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                     .semantics { contentDescription = placeholder },
-                decorationBox = { inner ->
+                decorator = { inner ->
                     if (value.isEmpty()) Text(placeholder, style = sbStyle(SBText.Body), color = t.mutedFg, maxLines = 1)
                     inner()
                 },
