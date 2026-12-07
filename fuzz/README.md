@@ -28,6 +28,7 @@ every decoder). The crate is outside the main workspace because it needs nightly
 | `media_url` | signed media URL queries; `Range` headers (Prompt 6) | `songbird-api` |
 | `pack_manifest` | pack manifests: length prefix, padding, bounds (Prompt 6) | `songbird-content` |
 | `gif_proxy` | GIF requests, the provider's answers, media tokens (Prompt 6) | `songbird-api` |
+| `metadata_strip` | the core's photo metadata filter: JPEG segments, EXIF orientation, PNG chunks (D-0186) | `songbird-app-core` |
 
 ```bash
 cargo xtask fuzz --secs 60            # every target, 60 s each (CI fast checks do not fuzz)
