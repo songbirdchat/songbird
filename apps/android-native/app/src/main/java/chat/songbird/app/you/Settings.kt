@@ -11,7 +11,6 @@ import chat.songbird.app.core.Nav
 import chat.songbird.app.core.ProfilePart
 import chat.songbird.app.core.Route
 import chat.songbird.app.core.SettingsPage
-import chat.songbird.app.core.Tab
 import chat.songbird.app.help.ContactPage
 import chat.songbird.app.help.HelpArticlePage
 import chat.songbird.app.help.HelpPage
@@ -45,7 +44,11 @@ class SettingsEntry(
 }
 
 object SettingsIndex {
-    fun push(page: SettingsPage) = Nav.settings(page)
+    /**
+     * Pushes a settings page on the tab that's showing: a page another tab opened (chat info's
+     * Privacy centre, say) keeps its sub-pages on that tab, never jumping to You.
+     */
+    fun push(page: SettingsPage) = Nav.push(Route.Settings(page))
 
     /** The rows in WhatsApp's order, each group in turn (SET-3); only pages Songbird has. */
     val groups: List<List<String>> = listOf(
@@ -90,14 +93,14 @@ object SettingsIndex {
         SettingsEntry("Message tone", "notifications sound tone chirp", Icon.Volume) { push(SettingsPage.MessageTone) },
         SettingsEntry("Contacts", "people address book save buddy groups notes friends work", Icon.Contact) { push(SettingsPage.Contacts) },
         SettingsEntry("Linked devices", "devices computer tablet laptop link log out desktop", Icon.Laptop) { push(SettingsPage.LinkedDevices(null)) },
-        SettingsEntry("Lists", "custom chat lists family work filters", Icon.Filter) { Nav.push(Route.Lists, Tab.You) },
+        SettingsEntry("Lists", "custom chat lists family work filters", Icon.Filter) { Nav.push(Route.Lists) },
         SettingsEntry("Broadcast lists", "broadcast send many people megaphone announce", Icon.Megaphone) { push(SettingsPage.Broadcasts) },
         SettingsEntry("Crash reports", "privacy help diagnostics send crash reports", Icon.Alert) { push(SettingsPage.Privacy) },
         SettingsEntry("Proxy", "privacy network blocked censorship circumvention connect ip address", Icon.Globe) { push(SettingsPage.Proxy("")) },
         SettingsEntry("WhatsApp chats", "whatsapp bridge interop import", Icon.Chats) { push(SettingsPage.WhatsApp) },
         SettingsEntry("Parental controls", "child children kids family supervise supervision parent safety rules approve", Icon.Users) { push(SettingsPage.Parental) },
         SettingsEntry("Presence and nudges", "online away busy invisible nudge shake attention buzz", Icon.Zap) { push(SettingsPage.Presence) },
-        SettingsEntry("Starred messages", "saved favourite star", Icon.Star) { Nav.push(Route.Starred, Tab.You) },
+        SettingsEntry("Starred messages", "saved favourite star", Icon.Star) { Nav.push(Route.Starred) },
         SettingsEntry("Profile", "name photo about username link qr status", Icon.User) { push(SettingsPage.Profile) },
         SettingsEntry("Status", "custom status emoji away meeting", Icon.Smile) { push(SettingsPage.Profile) },
     )
