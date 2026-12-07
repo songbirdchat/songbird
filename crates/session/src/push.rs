@@ -60,7 +60,7 @@ impl Core {
         if endpoint.is_empty() || !endpoint.starts_with("https://") {
             return Err(CoreError::Invalid("a push endpoint that isn't an https address"));
         }
-        if p256dh.len() != 65 || p256dh[0] != 4 {
+        if p256dh.len() != 65 || p256dh.first() != Some(&4) {
             return Err(CoreError::Invalid("a push key that isn't an uncompressed P-256 point"));
         }
         if auth.len() != 16 {
