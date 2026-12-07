@@ -8,6 +8,7 @@ use songbird_session::{MessageBody, MessageItem, Rsvp, SavedContact};
 use super::bubbles::pressable;
 use super::map::{self, Geo};
 use crate::core::model::{attempt, core, model};
+use crate::design::parts::Spoken as _;
 use crate::design::time::full;
 use crate::design::{Icon, Look, avatar, c, icon, text, toast};
 use crate::shell::nav::{self, hex};
@@ -364,8 +365,7 @@ fn contact(message: &MessageItem, name: &str, account: Option<[u8; 16]>, usernam
     } else if saved {
         div()
             .id(SharedString::from(format!("contact-saved-{hexed}")))
-            .role(Role::Label)
-            .aria_label(SharedString::from(format!("{shown} is in your contacts")))
+            .spoken(SharedString::from(format!("{shown} is in your contacts")))
             .child(text("Saved", dt::font::CAPTION, 16., ink.opacity(0.7)))
             .into_any_element()
     } else {

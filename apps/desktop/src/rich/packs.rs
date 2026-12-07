@@ -15,6 +15,7 @@ use songbird_session::{PackInfo, PackKind};
 use super::bubbles::{progress_ring, reduced};
 use super::store::store;
 use crate::core::model::{core, run};
+use crate::design::parts::Spoken as _;
 use crate::design::{
     INSET_TILE, Icon, Look, button, c, card, field, footnote, group, icon_btn, look, overlay, row,
     section_title, segmented, small, spinner, text, toast,
@@ -187,8 +188,7 @@ impl Packs {
 pub fn privacy_note(note: &'static str, l: Look) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(SharedString::from(note))
-        .role(Role::Label)
-        .aria_label(note)
+        .spoken(note)
         .flex()
         .items_start()
         .gap_2()
@@ -393,8 +393,7 @@ impl Render for Packs {
             .child(
                 div()
                     .id("pack-note")
-                    .role(Role::Label)
-                    .aria_label(note.clone())
+                    .spoken(note.clone())
                     .child(text(
                         note,
                         dt::font::SMALL,

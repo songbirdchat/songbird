@@ -14,6 +14,7 @@ use songbird_session::{MessageBody, MessageItem};
 
 use super::store::{FileRef, Pic, Progress, Shown, redraw, store};
 use crate::core::model::{attempt, model};
+use crate::design::parts::Spoken as _;
 use crate::design::time::length;
 use crate::design::{Icon, Look, c, icon, icon_btn, look, ring, spinner, text};
 use crate::shell::nav::hex;
@@ -724,8 +725,7 @@ fn view_once(message: &MessageItem, photo: bool, opened: bool, ink: dt::Rgba, l:
     if !can_open {
         return div()
             .id(SharedString::from(id))
-            .role(Role::Label)
-            .aria_label(SharedString::from(spoken))
+            .spoken(SharedString::from(spoken))
             .child(content)
             .into_any_element();
     }

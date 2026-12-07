@@ -15,6 +15,7 @@ use songbird_session::{MessageBody, MessageItem, OutgoingFile};
 use super::sound::{self, Clip, Player};
 use super::store::{FileRef, redraw, store};
 use crate::core::model::{attempt, core, model, send};
+use crate::design::parts::Spoken as _;
 use crate::design::time::length;
 use crate::design::{Icon, Look, c, capsule, icon_btn, look, shadow, text, toast};
 
@@ -338,8 +339,7 @@ pub fn body(message: &MessageItem, secs: u32, played: bool, waveform: &[u8], l: 
         foot = foot.child(
             div()
                 .id("voice-unplayed")
-                .role(Role::Label)
-                .aria_label("Not played yet")
+                .spoken("Not played yet")
                 .size(px(8.))
                 .rounded_full()
                 .bg(c(l.p.primary)),
@@ -550,8 +550,7 @@ pub fn bar(chat: [u8; 16], window: &mut Window, cx: &mut App) -> Option<AnyEleme
                     .child(
                         div()
                             .id("recorder-clock")
-                            .role(Role::Label)
-                            .aria_label(SharedString::from(clock.clone()))
+                            .spoken(SharedString::from(clock.clone()))
                             .child(text(clock, dt::font::BODY_DESKTOP, 20., l.p.foreground)),
                     )
                     .when(full, |el| {

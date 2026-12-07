@@ -14,6 +14,7 @@ use songbird_session::{MAX_PAGE, MessageBody, MessageItem};
 use super::bubbles::{pressable, reduced, source};
 use super::store::{FileRef, Shown, redraw, store};
 use crate::core::model::{attempt, core, model, run, send};
+use crate::design::parts::Spoken as _;
 use crate::design::time::{day_label, time_label};
 use crate::design::{Icon, Look, avatar, c, icon, look, overlay, spinner, text, toast};
 use crate::shell::nav;
@@ -194,8 +195,7 @@ impl Viewer {
             .child(
                 div()
                     .id("viewer-zoom")
-                    .role(Role::Label)
-                    .aria_label(SharedString::from(format!("Zoom {percent}")))
+                    .spoken(SharedString::from(format!("Zoom {percent}")))
                     .w(px(48.))
                     .flex()
                     .justify_center()

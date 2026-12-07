@@ -22,6 +22,7 @@ use songbird_session::{MAP_MAX_ZOOM, MapClass, MapShape};
 
 use super::store::{Store, redraw, store};
 use crate::core::model::{attempt, core};
+use crate::design::parts::Spoken as _;
 use crate::design::{Icon, Look, button, c, field, icon, icon_btn, look, overlay, small};
 #[cfg(not(target_os = "macos"))]
 use crate::design::toast;
@@ -709,8 +710,7 @@ impl Render for Picker {
             .children(self.problem.clone().map(|problem| {
                 div()
                     .id("location-problem")
-                    .role(Role::Label)
-                    .aria_label(problem.clone())
+                    .spoken(problem.clone())
                     .text_size(px(dt::font::SMALL))
                     .text_color(c(l.p.destructive))
                     .child(problem)
