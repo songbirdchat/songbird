@@ -669,7 +669,7 @@ fn list_items(id: [u8; 16], cx: &mut App) -> Vec<MenuItem> {
             .checked(on)
         })
         .collect();
-    let new = item("New list…", |window, cx| super::pages::lists(window, cx)).icon(Icon::Plus);
+    let new = item("New list…", super::pages::lists).icon(Icon::Plus);
     items.push(if items.is_empty() { new } else { new.rule() });
     items
 }

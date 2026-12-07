@@ -61,10 +61,10 @@ fn relabel(from: &str, to: Option<&str>, cx: &mut App) {
     let core = core(cx);
     for (chat, lists) in chats {
         let mut next: Vec<String> = lists.into_iter().filter(|l| l != from).collect();
-        if let Some(to) = to {
-            if !next.iter().any(|l| l == to) {
-                next.push(to.to_owned());
-            }
+        if let Some(to) = to
+            && !next.iter().any(|l| l == to)
+        {
+            next.push(to.to_owned());
         }
         if let Err(e) = core.set_chat_lists(chat, next) {
             log::warn!("chat lists: {e}");
@@ -113,10 +113,10 @@ impl Lists {
 /// Moves a list one place up (`-1`) or down (`1`).
 fn shift(name: String, step: isize, cx: &mut App) {
     change(cx, move |s| {
-        if let Some(i) = s.lists.iter().position(|l| *l == name) {
-            if let Some(j) = i.checked_add_signed(step).filter(|j| *j < s.lists.len()) {
-                s.lists.swap(i, j);
-            }
+        if let Some(i) = s.lists.iter().position(|l| *l == name)
+            && let Some(j) = i.checked_add_signed(step).filter(|j| *j < s.lists.len())
+        {
+            s.lists.swap(i, j);
         }
     });
 }

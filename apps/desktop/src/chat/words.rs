@@ -39,19 +39,19 @@ pub(super) fn emphasis(text: &str) -> Vec<Piece> {
     let mut plain = String::new();
     let mut i = 0;
     while let Some(&ch) = chars.get(i) {
-        if ch == '*' || ch == '_' {
-            if let Some(j) = closing(i, ch) {
-                if !plain.is_empty() {
-                    out.push(Piece { text: std::mem::take(&mut plain), bold: false, italic: false });
-                }
-                out.push(Piece {
-                    text: chars.get(i + 1..j).unwrap_or_default().iter().collect(),
-                    bold: ch == '*',
-                    italic: ch == '_',
-                });
-                i = j + 1;
-                continue;
+        if matches!(ch, '*' | '_')
+            && let Some(j) = closing(i, ch)
+        {
+            if !plain.is_empty() {
+                out.push(Piece { text: std::mem::take(&mut plain), bold: false, italic: false });
             }
+            out.push(Piece {
+                text: chars.get(i + 1..j).unwrap_or_default().iter().collect(),
+                bold: ch == '*',
+                italic: ch == '_',
+            });
+            i = j + 1;
+            continue;
         }
         plain.push(ch);
         i += 1;

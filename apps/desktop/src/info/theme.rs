@@ -324,10 +324,10 @@ pub fn open_scene(chat: [u8; 16], _window: &mut Window, cx: &mut App) {
                     .collect();
                 let mut arts = Vec::new();
                 for pack in &packs {
-                    if let Some(first) = pack.items.first() {
-                        if let Ok(bytes) = core.pack_item(pack.id, first.object).await {
-                            arts.push((pack.id, bytes));
-                        }
+                    if let Some(first) = pack.items.first()
+                        && let Ok(bytes) = core.pack_item(pack.id, first.object).await
+                    {
+                        arts.push((pack.id, bytes));
                     }
                 }
                 Ok::<_, CoreError>((packs, arts))

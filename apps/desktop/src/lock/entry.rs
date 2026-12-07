@@ -22,6 +22,9 @@ pub enum Try {
     TurnOff,
 }
 
+/// What runs once the passcode was right.
+type Opened = Box<dyn Fn(&mut Window, &mut App)>;
+
 /// The passcode being asked for.
 pub struct Entry {
     field: Entity<InputState>,
@@ -40,7 +43,7 @@ pub struct Entry {
     checking: bool,
     /// The core has said whether a wait is owed.
     ready: bool,
-    opened: Box<dyn Fn(&mut Window, &mut App)>,
+    opened: Opened,
     _subscriptions: Vec<Subscription>,
 }
 

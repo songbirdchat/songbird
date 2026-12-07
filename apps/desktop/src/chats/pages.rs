@@ -216,11 +216,11 @@ impl Requests {
                 cx,
                 move |core| async move { core.known(id).await },
                 move |this: &mut Requests, known: Result<Known, CoreError>, cx| {
-                    if let Ok(known) = known {
-                        if !known.username.is_empty() {
-                            this.usernames.insert(id, known.username);
-                            cx.notify();
-                        }
+                    if let Ok(known) = known
+                        && !known.username.is_empty()
+                    {
+                        this.usernames.insert(id, known.username);
+                        cx.notify();
                     }
                 },
             );
@@ -568,10 +568,10 @@ fn relabel(from: &str, to: Option<&str>, cx: &mut App) {
     let core = core(cx);
     for (id, lists) in chats {
         let mut next: Vec<String> = lists.into_iter().filter(|l| l != from).collect();
-        if let Some(to) = to {
-            if !next.iter().any(|l| l == to) {
-                next.push(to.to_owned());
-            }
+        if let Some(to) = to
+            && !next.iter().any(|l| l == to)
+        {
+            next.push(to.to_owned());
         }
         if let Err(e) = core.set_chat_lists(id, next) {
             log::warn!("moving a chat between lists: {e}");
@@ -611,12 +611,11 @@ impl Lists {
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 let name = name.clone();
                 change_settings(cx, "Couldn't move the list", move |s| {
-                    if let Some(i) = s.lists.iter().position(|l| *l == name) {
-                        if let Some(j) = i.checked_add_signed(by) {
-                            if j < s.lists.len() {
-                                s.lists.swap(i, j);
-                            }
-                        }
+                    if let Some(i) = s.lists.iter().position(|l| *l == name)
+                        && let Some(j) = i.checked_add_signed(by)
+                        && j < s.lists.len()
+                    {
+                        s.lists.swap(i, j);
                     }
                 });
             }

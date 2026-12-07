@@ -267,7 +267,7 @@ impl Store {
             .entry((hash.to_owned(), w, h))
             .or_insert_with(|| {
                 let mut pixels = blurhash_pixels(hash, w, h)?;
-                for p in pixels.chunks_exact_mut(4) {
+                for p in pixels.as_chunks_mut::<4>().0 {
                     p.swap(0, 2);
                 }
                 let buffer = image::RgbaImage::from_raw(w, h, pixels)?;
@@ -370,7 +370,7 @@ fn decode(bytes: Vec<u8>, side: u32) -> Option<Pic> {
     };
     let mut pixels = small.into_rgba8();
     // GPUI's textures are BGRA.
-    for p in pixels.chunks_exact_mut(4) {
+    for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     Some(Pic::Still(Arc::new(RenderImage::new(vec![Frame::new(pixels)]))))

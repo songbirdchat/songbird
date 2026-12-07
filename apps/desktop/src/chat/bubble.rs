@@ -465,12 +465,14 @@ impl Conversation {
     /// The words under this account's latest message: its status, or in a group how many
     /// have read it.
     fn status_line(&self, m: &MessageItem, cx: &Context<Self>) -> String {
-        if self.is_group(cx) && m.status != Status::Failed && m.status != Status::Sending {
-            if let Some((target, readers)) = self.read_by {
-                if target == name(m) && readers > 0 {
-                    return format!("Read by {readers}");
-                }
-            }
+        if self.is_group(cx)
+            && m.status != Status::Failed
+            && m.status != Status::Sending
+            && let Some((target, readers)) = self.read_by
+            && target == name(m)
+            && readers > 0
+        {
+            return format!("Read by {readers}");
         }
         status_words(m.status).to_owned()
     }

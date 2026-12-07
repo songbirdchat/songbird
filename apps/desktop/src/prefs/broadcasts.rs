@@ -246,19 +246,19 @@ impl Render for Send {
 
 /// Opens the page that makes a broadcast list.
 pub(super) fn open_new(window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| New::new(window, cx));
+    let view = cx.new(|cx| NewList::new(window, cx));
     nav::push("new-broadcast", view, cx);
 }
 
 /// Names a list and chooses at least two people for it.
-struct New {
+struct NewList {
     name: Entity<InputState>,
     query: Entity<InputState>,
     picked: Vec<[u8; 16]>,
     _subscriptions: Vec<Subscription>,
 }
 
-impl New {
+impl NewList {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
             InputState::new(window, cx)
@@ -266,7 +266,7 @@ impl New {
                 .validate(|s, _| s.chars().count() <= MAX_NAME_CHARS)
         });
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let changed = |_: &mut New, _, event: &InputEvent, cx: &mut Context<New>| {
+        let changed = |_: &mut NewList, _, event: &InputEvent, cx: &mut Context<NewList>| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
@@ -314,7 +314,7 @@ impl New {
     }
 }
 
-impl Render for New {
+impl Render for NewList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l: Look = look(window, cx);
         let me = model(cx).read(cx).me();

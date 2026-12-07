@@ -219,6 +219,11 @@ fn sentence(words: &str) -> String {
     sentence
 }
 
+/// Whether the person asked for less motion.
+pub fn reduced(cx: &App) -> bool {
+    !crate::core::model::model(cx).read(cx).settings.animations
+}
+
 #[cfg(test)]
 mod tests {
     use super::sentence;
@@ -232,9 +237,4 @@ mod tests {
         assert_eq!(sentence("Your plan already renews."), "Your plan already renews.");
         assert_eq!(sentence(" "), "Something went wrong. Try again.");
     }
-}
-
-/// Whether the person asked for less motion.
-pub fn reduced(cx: &App) -> bool {
-    !crate::core::model::model(cx).read(cx).settings.animations
 }

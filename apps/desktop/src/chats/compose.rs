@@ -134,10 +134,10 @@ impl NewChat {
             self.find(name, false, window, cx);
         } else {
             let found = model::contacts_az(&self.model.read(cx).contacts, &name);
-            if let [one] = found.as_slice() {
-                if !one.username.is_empty() {
-                    self.find(one.username.clone(), false, window, cx);
-                }
+            if let [one] = found.as_slice()
+                && !one.username.is_empty()
+            {
+                self.find(one.username.clone(), false, window, cx);
             }
         }
     }
@@ -678,10 +678,10 @@ impl Details {
             move |core| async move {
                 let id = core.create_group(name, members).await?;
                 let mut missed: Vec<&'static str> = Vec::new();
-                if let Some(jpeg) = photo {
-                    if core.set_group_photo(id, Some(jpeg)).await.is_err() {
-                        missed.push("its photo");
-                    }
+                if let Some(jpeg) = photo
+                    && core.set_group_photo(id, Some(jpeg)).await.is_err()
+                {
+                    missed.push("its photo");
                 }
                 let rules = async {
                     let mut policy = core.group_info(id).await?.policy;
@@ -698,10 +698,10 @@ impl Details {
                 if secs > 0 && core.set_timer(id, secs).await.is_err() {
                     missed.push("disappearing messages");
                 }
-                if let Some(space) = space {
-                    if core.community_add_group(space, id).await.is_err() {
-                        missed.push("adding it to the space");
-                    }
+                if let Some(space) = space
+                    && core.community_add_group(space, id).await.is_err()
+                {
+                    missed.push("adding it to the space");
                 }
                 let link = core.create_group_link(id, approve, LINK_TTL_S, 0).await.ok();
                 Ok::<_, CoreError>((id, link, missed))

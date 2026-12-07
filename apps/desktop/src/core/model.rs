@@ -102,10 +102,10 @@ impl AppModel {
         follow(cx, core.settings().changes(), |this, v, _| this.settings = v);
         follow(cx, core.profile().changes(), |this, v, _| {
             // This account's own photo follows its profile.
-            if this.profile.avatar != v.avatar {
-                if let Some(me) = this.account {
-                    this.photos.remove(&me.id);
-                }
+            if this.profile.avatar != v.avatar
+                && let Some(me) = this.account
+            {
+                this.photos.remove(&me.id);
             }
             this.profile = v;
         });

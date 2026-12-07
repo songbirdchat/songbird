@@ -50,6 +50,10 @@ pub(super) struct Line {
 
 /// One row of the list.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "nearly every row is a message: a box would cost an allocation a row and save nothing"
+)]
 pub(super) enum Row {
     /// The top of what is loaded.
     Top,
@@ -148,10 +152,10 @@ pub(super) fn build(parts: &Parts<'_>) -> (Vec<Key>, Vec<Row>) {
     let mut last_at: Option<u64> = None;
     let mut open_run: Option<(usize, [u8; 16], u64)> = None;
     let close = |rows: &mut Vec<Row>, open: &mut Option<(usize, [u8; 16], u64)>| {
-        if let Some((row, _, _)) = open.take() {
-            if let Some(Row::Message(line)) = rows.get_mut(row) {
-                line.last = true;
-            }
+        if let Some((row, _, _)) = open.take()
+            && let Some(Row::Message(line)) = rows.get_mut(row)
+        {
+            line.last = true;
         }
     };
     // A time label before what is laid out at `at`: where a day starts, or after a pause.

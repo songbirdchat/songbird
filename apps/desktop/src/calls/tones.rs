@@ -33,8 +33,10 @@ fn decode(wav: &[u8]) -> Option<(u32, Vec<i16>)> {
             }
             b"data" => {
                 let samples = body
-                    .chunks_exact(2)
-                    .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&pair| i16::from_le_bytes(pair))
                     .collect();
                 return (rate > 0).then_some((rate, samples));
             }

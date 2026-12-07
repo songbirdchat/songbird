@@ -88,11 +88,12 @@ impl SubscriptionPage {
         run(
             cx,
             |core| async move {
-                if let Ok(Some(paid)) = core.subscription().await {
-                    if !paid.revoked && paid.paid_through >= today() {
-                        // A month already fetched is no error worth a word here.
-                        let _already = core.renew().await;
-                    }
+                if let Ok(Some(paid)) = core.subscription().await
+                    && !paid.revoked
+                    && paid.paid_through >= today()
+                {
+                    // A month already fetched is no error worth a word here.
+                    let _already = core.renew().await;
                 }
                 if core.has_seat().await.unwrap_or(false) {
                     let _empty = core.claim_seat().await;
@@ -214,7 +215,7 @@ impl SubscriptionPage {
                 div().flex().flex_col().gap_2().pt_1().pb_2().children(
                     p.includes
                         .iter()
-                        .map(|line| bullet(Icon::Check, l.p.primary, *line, l)),
+                        .map(|line| bullet(Icon::Check, l.p.primary, line, l)),
                 ),
             )
             .child(div().flex_1());
@@ -264,7 +265,7 @@ fn always_free(l: Look) -> AnyElement {
                     div().flex().flex_col().gap_1().children(
                         ALWAYS_FREE
                             .iter()
-                            .map(|line| bullet(Icon::Lock, l.p.muted_foreground, *line, l)),
+                            .map(|line| bullet(Icon::Lock, l.p.muted_foreground, line, l)),
                     ),
                 )
                 .child(small(
@@ -608,7 +609,7 @@ impl Render for PaywallSheet {
                 div().flex().flex_col().gap_2().children(
                     plus.includes
                         .iter()
-                        .map(|line| bullet(Icon::Check, l.p.primary, *line, l)),
+                        .map(|line| bullet(Icon::Check, l.p.primary, line, l)),
                 ),
             )
             .children(price_line(Plan::Plus).map(|line| small(format!("{line}."), l)))

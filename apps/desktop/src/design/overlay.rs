@@ -17,6 +17,9 @@ use super::icon::Icon;
 use super::look::{c, look};
 use super::parts::{icon, popup, text};
 
+/// What a menu entry does when it is chosen.
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// One entry of a menu.
 #[derive(Clone)]
 pub struct MenuItem {
@@ -27,7 +30,7 @@ pub struct MenuItem {
     hint: Option<SharedString>,
     rule_before: bool,
     disabled: bool,
-    run: Rc<dyn Fn(&mut Window, &mut App)>,
+    run: Run,
 }
 
 /// A menu entry `label`led that does `run`.

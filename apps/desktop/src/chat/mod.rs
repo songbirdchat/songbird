@@ -18,7 +18,7 @@ pub fn standalone_conversation(chat: [u8; 16], window: &mut Window, cx: &mut App
 /// conversation they belong to.
 pub fn install(cx: &mut App) {
     crate::rich::on_reply(|m, window, cx| view::reply_to(m.chat, m.author, m.id, window, cx), cx);
-    crate::rich::on_insert(|chat, emoji, window, cx| view::insert_text(chat, emoji, window, cx), cx);
+    crate::rich::on_insert(view::insert_text, cx);
 }
 
 /// `text` as it reads, without its emphasis markers (a chat list's preview).

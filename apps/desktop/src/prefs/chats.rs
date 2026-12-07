@@ -531,8 +531,10 @@ mod tests {
 
     #[test]
     fn six_reactions_whatever_was_kept() {
-        let mut s = Settings::default();
-        s.default_reactions = vec!["👍".to_owned()];
+        let mut s = Settings {
+            default_reactions: vec!["👍".to_owned()],
+            ..Settings::default()
+        };
         assert_eq!(slots(&s).len(), SLOTS);
         s.default_reactions = vec!["👍".to_owned(); 9];
         assert_eq!(slots(&s).len(), SLOTS);

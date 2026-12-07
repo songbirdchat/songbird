@@ -252,11 +252,11 @@ impl List {
                 self.set_typing(*group, *account, *started, cx);
             }
             // Their message ends their typing.
-            Received::Message(row) => {
-                if self.typing.get(&row.chat).is_some_and(|(who, _)| *who == row.author) {
-                    self.typing.remove(&row.chat);
-                    cx.notify();
-                }
+            Received::Message(row)
+                if self.typing.get(&row.chat).is_some_and(|(who, _)| *who == row.author) =>
+            {
+                self.typing.remove(&row.chat);
+                cx.notify();
             }
             _ => {}
         }
@@ -365,8 +365,8 @@ impl List {
             .checked(on)
         };
         let items = vec![
-            item("New group", |window, cx| super::new_group(window, cx)).icon(Icon::Users),
-            item("Chat lists", |window, cx| super::pages::lists(window, cx)).icon(Icon::Layers),
+            item("New group", super::new_group).icon(Icon::Users),
+            item("Chat lists", super::pages::lists).icon(Icon::Layers),
             item("Mark all as read", |_, cx| mark_all_read(cx)).icon(Icon::Check),
             view("Favourites", Icon::Heart, Filter::Favourites).rule(),
             view("Groups", Icon::Users, Filter::Groups),
@@ -435,7 +435,7 @@ impl List {
             model::list_names(&app.settings.lists, &app.chats)
         };
         let mut views = vec![Filter::All];
-        if current.from_menu() {
+        if current.is_from_menu() {
             views.push(current.clone());
         }
         views.extend(names.into_iter().map(Filter::List));

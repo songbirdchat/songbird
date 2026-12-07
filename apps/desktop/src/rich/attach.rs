@@ -142,7 +142,7 @@ fn thumbnail(path: &std::path::Path) -> Option<Arc<RenderImage>> {
     let bytes = std::fs::read(path).ok()?;
     let picture = files::upright(&bytes)?.thumbnail(96, 96);
     let mut pixels = picture.into_rgba8();
-    for p in pixels.chunks_exact_mut(4) {
+    for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))

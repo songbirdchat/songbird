@@ -45,7 +45,7 @@ impl Filter {
 
     /// One of the views the list's menu offers: the capsule shows it only while it is chosen.
     #[must_use]
-    pub fn from_menu(&self) -> bool {
+    pub fn is_from_menu(&self) -> bool {
         matches!(self, Filter::Favourites | Filter::Groups | Filter::Channels)
     }
 
@@ -309,7 +309,7 @@ pub fn inbox(
             out.recent.push(chat.clone());
         }
     }
-    out.needs.sort_by(|a, b| b.last_ms.cmp(&a.last_ms));
+    out.needs.sort_by_key(|a| std::cmp::Reverse(a.last_ms));
     if !show_all && out.needs.len() > MAX_NEEDS {
         out.more_needs = out.needs.len() - MAX_NEEDS;
         out.needs.truncate(MAX_NEEDS);
@@ -444,7 +444,7 @@ pub fn search_chats(chats: &[ChatItem], query: &str) -> Vec<ChatItem> {
         .filter(|c| !c.locked && !c.request && !c.blocked && holds(&c.title, &q))
         .cloned()
         .collect();
-    out.sort_by(|a, b| b.last_ms.cmp(&a.last_ms));
+    out.sort_by_key(|a| std::cmp::Reverse(a.last_ms));
     out
 }
 

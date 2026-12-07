@@ -400,6 +400,10 @@ impl Moving {
 }
 
 /// The interactive map of a view that keeps a [`Moving`]: `get` finds it in the view.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the map's width, height, pin and name, and its view's state: each distinct"
+)]
 fn moving_map<V: 'static>(
     w: f32,
     h: f32,

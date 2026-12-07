@@ -268,7 +268,7 @@ pub fn toggle_lock(chat: [u8; 16], locked: bool, window: &mut Window, cx: &mut A
                         "Open App lock",
                         window,
                         cx,
-                        |window, cx| crate::lock::open_settings(window, cx),
+                        crate::lock::open_settings,
                     );
                 });
             }
@@ -332,15 +332,15 @@ pub fn link_of(m: &MessageItem) -> Option<(String, String)> {
     let MessageBody::Text { text, link } = &m.body else {
         return None;
     };
-    if let Some(card) = link {
-        if !card.url.is_empty() {
-            return Some((card.url.clone(), card.title.clone()));
-        }
+    if let Some(card) = link
+        && !card.url.is_empty()
+    {
+        return Some((card.url.clone(), card.title.clone()));
     }
     text.split_whitespace()
         .find(|word| word.starts_with("https://") || word.starts_with("http://"))
         .map(|url| {
-            let url = url.trim_end_matches(|ch: char| matches!(ch, '.' | ',' | ')' | '!' | '?'));
+            let url = url.trim_end_matches(['.', ',', ')', '!', '?']);
             (url.to_owned(), String::new())
         })
 }

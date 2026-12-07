@@ -258,7 +258,7 @@ mod tests {
     fn keys_are_said_in_words() {
         let modifier = if cfg!(target_os = "macos") { "Command" } else { "Ctrl" };
         assert_eq!(spoken("mod+shift+u"), format!("{modifier} Shift U"));
-        assert_eq!(spoken("ctrl+tab").ends_with("Tab"), true);
+        assert!(spoken("ctrl+tab").ends_with("Tab"));
         assert_eq!(spoken("mod+]"), format!("{modifier} Right bracket"));
     }
 }

@@ -109,10 +109,10 @@ pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
             }),
             cx.observe(&model(cx), |this: &mut Contacts, _, cx| {
                 // A group that no one is in any more isn't a filter any more.
-                if let Some(g) = &this.group {
-                    if !groups(cx).contains(g) {
-                        this.group = None;
-                    }
+                if let Some(g) = &this.group
+                    && !groups(cx).contains(g)
+                {
+                    this.group = None;
                 }
                 cx.notify();
             }),

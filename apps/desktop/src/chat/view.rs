@@ -384,10 +384,10 @@ impl Conversation {
         if model.me() == Some(author) {
             return "You".to_owned();
         }
-        if author == self.chat {
-            if let Some(chat) = model.chat(self.chat) {
-                return chat.title.clone();
-            }
+        if author == self.chat
+            && let Some(chat) = model.chat(self.chat)
+        {
+            return chat.title.clone();
         }
         self.names
             .get(&author)
@@ -427,12 +427,12 @@ impl Conversation {
                 cx,
                 move |core| async move { core.message(author, id).await },
                 |this, found: Result<Option<MessageItem>, CoreError>, cx| {
-                    if let Ok(Some(message)) = found {
-                        if message.chat == this.chat {
-                            this.editing = None;
-                            this.reply = Some(message);
-                            cx.notify();
-                        }
+                    if let Ok(Some(message)) = found
+                        && message.chat == this.chat
+                    {
+                        this.editing = None;
+                        this.reply = Some(message);
+                        cx.notify();
                     }
                 },
             );
@@ -712,11 +712,11 @@ impl Conversation {
                     }
                     this.group = Some(info);
                 }
-                if let Ok(log) = log {
-                    if log != this.changes {
-                        this.changes = log;
-                        this.lay(cx);
-                    }
+                if let Ok(log) = log
+                    && log != this.changes
+                {
+                    this.changes = log;
+                    this.lay(cx);
                 }
                 cx.notify();
             },
@@ -730,11 +730,11 @@ impl Conversation {
             cx,
             move |core| async move { core.pinned(chat).await },
             |this, pinned: Result<Vec<MessageItem>, CoreError>, cx| {
-                if let Ok(pinned) = pinned {
-                    if pinned != this.pinned {
-                        this.pinned = pinned;
-                        cx.notify();
-                    }
+                if let Ok(pinned) = pinned
+                    && pinned != this.pinned
+                {
+                    this.pinned = pinned;
+                    cx.notify();
                 }
             },
         );

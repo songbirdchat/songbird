@@ -306,10 +306,11 @@ impl Starred {
                     names.extend(info.members.into_iter().map(|m| (m.account, m.name)));
                 }
                 for m in &stars {
-                    if !m.mine && !names.contains_key(&m.author) {
-                        if let Ok(known) = core.known(m.author).await {
-                            names.insert(m.author, known.name);
-                        }
+                    if !m.mine
+                        && !names.contains_key(&m.author)
+                        && let Ok(known) = core.known(m.author).await
+                    {
+                        names.insert(m.author, known.name);
                     }
                 }
                 (stars, names)

@@ -53,7 +53,7 @@ pub fn reload(cx: &mut App) {
         move |found: Result<Vec<Ticket>, CoreError>, cx| {
             // A failure leaves the list as it was.
             if let Ok(mut found) = found {
-                found.sort_by(|a, b| b.opened_ms.cmp(&a.opened_ms));
+                found.sort_by_key(|a| std::cmp::Reverse(a.opened_ms));
                 requests.update(cx, |requests, cx| {
                     requests.tickets = found;
                     cx.notify();

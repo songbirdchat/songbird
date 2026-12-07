@@ -171,13 +171,13 @@ impl Places {
             prompt: Some("Choose".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = answer.await {
-                if let Some(path) = paths.into_iter().next() {
-                    let _gone = this.update(cx, |this, cx| {
-                        this.config.folder = path.to_string_lossy().into_owned();
-                        cx.notify();
-                    });
-                }
+            if let Ok(Ok(Some(paths))) = answer.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _gone = this.update(cx, |this, cx| {
+                    this.config.folder = path.to_string_lossy().into_owned();
+                    cx.notify();
+                });
             }
         })
         .detach();

@@ -120,6 +120,9 @@ pub(super) fn shaken(content: Div, shakes: u64, reduced: bool) -> AnyElement {
         .into_any_element()
 }
 
+/// What a choice does when it is chosen.
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// One choice of a [`Choices`] sheet.
 #[derive(Clone)]
 pub(super) struct Choice {
@@ -127,7 +130,7 @@ pub(super) struct Choice {
     danger: bool,
     /// `Some` makes the sheet a pick-one list: this choice is the one in force or not.
     chosen: Option<bool>,
-    run: Rc<dyn Fn(&mut Window, &mut App)>,
+    run: Run,
 }
 
 /// A choice `label`led that does `run` and closes the sheet.

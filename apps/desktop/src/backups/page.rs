@@ -330,28 +330,27 @@ impl Backups {
             .then(|| status.problem.clone())
             .flatten()
             .map(|problem| {
-                let (words, fix, other): (String, Option<(&str, bool)>, Option<(&str, bool)>) =
-                    match status.problem_kind {
-                        BackupProblemKind::StorageFull => (
-                            format!(
-                                "Your last backup didn't finish because {place} is full. Free up space there, or choose another place."
-                            ),
-                            Some(("Choose another place", true)),
-                            Some(("Try again", false)),
+                let (words, fix, other) = match status.problem_kind {
+                    BackupProblemKind::StorageFull => (
+                        format!(
+                            "Your last backup didn't finish because {place} is full. Free up space there, or choose another place."
                         ),
-                        BackupProblemKind::SignedOut => (
-                            format!(
-                                "Your last backup didn't finish because Songbird was signed out of {place}. Sign in again to keep backing up."
-                            ),
-                            Some(("Sign in again", true)),
-                            None,
+                        Some(("Choose another place", true)),
+                        Some(("Try again", false)),
+                    ),
+                    BackupProblemKind::SignedOut => (
+                        format!(
+                            "Your last backup didn't finish because Songbird was signed out of {place}. Sign in again to keep backing up."
                         ),
-                        BackupProblemKind::Other => (
-                            format!("Your last backup didn't finish. {}", sentence(&problem)),
-                            Some(("Try again", false)),
-                            Some(("Choose another place", true)),
-                        ),
-                    };
+                        Some(("Sign in again", true)),
+                        None,
+                    ),
+                    BackupProblemKind::Other => (
+                        format!("Your last backup didn't finish. {}", sentence(&problem)),
+                        Some(("Try again", false)),
+                        Some(("Choose another place", true)),
+                    ),
+                };
                 let fixes = [fix.map(|f| (f, true)), other.map(|f| (f, false))]
                     .into_iter()
                     .flatten()

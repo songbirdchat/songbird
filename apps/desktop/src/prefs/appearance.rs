@@ -164,7 +164,13 @@ impl Render for Appearance {
             .child(group(
                 THEMES.iter().enumerate().map(|(i, (choice, title, line))| {
                     let choice = *choice;
-                    radio_row(("theme", i), *title, *line, s.theme == choice, move |s| s.theme = choice)
+                    radio_row(
+                        ("theme", i),
+                        *title,
+                        line,
+                        s.theme == choice,
+                        move |s| s.theme = choice,
+                    )
                 }),
                 INSET_PLAIN,
                 l,

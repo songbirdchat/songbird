@@ -378,10 +378,10 @@ fn add_group(
                     if taken.contains(&g.id) {
                         continue;
                     }
-                    if let Ok(info) = core.group_info(g.id).await {
-                        if is_admin(info.my_role) {
-                            found.push(g);
-                        }
+                    if let Ok(info) = core.group_info(g.id).await
+                        && is_admin(info.my_role)
+                    {
+                        found.push(g);
                     }
                 }
                 found
