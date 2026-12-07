@@ -10,6 +10,7 @@ use songbird_session::{CoreError, PresenceChoice, Settings};
 
 use crate::core::model::send;
 
+use crate::design::parts::Spoken as _;
 use crate::design::{Icon, Look, button, c, icon, muted, ring, spinner, text, toast};
 
 /// Changes some settings: `change` is made to the newest settings, one change at a time, so
@@ -56,8 +57,7 @@ pub fn fact(
     let (title, value): (SharedString, SharedString) = (title.into(), value.into());
     div()
         .id(id)
-        .role(Role::Label)
-        .aria_label(SharedString::from(format!("{title}, {value}")))
+        .spoken(SharedString::from(format!("{title}, {value}")))
         .min_h(px(l.m.row_h))
         .flex()
         .flex_wrap()
@@ -206,8 +206,7 @@ pub fn point(glyph: Icon, ink: dt::Rgba, words: impl Into<SharedString>, l: Look
     let words: SharedString = words.into();
     div()
         .id(words.clone())
-        .role(Role::Label)
-        .aria_label(words.clone())
+        .spoken(words.clone())
         .flex()
         .items_start()
         .gap_3()

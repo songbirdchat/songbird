@@ -18,6 +18,7 @@ use super::parts::{
 };
 use crate::core::model::{AppModel, model, run, send};
 use crate::core::picture::avatar_jpeg;
+use crate::design::parts::Spoken as _;
 use crate::design::overlay;
 use crate::design::{
     INSET_AVATAR, INSET_TILE, Icon, Tone, avatar, banner, button, c, footnote,
@@ -734,8 +735,7 @@ impl Render for MemberSheet {
         let role = self.member.role;
         let head = div()
             .id("member-head")
-            .role(Role::Label)
-            .aria_label(SharedString::from(format!("{name}, {}", role_label(role))))
+            .spoken(SharedString::from(format!("{name}, {}", role_label(role))))
             .flex()
             .items_center()
             .gap_3()

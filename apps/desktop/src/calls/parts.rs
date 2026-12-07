@@ -8,6 +8,7 @@ use gpui_kit::{
 use songbird_design_tokens as dt;
 use songbird_session::{CallPhase, CallState, EndReason};
 
+use crate::design::parts::Spoken as _;
 use crate::design::{Icon, Look, c, hint, icon, ring_in, text, wash};
 
 /// What a round call button is filled with.
@@ -152,8 +153,7 @@ pub fn on_call(
     let content: SharedString = content.into();
     div()
         .id(id)
-        .role(Role::Label)
-        .aria_label(content.clone())
+        .spoken(content.clone())
         .text_size(px(size))
         .line_height(px(line))
         .text_color(c(l.p.call_foreground.opacity(opacity)))

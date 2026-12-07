@@ -7,13 +7,14 @@ use std::sync::Arc;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight, Role, SharedString,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight, SharedString,
     Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{Core, PASSCODE_DIGITS};
 
 use crate::core::model::core;
+use crate::design::parts::Spoken as _;
 use crate::design::{Icon, Look, c, icon, ring, ring_in};
 
 /// The field a passcode is typed into: digits only, as many as a passcode has, never shown.
@@ -140,8 +141,7 @@ pub fn status_line(
     line.child(
         div()
             .id(id)
-            .role(Role::Label)
-            .aria_label(message.clone())
+            .spoken(message.clone())
             .text_size(px(dt::font::BODY_DESKTOP))
             .line_height(px(20.))
             .text_color(c(ink))

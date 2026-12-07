@@ -10,6 +10,7 @@ use songbird_design_tokens as dt;
 use super::icon::Icon;
 use super::look::{Look, c};
 use super::parts::{icon, ring, shadow};
+use crate::design::parts::Spoken as _;
 
 /// A switch as it looks, `on` or off. The control that holds it (a row, or [`toggle`]) is
 /// what the keyboard and a screen reader reach.
@@ -228,8 +229,7 @@ pub fn labelled_field(
             // Its own node, so a screen reader reads the hint and, above all, the problem.
             div()
                 .id(SharedString::from(format!("{label} note")))
-                .role(Role::Label)
-                .aria_label(note.clone())
+                .spoken(note.clone())
                 .text_size(px(dt::font::SMALL))
                 .line_height(px(18.))
                 .text_color(c(ink))

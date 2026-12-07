@@ -11,6 +11,7 @@ use songbird_session::{CoreError, Safety, safety_code};
 
 use super::parts::{copy, first_word};
 use crate::core::model::{AppModel, model, run};
+use crate::design::parts::Spoken as _;
 use crate::design::{
     INSET_PLAIN, Icon, Tone, avatar, banner, button, c, footnote, group, icon, look, row,
     spinner, text, toast,
@@ -236,8 +237,7 @@ impl Render for SafetyNumber {
             };
             let digits = div()
                 .id("safety-digits")
-                .role(Role::Label)
-                .aria_label(spoken)
+                .spoken(spoken)
                 .w(px(4. * 64. + 3. * 8.))
                 .max_w_full()
                 .flex()

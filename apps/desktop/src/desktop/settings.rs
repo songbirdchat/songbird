@@ -9,6 +9,7 @@ use songbird_design_tokens as dt;
 use super::keys::{Group, SHORTCUTS};
 use super::login::{self, Status};
 use super::{notify, shell, tray};
+use crate::design::parts::Spoken as _;
 use crate::design::{
     INSET_PLAIN, INSET_TILE, Icon, Look, button, c, footnote, group, key_caps, look, muted, row,
     section_title, text, toast,
@@ -217,8 +218,7 @@ fn line(at: usize, label: &'static str, keys: &'static [&'static str], l: Look) 
     }
     div()
         .id(("shortcut", at))
-        .role(Role::Label)
-        .aria_label(SharedString::from(format!("{label}: {}", said.join(" or "))))
+        .spoken(SharedString::from(format!("{label}: {}", said.join(" or "))))
         .min_h(px(l.m.row_h))
         .flex()
         .items_center()

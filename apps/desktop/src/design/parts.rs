@@ -65,13 +65,25 @@ pub fn said(content: impl Into<SharedString>, size: f32, line: f32, color: dt::R
     let content: SharedString = content.into();
     div()
         .id(content.clone())
-        .role(Role::Label)
-        .aria_label(content.clone())
+        .spoken(content.clone())
         .text_size(px(size))
         .line_height(px(line))
         .text_color(c(color))
         .child(content)
 }
+
+/// Marks an element as text a screen reader reads by itself, saying `words`. AccessKit's
+/// Linux adapter names a label by its value and macOS by its label, so both are set.
+pub trait Spoken: StatefulInteractiveElement {
+    /// A label node saying `words`, on every system.
+    #[must_use]
+    fn spoken(self, words: impl Into<SharedString>) -> Self {
+        let words = words.into();
+        self.role(Role::Label).aria_label(words.clone()).aria_value(words)
+    }
+}
+
+impl<T: StatefulInteractiveElement> Spoken for T {}
 
 /// Body text: 14 on a 20pt line.
 #[must_use]
@@ -229,8 +241,7 @@ pub fn banner(
     };
     div()
         .id(message.clone())
-        .role(Role::Label)
-        .aria_label(message.clone())
+        .spoken(message.clone())
         .flex()
         .items_start()
         .gap_2()
@@ -368,8 +379,7 @@ pub fn unread_badge(count: u32, quiet: bool, l: Look) -> Stateful<Div> {
     };
     div()
         .id("unread")
-        .role(Role::Label)
-        .aria_label(SharedString::from(format!("{count} unread")))
+        .spoken(SharedString::from(format!("{count} unread")))
         .min_w(px(20.))
         .h(px(20.))
         .px(px(6.))

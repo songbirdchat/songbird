@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    ClipboardItem, Context, Entity, FontWeight, Role, SharedString, Subscription, Window, div,
+    ClipboardItem, Context, Entity, FontWeight, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
 use songbird_design_tokens as dt;
@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 use super::parts::{key_groups, key_symbols, mono, tail_matches};
 use crate::core::model::run;
+use crate::design::parts::Spoken as _;
 use crate::design::{Icon, Tone, banner, button, c, icon, labelled_field, look, muted, text, toast};
 
 /// The key, the reveal and the check.
@@ -165,8 +166,7 @@ impl Render for KeyCheck {
         let spoken = SharedString::from(format!("Recovery key: {}", groups.join(", ")));
         let blocks = div()
             .id("recovery-key")
-            .role(Role::Label)
-            .aria_label(spoken)
+            .spoken(spoken)
             .flex()
             .flex_wrap()
             .justify_center()
@@ -236,8 +236,7 @@ impl Render for KeyCheck {
             .child(
                 div()
                     .id("key-check-line")
-                    .role(Role::Label)
-                    .aria_label(line)
+                    .spoken(line)
                     .flex()
                     .items_center()
                     .gap(px(6.))

@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 
 use crate::theme::{c, palette};
+use crate::design::parts::Spoken as _;
 
 actions!(songbird_chats, [FocusNext, FocusPrev]);
 
@@ -250,8 +251,7 @@ impl ChatsView {
         let Some(i) = self.selected else {
             return div()
                 .id("conversation-empty")
-                .role(Role::Label)
-                .aria_label("Choose a chat")
+                .spoken("Choose a chat")
                 .flex_1()
                 .flex()
                 .items_center()

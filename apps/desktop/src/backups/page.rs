@@ -5,7 +5,7 @@
 //! key before it leaves (the core's `backup.rs`, which also runs them on schedule: BK-8).
 
 use gpui_kit::{
-    AnyView, App, ClickEvent, Context, Entity, Role, SharedString, Subscription, Window, div,
+    AnyView, App, ClickEvent, Context, Entity, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
 use songbird_design_tokens as dt;
@@ -17,6 +17,7 @@ use super::parts::{FREQUENCIES, SECOND, frequency, glyph, label, note, progress_
 use super::places::{Places, draft, folder_words, watch};
 use super::wizard::sentence;
 use crate::core::model::{core, follow, run, send};
+use crate::design::parts::Spoken as _;
 use crate::design::time::when_label;
 use crate::design::{
     INSET_PLAIN, INSET_TILE, Icon, Look, Tone, banner, button, card, empty_state, footnote,
@@ -290,8 +291,7 @@ impl Backups {
         }
         let summary = div()
             .id("backup-summary")
-            .role(Role::Label)
-            .aria_label(SharedString::from(spoken))
+            .spoken(SharedString::from(spoken))
             .flex()
             .items_start()
             .gap_3()

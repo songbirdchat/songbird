@@ -14,6 +14,7 @@ use songbird_session::CallPhase;
 use super::parts::on_call;
 use super::screen::{Person, Seen};
 use super::system;
+use crate::design::parts::Spoken as _;
 use crate::design::{Icon, Look, avatar, c, icon, text, wash};
 
 /// What a tile shows of someone.
@@ -83,8 +84,7 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
     };
     div()
         .id(t.key)
-        .role(Role::Label)
-        .aria_label(SharedString::from(spoken))
+        .spoken(SharedString::from(spoken))
         .relative()
         .size_full()
         .rounded(px(l.r.card))
@@ -375,8 +375,7 @@ fn face_to_face(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
         .children(system::CAMERA.then(|| {
             div()
                 .id("self-view")
-                .role(Role::Label)
-                .aria_label(label)
+                .spoken(label)
                 .absolute()
                 .right(px(20.))
                 .bottom(px(20.))

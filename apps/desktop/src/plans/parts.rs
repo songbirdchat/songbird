@@ -7,6 +7,7 @@ use gpui_kit::{
 };
 use songbird_design_tokens as dt;
 
+use crate::design::parts::Spoken as _;
 use crate::design::avatar::{hue, initials};
 use crate::design::{
     Icon, Look, button, c, field, icon, muted, said, spinner, text, title, toast,
@@ -16,8 +17,7 @@ use crate::design::{
 pub fn bullet(glyph: Icon, ink: dt::Rgba, line: &'static str, l: Look) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("bullet-{line}")))
-        .role(Role::Label)
-        .aria_label(line)
+        .spoken(line)
         .flex()
         .items_start()
         .gap_2()
@@ -30,8 +30,7 @@ pub fn info_row(id: &'static str, name: &'static str, value: impl Into<SharedStr
     let value: SharedString = value.into();
     div()
         .id(id)
-        .role(Role::Label)
-        .aria_label(SharedString::from(format!("{name}, {value}")))
+        .spoken(SharedString::from(format!("{name}, {value}")))
         .min_h(px(l.m.row_h))
         .flex()
         .items_center()

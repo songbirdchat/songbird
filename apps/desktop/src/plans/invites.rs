@@ -6,7 +6,7 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, Role, SharedString, Subscription, Window, div,
+    AnyElement, App, Context, Entity, FontWeight, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
 use songbird_design_tokens as dt;
@@ -14,6 +14,7 @@ use songbird_session::{CoreError, InviteCode};
 
 use super::parts::{card_heading, copy, failed, loading, reduced, share, words};
 use crate::core::model::{AppModel, model, run};
+use crate::design::parts::Spoken as _;
 use crate::design::qr::qr_code;
 use crate::design::{
     INSET_TILE, Icon, Look, Tone, avatar, banner, button, c, card, footnote, group, icon,
@@ -177,8 +178,7 @@ fn code_row(i: usize, code: &InviteCode, narrow: bool, l: Look, cx: &App) -> Any
         .child(
             div()
                 .id(("invite-code", i))
-                .role(Role::Label)
-                .aria_label(SharedString::from(format!(
+                .spoken(SharedString::from(format!(
                     "{}, {}",
                     code.code,
                     if code.used { "used" } else { "not used yet" }

@@ -6,7 +6,7 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, Role, SharedString, Subscription, Window, div,
+    AnyElement, App, Context, Entity, FontWeight, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
 use songbird_design_tokens as dt;
@@ -15,6 +15,7 @@ use songbird_session::{CoreError, FamilySeat, MAX_SEATS};
 use super::facts::{self, Facts, Reading};
 use super::parts::{card_heading, copy, initials_circle, loading, noted_field, reduced, words};
 use crate::core::model::{AppModel, model, run};
+use crate::design::parts::Spoken as _;
 use crate::design::overlay;
 use crate::design::{
     INSET_AVATAR, Icon, Look, Tone, avatar, banner, button, c, empty_state, footnote, group,
@@ -195,8 +196,7 @@ impl FamilyPage {
             .child(
                 div()
                     .id(("seat", i))
-                    .role(Role::Label)
-                    .aria_label(SharedString::from(format!(
+                    .spoken(SharedString::from(format!(
                         "{name}, their seat link is ready to send"
                     )))
                     .flex_1()

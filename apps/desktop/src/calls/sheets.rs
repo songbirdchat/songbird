@@ -14,6 +14,7 @@ use super::screen::Seen;
 use super::state::{self, Sheet};
 use super::system;
 use crate::core::model::media;
+use crate::design::parts::Spoken as _;
 use crate::design::{Icon, Look, avatar, c, icon, key_label, shadow, text, wash};
 
 /// One device in a list, and whether it is the one in use.
@@ -50,8 +51,7 @@ fn meter(level: u8, muted: bool, l: Look) -> Stateful<Div> {
     };
     div()
         .id("mic-level")
-        .role(Role::Label)
-        .aria_label(spoken)
+        .spoken(spoken)
         .flex()
         .items_end()
         .gap(px(3.))
@@ -283,8 +283,7 @@ fn verify(seen: &Seen, l: Look) -> Div {
     body.child(
         div()
             .id("verify-code")
-            .role(Role::Label)
-            .aria_label(SharedString::from(format!("The call's code: {}", names.join(", "))))
+            .spoken(SharedString::from(format!("The call's code: {}", names.join(", "))))
             .flex()
             .justify_center()
             .gap_2()

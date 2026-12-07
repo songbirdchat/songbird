@@ -3,13 +3,14 @@
 //! computer can't read it back.
 
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{CoreError, Ticket, TicketMessage};
 
 use super::home::kind_title;
 use crate::core::model::run;
+use crate::design::parts::Spoken as _;
 use crate::design::overlay;
 use crate::design::{
     INSET_TILE, Icon, Look, c, footnote, group, icon_btn, look, row, small, text, toast,
@@ -118,8 +119,7 @@ fn bubble(i: usize, message: &TicketMessage, l: Look) -> AnyElement {
     };
     let bubble = div()
         .id(("request-message", i))
-        .role(Role::Label)
-        .aria_label(SharedString::from(format!("{who}: {said}")))
+        .spoken(SharedString::from(format!("{who}: {said}")))
         .max_w(px(520.))
         .p_3()
         .rounded(px(l.r.card))

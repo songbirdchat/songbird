@@ -11,6 +11,7 @@ use super::parts::{format_key, key_symbols, mono, thousands};
 use super::places::{Places, draft, watch};
 use super::wizard::sentence;
 use crate::core::model::{model, run};
+use crate::design::parts::Spoken as _;
 use crate::design::{
     Icon, Look, Tone, banner, button, heading, hero_icon, icon, labelled_field, look, muted,
     section_title, small, spinner, text,
@@ -191,8 +192,7 @@ fn line(id: &'static str, words: SharedString, problem: bool, l: Look) -> impl I
     let ink = if problem { l.p.destructive } else { l.p.muted_foreground };
     div()
         .id(id)
-        .role(gpui_kit::Role::Label)
-        .aria_label(words.clone())
+        .spoken(words.clone())
         .flex()
         .items_center()
         .gap(px(6.))

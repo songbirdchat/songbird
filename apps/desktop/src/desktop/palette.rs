@@ -19,6 +19,7 @@ use songbird_session::{ChatItem, ChatKind, CoreError, Found, SavedContact};
 use super::announce;
 use super::keys::{self, Command};
 use crate::core::model::{model, run, send};
+use crate::design::parts::Spoken as _;
 use crate::design::avatar::{hue, initials};
 use crate::design::{
     Icon, Look, avatar, c, hairline, icon, key_caps, key_label, look, pane, shadow, toast,
@@ -850,8 +851,7 @@ impl Render for Palette {
                     .into_any_element(),
                 Line::Note(note) => div()
                     .id("palette-note")
-                    .role(Role::Label)
-                    .aria_label(note.clone())
+                    .spoken(note.clone())
                     .flex_none()
                     .px(px(10.))
                     .py_2()

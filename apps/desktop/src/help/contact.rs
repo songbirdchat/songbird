@@ -12,6 +12,7 @@ use songbird_design_tokens as dt;
 use songbird_session::{CoreError, PlanLevel, Ticket, TicketKind, support_log};
 
 use crate::core::model::{AppModel, model, run};
+use crate::design::parts::Spoken as _;
 use crate::design::{
     INSET_PLAIN, Icon, Tone, banner, button, c, chip, footnote, group, icon_btn, look, row,
     section_title, text, toast,
@@ -282,8 +283,7 @@ impl Render for LogPage {
             log.child(
                 div()
                     .id("support-log-empty")
-                    .role(Role::Label)
-                    .aria_label("Nothing logged yet in this session.")
+                    .spoken("Nothing logged yet in this session.")
                     .child(text(
                         "Nothing logged yet in this session.",
                         dt::font::CAPTION,
@@ -295,8 +295,7 @@ impl Render for LogPage {
             log.children(self.lines.iter().enumerate().map(|(i, line)| {
                 div()
                     .id(("support-log-line", i))
-                    .role(Role::Label)
-                    .aria_label(line.clone())
+                    .spoken(line.clone())
                     .w_full()
                     .min_w_0()
                     // Wrapped: a long line must not widen the page past the window.

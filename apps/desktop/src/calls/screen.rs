@@ -21,6 +21,7 @@ use super::state::{self, Center, Sheet, Surface, center};
 use super::system::{self, Access};
 use super::{sheets, stage};
 use crate::core::model::{AppModel, model};
+use crate::design::parts::Spoken as _;
 use crate::design::{
     Icon, Look, Tone, avatar, banner, button, c, heading, icon, look, muted, popup, shadow, text,
     wash,
@@ -283,8 +284,7 @@ pub fn pulsing(picture: Div, size: f32, on: bool, still: bool, l: Look) -> Div {
 fn lock_line(words: &'static str, l: Look) -> Stateful<Div> {
     div()
         .id("call-lock")
-        .role(Role::Label)
-        .aria_label(words)
+        .spoken(words)
         .flex()
         .items_center()
         .gap(px(6.))
@@ -502,8 +502,7 @@ fn notice(id: &'static str, words: String, strong: bool, actions: Vec<AnyElement
         .child(
             div()
                 .id(id)
-                .role(Role::Label)
-                .aria_label(words.clone())
+                .spoken(words.clone())
                 .text_size(px(dt::font::SMALL))
                 .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)

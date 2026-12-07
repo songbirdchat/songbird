@@ -7,7 +7,7 @@
 //! A plan bought on a phone is the account's, so it shows here as it is.
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, Role, SharedString, Subscription, Window, div,
+    AnyElement, App, Context, Entity, FontWeight, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
 use songbird_design_tokens as dt;
@@ -19,6 +19,7 @@ use super::catalog::{
 use super::facts::{self, Facts, Reading};
 use super::parts::{bullet, card_heading, words};
 use crate::core::model::{AppModel, model, run};
+use crate::design::parts::Spoken as _;
 use crate::design::overlay;
 use crate::design::{
     INSET_TILE, Icon, Look, Tone, banner, button, c, card, footnote, group, icon, icon_tile, look,
@@ -200,8 +201,7 @@ impl SubscriptionPage {
                     .children(is_current.then(|| {
                         div()
                             .id(tag_id)
-                            .role(Role::Label)
-                            .aria_label("Your current plan")
+                            .spoken("Your current plan")
                             .child(tag("Current plan", l))
                     })),
             )

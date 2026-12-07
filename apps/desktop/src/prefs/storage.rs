@@ -19,6 +19,7 @@ use songbird_session::{CoreError, NetworkUsage, Settings, StoredFile, StoredKind
 
 use super::parts::{account_id, change, column, settings, size, switch_row};
 use crate::core::model::{model, run};
+use crate::design::parts::Spoken as _;
 use crate::design::{
     INSET_AVATAR, INSET_TILE, Icon, Look, avatar, button, c, card, empty_state, footnote, group,
     icon, icon_tile, look, overlay, ring, row, section_title, segmented, spinner, text, toast,
@@ -372,8 +373,7 @@ impl Manage {
             .join(", ");
         let summary = card(l)
             .id("storage-total")
-            .role(Role::Label)
-            .aria_label(SharedString::from(spoken))
+            .spoken(SharedString::from(spoken))
             .p_4()
             .flex()
             .flex_col()
@@ -817,8 +817,7 @@ impl Render for Network {
                         div().px_4().pt_4().child(
                             card(l)
                                 .id("usage-total")
-                                .role(Role::Label)
-                                .aria_label(SharedString::from(headline))
+                                .spoken(SharedString::from(headline))
                                 .p_4()
                                 .flex()
                                 .flex_col()

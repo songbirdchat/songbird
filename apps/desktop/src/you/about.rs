@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 use songbird_design_tokens as dt;
 
+use crate::design::parts::Spoken as _;
 use crate::design::overlay;
 use crate::design::{
     CONTENT_MAX_W, INSET_TILE, Icon, Look, body, c, empty_state, footnote, group, hero_icon, icon,
@@ -370,8 +371,7 @@ impl Render for LicenceText {
             let paragraph = paragraphs.get(index).cloned().unwrap_or_default();
             div()
                 .id(("licence-paragraph", index))
-                .role(Role::Label)
-                .aria_label(paragraph.clone())
+                .spoken(paragraph.clone())
                 .px_4()
                 .pb_3()
                 .text_size(px(dt::font::SMALL))

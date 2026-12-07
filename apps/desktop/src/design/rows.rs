@@ -244,10 +244,12 @@ impl RenderOnce for Row {
             Trailing::Check(on) => on.then(|| icon(Icon::Check, 18., l.p.primary).into_any_element()),
             Trailing::Custom(el) => Some(el),
         };
+        let spoken = SharedString::from(spoken);
         let mut el = div()
             .id(self.id)
             .role(role)
-            .aria_label(SharedString::from(spoken))
+            .aria_label(spoken.clone())
+            .when(role == Role::Label, |el| el.aria_value(spoken))
             .relative()
             .min_h(px(l.m.row_h))
             .flex()

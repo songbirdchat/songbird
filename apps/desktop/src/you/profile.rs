@@ -19,6 +19,7 @@ use super::list::{status_words, until_label};
 use super::parts::{change_settings, copy, pill, suggestion};
 use crate::core::model::{AppModel, model, run};
 use crate::core::picture::avatar_jpeg;
+use crate::design::parts::Spoken as _;
 use crate::design::overlay;
 use crate::design::qr::qr_code;
 use crate::design::time::now_ms;
@@ -503,8 +504,7 @@ impl Render for Profile {
                     .child(
                         div()
                             .id("profile-link")
-                            .role(Role::Label)
-                            .aria_label("Your username link")
+                            .spoken("Your username link")
                             .child(text(link.clone(), dt::font::SMALL, 18., l.p.muted_foreground).truncate()),
                     )
                     .child(

@@ -10,6 +10,7 @@ use songbird_session::{MESSAGE_TONES, RINGTONES};
 use super::parts::{change, column, settings, simple, switch_row, value_row};
 use super::sound;
 use crate::core::model::model;
+use crate::design::parts::Spoken as _;
 use crate::design::{
     INSET_PLAIN, Icon, Look, footnote, group, icon_tile, look, row, section_title, text, toast,
 };
@@ -133,8 +134,7 @@ pub(super) fn page(cx: &mut App) -> AnyView {
 fn note(glyph: Icon, title: &'static str, line: &'static str, l: Look) -> impl IntoElement {
     div()
         .id(title)
-        .role(gpui_kit::Role::Label)
-        .aria_label(format!("{title}. {line}"))
+        .spoken(format!("{title}. {line}"))
         .flex()
         .items_start()
         .gap_3()
