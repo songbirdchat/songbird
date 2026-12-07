@@ -636,7 +636,11 @@ impl Requests {
             move |core| async move {
                 let asked = core.join_requests(chat).await?;
                 let mut waiting = Vec::with_capacity(asked.len());
-                for (account, at) in asked {
+                let now = now_ms();
+                // The server answers how long ago each asked, in seconds (its `age_secs`),
+                // though the core calls the number "when, ms".
+                for (account, age_secs) in asked {
+                    let at = now.saturating_sub(age_secs.saturating_mul(1000));
                     // Someone this device has never met: their profile is fetched first.
                     let mut known = core.known(account).await.unwrap_or_default();
                     if known.name.is_empty() && core.refresh_profile(account).await.is_ok() {
