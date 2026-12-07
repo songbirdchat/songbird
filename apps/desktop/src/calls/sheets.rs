@@ -169,16 +169,21 @@ fn share(l: Look) -> Div {
         .flex_col()
         .pt_2()
         .child(sheet_group(
-            vec![
-                row(
+            {
+                let mut rows = vec![row(
                     "share-screen",
                     Icon::Laptop,
                     "Entire screen",
                     "Everything on your display, including notifications",
                     false,
-                ),
-                row("share-window", Icon::Layers, "Window", "One app's window", true),
-            ],
+                )];
+                // Only macOS asks the person which window (its own picker); elsewhere the
+                // capturer would take whichever window the system lists first (PHX-M6, D-0308).
+                if cfg!(target_os = "macos") {
+                    rows.push(row("share-window", Icon::Layers, "Window", "One app's window", true));
+                }
+                rows
+            },
             l,
         ))
         .child(sheet_note(

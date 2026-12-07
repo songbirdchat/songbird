@@ -143,17 +143,19 @@ impl From<core::BackupConfig> for BackupSettings {
                 core::BackupFrequency::Monthly => BackupEvery::Month,
             },
             folder: c.folder,
+            // The sign-in's secrets stay in the core: a screen gets them back empty, and an
+            // empty one sent back keeps the saved one where it still fits (`keep_secrets`).
             nextcloud: NextcloudLogin {
                 url: c.nextcloud.url,
                 user: c.nextcloud.user,
-                password: c.nextcloud.password,
+                password: String::new(),
             },
             s3: S3Login {
                 endpoint: c.s3.endpoint,
                 bucket: c.s3.bucket,
                 region: c.s3.region,
                 access_key: c.s3.access_key,
-                secret_key: c.s3.secret_key,
+                secret_key: String::new(),
             },
             second: c.second.map(Into::into),
         }
@@ -186,6 +188,25 @@ impl From<BackupSettings> for core::BackupConfig {
             },
             second: s.second.map(Into::into),
         }
+    }
+}
+
+/// Fills the secrets a screen sent back empty from `saved`, only where they still sign in to
+/// the same place: the same Nextcloud address and user, the same S3 endpoint, bucket and access
+/// key. A changed address never gets the old password, so it can't be sent to a new host.
+fn keep_secrets(new: &mut core::BackupConfig, saved: &core::BackupConfig) {
+    if new.nextcloud.password.is_empty()
+        && new.nextcloud.url == saved.nextcloud.url
+        && new.nextcloud.user == saved.nextcloud.user
+    {
+        new.nextcloud.password.clone_from(&saved.nextcloud.password);
+    }
+    if new.s3.secret_key.is_empty()
+        && new.s3.endpoint == saved.s3.endpoint
+        && new.s3.bucket == saved.s3.bucket
+        && new.s3.access_key == saved.s3.access_key
+    {
+        new.s3.secret_key.clone_from(&saved.s3.secret_key);
     }
 }
 
@@ -359,17 +380,23 @@ impl SongbirdCore {
         Ok(self.core()?.recovery_key()?)
     }
 
-    /// The backup settings.
+    /// The backup settings, the sign-in's password and secret key left empty: they never come
+    /// back out of the core.
     pub async fn backup_settings(&self) -> Result<BackupSettings, CoreFailure> {
         self.on_core(|core| async move { core.backup_config().await })
             .await
             .map(BackupSettings::from)
     }
 
-    /// Keeps the backup settings (checked first).
+    /// Keeps the backup settings (checked first). An empty password or secret key keeps the
+    /// saved one while the place is the same.
     pub async fn set_backup_settings(&self, settings: BackupSettings) -> Result<(), CoreFailure> {
-        self.on_core(move |core| async move { core.set_backup_config(settings.into()).await })
-            .await
+        self.on_core(move |core| async move {
+            let mut config = core::BackupConfig::from(settings);
+            keep_secrets(&mut config, &core.backup_config().await?);
+            core.set_backup_config(config).await
+        })
+        .await
     }
 
     /// Backups now.
@@ -411,9 +438,15 @@ impl SongbirdCore {
         key: String,
         pin: Option<String>,
     ) -> Result<RestoreResult, CoreFailure> {
-        self.on_core(move |core| async move { core.restore_backup(from.into(), key, pin).await })
-            .await
-            .map(RestoreResult::from)
+        self.on_core(move |core| async move {
+            let mut from = core::BackupConfig::from(from);
+            // A device with no account has no saved settings, so nothing to fill.
+            let saved = core.backup_config().await.unwrap_or_default();
+            keep_secrets(&mut from, &saved);
+            core.restore_backup(from, key, pin).await
+        })
+        .await
+        .map(RestoreResult::from)
     }
 
     /// The old phone's progress while it sends (BK-7): records written and in all; both 0 when
@@ -463,5 +496,56 @@ impl SongbirdCore {
     pub async fn transfer_send(&self) -> Result<(), CoreFailure> {
         self.on_core(|core| async move { core.transfer_send().await })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved() -> core::BackupConfig {
+        let mut c = core::BackupConfig::default();
+        c.nextcloud.url = "https://cloud.example/remote.php/dav/files/ana".into();
+        c.nextcloud.user = "ana".into();
+        c.nextcloud.password = "app-password".into();
+        c.s3.endpoint = "https://s3.example".into();
+        c.s3.bucket = "songbird".into();
+        c.s3.access_key = "AKIA".into();
+        c.s3.secret_key = "secret".into();
+        c
+    }
+
+    #[test]
+    fn the_secrets_never_come_back_out() {
+        let shown = BackupSettings::from(saved());
+        assert_eq!(shown.nextcloud.password, "");
+        assert_eq!(shown.s3.secret_key, "");
+        assert_eq!(shown.nextcloud.user, "ana");
+    }
+
+    #[test]
+    fn an_empty_secret_keeps_the_saved_one_for_the_same_place() {
+        let mut back = core::BackupConfig::from(BackupSettings::from(saved()));
+        keep_secrets(&mut back, &saved());
+        assert_eq!(back.nextcloud.password, "app-password");
+        assert_eq!(back.s3.secret_key, "secret");
+    }
+
+    #[test]
+    fn a_new_place_never_gets_the_old_secret() {
+        let mut back = core::BackupConfig::from(BackupSettings::from(saved()));
+        back.nextcloud.url = "https://elsewhere.example/dav".into();
+        back.s3.endpoint = "https://other.example".into();
+        keep_secrets(&mut back, &saved());
+        assert_eq!(back.nextcloud.password, "");
+        assert_eq!(back.s3.secret_key, "");
+    }
+
+    #[test]
+    fn a_typed_secret_wins() {
+        let mut back = core::BackupConfig::from(BackupSettings::from(saved()));
+        back.nextcloud.password = "new-password".into();
+        keep_secrets(&mut back, &saved());
+        assert_eq!(back.nextcloud.password, "new-password");
     }
 }

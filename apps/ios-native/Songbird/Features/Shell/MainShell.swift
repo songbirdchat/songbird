@@ -131,11 +131,14 @@ final class Nav {
         paths[.chats] = []
     }
 
-    /// Opens a chat on the Chats tab, over its root.
+    /// Opens a chat on the Chats tab, over its root. A locked chat opens Locked chats instead,
+    /// behind the passcode (PHX-M6): a notification, a link or a Message button names it, and
+    /// only the passcode shows it.
     func open(chat: Data) {
         sheet = nil
         tab = .chats
-        paths[.chats] = [.chat(chat)]
+        let locked = AppModel.shared.chats.contains { $0.locked && $0.id == chat }
+        paths[.chats] = [locked ? .locked : .chat(chat)]
     }
 
     /// Follows a Songbird link or a scanned code: a person's (opens the chat), a group's

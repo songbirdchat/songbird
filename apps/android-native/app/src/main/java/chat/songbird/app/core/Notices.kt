@@ -81,6 +81,18 @@ object Tones {
  */
 object Notices {
     const val EXTRA_CHAT = "chat.songbird.chat"
+    private const val EXTRA_TOKEN = "chat.songbird.token"
+
+    /**
+     * A secret of this install, carried by the notifications' own intents (PHX-M6). The main
+     * activity is exported for Songbird's links, so any app can start it with any extras; only
+     * an intent bearing this secret, which no other app can read, opens the chat it names.
+     */
+    private val token: String by lazy {
+        val prefs = AppModel.app.getSharedPreferences("songbird.notices", Context.MODE_PRIVATE)
+        prefs.getString("token", null) ?: ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+            .hex().also { prefs.edit().putString("token", it).apply() }
+    }
     const val CHANNEL_WAKE = "songbird.wake"
     private const val GROUP = "songbird.messages"
 
@@ -132,7 +144,8 @@ object Notices {
             c, chatHex.hashCode(),
             Intent(c, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_CHAT, chatHex),
+                .putExtra(EXTRA_CHAT, chatHex)
+                .putExtra(EXTRA_TOKEN, token),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val n = Notification.Builder(c, channel(notice.kind, notice.tone, notice.silent))
@@ -157,9 +170,12 @@ object Notices {
     /** The launcher badge: Android counts the notifications showing; nothing else to keep. */
     fun updateBadge() {}
 
-    /** The chat a tapped notification named, if any. */
-    fun chatOf(intent: Intent?): ByteArray? =
-        intent?.getStringExtra(EXTRA_CHAT)?.let { runCatching { it.hexBytes() }.getOrNull() }
+    /** The chat a tapped notification of this app named, if any; another app's intent names none. */
+    fun chatOf(intent: Intent?): ByteArray? {
+        val given = intent?.getStringExtra(EXTRA_TOKEN) ?: return null
+        if (!java.security.MessageDigest.isEqual(given.toByteArray(), token.toByteArray())) return null
+        return intent.getStringExtra(EXTRA_CHAT)?.let { runCatching { it.hexBytes() }.getOrNull() }
+    }
 }
 
 /**

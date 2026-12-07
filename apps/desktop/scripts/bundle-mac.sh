@@ -25,6 +25,13 @@ if [ -z "$binary" ] || [ ! -x "$binary" ]; then
   echo "bundle-mac: no built binary; run cargo build --bin songbird first" >&2
   exit 1
 fi
+# A development build (the `dev-tls` feature: the development driver, the file vault key, a
+# development backend's CA) is never bundled by accident: its binary names the file key's switch.
+# SONGBIRD_DEV_BUNDLE=1 bundles one on purpose, for this machine only.
+if [ "${SONGBIRD_DEV_BUNDLE:-}" != 1 ] && grep -q SONGBIRD_DEV_FILE_VAULT_KEY "$binary"; then
+  echo "bundle-mac: $binary is a development build (dev-tls); build without it, or set SONGBIRD_DEV_BUNDLE=1" >&2
+  exit 1
+fi
 out=${2:-"$here/target/bundle"}
 app="$out/Songbird.app"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/Cargo.toml" | head -1)

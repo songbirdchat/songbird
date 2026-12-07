@@ -563,6 +563,10 @@ impl Core {
     /// # Errors
     /// [`CoreError`].
     pub async fn set_draft(&self, chat: [u8; 16], draft: String) -> Result<(), CoreError> {
+        // No longer than a message may be: every draft is rewritten on each keystroke's save.
+        if draft.chars().count() > crate::MAX_TEXT_CHARS {
+            return Err(CoreError::Invalid("that draft is too long"));
+        }
         let s = self.session()?;
         s.actor
             .with(move |m| {

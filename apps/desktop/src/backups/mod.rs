@@ -3,6 +3,8 @@
 
 use gpui_kit::{App, Window};
 
+pub use parts::copy_key;
+
 /// Opens Chat backup.
 pub fn open(window: &mut Window, cx: &mut App) {
     page::open(window, cx);

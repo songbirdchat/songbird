@@ -19,7 +19,7 @@ use songbird_device::passkeys;
 use songbird_session::{CoreError, Factors, Settings};
 
 use super::Setting;
-use super::parts::{change_settings, copy, fact, failed, loading};
+use super::parts::{change_settings, fact, failed, loading};
 use crate::core::model::{AppModel, core, model, run, send};
 use crate::design::overlay;
 use crate::design::{
@@ -827,7 +827,7 @@ impl Render for RecoverySheet {
                             button("recovery-copy", "Copy key")
                                 .outline()
                                 .icon(Icon::Copy)
-                                .on_click(move |_, _, cx| copy(to_copy.clone(), "Recovery key copied", cx)),
+                                .on_click(move |_, _, cx| crate::backups::copy_key(&to_copy, cx)),
                         ),
                     )
             }

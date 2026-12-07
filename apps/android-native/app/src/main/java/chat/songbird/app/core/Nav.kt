@@ -197,12 +197,20 @@ object Nav {
         path(Tab.Chats).clear()
     }
 
-    /** Opens a chat on the Chats tab, over its root. */
+    /**
+     * Opens a chat on the Chats tab, over its root. A locked chat opens Locked chats instead,
+     * behind the passcode (PHX-M6): a notification, a link or a Message button names it, and
+     * only the passcode shows it.
+     */
     fun open(chat: ByteArray) {
         sheet = null
         tab = Tab.Chats
         val p = path(Tab.Chats)
         p.clear()
+        if (AppModel.chats.any { it.locked && it.id.contentEquals(chat) }) {
+            p.add(Route.Locked)
+            return
+        }
         p.add(Route.Chat(Id.of(chat)))
     }
 

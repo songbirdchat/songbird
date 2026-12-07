@@ -116,7 +116,10 @@ pub(crate) fn decide(
             (NoticeKind::Call, format!("Incoming {what} call"))
         }
     };
-    let (title, body) = if s.hide_notification_content || chat.locked {
+    // With the app lock on, a notice shows neither who nor what (PHX-M6, D-0307): the person
+    // put the app's content behind a passcode, and a banner, the lock screen or the system's
+    // notification store would otherwise hold it outside the lock.
+    let (title, body) = if s.hide_notification_content || chat.locked || s.app_lock {
         let generic = if kind == NoticeKind::Call {
             "Incoming call"
         } else {
@@ -401,6 +404,36 @@ mod tests {
         assert_eq!(n.body, "Ben reacted 👍 to your message");
         // Off in groups by default, as in the NSH app.
         assert!(decide(&r, &chat(true, false), &s, false).is_none());
+    }
+
+    #[test]
+    fn the_app_lock_hides_who_and_what() {
+        let s = Settings {
+            app_lock: true,
+            ..Settings::default()
+        };
+        let n = decide(&msg("secret"), &chat(true, false), &s, false).unwrap();
+        assert_eq!(
+            (n.title.as_str(), n.body.as_str()),
+            (PRIVATE_TITLE, "New message")
+        );
+        let c = decide(
+            &Event::Call { video: false },
+            &chat(false, false),
+            &s,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (c.title.as_str(), c.body.as_str()),
+            (PRIVATE_TITLE, "Incoming call")
+        );
+        let r = Event::Reaction {
+            sender: "Ben".into(),
+            emoji: "👍".into(),
+        };
+        let n = decide(&r, &chat(false, false), &s, false).unwrap();
+        assert_eq!(n.body, "New message");
     }
 
     #[test]

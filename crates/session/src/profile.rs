@@ -515,6 +515,12 @@ impl Core {
         if image.is_empty() {
             return Err(CoreError::Invalid("that photo is empty"));
         }
+        // Sealing only adds to it: a photo already over the limit isn't encrypted first.
+        if image.len() > AVATAR_MAX {
+            return Err(CoreError::Refused(
+                "That photo is too large. Pick a smaller one.".into(),
+            ));
+        }
         let key: [u8; 32] = wire::random();
         let blob = seal_blob(AVATAR, &key, &image)
             .map_err(|_| CoreError::Refused("The photo couldn't be encrypted.".into()))?;

@@ -778,12 +778,22 @@ pub trait PlatformHost: Send + Sync {
 
 /// The platform's answer to [`PlatformHost::vault_key`].
 #[data]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyAnswer {
     /// The key, or empty.
     pub key: Vec<u8>,
     /// Why there is no key; empty with a key.
     pub reason: String,
+}
+
+/// Never the key itself, even in a log (PHX-M6).
+impl std::fmt::Debug for KeyAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyAnswer")
+            .field("key", &format_args!("<{} bytes>", self.key.len()))
+            .field("reason", &self.reason)
+            .finish()
+    }
 }
 
 /// The app's [`PlatformHost`] as the core's [`Platform`].
@@ -792,14 +802,14 @@ struct Host(Arc<dyn PlatformHost>);
 impl Platform for Host {
     fn vault_key(&self) -> Result<VaultKey, PlatformError> {
         let answer = self.0.vault_key();
-        if answer.key.is_empty() {
+        // Wiped when it goes, whatever this returns: the key's only copy outside `VaultKey`.
+        let bytes = zeroize::Zeroizing::new(answer.key);
+        if bytes.is_empty() {
             return Err(PlatformError::Unavailable(answer.reason));
         }
-        let len = answer.key.len();
-        let key: [u8; 32] = answer
-            .key
-            .try_into()
-            .map_err(|_| PlatformError::Refused(format!("a vault key of {len} bytes, not 32")))?;
+        let key: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
+            PlatformError::Refused(format!("a vault key of {} bytes, not 32", bytes.len()))
+        })?;
         Ok(VaultKey::new(key))
     }
 }
@@ -1257,6 +1267,14 @@ impl SongbirdCore {
     /// in the app group's container) once the person starts it. Returns once it listens;
     /// [`CallMediaEvent::Sharing`] says when the screen is shared, and when no longer.
     pub async fn share_screen(&self, socket: String) -> Result<(), CoreFailure> {
+        // The core deletes what is at `socket` before it listens, so it takes only the one
+        // name both apps use, at an absolute path: never a file of the app's own (PHX-M6).
+        let path = std::path::Path::new(&socket);
+        if !path.is_absolute() || path.file_name() != Some(std::ffi::OsStr::new("screen.sock")) {
+            return Err(CoreFailure::InvalidArgument {
+                reason: "not the screen share's socket".into(),
+            });
+        }
         let media = self.call_media_handle()?;
         #[cfg(unix)]
         {

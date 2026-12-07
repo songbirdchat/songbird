@@ -9,8 +9,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    ClipboardItem, Context, Entity, FontWeight, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    Context, Entity, FontWeight, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::CoreError;
@@ -100,8 +99,7 @@ impl KeyCheck {
 
     fn copy(&self, cx: &mut Context<Self>) {
         if let Some(key) = &self.key {
-            cx.write_to_clipboard(ClipboardItem::new_string(key.to_string()));
-            toast::show("Recovery key copied. Keep it somewhere safe.", cx);
+            super::copy_key(key, cx);
         }
     }
 

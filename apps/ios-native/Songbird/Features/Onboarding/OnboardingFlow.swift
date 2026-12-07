@@ -650,12 +650,13 @@ struct RecoverySheet: Transferable {
         "SONGBIRD RECOVERY KEY\n\n\(OnboardingRules.formatKeyInput(key))\n\nThis key restores your Songbird backups and your account.\nKeep it somewhere safe and offline. Anyone with it can read your backups.\nSongbird can't recover it for you.\n"
     }
 
+    /// Handed over as bytes, never written to a file of the app's own: a copy left in the
+    /// temporary folder would outlive the sheet (PHX-M6).
     static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .plainText) { sheet in
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("songbird-recovery-key.txt")
-            try Data(sheet.text.utf8).write(to: url, options: [.atomic, .completeFileProtection])
-            return SentTransferredFile(url)
+        DataRepresentation(exportedContentType: .plainText) { sheet in
+            Data(sheet.text.utf8)
         }
+        .suggestedFileName("songbird-recovery-key.txt")
     }
 }
 

@@ -44,37 +44,42 @@ impl secure::Keep for Keep<'_> {
         std::fs::read(self.0.join(WRAPPED)).ok()
     }
 
-    fn save(&self, wrapped: &[u8]) {
-        if let Err(e) = write_private(&self.0.join(WRAPPED), wrapped) {
-            log::error!("the wrapped vault key couldn't be kept: {}", e.kind());
+    fn save(&self, wrapped: &[u8]) -> bool {
+        match write_private(&self.0.join(WRAPPED), wrapped) {
+            Ok(()) => true,
+            Err(e) => {
+                log::error!("the wrapped vault key couldn't be kept: {}", e.kind());
+                false
+            }
         }
     }
 }
 
-/// Writes `bytes` to `path`, readable by this user only.
+/// Writes `bytes` to `path`, readable by this user only: to a new file beside it, flushed to
+/// the disk, then renamed over it, so a crash leaves the old key or the new one, never half of
+/// one (PHX-M6).
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    let tmp = path.with_extension("new");
+    // A leftover from a crash: gone first, so the new file is made with this user's mode.
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        f.write_all(bytes)
-    }
-    #[cfg(not(unix))]
-    std::fs::write(path, bytes)
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
 }
 
 /// The key kept in a file of this user's own: read, or made now.
 fn file_key(path: &Path) -> Result<VaultKey, PlatformError> {
-    if let Ok(bytes) = std::fs::read(path) {
+    if let Ok(bytes) = std::fs::read(path).map(zeroize::Zeroizing::new) {
         let key: [u8; 32] = bytes
             .as_slice()
             .try_into()

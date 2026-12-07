@@ -15,9 +15,11 @@ use zeroize::Zeroizing;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// This system has no secure store the app can use (no keyring service, an unsupported
-    /// platform): the app says so and keeps secrets as before.
+    /// platform), or the wrapped key couldn't be kept.
     Unavailable,
-    /// The store has a key but refused it (locked, damaged, another device's).
+    /// The store is there but refused: its key is locked (the person dismissed the prompt),
+    /// damaged or another device's, or it wouldn't take a new one. Never a reason to make a
+    /// key elsewhere: the store's key may be the one the vault needs.
     Refused,
 }
 
@@ -26,8 +28,9 @@ pub enum Error {
 pub trait Keep {
     /// The wrapped key kept, if any.
     fn load(&self) -> Option<Vec<u8>>;
-    /// Keeps the wrapped key.
-    fn save(&self, wrapped: &[u8]);
+    /// Keeps the wrapped key; false when it couldn't be kept (the key then isn't used: a key
+    /// that isn't kept would be lost at the next start, with all it locked).
+    fn save(&self, wrapped: &[u8]) -> bool;
 }
 
 /// The vault key: the one the store keeps, or a new one made and kept now.

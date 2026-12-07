@@ -701,7 +701,7 @@ pub fn pop_out(chat: [u8; 16], cx: &mut App) {
             }
             desk(cx).chat_windows.retain(|(id, _)| *id != chat);
         }
-        let title = chat_title(chat, cx);
+        let title = window_title(chat, cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -728,6 +728,15 @@ pub fn pop_out(chat: [u8; 16], cx: &mut App) {
             }
         }
     });
+}
+
+/// A chat window's title: the app's name while the app is locked, since the title shows in the
+/// Dock, the window switcher and screen readers over the lock (PHX-M6).
+fn window_title(chat: [u8; 16], cx: &mut App) -> String {
+    if crate::lock::is_locked(cx) {
+        return "Songbird".to_owned();
+    }
+    chat_title(chat, cx)
 }
 
 fn chat_title(chat: [u8; 16], cx: &App) -> String {
@@ -757,11 +766,7 @@ impl ChatWindow {
         let announcements = announce::state(cx);
         let subscriptions = vec![
             cx.observe_in(&model, window, |this, _, window, cx| {
-                let title = chat_title(this.chat, cx);
-                if title != this.title {
-                    window.set_window_title(&title);
-                    this.title = title;
-                }
+                this.retitle(window, cx);
                 // The chat was deleted or left: its window goes with it.
                 let gone = {
                     let m = this.model.read(cx);
@@ -797,8 +802,17 @@ impl ChatWindow {
             chat,
             model,
             conversation: crate::chat::standalone_conversation(chat, window, cx),
-            title: chat_title(chat, cx),
+            title: window_title(chat, cx),
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Titles the window again when the chat's name or the lock changed.
+    fn retitle(&mut self, window: &mut Window, cx: &mut App) {
+        let title = window_title(self.chat, cx);
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
         }
     }
 }
@@ -806,6 +820,7 @@ impl ChatWindow {
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
+        self.retitle(window, cx);
         // While the app is locked a chat's window shows nothing of the chat.
         let content = if crate::lock::is_locked(cx) {
             div()

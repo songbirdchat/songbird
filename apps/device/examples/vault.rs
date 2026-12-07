@@ -8,8 +8,9 @@ impl songbird_device::secure::Keep for File {
     fn load(&self) -> Option<Vec<u8>> {
         self.0.borrow().clone()
     }
-    fn save(&self, w: &[u8]) {
+    fn save(&self, w: &[u8]) -> bool {
         *self.0.borrow_mut() = Some(w.to_vec());
+        true
     }
 }
 

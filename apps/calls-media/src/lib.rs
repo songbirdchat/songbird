@@ -1214,7 +1214,13 @@ fn desktop_screen(
         let _ = started.send(false);
         return;
     };
-    // macOS asks with its own picker (no source); elsewhere the first the platform lists.
+    // macOS asks with its own picker (no source). Elsewhere nothing asks the person, so only a
+    // screen is shared, the first the platform lists: a window would be whichever window comes
+    // first, perhaps another app's (PHX-M6, D-0308).
+    if window && !cfg!(target_os = "macos") {
+        let _ = started.send(false);
+        return;
+    }
     let chosen = if cfg!(target_os = "macos") {
         None
     } else {

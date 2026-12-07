@@ -181,6 +181,35 @@ pub fn key_groups(key: &str) -> Vec<String> {
     symbols.chunks(4).map(|group| group.iter().collect()).collect()
 }
 
+/// How long a copied recovery key stays on the clipboard.
+const KEY_ON_CLIPBOARD: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Puts the recovery key on the clipboard, says so, and takes it off again after a minute if
+/// it is still there: GPUI can't mark a copy as concealed for clipboard managers, so it is kept
+/// short instead (PHX-M6).
+pub fn copy_key(key: &str, cx: &mut gpui_kit::App) {
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(key.to_owned()));
+    crate::design::toast::show(
+        "Recovery key copied. It leaves the clipboard in a minute.",
+        cx,
+    );
+    let copied = zeroize::Zeroizing::new(key.to_owned());
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(KEY_ON_CLIPBOARD).await;
+        cx.update(|cx| {
+            let still = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .map(zeroize::Zeroizing::new)
+                .is_some_and(|text| *text == *copied);
+            if still {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
+            }
+        });
+    })
+    .detach();
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_key, size_words, tail_matches, thousands};
