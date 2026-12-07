@@ -162,7 +162,7 @@ impl FamilyPage {
             .child(section_title(format!("{} of 6 people", seats.len() + 1), l))
             .child(group(rows, INSET_AVATAR, l))
             .child(footnote(
-                "Each link is a seat: whoever has it gets Plus. Send it only to the person it's for. Family members can't see each other's chats, contacts or activity.",
+                "Each link is a seat: whoever has it gets Plus. Send it only to the person it's for. Family members can't see each other's chats, contacts or activity. You only see who is in the family.",
                 l,
             ))
             .child(
@@ -227,7 +227,7 @@ impl FamilyPage {
                         let (weak, seat) = (weak.clone(), removed.clone());
                         overlay::confirm(
                             &format!("Remove {}?", seat.name),
-                            "Their seat ends at the end of this period. Their account and chats stay theirs.",
+                            "They go back to Free at the end of this period. Their account and chats stay theirs.",
                             "Remove",
                             window,
                             cx,
@@ -280,7 +280,7 @@ impl FamilyPage {
             .child(div().px_4().child(noted_field(
                 &self.link,
                 "Family link",
-                "Paste the link the family's manager sent you. Nobody else learns you joined.",
+                "The link the family's manager sent you. Nobody else learns you joined.",
                 self.problem.clone(),
                 l,
             )))
@@ -480,7 +480,7 @@ impl Render for InviteSheet {
         body.child(noted_field(
             &self.name,
             "Name",
-            "Only you see this name. You can remove them at any time.",
+            "They get a link to join. You can remove them at any time.",
             self.problem.clone(),
             l,
         ))

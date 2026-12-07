@@ -10,7 +10,7 @@ use gpui_kit::{
 use songbird_design_tokens as dt;
 use songbird_session::{CoreError, Standing, Ticket, TicketKind};
 
-use super::parts::{card_heading, text_area};
+use super::parts::{card_heading, text_area, unsent};
 use crate::core::model::{AppModel, model, run, send};
 use crate::design::{
     INSET_TILE, Icon, Tone, banner, body, button, c, card, footnote, group, icon, look, row,
@@ -156,8 +156,11 @@ impl StandingPage {
                         this.sent = true;
                         toast::show("Appeal sent. A moderator will review it.", cx);
                     }
-                    Err(_) => toast::show(
-                        "Your appeal couldn't be sent. Check your connection and try again.",
+                    Err(e) => toast::show(
+                        unsent(
+                            &e,
+                            "Your appeal couldn't be sent. Check your connection and try again.",
+                        ),
                         cx,
                     ),
                 }
@@ -230,7 +233,7 @@ impl Render for StandingPage {
                 let length = self.message.read(cx).value().trim().chars().count();
                 let ready = (10..=LONGEST).contains(&length) && !self.sending;
                 page_body = page_body
-                    .child(div().px_4().child(text_area(&self.message, "Your appeal", l)))
+                    .child(div().px_4().child(text_area(&self.message, "What happened", l)))
                     .child(footnote(
                         if length > LONGEST {
                             "That's longer than an appeal can be. Keep it under 2,000 characters."

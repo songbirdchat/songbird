@@ -202,7 +202,7 @@ impl Render for HelpPage {
                         .into_any_element(),
                     row("help-status", "Service status")
                         .tile(Icon::Globe)
-                        .subtitle("status.songbird.chat, in your browser")
+                        .subtitle("status.songbird.chat")
                         .chevron()
                         .on_click(|_, _, cx| cx.open_url("https://status.songbird.chat"))
                         .into_any_element(),

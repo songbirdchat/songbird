@@ -16,7 +16,7 @@ use crate::design::{
     INSET_PLAIN, Icon, Tone, banner, button, c, chip, footnote, group, icon_btn, look, row,
     section_title, text, toast,
 };
-use crate::plans::parts::{copy, text_area};
+use crate::plans::parts::{copy, text_area, unsent};
 use crate::shell::nav;
 use crate::shell::page::page;
 
@@ -106,19 +106,15 @@ impl ContactPage {
                         }
                         toast::show("Sent. We'll get back to you soon.", cx);
                     }
-                    Err(e) => {
-                        // A build with no support key, or a key that changed, says so itself.
-                        let why = e.to_string();
-                        toast::show(
-                            if why.contains("support key") {
-                                why
-                            } else {
-                                "Your request couldn't be sent. Check your connection and try again."
-                                    .to_owned()
-                            },
-                            cx,
-                        );
-                    }
+                    // The server's own reason (no support key in this build, a server that
+                    // doesn't take requests yet) is said as it is; a lost connection plainly.
+                    Err(e) => toast::show(
+                        unsent(
+                            &e,
+                            "Your request couldn't be sent. Check your connection and try again.",
+                        ),
+                        cx,
+                    ),
                 }
                 cx.notify();
             },
@@ -136,7 +132,7 @@ impl Render for ContactPage {
 
         let topics = div()
             .id("contact-topics")
-            .role(Role::Group)
+            .role(Role::RadioGroup)
             .aria_label("Topic")
             .px_4()
             .flex()
@@ -153,6 +149,10 @@ impl Render for ContactPage {
                         cx.notify();
                     }),
                 )
+                // One topic is chosen: a radio button, not a toggle.
+                .role(Role::RadioButton)
+                .aria_position_in_set(i + 1)
+                .aria_size_of_set(TOPICS.len())
             }));
 
         let body = div()
@@ -210,7 +210,7 @@ impl Render for ContactPage {
             ))
             .child(footnote(
                 if logs {
-                    "You agree to attach the redacted log you can preview above. Names, numbers, addresses and ids are removed on this computer before anything is sent. We delete it when your request is closed."
+                    "You agree to attach the redacted log you can preview above. Names, numbers, addresses and ids are removed on your device before anything is sent. We delete it when your request is closed."
                 } else {
                     "Logs help us find problems faster. They are attached only if you turn this on."
                 },
@@ -272,6 +272,9 @@ impl Render for LogPage {
             .bg(c(l.p.muted))
             .border_1()
             .border_color(c(l.p.border))
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .font_family(mono);
@@ -294,7 +297,10 @@ impl Render for LogPage {
                     .id(("support-log-line", i))
                     .role(Role::Label)
                     .aria_label(line.clone())
-                    .child(text(line.clone(), dt::font::CAPTION, 16., l.p.foreground))
+                    .w_full()
+                    .min_w_0()
+                    // Wrapped: a long line must not widen the page past the window.
+                    .child(text(line.clone(), dt::font::CAPTION, 16., l.p.foreground).w_full())
             }))
         };
         let actions = vec![
@@ -312,13 +318,13 @@ impl Render for LogPage {
         let body = div()
             .flex()
             .flex_col()
-            .child(div().px_4().pt_4().child(banner(
+            .child(div().px_4().pt_4().flex().flex_col().child(banner(
                 Tone::Secure,
                 Icon::ShieldCheck,
-                "This is exactly what is attached. Email addresses, phone numbers, usernames, IP addresses and ids are replaced on this computer. Logs never contain message content.",
+                "This is exactly what is attached. Email addresses, phone numbers, usernames, IP addresses and ids are replaced on your device. Logs never contain message content.",
                 l,
             )))
-            .child(div().px_4().pt_3().child(log))
+            .child(div().px_4().pt_3().flex().flex_col().child(log))
             .child(footnote(
                 "Replaced items are shown in brackets, such as [email] or [ip].",
                 l,

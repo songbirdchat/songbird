@@ -71,6 +71,12 @@ pub fn copy(value: impl Into<String>, done: &'static str, cx: &mut App) {
     toast::show(done, cx);
 }
 
+/// Shares `message` the way a desktop can: there is no share sheet to hand it to, so it goes
+/// on the clipboard for the person to paste into any app (NSH's desktop fallback).
+pub fn share(message: impl Into<String>, cx: &mut App) {
+    copy(message, "Copied. Paste it into any app to share it.", cx);
+}
+
 /// The initials of someone who has no account here (a family seat's name), on a colour
 /// from the name. Decorative: the row beside it says the name.
 pub fn initials_circle(name: &str, size: f32, l: Look) -> Div {
@@ -186,6 +192,19 @@ pub fn text_area(
 /// small and end bare ("that isn't a Songbird family link"); here they read as a sentence.
 pub fn words(e: &songbird_session::CoreError) -> SharedString {
     sentence(&e.to_string()).into()
+}
+
+/// Why something couldn't be sent: `offline` when the network failed, else the core's or the
+/// server's own words (a server that doesn't offer it yet, a build with no support key).
+pub fn unsent(e: &songbird_session::CoreError, offline: &'static str) -> SharedString {
+    if matches!(
+        e,
+        songbird_session::CoreError::Messenger(songbird_session::MessengerError::Network)
+    ) {
+        offline.into()
+    } else {
+        words(e)
+    }
 }
 
 fn sentence(words: &str) -> String {

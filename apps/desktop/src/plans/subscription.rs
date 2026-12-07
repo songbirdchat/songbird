@@ -102,7 +102,7 @@ impl SubscriptionPage {
                 this.restoring = false;
                 match plan {
                     Ok(plan) if plan.level == PlanLevel::Plus => {
-                        toast::show("Your plan is active on this device", cx);
+                        toast::show("Your plan is already active on this device", cx);
                     }
                     Ok(_) => toast::show("No purchases found for this account", cx),
                     Err(e) => toast::show(words(&e), cx),

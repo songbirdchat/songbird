@@ -12,7 +12,7 @@ use gpui_kit::{
 use songbird_design_tokens as dt;
 use songbird_session::{CoreError, InviteCode};
 
-use super::parts::{card_heading, copy, failed, loading, reduced, words};
+use super::parts::{card_heading, copy, failed, loading, reduced, share, words};
 use crate::core::model::{AppModel, model, run};
 use crate::design::qr::qr_code;
 use crate::design::{
@@ -162,6 +162,10 @@ fn code_row(i: usize, code: &InviteCode, narrow: bool, l: Look, cx: &App) -> Any
     };
     let state = if code.used { "Used" } else { "Not used yet" };
     let value = code.code.clone();
+    let shared = format!(
+        "Join me on Songbird, a private messenger. Use my invite code {} at https://songbird.chat/join",
+        code.code
+    );
     div()
         .min_h(px(l.m.row_h))
         .flex()
@@ -193,6 +197,11 @@ fn code_row(i: usize, code: &InviteCode, narrow: bool, l: Look, cx: &App) -> Any
                 icon_btn(("invite-copy", i), Icon::Copy, format!("Copy {}", code.code))
                     .ink(l.p.muted_foreground)
                     .on_click(move |_, _, cx| copy(value.clone(), "Invite code copied", cx)),
+            )
+            .child(
+                icon_btn(("invite-share", i), Icon::Share, format!("Share {}", code.code))
+                    .ink(l.p.muted_foreground)
+                    .on_click(move |_, _, cx| share(shared.clone(), cx)),
             )
         })
         .into_any_element()
@@ -359,6 +368,7 @@ impl Render for FriendPage {
             Link::Loading => column = column.child(loading(l, reduced(cx)).h(px(224.))),
             Link::Ready(link) => {
                 let copied = link.clone();
+                let shared = format!("Let's talk on Songbird, a private messenger: {link}");
                 // The link carries this account's card: drawn for the person, never read out.
                 column = column
                     .children(qr_code(link, 200., "QR code of your invite link", l))
@@ -382,10 +392,20 @@ impl Render for FriendPage {
                             ),
                     )
                     .child(
-                        button("friend-copy", "Copy link")
-                            .primary()
-                            .icon(Icon::Copy)
-                            .on_click(move |_, _, cx| copy(copied.clone(), "Link copied", cx)),
+                        div()
+                            .flex()
+                            .gap_3()
+                            .child(
+                                button("friend-copy", "Copy link")
+                                    .icon(Icon::Copy)
+                                    .on_click(move |_, _, cx| copy(copied.clone(), "Link copied", cx)),
+                            )
+                            .child(
+                                button("friend-share", "Share…")
+                                    .primary()
+                                    .icon(Icon::Share)
+                                    .on_click(move |_, _, cx| share(shared.clone(), cx)),
+                            ),
                     );
             }
             Link::Refused(why) => {
