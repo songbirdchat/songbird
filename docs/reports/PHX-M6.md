@@ -7,9 +7,8 @@ the threat model, and pass the gate. M6 ends with the owner's approval: nothing 
 **Result: NSH is removed in a commit of its own, after its design sources moved to `design/`.
 The security review found 9 faults worth fixing now and 14 lower ones; all 9 and 8 of the 14 are fixed, and the other 6 are kept with reasons.
 The core, the ffi, the desktop and its crates, the iOS app and the Android app build with no
-compiler warning or lint, and every test passes. One step of the gate still fails: rustfmt, on
-lines unchanged since `a8fd6c6` (on `main` too), left because the owner's rule is never to run
-`cargo fmt` (section 7).** Windows
+compiler warning or lint, every test passes, and the format check passes after the owner's
+`cargo fmt` (`14b9fda`). The whole gate passes (section 7).** Windows
 was not built, and Linux was not driven after the last merges, so desktop parity on those two
 systems is unchecked. Section 6 says what that means for removing NSH.
 
@@ -33,7 +32,9 @@ On `native-retire-nsh`, from `a8fd6c6` (the end of M5):
 | `b193a8f` fix(desktop) | The desktop's 57 clippy lints |
 | `712eacd` fix(ios) | The Swift warnings; finding 6 |
 | `09184b2` fix(android) | The Kotlin warnings; findings 2, 3 and 5 |
-| the last commit, docs | §3.29's rows brought up to date, D-0312, this report's second pass |
+| `350220f` docs | §3.29's rows brought up to date, D-0312, this report's second pass |
+| `14b9fda` style | The owner's `cargo fmt` at the root, in the ffi and in the desktop, which clears the drift inherited from `main` |
+| the last commit, docs | This report's gate after the format pass |
 
 ## 2. Is anything in `apps/ui` still the only implementation?
 
@@ -191,9 +192,9 @@ Still the owner's, as before:
 - approval of `THREAT_MODEL.md` §3.29 and of D-0306;
 - the core items from M5's report, unchanged.
 
-Follow-ups: only the rustfmt drift (section 7). The rest of the first pass's follow-ups (the
-other inherited gate failures, StrongBox, the Web Push secret, the fuzz target) are fixed on this
-branch (D-0312).
+Follow-ups: none from this milestone's code. The first pass's follow-ups (the inherited gate
+failures, StrongBox, the Web Push secret, the fuzz target) are fixed on this branch (D-0312), and
+the rustfmt drift by the owner's `cargo fmt` (`14b9fda`).
 
 ## 7. The gate
 
@@ -204,16 +205,17 @@ codes; "clean" means no warnings.
 | Job (CI) | Step | Result |
 | --- | --- | --- |
 | `checks` (`cargo xtask ci fast`) | workflow policy, push-credential scope | pass |
-| | rustfmt | **fails, inherited** (below) |
+| | rustfmt | pass (after `14b9fda`) |
 | | clippy `--workspace --all-targets -D warnings` | clean |
 | | nextest | 1,210 run, 1,210 pass, 12 skipped (`songbird-e2e` builds and runs) |
 | | doctests, rustdoc `-D warnings` | pass |
 | | `cargo deny check`, `cargo audit --deny warnings`, `cargo vet --locked` | pass |
-| `core` (ffi workspace) | `cargo fmt --check` | **fails, inherited** (`src/android.rs`, `src/lib.rs`) |
+| | smoke (each service's `/readyz`, `/metrics`, a clean SIGTERM) | push, worker, calls and billing pass. Delivery and api couldn't bind their admin ports on this Mac, where the owner's dev backend holds 9101 and 9102; on 9191 and 9192 they pass the same checks |
+| `core` (ffi workspace) | `cargo fmt --check` | pass (after `14b9fda`) |
 | | clippy, and clippy `--features dev-tls`, `-D warnings` | clean |
 | | `cargo deny check` | pass |
 | | `cargo test` | pass, without the compose stack (below) |
-| `desktop` | `cargo fmt --check` | **fails, inherited** (`examples/test_peer.rs` and others) |
+| `desktop` | `cargo fmt --check` | pass (after `14b9fda`) |
 | | `cargo build --locked --examples` | builds |
 | | clippy `--all-targets -D warnings` | clean |
 | | `cargo test`, `cargo deny check` | pass |
@@ -226,13 +228,6 @@ codes; "clean" means no warnings.
 
 **Left:**
 
-- **rustfmt.** The root's `cargo fmt --all -- --check`, the ffi's and the desktop's fail on lines
-  unchanged since `a8fd6c6`, and fail the same way on `main`: `services/api/src/lib.rs`,
-  `crates/router/tests/valkey_live.rs`, `crates/session/src/{calls,chats,crash,help,leaving,lib,media,push}.rs`,
-  the ffi's `android.rs` and `lib.rs`, and many of the desktop's files. The owner's rule is never
-  to run `cargo fmt`, so they are not reformatted here; running `cargo fmt --all` at the root, in
-  `crates/songbird-ffi` and in `apps/desktop` clears them, and is the owner's call. Because
-  `cargo xtask ci fast` stops at rustfmt, its later steps were run one by one (above).
 - **The compose-backed core tests** (CI's `core` job against SurrealDB, Iggy, Valkey, RustFS and
   LiveKit) need `.env`, which agents don't read. The ffi's tests ran without the stack, which
   skips the stack's tests.
