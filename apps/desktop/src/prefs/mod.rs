@@ -39,6 +39,7 @@ pub fn stop_tone() {
 
 mod appearance;
 mod chats;
+mod contacts;
 mod notifications;
 mod pages;
 mod parts;
