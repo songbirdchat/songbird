@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, FontWeight, Global,
-    Role, SharedString, Window, div, prelude::*, px,
+    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, FontWeight, Global, Role,
+    SharedString, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 
@@ -76,7 +76,11 @@ pub fn layer(inset: f32, window: &Window, cx: &mut App) -> Option<impl IntoEleme
         .max_w(px(420.))
         .px_4()
         .py(px(10.))
-        .rounded(px(if l.skin == dt::Skin::Fluent { 8. } else { dt::RADIUS_FULL }))
+        .rounded(px(if l.skin == dt::Skin::Fluent {
+            8.
+        } else {
+            dt::RADIUS_FULL
+        }))
         .bg(c(l.p.foreground))
         .shadow(shadow(l.p.foreground, 0.18, 4., 12.))
         .text_size(px(dt::font::BODY_DESKTOP))

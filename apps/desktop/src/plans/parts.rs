@@ -2,16 +2,14 @@
 //! card's heading, copying, and the states of a page that waits for the core.
 
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Div, FontWeight, Role, SharedString, Stateful, div,
-    prelude::*, px,
+    AnyElement, App, ClipboardItem, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*,
+    px,
 };
 use songbird_design_tokens as dt;
 
-use crate::design::parts::Spoken as _;
 use crate::design::avatar::{hue, initials};
-use crate::design::{
-    Icon, Look, button, c, field, icon, muted, said, spinner, text, title, toast,
-};
+use crate::design::parts::Spoken as _;
+use crate::design::{Icon, Look, button, c, field, icon, muted, said, spinner, text, title, toast};
 
 /// A line with a small glyph before it, read as one sentence.
 pub fn bullet(glyph: Icon, ink: dt::Rgba, line: &'static str, l: Look) -> Stateful<Div> {
@@ -22,11 +20,20 @@ pub fn bullet(glyph: Icon, ink: dt::Rgba, line: &'static str, l: Look) -> Statef
         .items_start()
         .gap_2()
         .child(div().pt(px(2.)).child(icon(glyph, 14., ink)))
-        .child(text(line, dt::font::SMALL, 18., l.p.foreground).flex_1().min_w_0())
+        .child(
+            text(line, dt::font::SMALL, 18., l.p.foreground)
+                .flex_1()
+                .min_w_0(),
+        )
 }
 
 /// A row stating a value: not pressable, so no chevron. Read as "name, value".
-pub fn info_row(id: &'static str, name: &'static str, value: impl Into<SharedString>, l: Look) -> AnyElement {
+pub fn info_row(
+    id: &'static str,
+    name: &'static str,
+    value: impl Into<SharedString>,
+    l: Look,
+) -> AnyElement {
     let value: SharedString = value.into();
     div()
         .id(id)
@@ -37,8 +44,17 @@ pub fn info_row(id: &'static str, name: &'static str, value: impl Into<SharedStr
         .gap_3()
         .px_4()
         .py_2()
-        .child(text(name, dt::font::BODY_DESKTOP, 20., l.p.foreground).flex_1().min_w_0())
-        .child(text(value, dt::font::BODY_DESKTOP, 20., l.p.muted_foreground))
+        .child(
+            text(name, dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                .flex_1()
+                .min_w_0(),
+        )
+        .child(text(
+            value,
+            dt::font::BODY_DESKTOP,
+            20.,
+            l.p.muted_foreground,
+        ))
         .into_any_element()
 }
 
@@ -234,7 +250,10 @@ mod tests {
             sentence("that isn't a Songbird family link"),
             "That isn't a Songbird family link."
         );
-        assert_eq!(sentence("Your plan already renews."), "Your plan already renews.");
+        assert_eq!(
+            sentence("Your plan already renews."),
+            "Your plan already renews."
+        );
         assert_eq!(sentence(" "), "Something went wrong. Try again.");
     }
 }

@@ -31,13 +31,18 @@ pub fn confirm(
     // device's check out of it: then only the passcode proves it is them.
     if biometric(cx).is_some() && (!locks || device_unlocks) {
         let asked = reason.to_owned();
-        authenticate(reason, window.window_handle(), cx, move |result, window, cx| {
-            if result.is_ok() {
-                then(true, window, cx);
-            } else {
-                by_passcode(asked, true, then, window, cx);
-            }
-        });
+        authenticate(
+            reason,
+            window.window_handle(),
+            cx,
+            move |result, window, cx| {
+                if result.is_ok() {
+                    then(true, window, cx);
+                } else {
+                    by_passcode(asked, true, then, window, cx);
+                }
+            },
+        );
         return;
     }
     by_passcode(reason.to_owned(), false, then, window, cx);

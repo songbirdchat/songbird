@@ -12,7 +12,9 @@ use super::entry::{Entry, Try};
 use super::parts::{cells, clear, passcode_field, run_in, status_line, whole};
 use super::state::{authenticate, biometric, find_biometric, lock};
 use crate::core::model::{AppModel, attempt, model, run};
-use crate::design::{INSET_PLAIN, Icon, footnote, group, hero_icon, look, row, section_title, toast};
+use crate::design::{
+    INSET_PLAIN, Icon, footnote, group, hero_icon, look, row, section_title, toast,
+};
 use crate::shell::nav;
 use crate::shell::page::page;
 
@@ -122,7 +124,9 @@ impl Render for AppLock {
         let on = self.on.unwrap_or(settings.app_lock);
         let mut first = vec![
             row("app-lock-passcode", "Lock with a passcode")
-                .subtitle("Songbird asks for six digits when you open it. They stay on this device.")
+                .subtitle(
+                    "Songbird asks for six digits when you open it. They stay on this device.",
+                )
                 .switch(on)
                 .on_click(move |_, window, cx| {
                     if on {
@@ -137,7 +141,9 @@ impl Render for AppLock {
             let chosen = settings.app_lock_biometrics;
             first.push(
                 row("app-lock-device", format!("Unlock with {}", kind.label()))
-                    .subtitle("Your passcode still opens Songbird, and is needed after too many tries.")
+                    .subtitle(
+                        "Your passcode still opens Songbird, and is needed after too many tries.",
+                    )
                     .switch(chosen)
                     .disabled(self.asking)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -146,7 +152,11 @@ impl Render for AppLock {
                     .into_any_element(),
             );
         }
-        let mut body = div().flex().flex_col().pt_4().child(group(first, INSET_PLAIN, l));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .pt_4()
+            .child(group(first, INSET_PLAIN, l));
         if on {
             let after = [
                 (LockAfter::Immediately, "Immediately"),
@@ -174,13 +184,15 @@ impl Render for AppLock {
                 ))
                 .child(div().h_5())
                 .child(group(
-                    [row("app-lock-cover", "Hide Songbird when it isn't in front")
-                        .subtitle("Covers the window while you use another app.")
-                        .switch(settings.hide_in_switcher)
-                        .on_click(move |_, _, cx| {
-                            set(cx, |s| s.hide_in_switcher = !settings.hide_in_switcher);
-                        })
-                        .into_any_element()],
+                    [
+                        row("app-lock-cover", "Hide Songbird when it isn't in front")
+                            .subtitle("Covers the window while you use another app.")
+                            .switch(settings.hide_in_switcher)
+                            .on_click(move |_, _, cx| {
+                                set(cx, |s| s.hide_in_switcher = !settings.hide_in_switcher);
+                            })
+                            .into_any_element(),
+                    ],
                     INSET_PLAIN,
                     l,
                 ));
@@ -287,7 +299,11 @@ impl Render for SetPasscode {
                 false,
             )
         };
-        let label = if self.first.is_some() { "Passcode, again" } else { "New passcode" };
+        let label = if self.first.is_some() {
+            "Passcode, again"
+        } else {
+            "New passcode"
+        };
         let body = div()
             .px_6()
             .py_8()
@@ -297,8 +313,21 @@ impl Render for SetPasscode {
             .gap_4()
             .child(hero_icon(Icon::Lock, l))
             .child(cells(&self.field, label, self.mismatch, l, window, cx))
-            .child(div().max_w_80().child(status_line("set-passcode-status", status, None, problem, l)));
-        page("app-lock-set", "Set a passcode", Vec::new(), body, window, cx)
+            .child(div().max_w_80().child(status_line(
+                "set-passcode-status",
+                status,
+                None,
+                problem,
+                l,
+            )));
+        page(
+            "app-lock-set",
+            "Set a passcode",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -340,6 +369,13 @@ impl Render for TurnOff {
             .gap_4()
             .child(hero_icon(Icon::Unlock, l))
             .child(self.entry.clone());
-        page("app-lock-off", "Turn off app lock", Vec::new(), body, window, cx)
+        page(
+            "app-lock-off",
+            "Turn off app lock",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }

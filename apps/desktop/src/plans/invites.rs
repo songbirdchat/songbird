@@ -17,8 +17,8 @@ use crate::core::model::{AppModel, model, run};
 use crate::design::parts::Spoken as _;
 use crate::design::qr::qr_code;
 use crate::design::{
-    INSET_TILE, Icon, Look, Tone, avatar, banner, button, c, card, footnote, group, icon,
-    icon_btn, icon_tile, look, muted, row, section_title, small, text,
+    INSET_TILE, Icon, Look, Tone, avatar, banner, button, c, card, footnote, group, icon, icon_btn,
+    icon_tile, look, muted, row, section_title, small, text,
 };
 use crate::shell::nav;
 use crate::shell::page::page;
@@ -60,7 +60,9 @@ impl Counts {
 
 /// Reads the codes (the core makes new ones up to the allowance, five unused at most), then
 /// what the server would still allow.
-async fn read(core: std::sync::Arc<songbird_session::Core>) -> Result<(Vec<InviteCode>, u64), CoreError> {
+async fn read(
+    core: std::sync::Arc<songbird_session::Core>,
+) -> Result<(Vec<InviteCode>, u64), CoreError> {
     let codes = core.invite_codes().await?;
     let allowance = core.invite_allowance().await?.allowance;
     Ok((codes, allowance))
@@ -150,7 +152,11 @@ fn two_lines(code: &str) -> (String, Option<String>) {
 /// isn't.
 fn code_row(i: usize, code: &InviteCode, narrow: bool, l: Look, cx: &App) -> AnyElement {
     let mono = cx.theme().mono_font_family.clone();
-    let ink = if code.used { l.p.muted_foreground } else { l.p.foreground };
+    let ink = if code.used {
+        l.p.muted_foreground
+    } else {
+        l.p.foreground
+    };
     let line = |content: String| {
         text(content, dt::font::BODY_DESKTOP, 20., ink)
             .font_family(mono.clone())
@@ -174,7 +180,10 @@ fn code_row(i: usize, code: &InviteCode, narrow: bool, l: Look, cx: &App) -> Any
         .gap_3()
         .px_4()
         .py_2()
-        .child(icon_tile(if code.used { Icon::Check } else { Icon::Gift }, l))
+        .child(icon_tile(
+            if code.used { Icon::Check } else { Icon::Gift },
+            l,
+        ))
         .child(
             div()
                 .id(("invite-code", i))
@@ -194,14 +203,22 @@ fn code_row(i: usize, code: &InviteCode, narrow: bool, l: Look, cx: &App) -> Any
         )
         .when(!code.used, |el| {
             el.child(
-                icon_btn(("invite-copy", i), Icon::Copy, format!("Copy {}", code.code))
-                    .ink(l.p.muted_foreground)
-                    .on_click(move |_, _, cx| copy(value.clone(), "Invite code copied", cx)),
+                icon_btn(
+                    ("invite-copy", i),
+                    Icon::Copy,
+                    format!("Copy {}", code.code),
+                )
+                .ink(l.p.muted_foreground)
+                .on_click(move |_, _, cx| copy(value.clone(), "Invite code copied", cx)),
             )
             .child(
-                icon_btn(("invite-share", i), Icon::Share, format!("Share {}", code.code))
-                    .ink(l.p.muted_foreground)
-                    .on_click(move |_, _, cx| share(shared.clone(), cx)),
+                icon_btn(
+                    ("invite-share", i),
+                    Icon::Share,
+                    format!("Share {}", code.code),
+                )
+                .ink(l.p.muted_foreground)
+                .on_click(move |_, _, cx| share(shared.clone(), cx)),
             )
         })
         .into_any_element()
@@ -212,22 +229,27 @@ impl Render for InvitesPage {
         let l = look(window, cx);
         let narrow = !is_wide(window);
         let weak = cx.weak_entity();
-        let summary = card(l).flex().items_center().gap_3().child(icon_tile(Icon::Gift, l)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(card_heading(
-                    "invites-left",
-                    self.left_title(),
-                    dt::font::TITLE,
-                    FontWeight::SEMIBOLD,
-                    l,
-                ))
-                .child(small(self.joined_line(), l)),
-        );
+        let summary = card(l)
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(icon_tile(Icon::Gift, l))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(card_heading(
+                        "invites-left",
+                        self.left_title(),
+                        dt::font::TITLE,
+                        FontWeight::SEMIBOLD,
+                        l,
+                    ))
+                    .child(small(self.joined_line(), l)),
+            );
         let codes: AnyElement = if !self.counts.codes.is_empty() {
             group(
                 self.counts
@@ -255,18 +277,23 @@ impl Render for InvitesPage {
         } else {
             loading(l, reduced(cx)).into_any_element()
         };
-        let mut body = div().flex().flex_col().child(div().px_4().pt_4().child(summary));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .child(div().px_4().pt_4().child(summary));
         if self.has_link {
-            body = body.child(section_title("Your invite link", l)).child(group(
-                [row("invites-link", "Invite with your link")
-                    .tile(Icon::Link)
-                    .subtitle("When they join, a chat with you is waiting for them")
-                    .chevron()
-                    .on_click(|_, window, cx| open_friend(window, cx))
-                    .into_any_element()],
-                INSET_TILE,
-                l,
-            ));
+            body = body
+                .child(section_title("Your invite link", l))
+                .child(group(
+                    [row("invites-link", "Invite with your link")
+                        .tile(Icon::Link)
+                        .subtitle("When they join, a chat with you is waiting for them")
+                        .chevron()
+                        .on_click(|_, window, cx| open_friend(window, cx))
+                        .into_any_element()],
+                    INSET_TILE,
+                    l,
+                ));
         }
         let body = body
             .child(section_title("Your invite codes", l))
@@ -398,7 +425,9 @@ impl Render for FriendPage {
                             .child(
                                 button("friend-copy", "Copy link")
                                     .icon(Icon::Copy)
-                                    .on_click(move |_, _, cx| copy(copied.clone(), "Link copied", cx)),
+                                    .on_click(move |_, _, cx| {
+                                        copy(copied.clone(), "Link copied", cx)
+                                    }),
                             )
                             .child(
                                 button("friend-share", "Share…")
@@ -463,7 +492,10 @@ mod tests {
     fn a_long_code_splits_at_a_hyphen() {
         assert_eq!(
             two_lines("AAAA-BBBB-CCCC-DDDD-EEEE-FFFF"),
-            ("AAAA-BBBB-CCCC-".to_owned(), Some("DDDD-EEEE-FFFF".to_owned()))
+            (
+                "AAAA-BBBB-CCCC-".to_owned(),
+                Some("DDDD-EEEE-FFFF".to_owned())
+            )
         );
         assert_eq!(
             two_lines("AAAA-BBBB-CCCC"),

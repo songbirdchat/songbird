@@ -12,7 +12,9 @@ use gpui_kit::{
     px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{ChatItem, ChatKind, CoreError, MUTED_ALWAYS, MessageBody, MessageItem, Status, preview};
+use songbird_session::{
+    ChatItem, ChatKind, CoreError, MUTED_ALWAYS, MessageBody, MessageItem, Status, preview,
+};
 
 use super::ink::Ink;
 use super::parts::first_name;
@@ -21,8 +23,8 @@ use super::view::Conversation;
 use crate::core::model::{attempt, core, run, send};
 use crate::design::time::now_ms;
 use crate::design::{
-    CONTENT_MAX_W, Icon, Look, avatar, button, c, capsule, icon, icon_btn, popup, ring, text, toast,
-    wash,
+    CONTENT_MAX_W, Icon, Look, avatar, button, c, capsule, icon, icon_btn, popup, ring, text,
+    toast, wash,
 };
 use crate::shell::nav;
 
@@ -135,25 +137,38 @@ impl Conversation {
             self.write(&aside, window, cx);
             if written != was {
                 let target = name(&editing);
-                self.act(Some(target), "Couldn't edit the message", cx, move |core| async move {
-                    core.edit(chat, target.1, written).await
-                });
+                self.act(
+                    Some(target),
+                    "Couldn't edit the message",
+                    cx,
+                    move |core| async move { core.edit(chat, target.1, written).await },
+                );
             }
         } else {
             let reply = self.reply.take().map(|m| name(&m));
             self.write("", window, cx);
             self.unread = None;
-            self.act(None, "Couldn't send the message", cx, move |core| async move {
-                let sent = core.send_text(chat, written, reply).await;
-                let _saved = core.set_draft(chat, String::new()).await;
-                sent
-            });
+            self.act(
+                None,
+                "Couldn't send the message",
+                cx,
+                move |core| async move {
+                    let sent = core.send_text(chat, written, reply).await;
+                    let _saved = core.set_draft(chat, String::new()).await;
+                    sent
+                },
+            );
         }
         self.jump_to_latest(cx);
     }
 
     /// Starts a reply to a message.
-    pub(super) fn start_reply(&mut self, target: Name, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_reply(
+        &mut self,
+        target: Name,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_send(cx) {
             return;
         }
@@ -168,7 +183,8 @@ impl Conversation {
             self.write(&aside, window, cx);
         }
         self.reply = Some(message);
-        self.composer.update(cx, |state, cx| state.focus(window, cx));
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
@@ -182,7 +198,10 @@ impl Conversation {
             return;
         };
         if !editable(&message) {
-            toast::show("A message can be edited for 15 minutes after it is sent.", cx);
+            toast::show(
+                "A message can be edited for 15 minutes after it is sent.",
+                cx,
+            );
             return;
         }
         if self.editing.is_none() {
@@ -213,7 +232,14 @@ impl Conversation {
         if !in_composer || self.editing.is_some() || !self.written(cx).is_empty() {
             return false;
         }
-        let Some(last) = self.items.iter().rev().find(|m| m.mine).filter(|m| editable(m)).map(name) else {
+        let Some(last) = self
+            .items
+            .iter()
+            .rev()
+            .find(|m| m.mine)
+            .filter(|m| editable(m))
+            .map(name)
+        else {
             return false;
         };
         self.start_edit(last, window, cx);
@@ -229,9 +255,15 @@ impl Conversation {
         let caret = state.cursor().min(text.len());
         let before = text.get(..caret)?;
         let at = before.rfind('@')?;
-        let starts_word = before.get(..at)?.chars().next_back().is_none_or(char::is_whitespace);
+        let starts_word = before
+            .get(..at)?
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace);
         let query = before.get(at + 1..)?;
-        let fits = query.chars().all(|ch| ch.is_alphanumeric() || ch == '.' || ch == '_');
+        let fits = query
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || ch == '.' || ch == '_');
         (starts_word && fits).then(|| (at, query.to_lowercase()))
     }
 
@@ -250,7 +282,11 @@ impl Conversation {
             .filter(|m| !m.me)
             .filter_map(|m| {
                 let username = self.usernames.get(&m.account)?.clone();
-                let name = if m.name.is_empty() { username.clone() } else { m.name.clone() };
+                let name = if m.name.is_empty() {
+                    username.clone()
+                } else {
+                    m.name.clone()
+                };
                 let (lower_name, lower_user) = (name.to_lowercase(), username.to_lowercase());
                 let rank = if lower_user.starts_with(&query) || lower_name.starts_with(&query) {
                     0
@@ -265,7 +301,11 @@ impl Conversation {
             })
             .collect();
         found.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
-        found.into_iter().take(MENTION_ROWS).map(|(_, id, name, user)| (id, name, user)).collect()
+        found
+            .into_iter()
+            .take(MENTION_ROWS)
+            .map(|(_, id, name, user)| (id, name, user))
+            .collect()
     }
 
     /// Opens, keeps or closes the mention's choices as the words change (GAP-17).
@@ -280,7 +320,13 @@ impl Conversation {
                 let members: Vec<[u8; 16]> = self
                     .group
                     .as_ref()
-                    .map(|g| g.members.iter().filter(|m| !m.me).map(|m| m.account).collect())
+                    .map(|g| {
+                        g.members
+                            .iter()
+                            .filter(|m| !m.me)
+                            .map(|m| m.account)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 for member in members {
                     if !self.usernames.contains_key(&member) {
@@ -288,7 +334,10 @@ impl Conversation {
                         self.learn_name(member, cx);
                     }
                 }
-                let lit = self.mention.filter(|(was, _)| *was == at).map_or(0, |(_, lit)| lit);
+                let lit = self
+                    .mention
+                    .filter(|(was, _)| *was == at)
+                    .map_or(0, |(_, lit)| lit);
                 self.mention = Some((at, lit));
             }
             None => self.mention = None,
@@ -296,7 +345,12 @@ impl Conversation {
     }
 
     /// A key while a mention's choices show. Says whether it was theirs.
-    pub(super) fn mention_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn mention_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let choices = self.mention_choices(cx);
         let Some((at, lit)) = self.mention else {
             return false;
@@ -341,34 +395,45 @@ impl Conversation {
         }
         let count = choices.len();
         let lit = lit.min(count - 1);
-        let rows: Vec<AnyElement> = choices
-            .into_iter()
-            .enumerate()
-            .map(|(i, (id, name, username))| {
-                let picked = username.clone();
-                div()
-                    .id(("mention", i))
-                    .role(Role::ListBoxOption)
-                    .aria_label(SharedString::from(format!("Mention {name}, @{username}")))
-                    .aria_selected(i == lit)
-                    .aria_position_in_set(i + 1)
-                    .aria_size_of_set(count)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| this.put_mention(&picked, window, cx)))
-                    .h(px(40.))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(l.r.control))
-                    .when(i == lit, |el| el.bg(c(l.p.accent)))
-                    .hover(move |s| s.bg(c(l.p.accent)))
-                    .child(avatar(id, &name, 28., l, cx))
-                    .child(text(name, dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
-                    .child(text(format!("@{username}"), dt::font::SMALL, 18., l.p.muted_foreground).truncate())
-                    .into_any_element()
-            })
-            .collect();
+        let rows: Vec<AnyElement> =
+            choices
+                .into_iter()
+                .enumerate()
+                .map(|(i, (id, name, username))| {
+                    let picked = username.clone();
+                    div()
+                        .id(("mention", i))
+                        .role(Role::ListBoxOption)
+                        .aria_label(SharedString::from(format!("Mention {name}, @{username}")))
+                        .aria_selected(i == lit)
+                        .aria_position_in_set(i + 1)
+                        .aria_size_of_set(count)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.put_mention(&picked, window, cx)
+                        }))
+                        .h(px(40.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .rounded(px(l.r.control))
+                        .when(i == lit, |el| el.bg(c(l.p.accent)))
+                        .hover(move |s| s.bg(c(l.p.accent)))
+                        .child(avatar(id, &name, 28., l, cx))
+                        .child(text(name, dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
+                        .child(
+                            text(
+                                format!("@{username}"),
+                                dt::font::SMALL,
+                                18.,
+                                l.p.muted_foreground,
+                            )
+                            .truncate(),
+                        )
+                        .into_any_element()
+                })
+                .collect();
         Some(
             popup(l, l.r.card)
                 .id("mentions")
@@ -385,7 +450,15 @@ impl Conversation {
     // ---------------------------------------------------------------- the foot
 
     /// What sits under the messages.
-    pub(super) fn foot(&mut self, chat: &ChatItem, ink: Ink, l: Look, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn foot(
+        &mut self,
+        chat: &ChatItem,
+        ink: Ink,
+        l: Look,
+        wide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let inset = if wide { 12. } else { 8. };
         let frame = |inner: AnyElement| {
             div()
@@ -395,7 +468,15 @@ impl Conversation {
                 .px(px(inset))
                 .pb(px(inset))
                 .pt(px(4.))
-                .child(div().w_full().max_w(px(CONTENT_MAX_W)).flex().flex_col().gap(px(6.)).child(inner))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(CONTENT_MAX_W))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(inner),
+                )
                 .into_any_element()
         };
         if chat.request {
@@ -448,7 +529,9 @@ impl Conversation {
                 bar(l)
                     .justify_center()
                     .child(icon(Icon::Megaphone, 16., l.p.muted_foreground))
-                    .child(said_line("admins-only", "Only admins can send messages.", l).flex_none())
+                    .child(
+                        said_line("admins-only", "Only admins can send messages.", l).flex_none(),
+                    )
                     .into_any_element(),
             );
         }
@@ -486,7 +569,11 @@ impl Conversation {
                 .child(icon(
                     if editing { Icon::Check } else { Icon::Send },
                     18.,
-                    if empty { l.p.muted_foreground } else { l.p.primary_foreground },
+                    if empty {
+                        l.p.muted_foreground
+                    } else {
+                        l.p.primary_foreground
+                    },
                 ))
                 .into_any_element()
         };
@@ -498,10 +585,9 @@ impl Conversation {
             .items_end()
             .gap_1()
             .p(px(pad))
-            .child(
-                icon_btn("composer-attach", Icon::Plus, "Attach")
-                    .on_click(move |event, window, cx| crate::rich::attach_menu(id, event.position(), window, cx)),
-            )
+            .child(icon_btn("composer-attach", Icon::Plus, "Attach").on_click(
+                move |event, window, cx| crate::rich::attach_menu(id, event.position(), window, cx),
+            ))
             .child(
                 div()
                     .flex_1()
@@ -510,12 +596,15 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .text_size(px(dt::font::BODY_DESKTOP))
-                    .child(Textarea::new(&self.composer).appearance(false).aria_label("Message")),
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .aria_label("Message"),
+                    ),
             )
-            .child(
-                icon_btn("composer-emoji", Icon::Smile, "Emoji")
-                    .on_click(move |event, window, cx| crate::rich::picker(id, event.position(), window, cx)),
-            )
+            .child(icon_btn("composer-emoji", Icon::Smile, "Emoji").on_click(
+                move |event, window, cx| crate::rich::picker(id, event.position(), window, cx),
+            ))
             .child(trailing);
         div()
             .flex()
@@ -568,14 +657,24 @@ impl Conversation {
                 .border_1()
                 .border_color(c(l.p.capsule_border))
                 .bg(c(l.p.capsule))
-                .child(div().w(px(3.)).h(px(30.)).flex_none().rounded_full().bg(c(l.p.primary)))
+                .child(
+                    div()
+                        .w(px(3.))
+                        .h(px(30.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(c(l.p.primary)),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(text(title, dt::font::CAPTION, 16., l.p.primary).font_weight(FontWeight::SEMIBOLD))
+                        .child(
+                            text(title, dt::font::CAPTION, 16., l.p.primary)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
                         .child(text(words, dt::font::SMALL, 18., l.p.muted_foreground).truncate()),
                 )
                 .child(

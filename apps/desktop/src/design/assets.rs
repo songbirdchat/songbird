@@ -29,14 +29,38 @@ pub const TICK_FAILED: &str = "parts/tick-failed.svg";
 
 const PARTS: [(&str, &[u8]); 9] = [
     (SPINNER, include_bytes!("../../assets/parts/spinner.svg")),
-    (TICK_SENDING, include_bytes!("../../assets/parts/tick-sending.svg")),
-    (TICK_SENT, include_bytes!("../../assets/parts/tick-sent.svg")),
-    (TICK_DELIVERED, include_bytes!("../../assets/parts/tick-delivered.svg")),
-    (TICK_READ_DISC, include_bytes!("../../assets/parts/tick-read-disc.svg")),
-    (TICK_READ_MARKS, include_bytes!("../../assets/parts/tick-read-marks.svg")),
-    (TICK_PLAYED_DISC, include_bytes!("../../assets/parts/tick-played-disc.svg")),
-    (TICK_PLAYED_MARKS, include_bytes!("../../assets/parts/tick-played-marks.svg")),
-    (TICK_FAILED, include_bytes!("../../assets/parts/tick-failed.svg")),
+    (
+        TICK_SENDING,
+        include_bytes!("../../assets/parts/tick-sending.svg"),
+    ),
+    (
+        TICK_SENT,
+        include_bytes!("../../assets/parts/tick-sent.svg"),
+    ),
+    (
+        TICK_DELIVERED,
+        include_bytes!("../../assets/parts/tick-delivered.svg"),
+    ),
+    (
+        TICK_READ_DISC,
+        include_bytes!("../../assets/parts/tick-read-disc.svg"),
+    ),
+    (
+        TICK_READ_MARKS,
+        include_bytes!("../../assets/parts/tick-read-marks.svg"),
+    ),
+    (
+        TICK_PLAYED_DISC,
+        include_bytes!("../../assets/parts/tick-played-disc.svg"),
+    ),
+    (
+        TICK_PLAYED_MARKS,
+        include_bytes!("../../assets/parts/tick-played-marks.svg"),
+    ),
+    (
+        TICK_FAILED,
+        include_bytes!("../../assets/parts/tick-failed.svg"),
+    ),
 ];
 
 /// The app's assets: Songbird's own first, then the component library's.

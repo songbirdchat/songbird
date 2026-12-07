@@ -12,7 +12,10 @@ pub enum Access {
     /// The system hasn't asked the person yet: it asks at the device's first use.
     #[cfg_attr(
         not(target_os = "macos"),
-        expect(dead_code, reason = "only macOS asks per app; elsewhere access is Allowed")
+        expect(
+            dead_code,
+            reason = "only macOS asks per app; elsewhere access is Allowed"
+        )
     )]
     NotAsked,
     /// The person, or a policy, said no.
@@ -164,7 +167,10 @@ mod mac {
             // SAFETY: an `AVCaptureDevice`'s `uniqueID` and `localizedName` are strings.
             let (id, name): (Retained<NSString>, Retained<NSString>) =
                 unsafe { (msg_send![d, uniqueID], msg_send![d, localizedName]) };
-            CameraInfo { id: id.to_string(), name: name.to_string() }
+            CameraInfo {
+                id: id.to_string(),
+                name: name.to_string(),
+            }
         };
         // SAFETY: both class methods take a media type; one answers an array of devices, the
         // other a device or nil.
@@ -260,7 +266,9 @@ mod mac {
             // to the class or object it belongs to with the argument types it declares.
             unsafe {
                 let device: Option<Retained<AnyObject>> = match id {
-                    Some(id) => msg_send![device_class, deviceWithUniqueID: &*NSString::from_str(id)],
+                    Some(id) => {
+                        msg_send![device_class, deviceWithUniqueID: &*NSString::from_str(id)]
+                    }
                     None => msg_send![device_class, defaultDeviceWithMediaType: AVMediaTypeVideo],
                 };
                 let device = device?;
@@ -286,7 +294,10 @@ mod mac {
                     let starting = starting;
                     let () = msg_send![&*starting.0, startRunning];
                 });
-                Some(Self { session, _receiver: receiver })
+                Some(Self {
+                    session,
+                    _receiver: receiver,
+                })
             }
         }
     }
@@ -314,7 +325,8 @@ mod mac {
         // SAFETY: AVFoundation's documented set-up of a session and a video data output.
         unsafe {
             let session: Retained<AnyObject> = msg_send![AnyClass::get(c"AVCaptureSession")?, new];
-            let fits: bool = msg_send![&*session, canSetSessionPreset: AVCaptureSessionPreset1280x720];
+            let fits: bool =
+                msg_send![&*session, canSetSessionPreset: AVCaptureSessionPreset1280x720];
             if fits {
                 let () = msg_send![&*session, setSessionPreset: AVCaptureSessionPreset1280x720];
             }
@@ -420,16 +432,36 @@ mod mac {
                 let (_session, _output, receiver) = pipeline(frames).expect("AVFoundation");
                 let mut image = std::ptr::null_mut();
                 assert_eq!(
-                    CVPixelBufferCreate(std::ptr::null(), 64, 48, BGRA, std::ptr::null(), &mut image),
+                    CVPixelBufferCreate(
+                        std::ptr::null(),
+                        64,
+                        48,
+                        BGRA,
+                        std::ptr::null(),
+                        &mut image
+                    ),
                     0
                 );
                 let mut format = std::ptr::null_mut();
                 assert_eq!(
-                    CMVideoFormatDescriptionCreateForImageBuffer(std::ptr::null(), image, &mut format),
+                    CMVideoFormatDescriptionCreateForImageBuffer(
+                        std::ptr::null(),
+                        image,
+                        &mut format
+                    ),
                     0
                 );
-                let at = || Time { value: 0, timescale: 30, flags: 1, epoch: 0 };
-                let timing = Timing { duration: at(), presentation: at(), decode: at() };
+                let at = || Time {
+                    value: 0,
+                    timescale: 30,
+                    flags: 1,
+                    epoch: 0,
+                };
+                let timing = Timing {
+                    duration: at(),
+                    presentation: at(),
+                    decode: at(),
+                };
                 let mut sample = std::ptr::null_mut();
                 assert_eq!(
                     CMSampleBufferCreateReadyWithImageBuffer(

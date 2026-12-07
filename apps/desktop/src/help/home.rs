@@ -127,17 +127,23 @@ impl Render for HelpPage {
         let standing = self.model.read(cx).plan.standing;
         let tickets = self.requests.read(cx).tickets.clone();
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .flex()
-                    .child(search_field(&self.search, "Search help", l)),
-            )
-            .child(section_title(if searching { "Results" } else { "Popular articles" }, l));
+        let mut body =
+            div()
+                .flex()
+                .flex_col()
+                .child(div().px_4().pt_3().flex().child(search_field(
+                    &self.search,
+                    "Search help",
+                    l,
+                )))
+                .child(section_title(
+                    if searching {
+                        "Results"
+                    } else {
+                        "Popular articles"
+                    },
+                    l,
+                ));
         if found.is_empty() {
             body = body.child(empty_state(
                 Icon::Search,

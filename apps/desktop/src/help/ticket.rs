@@ -2,16 +2,14 @@
 //! all). What the person wrote shows as sent: it was sealed to support's key, so this
 //! computer can't read it back.
 
-use gpui_kit::{
-    AnyElement, App, Context, FontWeight, SharedString, Window, div, prelude::*, px,
-};
+use gpui_kit::{AnyElement, App, Context, FontWeight, SharedString, Window, div, prelude::*, px};
 use songbird_design_tokens as dt;
 use songbird_session::{CoreError, Ticket, TicketMessage};
 
 use super::home::kind_title;
 use crate::core::model::run;
-use crate::design::parts::Spoken as _;
 use crate::design::overlay;
+use crate::design::parts::Spoken as _;
 use crate::design::{
     INSET_TILE, Icon, Look, c, footnote, group, icon_btn, look, row, small, text, toast,
 };
@@ -132,7 +130,11 @@ fn bubble(i: usize, message: &TicketMessage, l: Look) -> AnyElement {
                 who,
                 dt::font::CAPTION,
                 16.,
-                if message.from_support { l.p.primary } else { l.p.muted_foreground },
+                if message.from_support {
+                    l.p.primary
+                } else {
+                    l.p.muted_foreground
+                },
             )
             .font_weight(FontWeight::SEMIBOLD),
         )
@@ -159,10 +161,11 @@ impl Render for TicketPage {
             );
             if !messages.iter().any(|m| m.from_support) {
                 thread = thread.child(
-                    div().pt_2().flex().justify_center().child(small(
-                        "No reply yet. We'll answer here.",
-                        l,
-                    )),
+                    div()
+                        .pt_2()
+                        .flex()
+                        .justify_center()
+                        .child(small("No reply yet. We'll answer here.", l)),
                 );
             }
             body = body.child(thread);
@@ -182,24 +185,31 @@ impl Render for TicketPage {
         body = body
             .child(
                 div().pt_6().child(group(
-                    [row("request-close", if self.closing { "Closing…" } else { "Close request" })
-                        .tile(Icon::Trash)
-                        .danger()
-                        .disabled(self.closing)
-                        .on_click(move |_, window, cx| {
-                            let weak = weak.clone();
-                            overlay::confirm(
-                                "Close this request?",
-                                "It's deleted with its replies, for you and for support.",
-                                "Close request",
-                                window,
-                                cx,
-                                move |_, cx| {
-                                    let _gone = weak.update(cx, |this, cx| this.close(cx));
-                                },
-                            );
-                        })
-                        .into_any_element()],
+                    [row(
+                        "request-close",
+                        if self.closing {
+                            "Closing…"
+                        } else {
+                            "Close request"
+                        },
+                    )
+                    .tile(Icon::Trash)
+                    .danger()
+                    .disabled(self.closing)
+                    .on_click(move |_, window, cx| {
+                        let weak = weak.clone();
+                        overlay::confirm(
+                            "Close this request?",
+                            "It's deleted with its replies, for you and for support.",
+                            "Close request",
+                            window,
+                            cx,
+                            move |_, cx| {
+                                let _gone = weak.update(cx, |this, cx| this.close(cx));
+                            },
+                        );
+                    })
+                    .into_any_element()],
                     INSET_TILE,
                     l,
                 )),

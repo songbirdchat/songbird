@@ -19,8 +19,8 @@ use songbird_session::{ChatItem, ChatKind, CoreError, Found, SavedContact};
 use super::announce;
 use super::keys::{self, Command};
 use crate::core::model::{model, run, send};
-use crate::design::parts::Spoken as _;
 use crate::design::avatar::{hue, initials};
+use crate::design::parts::Spoken as _;
 use crate::design::{
     Icon, Look, avatar, c, hairline, icon, key_caps, key_label, look, pane, shadow, toast,
 };
@@ -127,16 +127,66 @@ const BARE: [Setting; 7] = [
 #[must_use]
 pub fn actions() -> Vec<Entry> {
     let mut out = vec![
-        action("New chat", "message start conversation contact compose write", Icon::Compose, Target::Run(Command::NewChat)),
-        action("New group", "create members people", Icon::Users, Target::Run(Command::NewGroup)),
-        action("New space", "create community communities groups", Icon::Spaces, Target::NewSpace),
-        action("Find channels", "follow directory browse news", Icon::Megaphone, Target::FindChannels),
-        action("Mark all as read", "unread clear seen", Icon::Check, Target::MarkAllRead),
-        action("Go to Chats", "inbox list", Icon::Chats, Target::Run(Command::Chats)),
-        action("Go to Calls", "history phone video", Icon::Calls, Target::Run(Command::Calls)),
-        action("Go to Spaces", "communities groups channels", Icon::Spaces, Target::Run(Command::Spaces)),
-        action("Go to You", "profile settings me", Icon::You, Target::Run(Command::You)),
-        action("Keyboard shortcuts", "keys help cheat sheet", Icon::Keyboard, Target::Run(Command::Shortcuts)),
+        action(
+            "New chat",
+            "message start conversation contact compose write",
+            Icon::Compose,
+            Target::Run(Command::NewChat),
+        ),
+        action(
+            "New group",
+            "create members people",
+            Icon::Users,
+            Target::Run(Command::NewGroup),
+        ),
+        action(
+            "New space",
+            "create community communities groups",
+            Icon::Spaces,
+            Target::NewSpace,
+        ),
+        action(
+            "Find channels",
+            "follow directory browse news",
+            Icon::Megaphone,
+            Target::FindChannels,
+        ),
+        action(
+            "Mark all as read",
+            "unread clear seen",
+            Icon::Check,
+            Target::MarkAllRead,
+        ),
+        action(
+            "Go to Chats",
+            "inbox list",
+            Icon::Chats,
+            Target::Run(Command::Chats),
+        ),
+        action(
+            "Go to Calls",
+            "history phone video",
+            Icon::Calls,
+            Target::Run(Command::Calls),
+        ),
+        action(
+            "Go to Spaces",
+            "communities groups channels",
+            Icon::Spaces,
+            Target::Run(Command::Spaces),
+        ),
+        action(
+            "Go to You",
+            "profile settings me",
+            Icon::You,
+            Target::Run(Command::You),
+        ),
+        action(
+            "Keyboard shortcuts",
+            "keys help cheat sheet",
+            Icon::Keyboard,
+            Target::Run(Command::Shortcuts),
+        ),
     ];
     for setting in Setting::ALL {
         let (title, words) = crate::you::describe(setting);
@@ -145,14 +195,44 @@ pub fn actions() -> Vec<Entry> {
         } else {
             format!("Settings: {title}")
         };
-        out.push(action(&title, &format!("settings {words}"), Icon::Settings, Target::Setting(setting)));
+        out.push(action(
+            &title,
+            &format!("settings {words}"),
+            Icon::Settings,
+            Target::Setting(setting),
+        ));
     }
     out.extend([
-        action("Settings: Desktop", "settings login startup menu bar tray keyboard", Icon::Laptop, Target::Desktop),
-        action("Subscription", "settings plan plus family billing", Icon::Sparkles, Target::Subscription),
-        action("Invite a friend", "settings invite code share", Icon::Gift, Target::Invite),
-        action("Help and feedback", "settings support ticket status articles", Icon::HelpCircle, Target::Help),
-        action("Chat backup", "settings backup restore transfer", Icon::Cloud, Target::Backup),
+        action(
+            "Settings: Desktop",
+            "settings login startup menu bar tray keyboard",
+            Icon::Laptop,
+            Target::Desktop,
+        ),
+        action(
+            "Subscription",
+            "settings plan plus family billing",
+            Icon::Sparkles,
+            Target::Subscription,
+        ),
+        action(
+            "Invite a friend",
+            "settings invite code share",
+            Icon::Gift,
+            Target::Invite,
+        ),
+        action(
+            "Help and feedback",
+            "settings support ticket status articles",
+            Icon::HelpCircle,
+            Target::Help,
+        ),
+        action(
+            "Chat backup",
+            "settings backup restore transfer",
+            Icon::Cloud,
+            Target::Backup,
+        ),
     ]);
     out
 }
@@ -195,22 +275,36 @@ pub fn chat_entries(chats: &[ChatItem], usernames: &HashMap<[u8; 16], String>) -
     let listed = |c: &&ChatItem| !c.locked && !c.request && !c.blocked;
     let inbox = chats.iter().filter(listed).filter(|c| !c.state.archived);
     let rest = chats.iter().filter(listed).filter(|c| c.state.archived);
-    inbox.chain(rest).map(|c| chat_entry(c, usernames.get(&c.id))).collect()
+    inbox
+        .chain(rest)
+        .map(|c| chat_entry(c, usernames.get(&c.id)))
+        .collect()
 }
 
 /// The saved contacts with a username and no chat yet, A to Z.
 #[must_use]
-pub fn people_entries(contacts: &[SavedContact], usernames: &HashMap<[u8; 16], String>) -> Vec<Entry> {
+pub fn people_entries(
+    contacts: &[SavedContact],
+    usernames: &HashMap<[u8; 16], String>,
+) -> Vec<Entry> {
     let mut people: Vec<&SavedContact> = contacts
         .iter()
         .filter(|p| !p.username.is_empty())
-        .filter(|p| !usernames.values().any(|u| u.eq_ignore_ascii_case(&p.username)))
+        .filter(|p| {
+            !usernames
+                .values()
+                .any(|u| u.eq_ignore_ascii_case(&p.username))
+        })
         .collect();
     people.sort_by_key(|p| fold(&p.name));
     people
         .into_iter()
         .map(|p| Entry {
-            title: if p.name.is_empty() { format!("@{}", p.username) } else { p.name.clone() },
+            title: if p.name.is_empty() {
+                format!("@{}", p.username)
+            } else {
+                p.name.clone()
+            },
             words: p.username.clone(),
             hint: "Person".to_owned(),
             lead: Lead::Initials,
@@ -267,7 +361,8 @@ pub fn folded_query(typed: &str) -> Vec<char> {
 /// Where `needle` is in `hay`: every place it starts.
 fn places(hay: &[char], needle: &[char]) -> impl Iterator<Item = usize> {
     let n = needle.len();
-    (0..=hay.len().saturating_sub(n)).filter(move |&at| n > 0 && hay.len() >= n && hay[at..at + n] == *needle)
+    (0..=hay.len().saturating_sub(n))
+        .filter(move |&at| n > 0 && hay.len() >= n && hay[at..at + n] == *needle)
 }
 
 fn word_start(hay: &[char], at: usize) -> bool {
@@ -307,10 +402,17 @@ pub fn score(title: &str, words: &str, query: &[char]) -> Option<(u8, Option<Ran
         return Some((4, None));
     }
     // Several words: each begins a word of the title or of the extra words.
-    let parts: Vec<&[char]> = query.split(|c| *c == ' ').filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&[char]> = query
+        .split(|c| *c == ' ')
+        .filter(|p| !p.is_empty())
+        .collect();
     if parts.len() > 1 {
-        let begins = |hay: &[char], part: &[char]| places(hay, part).find(|&at| word_start(hay, at));
-        if parts.iter().all(|part| begins(&title, part).is_some() || begins(&words, part).is_some()) {
+        let begins =
+            |hay: &[char], part: &[char]| places(hay, part).find(|&at| word_start(hay, at));
+        if parts
+            .iter()
+            .all(|part| begins(&title, part).is_some() || begins(&words, part).is_some())
+        {
             let first = begins(&title, parts[0]).map(|at| at..at + parts[0].len());
             return Some((4, first));
         }
@@ -368,10 +470,19 @@ pub fn results(pool: &[Entry], typed: &str) -> Results {
             .collect();
         let mut sections = Vec::new();
         if !recent.is_empty() {
-            sections.push(Section { title: "Recent", hits: recent });
+            sections.push(Section {
+                title: "Recent",
+                hits: recent,
+            });
         }
-        sections.push(Section { title: "Actions", hits: offered });
-        return Results { sections, nothing: false };
+        sections.push(Section {
+            title: "Actions",
+            hits: offered,
+        });
+        return Results {
+            sections,
+            nothing: false,
+        };
     }
     let ranked = |kind: Kind, most: usize| {
         let mut found: Vec<(u8, Hit)> = of(kind)
@@ -383,7 +494,10 @@ pub fn results(pool: &[Entry], typed: &str) -> Results {
         found.sort_by_key(|(rank, _)| *rank);
         found.truncate(most);
         let best = found.first().map(|(rank, _)| *rank);
-        (best, found.into_iter().map(|(_, hit)| hit).collect::<Vec<_>>())
+        (
+            best,
+            found.into_iter().map(|(_, hit)| hit).collect::<Vec<_>>(),
+        )
     };
     let mut sections: Vec<(u8, Section)> = [
         ("Chats", ranked(Kind::Chat, MAX_CHATS)),
@@ -395,16 +509,24 @@ pub fn results(pool: &[Entry], typed: &str) -> Results {
     .collect();
     sections.sort_by_key(|(best, _)| *best);
     if sections.is_empty() {
-        let new_chat = pool.iter().position(|e| e.target == Target::Run(Command::NewChat));
+        let new_chat = pool
+            .iter()
+            .position(|e| e.target == Target::Run(Command::NewChat));
         return Results {
             sections: new_chat
-                .map(|entry| Section { title: "", hits: vec![Hit { entry, run: None }] })
+                .map(|entry| Section {
+                    title: "",
+                    hits: vec![Hit { entry, run: None }],
+                })
                 .into_iter()
                 .collect(),
             nothing: true,
         };
     }
-    Results { sections: sections.into_iter().map(|(_, section)| section).collect(), nothing: false }
+    Results {
+        sections: sections.into_iter().map(|(_, section)| section).collect(),
+        nothing: false,
+    }
 }
 
 // ---- the palette itself ---------------------------------------------------------------
@@ -494,9 +616,8 @@ pub fn layer(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
 
 impl Palette {
     fn new(before: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search chats, people and actions")
-        });
+        let input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Search chats, people and actions"));
         let subscriptions = vec![cx.subscribe_in(
             &input,
             window,
@@ -586,7 +707,9 @@ impl Palette {
         let mut lines = Vec::new();
         let mut rows = 0;
         if found.nothing {
-            lines.push(Line::Note(format!("No matches for “{}”", self.typed.trim()).into()));
+            lines.push(Line::Note(
+                format!("No matches for “{}”", self.typed.trim()).into(),
+            ));
         }
         for section in found.sections {
             if !section.title.is_empty() {
@@ -660,14 +783,21 @@ impl Palette {
         if let Some(hit) = self.lit_hit() {
             let hint = said_hint(&self.pool[hit.entry]);
             let title = self.title_of(hit);
-            let spoken = if hint.is_empty() { title } else { format!("{title}, {hint}") };
+            let spoken = if hint.is_empty() {
+                title
+            } else {
+                format!("{title}, {hint}")
+            };
             announce::say(spoken, cx);
         }
         cx.notify();
     }
 
     fn open_lit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.lit_hit().map(|hit| self.pool[hit.entry].target.clone()) else {
+        let Some(target) = self
+            .lit_hit()
+            .map(|hit| self.pool[hit.entry].target.clone())
+        else {
             return;
         };
         forget(self.before.clone(), window, cx);
@@ -711,13 +841,23 @@ impl Palette {
                 .into_any_element(),
         };
         // The matched run, heavier; the title's characters are the folded ones, one for one.
-        let run = if title == entry.title { hit.run.clone() } else { None };
+        let run = if title == entry.title {
+            hit.run.clone()
+        } else {
+            None
+        };
         let heavy: Vec<(Range<usize>, HighlightStyle)> = run
             .and_then(|run| {
                 let mut offsets = title.char_indices().map(|(at, _)| at).chain([title.len()]);
                 let start = offsets.clone().nth(run.start)?;
                 let end = offsets.nth(run.end)?;
-                Some((start..end, HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }))
+                Some((
+                    start..end,
+                    HighlightStyle {
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    },
+                ))
             })
             .into_iter()
             .collect();
@@ -743,16 +883,18 @@ impl Palette {
             .rounded(px(l.r.control))
             .cursor_pointer()
             .when(lit, |el| el.bg(c(l.p.accent)))
-            .on_mouse_move(cx.listener(move |this, event: &gpui_kit::MouseMoveEvent, _, cx| {
-                // A list that scrolls under a resting pointer doesn't move the highlight.
-                if this.pointer != Some(event.position) {
-                    this.pointer = Some(event.position);
-                    if this.lit != at {
-                        this.lit = at;
-                        cx.notify();
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui_kit::MouseMoveEvent, _, cx| {
+                    // A list that scrolls under a resting pointer doesn't move the highlight.
+                    if this.pointer != Some(event.position) {
+                        this.pointer = Some(event.position);
+                        if this.lit != at {
+                            this.lit = at;
+                            cx.notify();
+                        }
                     }
-                }
-            }))
+                }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.lit = at;
                 this.open_lit(window, cx);
@@ -783,7 +925,9 @@ impl Palette {
 /// A row's hint as a screen reader says it: a shortcut in words ("Command N").
 fn said_hint(entry: &Entry) -> String {
     match &entry.target {
-        Target::Run(command) => keys::key_of(*command).map(super::settings::spoken).unwrap_or_default(),
+        Target::Run(command) => keys::key_of(*command)
+            .map(super::settings::spoken)
+            .unwrap_or_default(),
         _ => entry.hint.clone(),
     }
 }
@@ -836,30 +980,32 @@ impl Render for Palette {
             .flex()
             .flex_col()
             .p(px(6.))
-            .children(lines.iter().map(|line| match line {
-                Line::Label(title) => div()
-                    .h(px(28.))
-                    .flex()
-                    .flex_none()
-                    .items_end()
-                    .px(px(10.))
-                    .pb(px(4.))
-                    .text_size(px(dt::font::CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(l.p.muted_foreground))
-                    .child(*title)
-                    .into_any_element(),
-                Line::Note(note) => div()
-                    .id("palette-note")
-                    .spoken(note.clone())
-                    .flex_none()
-                    .px(px(10.))
-                    .py_2()
-                    .text_size(px(dt::font::BODY_DESKTOP))
-                    .text_color(c(l.p.muted_foreground))
-                    .child(note.clone())
-                    .into_any_element(),
-                Line::Row { hit, at } => self.row(hit, *at, l, cx),
+            .children(lines.iter().map(|line| {
+                match line {
+                    Line::Label(title) => div()
+                        .h(px(28.))
+                        .flex()
+                        .flex_none()
+                        .items_end()
+                        .px(px(10.))
+                        .pb(px(4.))
+                        .text_size(px(dt::font::CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(l.p.muted_foreground))
+                        .child(*title)
+                        .into_any_element(),
+                    Line::Note(note) => div()
+                        .id("palette-note")
+                        .spoken(note.clone())
+                        .flex_none()
+                        .px(px(10.))
+                        .py_2()
+                        .text_size(px(dt::font::BODY_DESKTOP))
+                        .text_color(c(l.p.muted_foreground))
+                        .child(note.clone())
+                        .into_any_element(),
+                    Line::Row { hit, at } => self.row(hit, *at, l, cx),
+                }
             }));
         let word = |text: &'static str| {
             div()
@@ -883,8 +1029,22 @@ impl Render for Palette {
                     .child(key_caps("down", l))
                     .child(word("to move").ml_1()),
             )
-            .child(div().flex().items_center().gap_2().child(key_caps("enter", l)).child(word("to open")))
-            .child(div().flex().items_center().gap_2().child(key_caps("escape", l)).child(word("to close")));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(key_caps("enter", l))
+                    .child(word("to open")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(key_caps("escape", l))
+                    .child(word("to close")),
+            );
         let field = div()
             .h(px(52.))
             .flex()
@@ -959,7 +1119,9 @@ impl Render for Palette {
             .child(
                 div()
                     .absolute()
-                    .top(px(CARD_TOP.min(f32::from(window.viewport_size().height) * 0.12)))
+                    .top(px(
+                        CARD_TOP.min(f32::from(window.viewport_size().height) * 0.12)
+                    ))
                     .left_0()
                     .right_0()
                     .px_6()
@@ -993,7 +1155,10 @@ mod tests {
         assert_eq!(score("Mara Ionescu", "", &q("ion")), Some((2, Some(5..8))));
         assert_eq!(score("Mara Ionescu", "", &q("nes")), Some((3, Some(7..10))));
         assert_eq!(score("Mara Ionescu", "mara.i", &q("a.i")), Some((4, None)));
-        assert_eq!(score("Settings: Privacy", "settings last seen", &q("priv seen")), Some((4, Some(10..14))));
+        assert_eq!(
+            score("Settings: Privacy", "settings last seen", &q("priv seen")),
+            Some((4, Some(10..14)))
+        );
         assert_eq!(score("Mara", "", &q("zed")), None);
         assert_eq!(score("Ștefan", "", &q("ste")), Some((1, Some(0..3))));
     }
@@ -1019,11 +1184,21 @@ mod tests {
         assert_eq!(found.sections[0].title, "Recent");
         assert_eq!(found.sections[0].hits.len(), 3);
         assert_eq!(found.sections[1].title, "Actions");
-        let offered: Vec<&str> =
-            found.sections[1].hits.iter().map(|h| pool[h.entry].title.as_str()).collect();
+        let offered: Vec<&str> = found.sections[1]
+            .hits
+            .iter()
+            .map(|h| pool[h.entry].title.as_str())
+            .collect();
         assert_eq!(
             offered,
-            ["New chat", "New group", "New space", "Settings: Privacy", "Settings: Appearance", "Linked devices"]
+            [
+                "New chat",
+                "New group",
+                "New space",
+                "Settings: Privacy",
+                "Settings: Appearance",
+                "Linked devices"
+            ]
         );
     }
 
@@ -1046,7 +1221,10 @@ mod tests {
         let found = results(&pool, "qqqq");
         assert!(found.nothing);
         assert_eq!(found.sections.len(), 1);
-        assert_eq!(pool[found.sections[0].hits[0].entry].target, Target::Run(Command::NewChat));
+        assert_eq!(
+            pool[found.sections[0].hits[0].entry].target,
+            Target::Run(Command::NewChat)
+        );
     }
 
     #[test]

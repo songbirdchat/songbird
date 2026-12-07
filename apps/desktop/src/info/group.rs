@@ -6,23 +6,23 @@ use std::collections::HashSet;
 
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, Entity, FontWeight, PathPromptOptions, Role,
-    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, AnyView, App, Context, Entity, FontWeight, PathPromptOptions, Role, SharedString,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{ChatKind, CoreError, CoreEvent, GroupInfo, Member, Received};
 
 use super::parts::{
-    GroupRole, Shelf, action_tile, ask_line, count, el, first_word, is_admin, may_add,
-    may_call, role_label, set_muted, settings_rows, shelf_of,
+    GroupRole, Shelf, action_tile, ask_line, count, el, first_word, is_admin, may_add, may_call,
+    role_label, set_muted, settings_rows, shelf_of,
 };
 use crate::core::model::{AppModel, model, run, send};
 use crate::core::picture::avatar_jpeg;
-use crate::design::parts::Spoken as _;
 use crate::design::overlay;
+use crate::design::parts::Spoken as _;
 use crate::design::{
-    INSET_AVATAR, INSET_TILE, Icon, Tone, avatar, banner, button, c, footnote,
-    group, labelled_field, look, row, said, search_field, section_title, spinner, text, toast,
+    INSET_AVATAR, INSET_TILE, Icon, Tone, avatar, banner, button, c, footnote, group,
+    labelled_field, look, row, said, search_field, section_title, spinner, text, toast,
 };
 use crate::shell::nav;
 use crate::shell::page::page;
@@ -117,9 +117,7 @@ fn members_shown(info: &GroupInfo, query: &str) -> Vec<Member> {
         .members
         .iter()
         .filter(|m| {
-            q.is_empty()
-                || m.name.to_lowercase().contains(&q)
-                || (m.me && "you".contains(&q))
+            q.is_empty() || m.name.to_lowercase().contains(&q) || (m.me && "you".contains(&q))
         })
         .cloned()
         .collect();
@@ -155,7 +153,10 @@ fn leave_words(info: &GroupInfo) -> String {
 
 impl Group {
     fn scene(&self, cx: &App) -> Option<[u8; 16]> {
-        self.model.read(cx).chat(self.chat).and_then(|c| c.state.scene)
+        self.model
+            .read(cx)
+            .chat(self.chat)
+            .and_then(|c| c.state.scene)
     }
 
     /// Reads the group again: after something changed it, here or on another device.
@@ -239,7 +240,14 @@ impl Group {
                     move |core| async move { core.leave_group(chat).await },
                     move |done, cx| match done {
                         Ok(()) => {
-                            toast::show(if channel { "Unfollowed" } else { "You left the group" }, cx);
+                            toast::show(
+                                if channel {
+                                    "Unfollowed"
+                                } else {
+                                    "You left the group"
+                                },
+                                cx,
+                            );
                             nav::close_chat(cx);
                         }
                         Err(e) => toast::show(e.to_string(), cx),
@@ -262,7 +270,10 @@ impl Group {
         let channel = info.is_some_and(|i| i.channel);
         let line = info.map(|info| {
             if info.channel {
-                format!("Channel · {}", count(info.members.len(), "follower", "followers"))
+                format!(
+                    "Channel · {}",
+                    count(info.members.len(), "follower", "followers")
+                )
             } else {
                 format!("Group · {}", count(info.members.len(), "member", "members"))
             }
@@ -276,7 +287,15 @@ impl Group {
                 if muted { "Unmute" } else { "Mute" },
                 l,
                 move |_, _, cx| {
-                    set_muted(chat, if muted { 0 } else { songbird_session::MUTED_ALWAYS }, cx);
+                    set_muted(
+                        chat,
+                        if muted {
+                            0
+                        } else {
+                            songbird_session::MUTED_ALWAYS
+                        },
+                        cx,
+                    );
                 },
             ));
         } else {
@@ -303,9 +322,15 @@ impl Group {
                     cx.listener(|this, _, window, cx| this.add(window, cx)),
                 ));
         }
-        tiles = tiles.child(action_tile("info-search", Icon::Search, "Search", l, move |_, window, cx| {
-            super::shelf::open_search(chat, window, cx);
-        }));
+        tiles = tiles.child(action_tile(
+            "info-search",
+            Icon::Search,
+            "Search",
+            l,
+            move |_, window, cx| {
+                super::shelf::open_search(chat, window, cx);
+            },
+        ));
         div()
             .flex()
             .flex_col()
@@ -361,13 +386,22 @@ impl Render for Group {
             .flex_col()
             .child(self.identity(&title, window, cx));
 
-        if let Some(about) = info.as_ref().map(|i| i.about.trim()).filter(|a| !a.is_empty()) {
+        if let Some(about) = info
+            .as_ref()
+            .map(|i| i.about.trim())
+            .filter(|a| !a.is_empty())
+        {
             body = body.child(
                 group(
                     [div()
                         .px_4()
                         .py_3()
-                        .child(said(about.to_owned(), dt::font::BODY_DESKTOP, 20., l.p.foreground))
+                        .child(said(
+                            about.to_owned(),
+                            dt::font::BODY_DESKTOP,
+                            20.,
+                            l.p.foreground,
+                        ))
                         .into_any_element()],
                     INSET_TILE,
                     l,
@@ -387,7 +421,11 @@ impl Render for Group {
 
         // What the chat has shared, then its own settings.
         if item.is_some() {
-            let shelf = self.read.as_ref().map(|r| r.shelf.clone()).unwrap_or_default();
+            let shelf = self
+                .read
+                .as_ref()
+                .map(|r| r.shelf.clone())
+                .unwrap_or_default();
             body = body
                 .child(group(super::shelf::card(chat, &shelf, window, cx), INSET_TILE, l).mt_5());
         }
@@ -428,7 +466,9 @@ impl Render for Group {
                     .chevron()
                     .on_click({
                         let changed = changed.clone();
-                        move |_, window, cx| super::admin::open_permissions(chat, changed.clone(), window, cx)
+                        move |_, window, cx| {
+                            super::admin::open_permissions(chat, changed.clone(), window, cx)
+                        }
                     })
                     .into_any_element(),
             ];
@@ -439,7 +479,9 @@ impl Render for Group {
                         .value(if info.link.is_some() { "On" } else { "Off" })
                         .on_click({
                             let changed = changed.clone();
-                            move |_, window, cx| super::admin::open_link(chat, changed.clone(), window, cx)
+                            move |_, window, cx| {
+                                super::admin::open_link(chat, changed.clone(), window, cx)
+                            }
                         })
                         .into_any_element(),
                 );
@@ -453,7 +495,9 @@ impl Render for Group {
                 };
                 admin.push(
                     requests
-                        .on_click(move |_, window, cx| super::admin::open_requests(chat, window, cx))
+                        .on_click(move |_, window, cx| {
+                            super::admin::open_requests(chat, window, cx)
+                        })
                         .into_any_element(),
                 );
             }
@@ -482,8 +526,21 @@ impl Render for Group {
             }
             let my_role = info.my_role;
             for m in &shown {
-                let mut r = row(el("member", &m.account), if m.me { "You".to_owned() } else { m.name.clone() })
-                    .lead(avatar(m.account, if m.me { &my_name } else { &m.name }, 36., l, cx));
+                let mut r = row(
+                    el("member", &m.account),
+                    if m.me {
+                        "You".to_owned()
+                    } else {
+                        m.name.clone()
+                    },
+                )
+                .lead(avatar(
+                    m.account,
+                    if m.me { &my_name } else { &m.name },
+                    36.,
+                    l,
+                    cx,
+                ));
                 if m.role != GroupRole::Member {
                     r = r.subtitle(role_label(m.role));
                 }
@@ -507,7 +564,11 @@ impl Render for Group {
                 ))
                 .child(div().px_4().pb_3().flex().child(search_field(
                     &self.query,
-                    if info.channel { "Search followers" } else { "Search members" },
+                    if info.channel {
+                        "Search followers"
+                    } else {
+                        "Search members"
+                    },
                     l,
                 )));
             if !rows.is_empty() {
@@ -520,7 +581,10 @@ impl Render for Group {
                 );
             }
             if shown.is_empty() && !query.is_empty() {
-                body = body.child(footnote(format!("No one matches \u{201C}{query}\u{201D}."), l));
+                body = body.child(footnote(
+                    format!("No one matches \u{201C}{query}\u{201D}."),
+                    l,
+                ));
             }
         } else if !self.gone {
             body = body.child(
@@ -602,13 +666,19 @@ impl Render for Group {
                 button("info-edit", "Edit")
                     .ghost()
                     .small()
-                    .on_click(move |_, window, cx| open_edit(info.clone(), this.clone(), window, cx))
+                    .on_click(move |_, window, cx| {
+                        open_edit(info.clone(), this.clone(), window, cx)
+                    })
                     .into_any_element(),
             );
         }
         page(
             self.key.clone(),
-            if channel { "Channel info" } else { "Group info" },
+            if channel {
+                "Channel info"
+            } else {
+                "Group info"
+            },
             actions,
             body,
             window,
@@ -720,9 +790,12 @@ impl MemberSheet {
     fn set_role(&self, role: GroupRole, words: String, window: &mut Window, cx: &mut App) {
         let (chat, account) = (self.chat, self.member.account);
         overlay::close_sheet(window, cx);
-        change_group(self.page.clone(), words.into(), cx, move |core| async move {
-            core.set_role(chat, account, role).await
-        });
+        change_group(
+            self.page.clone(),
+            words.into(),
+            cx,
+            move |core| async move { core.set_role(chat, account, role).await },
+        );
     }
 }
 
@@ -752,7 +825,12 @@ impl Render for MemberSheet {
                         text(name.clone(), dt::font::TITLE, 22., l.p.foreground)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(text(role_label(role), dt::font::SMALL, 18., l.p.muted_foreground)),
+                    .child(text(
+                        role_label(role),
+                        dt::font::SMALL,
+                        18.,
+                        l.p.muted_foreground,
+                    )),
             );
         let for_safety = name.clone();
         let first_rows: Vec<AnyElement> = vec![
@@ -972,34 +1050,30 @@ impl Render for AddMembers {
             })
             .collect();
         let n = self.picked.len();
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .pb_4()
-            .child(div().px_4().pb_3().flex().child(search_field(&self.query, "Search name", l)));
+        let mut body =
+            div()
+                .flex()
+                .flex_col()
+                .pb_4()
+                .child(div().px_4().pb_3().flex().child(search_field(
+                    &self.query,
+                    "Search name",
+                    l,
+                )));
         if rows.is_empty() {
             body = body
                 .child(
-                    div()
-                        .px_4()
-                        .pt_4()
-                        .flex()
-                        .justify_center()
-                        .child(said("No one to add", dt::font::TITLE, 22., l.p.foreground).font_weight(FontWeight::SEMIBOLD)),
+                    div().px_4().pt_4().flex().justify_center().child(
+                        said("No one to add", dt::font::TITLE, 22., l.p.foreground)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
                 )
-                .child(
-                    div()
-                        .px_4()
-                        .pb_4()
-                        .flex()
-                        .justify_center()
-                        .child(said(
-                            "People you've chatted with show here.",
-                            dt::font::BODY_DESKTOP,
-                            20.,
-                            l.p.muted_foreground,
-                        )),
-                );
+                .child(div().px_4().pb_4().flex().justify_center().child(said(
+                    "People you've chatted with show here.",
+                    dt::font::BODY_DESKTOP,
+                    20.,
+                    l.p.muted_foreground,
+                )));
         } else {
             body = body.child(group(rows, INSET_AVATAR, l));
         }
@@ -1111,7 +1185,14 @@ impl Edit {
                     Ok(()) => {
                         this.has_photo = Some(has);
                         model(cx).update(cx, |model, cx| model.forget_photo(gid, cx));
-                        toast::show(if has { "Group photo updated" } else { "Group photo removed" }, cx);
+                        toast::show(
+                            if has {
+                                "Group photo updated"
+                            } else {
+                                "Group photo removed"
+                            },
+                            cx,
+                        );
                         let _gone = this.page.update(cx, |page, cx| page.load(cx));
                     }
                     Err(e) => toast::show(e.to_string(), cx),
@@ -1138,7 +1219,11 @@ impl Edit {
             };
             let jpeg = cx
                 .background_executor()
-                .spawn(async move { std::fs::read(&path).ok().and_then(|bytes| avatar_jpeg(&bytes)) })
+                .spawn(async move {
+                    std::fs::read(&path)
+                        .ok()
+                        .and_then(|bytes| avatar_jpeg(&bytes))
+                })
                 .await;
             let _gone = this.update(cx, |this, cx| match jpeg {
                 Some(jpeg) => this.set_photo(Some(jpeg), cx),
@@ -1191,11 +1276,18 @@ impl Render for Edit {
         let busy = self.busy;
         let has_photo = self.has_photo == Some(true);
         let mut photo_buttons = div().flex().flex_col().items_start().gap_2().child(
-            button("edit-photo", if has_photo { "Change photo" } else { "Add photo" })
-                .outline()
-                .small()
-                .disabled(busy || self.has_photo.is_none())
-                .on_click(cx.listener(|this, _, _, cx| this.choose_photo(cx))),
+            button(
+                "edit-photo",
+                if has_photo {
+                    "Change photo"
+                } else {
+                    "Add photo"
+                },
+            )
+            .outline()
+            .small()
+            .disabled(busy || self.has_photo.is_none())
+            .on_click(cx.listener(|this, _, _, cx| this.choose_photo(cx))),
         );
         if has_photo {
             photo_buttons = photo_buttons.child(
@@ -1331,7 +1423,10 @@ mod tests {
         );
         let names: Vec<String> = members_shown(&g, "").into_iter().map(|m| m.name).collect();
         assert_eq!(names, ["Ana P", "Mara", "Bo", "Zed"]);
-        let found: Vec<String> = members_shown(&g, "ma").into_iter().map(|m| m.name).collect();
+        let found: Vec<String> = members_shown(&g, "ma")
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
         assert_eq!(found, ["Mara"]);
     }
 
@@ -1346,7 +1441,10 @@ mod tests {
             ],
         );
         assert!(leave_words(&g).contains("Mara will become the owner"));
-        let plain = info(GroupRole::Member, vec![member("Ana", GroupRole::Member, true)]);
+        let plain = info(
+            GroupRole::Member,
+            vec![member("Ana", GroupRole::Member, true)],
+        );
         assert!(leave_words(&plain).contains("Members will see that you left"));
     }
 }

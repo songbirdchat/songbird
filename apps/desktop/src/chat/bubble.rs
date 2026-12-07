@@ -10,13 +10,14 @@ use crate::design::parts::Spoken as _;
 use std::time::Duration;
 
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Stateful, Window, div,
-    prelude::*, px, relative,
+    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, Role, SharedString, Stateful, Window, div, prelude::*, px,
+    relative,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{
-    CallDirection, CallRecord, ChatKind, ChatNotice, ChatNoticeKind, LinkCard, MessageBody, MessageItem, Status, preview,
+    CallDirection, CallRecord, ChatKind, ChatNotice, ChatNoticeKind, LinkCard, MessageBody,
+    MessageItem, Status, preview,
 };
 
 use super::ink::Ink;
@@ -34,7 +35,13 @@ const JOINED: f32 = 6.;
 
 impl Conversation {
     /// The row at `index` of the list.
-    pub(super) fn row(&mut self, index: usize, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn row(
+        &mut self,
+        index: usize,
+        wide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let l = look(window, cx);
         let ink = self.ink(l, cx);
         let gutter = if wide { 20. } else { 12. };
@@ -64,7 +71,9 @@ impl Conversation {
                     )
                     .into_any_element()
             }
-            Row::Change(words) => notice_line(("change", index), Icon::Users, words, ink).into_any_element(),
+            Row::Change(words) => {
+                notice_line(("change", index), Icon::Users, words, ink).into_any_element()
+            }
             Row::Notice(notice) => self.notice(index, &notice, ink, l, cx),
             Row::Unread => div()
                 .flex()
@@ -138,13 +147,24 @@ impl Conversation {
                     .rounded(px(l.r.card))
                     .bg(wash(l.p.foreground, 0.05))
                     .child(div().pt(px(1.)).child(icon(Icon::Lock, 14., ink.meta)))
-                    .child(text(note, dt::font::CAPTION, 16., ink.meta).flex_1().min_w_0()),
+                    .child(
+                        text(note, dt::font::CAPTION, 16., ink.meta)
+                            .flex_1()
+                            .min_w_0(),
+                    ),
             )
             .into_any_element()
     }
 
     /// A notice the core keeps with the conversation.
-    fn notice(&self, index: usize, notice: &ChatNotice, ink: Ink, l: Look, cx: &mut Context<Self>) -> AnyElement {
+    fn notice(
+        &self,
+        index: usize,
+        notice: &ChatNotice,
+        ink: Ink,
+        l: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let chat = self.chat;
         let who = if notice.who.is_empty() {
             self.author_name(chat, cx)
@@ -152,18 +172,29 @@ impl Conversation {
             notice.who.clone()
         };
         match notice.kind {
-            ChatNoticeKind::NudgeSent => {
-                notice_line(("notice", index), Icon::Zap, "You sent a nudge".to_owned(), ink).into_any_element()
-            }
-            ChatNoticeKind::NudgeReceived => {
-                notice_line(("notice", index), Icon::Zap, format!("{who} sent you a nudge"), ink).into_any_element()
-            }
+            ChatNoticeKind::NudgeSent => notice_line(
+                ("notice", index),
+                Icon::Zap,
+                "You sent a nudge".to_owned(),
+                ink,
+            )
+            .into_any_element(),
+            ChatNoticeKind::NudgeReceived => notice_line(
+                ("notice", index),
+                Icon::Zap,
+                format!("{who} sent you a nudge"),
+                ink,
+            )
+            .into_any_element(),
             ChatNoticeKind::TimerChanged { secs, mine } => {
                 let who = if mine { "You".to_owned() } else { who };
                 let words = if secs == 0 {
                     format!("{who} turned off disappearing messages")
                 } else {
-                    format!("{who} set messages to disappear after {}", timer_words(secs))
+                    format!(
+                        "{who} set messages to disappear after {}",
+                        timer_words(secs)
+                    )
                 };
                 notice_line(("notice", index), Icon::Timer, words, ink).into_any_element()
             }
@@ -203,7 +234,9 @@ impl Conversation {
                                 crate::design::button(("notice-verify", index), "Verify")
                                     .small()
                                     .ghost()
-                                    .on_click(move |_, window, cx| crate::info::open(chat, window, cx)),
+                                    .on_click(move |_, window, cx| {
+                                        crate::info::open(chat, window, cx)
+                                    }),
                             ),
                     )
                     .into_any_element()
@@ -244,13 +277,22 @@ impl Conversation {
     /// which way it went, missed in red with its own glyph, the length or "Tap to call back",
     /// and Call back, which starts a call with the same media. Outgoing calls sit on this
     /// account's side, the others on theirs. The time labels say when.
-    fn call_card(&self, call: &CallRecord, ink: Ink, l: Look, cx: &mut Context<Self>) -> AnyElement {
+    fn call_card(
+        &self,
+        call: &CallRecord,
+        ink: Ink,
+        l: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mine = call.direction == CallDirection::Outgoing;
-        let missed = matches!(call.direction, CallDirection::Missed | CallDirection::Failed);
+        let missed = matches!(
+            call.direction,
+            CallDirection::Missed | CallDirection::Failed
+        );
         let (plate, on) = (ink.plate(mine), ink.text(mine));
-        let callable = self
-            .chat_item(cx)
-            .is_some_and(|c| matches!(c.kind, ChatKind::Direct | ChatKind::Group) && !c.blocked && !c.request);
+        let callable = self.chat_item(cx).is_some_and(|c| {
+            matches!(c.kind, ChatKind::Direct | ChatKind::Group) && !c.blocked && !c.request
+        });
         let (title, detail) = call_words(call);
         let glyph = match (missed, call.video, mine) {
             (true, _, _) => Icon::PhoneMissed,
@@ -268,7 +310,11 @@ impl Conversation {
         };
         let hex = nav::hex(&call.id);
         let (chat, video) = (self.chat, call.video);
-        let spoken = SharedString::from(format!("{title}, {detail}, {}, {}", day_label(call.at_ms), clock(call.at_ms)));
+        let spoken = SharedString::from(format!(
+            "{title}, {detail}, {}, {}",
+            day_label(call.at_ms),
+            clock(call.at_ms)
+        ));
         let summary = div()
             .id(SharedString::from(format!("call-{hex}")))
             .when(missed && callable, |el| {
@@ -293,7 +339,11 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(if missed { wash(l.p.destructive, 0.12) } else { wash(on, 0.07) })
+                    .bg(if missed {
+                        wash(l.p.destructive, 0.12)
+                    } else {
+                        wash(on, 0.07)
+                    })
                     .child(icon(glyph, 18., mark)),
             )
             .child(
@@ -304,13 +354,22 @@ impl Conversation {
                     .flex_col()
                     .gap(px(1.))
                     .child(
-                        text(title, dt::font::BODY_DESKTOP, 20., if missed { l.p.destructive } else { on })
-                            .font_weight(FontWeight::SEMIBOLD),
+                        text(
+                            title,
+                            dt::font::BODY_DESKTOP,
+                            20.,
+                            if missed { l.p.destructive } else { on },
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(text(detail, dt::font::CAPTION, 16., ink.quiet(mine))),
             );
         let back = callable.then(|| {
-            let label = if video { "Call back, starts a video call" } else { "Call back, starts a voice call" };
+            let label = if video {
+                "Call back, starts a video call"
+            } else {
+                "Call back, starts a voice call"
+            };
             div()
                 .id(SharedString::from(format!("call-back-{hex}")))
                 .role(Role::Button)
@@ -432,7 +491,10 @@ impl Conversation {
         };
         let mut spoken = format!("{author}, {}: ", time_label(m.sent_ms, false));
         if let Some(quote) = &m.reply_to {
-            spoken.push_str(&format!("replying to {}, ", self.author_name(quote.author, cx)));
+            spoken.push_str(&format!(
+                "replying to {}, ",
+                self.author_name(quote.author, cx)
+            ));
         }
         if m.forwarded {
             spoken.push_str("forwarded, ");
@@ -451,7 +513,13 @@ impl Conversation {
             let all: Vec<String> = m
                 .reactions
                 .iter()
-                .map(|r| if r.by.len() > 1 { format!("{} {}", r.emoji, r.by.len()) } else { r.emoji.clone() })
+                .map(|r| {
+                    if r.by.len() > 1 {
+                        format!("{} {}", r.emoji, r.by.len())
+                    } else {
+                        r.emoji.clone()
+                    }
+                })
                 .collect();
             spoken.push_str(&format!(", reactions: {}", all.join(" ")));
         }
@@ -479,12 +547,22 @@ impl Conversation {
 
     /// A message's row: its bubble on its side, in its run.
     #[expect(clippy::too_many_lines, reason = "one row, read top to bottom")]
-    fn message(&mut self, line: &Line, gutter: f32, ink: Ink, l: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn message(
+        &mut self,
+        line: &Line,
+        gutter: f32,
+        ink: Ink,
+        l: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let m = &line.item;
         let target = name(m);
         let mine = m.mine;
         let group = self.is_group(cx);
-        let channel = self.chat_item(cx).is_some_and(|c| c.kind == ChatKind::Channel);
+        let channel = self
+            .chat_item(cx)
+            .is_some_and(|c| c.kind == ChatKind::Channel);
         let author = self.author_name(m.author, cx);
         let chosen = self.selected.contains(&target);
         let selecting = self.selecting;
@@ -502,7 +580,11 @@ impl Conversation {
         let quiet = ink.quiet(mine);
 
         // What the bubble holds.
-        let rich = if deleted { None } else { crate::rich::body(self.chat, m, window, cx) };
+        let rich = if deleted {
+            None
+        } else {
+            crate::rich::body(self.chat, m, window, cx)
+        };
         let is_rich = rich.is_some();
         let marks = (!deleted && (m.edited || m.starred || m.pinned)).then(|| {
             div()
@@ -523,17 +605,28 @@ impl Conversation {
                     .line_height(px(20.))
                     .italic()
                     .text_color(c(quiet))
-                    .child(if mine { "You deleted this message" } else { "This message was deleted" })
+                    .child(if mine {
+                        "You deleted this message"
+                    } else {
+                        "This message was deleted"
+                    })
                     .into_any_element(),
                 MessageBody::Text { text, link } => {
-                    let (size, height) = if words::emoji_only(text) { (32., 40.) } else { (dt::font::BODY_DESKTOP, 20.) };
+                    let (size, height) = if words::emoji_only(text) {
+                        (32., 40.)
+                    } else {
+                        (dt::font::BODY_DESKTOP, 20.)
+                    };
                     let key = SharedString::from(format!("words-{hex}"));
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(6.))
                         .child(words_in(key, text, on, size, height))
-                        .children(link.as_ref().map(|card| link_card(&hex, card, ink, mine, l)))
+                        .children(
+                            link.as_ref()
+                                .map(|card| link_card(&hex, card, ink, mine, l)),
+                        )
                         .into_any_element()
                 }
                 other => words_in(
@@ -556,7 +649,8 @@ impl Conversation {
         let quote = m.reply_to.as_ref().filter(|_| !deleted).map(|quote| {
             let who = self.author_name(quote.author, cx);
             let to = (quote.author, quote.id);
-            let label = SharedString::from(format!("Replying to {who}: {}", words::plain(&quote.text)));
+            let label =
+                SharedString::from(format!("Replying to {who}: {}", words::plain(&quote.text)));
             div()
                 .id(SharedString::from(format!("quote-{hex}")))
                 .role(Role::Button)
@@ -577,7 +671,9 @@ impl Conversation {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(text(who, dt::font::CAPTION, 16., on).font_weight(FontWeight::SEMIBOLD))
+                        .child(
+                            text(who, dt::font::CAPTION, 16., on).font_weight(FontWeight::SEMIBOLD),
+                        )
                         .child(
                             text(words::plain(&quote.text), dt::font::SMALL, 18., quiet)
                                 .line_clamp(2)
@@ -604,13 +700,19 @@ impl Conversation {
             .text_color(c(on))
             .rounded(px(round))
             // No time tip over an open message menu or while selecting.
-            .when(self.menu.is_none() && !selecting, |el| el.tooltip(move |_, cx| hint(sent_at.clone(), cx)));
+            .when(self.menu.is_none() && !selecting, |el| {
+                el.tooltip(move |_, cx| hint(sent_at.clone(), cx))
+            });
         bubble = if mine {
             bubble.rounded_tr(px(top)).rounded_br(px(bottom))
         } else {
             bubble.rounded_tl(px(top)).rounded_bl(px(bottom))
         };
-        bubble = if is_rich { bubble.p(px(4.)) } else { bubble.px(px(12.)).py(px(8.)) };
+        bubble = if is_rich {
+            bubble.p(px(4.))
+        } else {
+            bubble.px(px(12.)).py(px(8.))
+        };
         bubble = bubble.children(forwarded).children(quote);
         bubble = if is_rich {
             bubble
@@ -654,7 +756,11 @@ impl Conversation {
                     this.open_menu(target, event.position(), window, cx);
                 }))
                 .child(icon(Icon::ChevronDown, 14., l.p.foreground));
-            button = if mine { button.left(px(-30.)) } else { button.right(px(-30.)) };
+            button = if mine {
+                button.left(px(-30.))
+            } else {
+                button.right(px(-30.))
+            };
             button
         });
         let chips = (!m.reactions.is_empty() && !deleted).then(|| self.chips(m, &hex, ink, l, cx));
@@ -675,7 +781,13 @@ impl Conversation {
             .when(mine, |el| el.items_end())
             .when(!mine, |el| el.items_start())
             .children(sender)
-            .child(div().relative().max_w_full().child(bubble).children(actions))
+            .child(
+                div()
+                    .relative()
+                    .max_w_full()
+                    .child(bubble)
+                    .children(actions),
+            )
             .children(chips)
             .children(status);
 
@@ -770,9 +882,12 @@ impl Conversation {
                         cx.stop_propagation();
                         let send = if theirs { String::new() } else { emoji.clone() };
                         let (author, id) = target;
-                        this.act(Some(target), "Couldn't react to the message", cx, move |core| async move {
-                            core.react(chat, author, id, send).await
-                        });
+                        this.act(
+                            Some(target),
+                            "Couldn't react to the message",
+                            cx,
+                            move |core| async move { core.react(chat, author, id, send).await },
+                        );
                     }))
                     .h(px(24.))
                     .px(px(7.))
@@ -783,11 +898,25 @@ impl Conversation {
                     .border_2()
                     .border_color(c(ink.canvas))
                     .bg(c(if theirs { l.p.accent } else { l.p.secondary }))
-                    .child(div().text_size(px(13.)).line_height(px(16.)).child(SharedString::from(reaction.emoji.clone())))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(16.))
+                            .child(SharedString::from(reaction.emoji.clone())),
+                    )
                     .when(count > 1, |el| {
                         el.child(
-                            text(count.to_string(), 11., 14., if theirs { l.p.accent_foreground } else { l.p.muted_foreground })
-                                .font_weight(FontWeight::SEMIBOLD),
+                            text(
+                                count.to_string(),
+                                11.,
+                                14.,
+                                if theirs {
+                                    l.p.accent_foreground
+                                } else {
+                                    l.p.muted_foreground
+                                },
+                            )
+                            .font_weight(FontWeight::SEMIBOLD),
                         )
                     })
             }))
@@ -806,7 +935,12 @@ impl Conversation {
             .pt(px(3.))
             .pr(px(2.))
             .child(receipt_mark(m.status, ink.meta, l))
-            .child(text(words, 11., 14., if failed { l.p.destructive } else { ink.meta }))
+            .child(text(
+                words,
+                11.,
+                14.,
+                if failed { l.p.destructive } else { ink.meta },
+            ))
             .when(failed, |el| {
                 el.child(text("·", 11., 14., ink.meta)).child(
                     div()
@@ -822,7 +956,9 @@ impl Conversation {
                             cx.stop_propagation();
                             this.retry(&message, cx);
                         }))
-                        .child(text("Retry", 11., 14., l.p.primary).font_weight(FontWeight::SEMIBOLD)),
+                        .child(
+                            text("Retry", 11., 14., l.p.primary).font_weight(FontWeight::SEMIBOLD),
+                        ),
                 )
             })
     }
@@ -848,7 +984,13 @@ impl Conversation {
 
     /// A key on a message that has the keyboard: the arrows walk the list, Enter or Space
     /// opens its menu (or, while selecting, selects it).
-    fn message_key(&mut self, target: Name, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn message_key(
+        &mut self,
+        target: Name,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         if mods.control || mods.alt || mods.platform {
@@ -909,26 +1051,22 @@ impl Conversation {
 /// A centred line between messages: a glyph and a few words.
 fn notice_line(id: (&'static str, usize), glyph: Icon, words: String, ink: Ink) -> Div {
     let words = SharedString::from(words);
-    div()
-        .flex()
-        .justify_center()
-        .py(px(6.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(icon(glyph, 13., ink.meta))
-                .child(
-                    div()
-                        .id(id)
-                        .spoken(words.clone())
-                        .text_size(px(dt::font::CAPTION))
-                        .line_height(px(16.))
-                        .text_color(c(ink.meta))
-                        .child(words),
-                ),
-        )
+    div().flex().justify_center().py(px(6.)).child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(icon(glyph, 13., ink.meta))
+            .child(
+                div()
+                    .id(id)
+                    .spoken(words.clone())
+                    .text_size(px(dt::font::CAPTION))
+                    .line_height(px(16.))
+                    .text_color(c(ink.meta))
+                    .child(words),
+            ),
+    )
 }
 
 /// A text message's words; a Songbird link in them opens in the app.
@@ -948,7 +1086,11 @@ fn link_card(hex: &str, card: &LinkCard, ink: Ink, mine: bool, l: Look) -> State
         .next()
         .unwrap_or_default()
         .to_owned();
-    let title = if card.title.is_empty() { host.clone() } else { card.title.clone() };
+    let title = if card.title.is_empty() {
+        host.clone()
+    } else {
+        card.title.clone()
+    };
     div()
         .id(SharedString::from(format!("link-{hex}")))
         .role(Role::Link)
@@ -973,7 +1115,15 @@ fn link_card(hex: &str, card: &LinkCard, ink: Ink, mine: bool, l: Look) -> State
                 .line_clamp(2),
         )
         .when(!card.description.is_empty(), |el| {
-            el.child(text(card.description.clone(), dt::font::CAPTION, 16., ink.quiet(mine)).line_clamp(2))
+            el.child(
+                text(
+                    card.description.clone(),
+                    dt::font::CAPTION,
+                    16.,
+                    ink.quiet(mine),
+                )
+                .line_clamp(2),
+            )
         })
         .child(text(host, 11., 14., ink.quiet(mine)))
 }
@@ -988,7 +1138,8 @@ fn self_check(chosen: bool, l: Look) -> Div {
         .items_center()
         .justify_center();
     if chosen {
-        mark.bg(c(l.p.primary)).child(icon(Icon::Check, 14., l.p.primary_foreground))
+        mark.bg(c(l.p.primary))
+            .child(icon(Icon::Check, 14., l.p.primary_foreground))
     } else {
         mark.border_2().border_color(c(l.p.muted_foreground))
     }

@@ -71,9 +71,14 @@ pub fn captioned(button: Stateful<Div>, caption: &'static str, l: Look) -> Div {
         .gap(px(6.))
         .child(button)
         .child(
-            text(caption, dt::font::CAPTION, 16., l.p.call_foreground.opacity(0.86))
-                .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap(),
+            text(
+                caption,
+                dt::font::CAPTION,
+                16.,
+                l.p.call_foreground.opacity(0.86),
+            )
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap(),
         )
 }
 
@@ -138,7 +143,11 @@ pub fn call_icon_btn(
         .active(move |s| s.bg(wash(l.p.call_foreground, 0.16)))
         .focus_visible(move |s| s.shadow(ring_in(l.p.call_foreground)))
         .tooltip(move |_, cx| hint(tip.clone(), cx))
-        .child(icon(glyph, if size >= 44. { 20. } else { 18. }, l.p.call_foreground))
+        .child(icon(
+            glyph,
+            if size >= 44. { 20. } else { 18. },
+            l.p.call_foreground,
+        ))
 }
 
 /// Text on the call's surface that a screen reader reads by itself.
@@ -181,7 +190,9 @@ pub fn sheet_section(title: impl Into<SharedString>, l: Look) -> Stateful<Div> {
 /// A note in a call sheet.
 pub fn sheet_note(note: impl Into<SharedString>, l: Look) -> Stateful<Div> {
     let note: SharedString = note.into();
-    on_call(note.clone(), note, dt::font::SMALL, 18., 0.62, l).px_4().pt_3()
+    on_call(note.clone(), note, dt::font::SMALL, 18., 0.62, l)
+        .px_4()
+        .pt_3()
 }
 
 /// A group of rows in a call sheet: one plate, a rule between each two.
@@ -195,7 +206,12 @@ pub fn sheet_group(rows: Vec<AnyElement>, l: Look) -> Div {
         .overflow_hidden();
     for (i, row) in rows.into_iter().enumerate() {
         if i > 0 {
-            plate = plate.child(div().h(px(1.)).ml(px(52.)).bg(wash(l.p.call_foreground, 0.12)));
+            plate = plate.child(
+                div()
+                    .h(px(1.))
+                    .ml(px(52.))
+                    .bg(wash(l.p.call_foreground, 0.12)),
+            );
         }
         plate = plate.child(row);
     }
@@ -229,7 +245,13 @@ pub fn sheet_row(
         .items_center()
         .gap_3()
         .children(lead.map(|lead| {
-            div().min_w(px(24.)).flex().flex_none().items_center().justify_center().child(lead)
+            div()
+                .min_w(px(24.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .child(lead)
         }))
         .child(
             div()
@@ -238,10 +260,16 @@ pub fn sheet_row(
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(text(title, dt::font::BODY_DESKTOP, 20., l.p.call_foreground))
-                .children(subtitle.map(|s| {
-                    text(s, dt::font::SMALL, 18., l.p.call_foreground.opacity(0.62))
-                })),
+                .child(text(
+                    title,
+                    dt::font::BODY_DESKTOP,
+                    20.,
+                    l.p.call_foreground,
+                ))
+                .children(
+                    subtitle
+                        .map(|s| text(s, dt::font::SMALL, 18., l.p.call_foreground.opacity(0.62))),
+                ),
         )
         .children(trailing)
 }

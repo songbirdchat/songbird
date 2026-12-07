@@ -2,13 +2,15 @@
 //! screen" (CL-13), "More" (CL-11), "Verify this call" (CL-9) and "In this call" (CL-10).
 //! Each is a dark panel on the stage; Escape or a press beside it closes it.
 
-use gpui_kit::{AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px};
+use gpui_kit::{
+    AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px,
+};
 use songbird_calls_media::PlatformAudio;
 use songbird_design_tokens as dt;
 
 use super::parts::{
-    call_icon_btn, call_pill, on_call, pressable, sheet_group, sheet_note, sheet_row, sheet_section,
-    symbol,
+    call_icon_btn, call_pill, on_call, pressable, sheet_group, sheet_note, sheet_row,
+    sheet_section, symbol,
 };
 use super::screen::Seen;
 use super::state::{self, Sheet};
@@ -28,22 +30,37 @@ fn device_row(
 ) -> Stateful<Div> {
     let check = chosen.then(|| icon(Icon::Check, 18., l.p.call_foreground).into_any_element());
     pressable(
-        sheet_row((list, index), Role::ListBoxOption, None, name.to_owned(), None, check, l)
-            .aria_selected(chosen)
-            .aria_position_in_set(index + 1)
-            .aria_size_of_set(count),
+        sheet_row(
+            (list, index),
+            Role::ListBoxOption,
+            None,
+            name.to_owned(),
+            None,
+            check,
+            l,
+        )
+        .aria_selected(chosen)
+        .aria_position_in_set(index + 1)
+        .aria_size_of_set(count),
         l,
     )
 }
 
 /// A list of devices: one choice among them.
 fn device_list(label: &'static str, rows: Vec<AnyElement>, l: Look) -> Stateful<Div> {
-    sheet_group(rows, l).id(label).role(Role::ListBox).aria_label(label)
+    sheet_group(rows, l)
+        .id(label)
+        .role(Role::ListBox)
+        .aria_label(label)
 }
 
 /// The microphone's level: five bars, lit as far as the level reaches; grey while muted.
 fn meter(level: u8, muted: bool, l: Look) -> Stateful<Div> {
-    let lit = if muted { 0 } else { usize::from(level.min(100)).div_ceil(20) };
+    let lit = if muted {
+        0
+    } else {
+        usize::from(level.min(100)).div_ceil(20)
+    };
     let spoken: SharedString = if muted {
         "Microphone muted".into()
     } else {
@@ -83,7 +100,12 @@ fn devices(seen: &Seen, l: Look, cx: &mut App) -> Div {
             .flex()
             .items_end()
             .child(sheet_section("Microphone", l).flex_1())
-            .child(div().pr_5().pb_2().child(meter(seen.level, seen.call.muted, l))),
+            .child(
+                div()
+                    .pr_5()
+                    .pb_2()
+                    .child(meter(seen.level, seen.call.muted, l)),
+            ),
     );
     let audio_list = |list: &'static str,
                       all: &[(String, String)],
@@ -135,7 +157,13 @@ fn devices(seen: &Seen, l: Look, cx: &mut App) -> Div {
     body = body.child(sheet_section("Speakers", l));
     match &audio {
         Some((_, speakers)) if !speakers.is_empty() => {
-            body = body.child(audio_list("Speakers", speakers, speaker, state::choose_speaker, l));
+            body = body.child(audio_list(
+                "Speakers",
+                speakers,
+                speaker,
+                state::choose_speaker,
+                l,
+            ));
         }
         _ => body = body.child(sheet_note("Devices appear once the call's audio is on.", l).pt_0()),
     }
@@ -148,7 +176,11 @@ fn devices(seen: &Seen, l: Look, cx: &mut App) -> Div {
 /// "Share your screen": the whole screen, or one window. The system's own picker asks which
 /// on macOS.
 fn share(l: Look) -> Div {
-    let row = |id: &'static str, glyph: Icon, title: &'static str, subtitle: &'static str, window: bool| {
+    let row = |id: &'static str,
+               glyph: Icon,
+               title: &'static str,
+               subtitle: &'static str,
+               window: bool| {
         pressable(
             sheet_row(
                 id,
@@ -217,26 +249,55 @@ fn more(seen: &Seen, l: Look) -> Div {
     let mut rows = Vec::new();
     if system::CAMERA && !(seen.group && !call.video) {
         rows.push(if seen.camera_on {
-            row("more-voice", Icon::Phone, "Switch to voice call", state::toggle_camera)
+            row(
+                "more-voice",
+                Icon::Phone,
+                "Switch to voice call",
+                state::toggle_camera,
+            )
         } else {
-            row("more-video", Icon::Video, "Switch to video call", state::toggle_camera)
+            row(
+                "more-video",
+                Icon::Video,
+                "Switch to video call",
+                state::toggle_camera,
+            )
         });
     }
-    rows.push(row("more-verify", Icon::ShieldCheck, "Verify this call", |cx| {
-        state::show_sheet(Some(Sheet::Verify), cx);
-    }));
+    rows.push(row(
+        "more-verify",
+        Icon::ShieldCheck,
+        "Verify this call",
+        |cx| {
+            state::show_sheet(Some(Sheet::Verify), cx);
+        },
+    ));
     if seen.group && seen.connected() {
         rows.push(row(
             "more-hand",
             Icon::Hand,
-            if call.hand { "Lower hand" } else { "Raise hand" },
+            if call.hand {
+                "Lower hand"
+            } else {
+                "Raise hand"
+            },
             state::toggle_hand,
         ));
         if seen.wide {
             rows.push(if seen.speaker_view {
-                row("more-view", Icon::Grid, "Grid view", state::toggle_speaker_view)
+                row(
+                    "more-view",
+                    Icon::Grid,
+                    "Grid view",
+                    state::toggle_speaker_view,
+                )
             } else {
-                row("more-view", Icon::SpeakerView, "Speaker view", state::toggle_speaker_view)
+                row(
+                    "more-view",
+                    Icon::SpeakerView,
+                    "Speaker view",
+                    state::toggle_speaker_view,
+                )
             });
         }
     }
@@ -246,9 +307,14 @@ fn more(seen: &Seen, l: Look) -> Div {
         }));
     }
     if !seen.wide {
-        rows.push(row("more-devices", Icon::Sliders, "Audio and video settings", |cx| {
-            state::show_sheet(Some(Sheet::Devices), cx);
-        }));
+        rows.push(row(
+            "more-devices",
+            Icon::Sliders,
+            "Audio and video settings",
+            |cx| {
+                state::show_sheet(Some(Sheet::Devices), cx);
+            },
+        ));
     }
     let hang = key_label("mod+shift+h");
     let keys = if system::CAMERA {
@@ -357,33 +423,44 @@ fn participants(seen: &Seen, l: Look, cx: &mut App) -> Div {
                 .into_any_element()
             })
             .collect();
-        body = body
-            .child(sheet_section("Waiting to join", l))
-            .child(sheet_group(rows, l).id("waiting-list").role(Role::List).aria_label("Waiting to join"));
+        body = body.child(sheet_section("Waiting to join", l)).child(
+            sheet_group(rows, l)
+                .id("waiting-list")
+                .role(Role::List)
+                .aria_label("Waiting to join"),
+        );
     }
     let count = seen.people.len() + 1;
-    let notes = |muted: bool, hand: bool, unverified: bool, decrypting: bool| -> Option<SharedString> {
-        let mut out = Vec::new();
-        if hand {
-            out.push("Hand raised");
-        }
-        if muted {
-            out.push("Muted");
-        }
-        if unverified {
-            out.push("Unverified");
-        }
-        if !decrypting {
-            out.push("Can't decrypt");
-        }
-        (!out.is_empty()).then(|| out.join(" · ").into())
-    };
+    let notes =
+        |muted: bool, hand: bool, unverified: bool, decrypting: bool| -> Option<SharedString> {
+            let mut out = Vec::new();
+            if hand {
+                out.push("Hand raised");
+            }
+            if muted {
+                out.push("Muted");
+            }
+            if unverified {
+                out.push("Unverified");
+            }
+            if !decrypting {
+                out.push("Can't decrypt");
+            }
+            (!out.is_empty()).then(|| out.join(" · ").into())
+        };
     let mut rows = vec![
         sheet_row(
             "person-you",
             Role::ListItem,
             Some(avatar(seen.me.0, &seen.me.1, 36., l, cx).into_any_element()),
-            format!("{} (you)", if seen.me.1.is_empty() { "You" } else { &seen.me.1 }),
+            format!(
+                "{} (you)",
+                if seen.me.1.is_empty() {
+                    "You"
+                } else {
+                    &seen.me.1
+                }
+            ),
             notes(seen.call.muted, seen.call.hand, false, true),
             None,
             l,
@@ -404,8 +481,20 @@ fn participants(seen: &Seen, l: Look, cx: &mut App) -> Div {
             .into_any_element(),
         );
     }
-    body.child(sheet_section(if count == 1 { "1 person".to_owned() } else { format!("{count} people") }, l))
-        .child(sheet_group(rows, l).id("people-list").role(Role::List).aria_label("In this call"))
+    body.child(sheet_section(
+        if count == 1 {
+            "1 person".to_owned()
+        } else {
+            format!("{count} people")
+        },
+        l,
+    ))
+    .child(
+        sheet_group(rows, l)
+            .id("people-list")
+            .role(Role::List)
+            .aria_label("In this call"),
+    )
 }
 
 /// The sheet open over the call, if one is.

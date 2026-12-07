@@ -23,8 +23,8 @@ use gpui_kit::{
     prelude::*, px,
 };
 
-use crate::theme::{c, palette};
 use crate::design::parts::Spoken as _;
+use crate::theme::{c, palette};
 
 actions!(songbird_chats, [FocusNext, FocusPrev]);
 

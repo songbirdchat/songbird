@@ -97,7 +97,9 @@ pub(crate) fn report(message: &str, place: Option<(&str, u32)>, backtrace: &str)
         o.insert("panic".into(), Value::String(cut(scrub(message))));
         o.insert(
             "at".into(),
-            place.map_or(Value::Null, |(f, l)| Value::String(scrub(&format!("{f}:{l}")))),
+            place.map_or(Value::Null, |(f, l)| {
+                Value::String(scrub(&format!("{f}:{l}")))
+            }),
         );
         o.insert("frames".into(), json!(frames(backtrace)));
     }

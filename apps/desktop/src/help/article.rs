@@ -52,8 +52,13 @@ impl Render for ArticlePage {
             .children(article.body.iter().map(|paragraph| body(*paragraph, l)))
             .child(div().py_1().child(hairline(l)))
             .child(
-                said("Was this helpful?", dt::font::BODY_DESKTOP, 20., l.p.foreground)
-                    .font_weight(FontWeight::SEMIBOLD),
+                said(
+                    "Was this helpful?",
+                    dt::font::BODY_DESKTOP,
+                    20.,
+                    l.p.foreground,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
             );
         column = match self.helpful {
             None => column.child(

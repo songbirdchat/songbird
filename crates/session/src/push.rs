@@ -58,10 +58,14 @@ impl Core {
     ) -> Result<(), CoreError> {
         let endpoint = endpoint.trim();
         if endpoint.is_empty() || !endpoint.starts_with("https://") {
-            return Err(CoreError::Invalid("a push endpoint that isn't an https address"));
+            return Err(CoreError::Invalid(
+                "a push endpoint that isn't an https address",
+            ));
         }
         if p256dh.len() != 65 || p256dh.first() != Some(&4) {
-            return Err(CoreError::Invalid("a push key that isn't an uncompressed P-256 point"));
+            return Err(CoreError::Invalid(
+                "a push key that isn't an uncompressed P-256 point",
+            ));
         }
         if auth.len() != 16 {
             return Err(CoreError::Invalid("a push auth secret that isn't 16 bytes"));

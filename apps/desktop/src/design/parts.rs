@@ -61,7 +61,12 @@ pub fn text(content: impl Into<SharedString>, size: f32, line: f32, color: dt::R
 /// stands alone on a page; text inside a named control (a row, a button) is drawn with
 /// [`text`], or it would be said twice.
 #[must_use]
-pub fn said(content: impl Into<SharedString>, size: f32, line: f32, color: dt::Rgba) -> Stateful<Div> {
+pub fn said(
+    content: impl Into<SharedString>,
+    size: f32,
+    line: f32,
+    color: dt::Rgba,
+) -> Stateful<Div> {
     let content: SharedString = content.into();
     div()
         .id(content.clone())
@@ -79,7 +84,9 @@ pub trait Spoken: StatefulInteractiveElement {
     #[must_use]
     fn spoken(self, words: impl Into<SharedString>) -> Self {
         let words = words.into();
-        self.role(Role::Label).aria_label(words.clone()).aria_value(words)
+        self.role(Role::Label)
+            .aria_label(words.clone())
+            .aria_value(words)
     }
 }
 
@@ -226,12 +233,7 @@ pub enum Tone {
 /// A banner: a glyph and a sentence on a tinted plate. The glyph and the words carry the
 /// meaning; the tint only supports them (CO-10).
 #[must_use]
-pub fn banner(
-    tone: Tone,
-    glyph: Icon,
-    message: impl Into<SharedString>,
-    l: Look,
-) -> Stateful<Div> {
+pub fn banner(tone: Tone, glyph: Icon, message: impl Into<SharedString>, l: Look) -> Stateful<Div> {
     let message: SharedString = message.into();
     let (plate, ink) = match tone {
         Tone::Info => (l.p.info_bg, l.p.link),
@@ -250,7 +252,11 @@ pub fn banner(
         .rounded(px(l.r.control))
         .bg(c(plate))
         .child(div().pt(px(1.)).child(icon(glyph, 16., ink)))
-        .child(text(message, dt::font::SMALL, 18., l.p.foreground).flex_1().min_w_0())
+        .child(
+            text(message, dt::font::SMALL, 18., l.p.foreground)
+                .flex_1()
+                .min_w_0(),
+        )
 }
 
 /// The state of a pane with nothing chosen, or a list with nothing in it (SH-7): a glyph in
@@ -282,12 +288,7 @@ pub fn empty_state(
                 .child(icon(glyph, 28., l.p.primary)),
         )
         .child(title(heading, l).mt_4().text_center())
-        .child(
-            muted(sentence, l)
-                .mt(px(6.))
-                .max_w(px(320.))
-                .text_center(),
-        )
+        .child(muted(sentence, l).mt(px(6.)).max_w(px(320.)).text_center())
         .children(action.map(|a| div().mt_6().child(a)))
 }
 
@@ -328,9 +329,9 @@ pub fn spinner(size: f32, l: Look, reduced_motion: bool) -> AnyElement {
                 "turn",
                 Animation::new(Duration::from_millis(900)).repeat(),
                 |svg, t| {
-                    svg.with_transformation(gpui_kit::Transformation::rotate(
-                        gpui_kit::percentage(t),
-                    ))
+                    svg.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::percentage(
+                        t,
+                    )))
                 },
             ))
             .into_any_element()
@@ -397,8 +398,11 @@ pub fn unread_badge(count: u32, quiet: bool, l: Look) -> Div {
 /// A key as the keyboard prints it: one cap per key (DT-3).
 #[must_use]
 pub fn key_caps(keys: &str, l: Look) -> Div {
-    div().flex().items_center().gap_1().children(
-        key_parts(keys).into_iter().map(|key| {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .children(key_parts(keys).into_iter().map(|key| {
             div()
                 .h(px(22.))
                 .min_w(px(22.))
@@ -418,8 +422,7 @@ pub fn key_caps(keys: &str, l: Look) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(l.p.foreground))
                 .child(SharedString::from(key))
-        }),
-    )
+        }))
 }
 
 /// The caps of a key combination written NSH's way ("mod+shift+u"): symbols on macOS, words

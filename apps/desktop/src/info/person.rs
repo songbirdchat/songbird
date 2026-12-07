@@ -17,8 +17,8 @@ use crate::design::avatar::Presence;
 use crate::design::overlay;
 use crate::design::time::now_ms;
 use crate::design::{
-    INSET_AVATAR, INSET_TILE, Icon, avatar, avatar_with_presence, c, footnote, group, icon,
-    look, ring, row, said, section_title, text, toast,
+    INSET_AVATAR, INSET_TILE, Icon, avatar, avatar_with_presence, c, footnote, group, icon, look,
+    ring, row, said, section_title, text, toast,
 };
 use crate::shell::nav;
 use crate::shell::page::page;
@@ -223,7 +223,11 @@ impl Person {
     ) -> impl IntoElement + use<> {
         let l = look(window, cx);
         let account = self.account;
-        let known = self.read.as_ref().map(|r| r.known.clone()).unwrap_or_default();
+        let known = self
+            .read
+            .as_ref()
+            .map(|r| r.known.clone())
+            .unwrap_or_default();
         let seen = self.model.read(cx).presence.get(&account).copied();
         let verified = chat.is_some_and(|c| c.verified);
         let status = known.status.filter(|s| s.live_at(now_ms()));
@@ -234,20 +238,44 @@ impl Person {
             .justify_center()
             .gap_3()
             .pt_2()
-            .child(action_tile("info-audio", Icon::Phone, "Audio", l, move |_, window, cx| {
-                crate::calls::start(account, false, window, cx);
-            }))
-            .child(action_tile("info-video", Icon::Video, "Video", l, move |_, window, cx| {
-                crate::calls::start(account, true, window, cx);
-            }))
+            .child(action_tile(
+                "info-audio",
+                Icon::Phone,
+                "Audio",
+                l,
+                move |_, window, cx| {
+                    crate::calls::start(account, false, window, cx);
+                },
+            ))
+            .child(action_tile(
+                "info-video",
+                Icon::Video,
+                "Video",
+                l,
+                move |_, window, cx| {
+                    crate::calls::start(account, true, window, cx);
+                },
+            ))
             .child(if chat.is_some() {
-                action_tile("info-search", Icon::Search, "Search", l, move |_, window, cx| {
-                    super::shelf::open_search(account, window, cx);
-                })
+                action_tile(
+                    "info-search",
+                    Icon::Search,
+                    "Search",
+                    l,
+                    move |_, window, cx| {
+                        super::shelf::open_search(account, window, cx);
+                    },
+                )
             } else {
-                action_tile("info-message", Icon::Chats, "Message", l, move |_, _, cx| {
-                    nav::open_chat(account, cx);
-                })
+                action_tile(
+                    "info-message",
+                    Icon::Chats,
+                    "Message",
+                    l,
+                    move |_, _, cx| {
+                        nav::open_chat(account, cx);
+                    },
+                )
             });
         div()
             .flex()
@@ -310,7 +338,12 @@ impl Person {
                     .rounded(px(l.r.small))
                     .focus_visible(move |s| s.shadow(ring(l)))
                     .on_click(move |_, _, cx| copy(words.clone(), "Username copied", cx))
-                    .child(text(handle, dt::font::BODY_DESKTOP, 20., l.p.muted_foreground))
+                    .child(text(
+                        handle,
+                        dt::font::BODY_DESKTOP,
+                        20.,
+                        l.p.muted_foreground,
+                    ))
             }))
             .children(seen.map(|seen| {
                 let online = matches!(seen, songbird_session::Seen::Online);
@@ -318,11 +351,17 @@ impl Person {
                     presence_line(&seen),
                     dt::font::SMALL,
                     18.,
-                    if online { l.p.primary } else { l.p.muted_foreground },
+                    if online {
+                        l.p.primary
+                    } else {
+                        l.p.muted_foreground
+                    },
                 )
             }))
             .children(status.map(|status| {
-                let words = format!("{} {}", status.emoji, status.text).trim().to_owned();
+                let words = format!("{} {}", status.emoji, status.text)
+                    .trim()
+                    .to_owned();
                 said(words, dt::font::SMALL, 18., l.p.foreground)
                     .px_3()
                     .py(px(6.))
@@ -341,7 +380,11 @@ impl Render for Person {
             let model = self.model.read(cx);
             (model.chat(account).cloned(), model.settings.nudges)
         };
-        let known = self.read.as_ref().map(|r| r.known.clone()).unwrap_or_default();
+        let known = self
+            .read
+            .as_ref()
+            .map(|r| r.known.clone())
+            .unwrap_or_default();
         let name: SharedString = chat
             .as_ref()
             .map(|c| c.title.clone())
@@ -363,21 +406,28 @@ impl Render for Person {
         };
         // Only the main device may unblock: the server keeps the block list for the phone.
         let main = core(cx).is_main_device();
-        let blocked = chat
-            .as_ref()
-            .map_or_else(|| self.read.as_ref().is_some_and(|r| r.blocked), |c| c.blocked);
+        let blocked = chat.as_ref().map_or_else(
+            || self.read.as_ref().is_some_and(|r| r.blocked),
+            |c| c.blocked,
+        );
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .child(self.identity(&name, chat.as_ref(), cx, window));
+        let mut body =
+            div()
+                .flex()
+                .flex_col()
+                .child(self.identity(&name, chat.as_ref(), cx, window));
 
         if !known.about.trim().is_empty() {
             body = body.child(section_title("About", l)).child(group(
                 [div()
                     .px_4()
                     .py_3()
-                    .child(said(known.about.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground))
+                    .child(said(
+                        known.about.clone(),
+                        dt::font::BODY_DESKTOP,
+                        20.,
+                        l.p.foreground,
+                    ))
                     .into_any_element()],
                 INSET_TILE,
                 l,
@@ -386,15 +436,26 @@ impl Render for Person {
 
         // What the chat has shared, and its starred messages.
         if chat.is_some() {
-            let shelf = self.read.as_ref().map(|r| r.shelf.clone()).unwrap_or_default();
+            let shelf = self
+                .read
+                .as_ref()
+                .map(|r| r.shelf.clone())
+                .unwrap_or_default();
             body = body.child(
-                group(super::shelf::card(account, &shelf, window, cx), INSET_TILE, l).mt_5(),
+                group(
+                    super::shelf::card(account, &shelf, window, cx),
+                    INSET_TILE,
+                    l,
+                )
+                .mt_5(),
             );
         }
 
         // Their place in this account's contacts.
         let contact: Option<AnyElement> = if let Some(saved) = &saved {
-            let mut r = row("info-contact", "In your contacts").tile(Icon::Contact).chevron();
+            let mut r = row("info-contact", "In your contacts")
+                .tile(Icon::Contact)
+                .chevron();
             if !saved.notes.trim().is_empty() {
                 r = r.subtitle(saved.notes.clone());
             }
@@ -611,17 +672,28 @@ impl Render for Person {
                     l,
                 ));
         } else if blocked {
-            body = body.child(
-                group([unblock_row(account, &name, &first, main)], INSET_TILE, l).mt_5(),
-            );
+            body = body
+                .child(group([unblock_row(account, &name, &first, main)], INSET_TILE, l).mt_5());
         }
-        page(self.key.clone(), "Contact info", Vec::new(), body, window, cx)
+        page(
+            self.key.clone(),
+            "Contact info",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
 /// The row that lifts a block. The server lets only the main device do it, so on a linked
 /// device it says where to go instead of offering a press that would fail.
-fn unblock_row(account: [u8; 16], name: &SharedString, first: &SharedString, main: bool) -> AnyElement {
+fn unblock_row(
+    account: [u8; 16],
+    name: &SharedString,
+    first: &SharedString,
+    main: bool,
+) -> AnyElement {
     let r = row("info-unblock", format!("Unblock {first}")).tile(Icon::Ban);
     if !main {
         return r

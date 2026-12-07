@@ -9,12 +9,21 @@ use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 
 /// The bundled ringtones, by the name the settings keep.
 const TONES: [(&str, &[u8]); 6] = [
-    ("Songbird", include_bytes!("../../assets/sounds/songbird.wav")),
-    ("Dawn chorus", include_bytes!("../../assets/sounds/dawn_chorus.wav")),
+    (
+        "Songbird",
+        include_bytes!("../../assets/sounds/songbird.wav"),
+    ),
+    (
+        "Dawn chorus",
+        include_bytes!("../../assets/sounds/dawn_chorus.wav"),
+    ),
     ("Robin", include_bytes!("../../assets/sounds/robin.wav")),
     ("Wren", include_bytes!("../../assets/sounds/wren.wav")),
     ("Skylark", include_bytes!("../../assets/sounds/skylark.wav")),
-    ("Nightingale", include_bytes!("../../assets/sounds/nightingale.wav")),
+    (
+        "Nightingale",
+        include_bytes!("../../assets/sounds/nightingale.wav"),
+    ),
 ];
 
 /// A WAV file's rate and its samples (16-bit mono, as the bundled tones are).
@@ -25,11 +34,17 @@ fn decode(wav: &[u8]) -> Option<(u32, Vec<i16>)> {
     let mut rate = 0u32;
     let mut at = 12;
     while let Some(head) = wav.get(at..at + 8) {
-        let size = usize::try_from(u32::from_le_bytes([head[4], head[5], head[6], head[7]])).ok()?;
+        let size =
+            usize::try_from(u32::from_le_bytes([head[4], head[5], head[6], head[7]])).ok()?;
         let body = wav.get(at + 8..(at + 8 + size).min(wav.len()))?;
         match &head[..4] {
             b"fmt " => {
-                rate = u32::from_le_bytes([*body.get(4)?, *body.get(5)?, *body.get(6)?, *body.get(7)?]);
+                rate = u32::from_le_bytes([
+                    *body.get(4)?,
+                    *body.get(5)?,
+                    *body.get(6)?,
+                    *body.get(7)?,
+                ]);
             }
             b"data" => {
                 let samples = body
@@ -86,7 +101,10 @@ pub fn ring(tone: &str) -> Option<Ring> {
         if at >= samples.len() as f64 {
             at -= samples.len() as f64;
         }
-        let (a, b) = (f32::from(samples[i]) / 32768., f32::from(samples[j]) / 32768.);
+        let (a, b) = (
+            f32::from(samples[i]) / 32768.,
+            f32::from(samples[j]) / 32768.,
+        );
         a + (b - a) * t
     };
     let failed = |e: cpal::StreamError| log::warn!("the ringtone's output: {e}");

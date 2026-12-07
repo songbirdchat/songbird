@@ -11,21 +11,19 @@ use gpui_kit::{
     Role, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{
-    CoreError, MAX_ABOUT_CHARS, MAX_STATUS_CHARS, check_username, valid_link,
-};
+use songbird_session::{CoreError, MAX_ABOUT_CHARS, MAX_STATUS_CHARS, check_username, valid_link};
 
 use super::list::{status_words, until_label};
 use super::parts::{change_settings, copy, pill, suggestion};
 use crate::core::model::{AppModel, model, run};
 use crate::core::picture::avatar_jpeg;
-use crate::design::parts::Spoken as _;
 use crate::design::overlay;
+use crate::design::parts::Spoken as _;
 use crate::design::qr::qr_code;
 use crate::design::time::now_ms;
 use crate::design::{
-    INSET_PLAIN, INSET_TILE, Icon, Tone, avatar, banner, button, caption, card, footnote,
-    group, icon_btn, labelled_field, look, ring, row, section_title, small, text, toast,
+    INSET_PLAIN, INSET_TILE, Icon, Tone, avatar, banner, button, caption, card, footnote, group,
+    icon_btn, labelled_field, look, ring, row, section_title, small, text, toast,
 };
 use crate::shell::page::page;
 
@@ -88,7 +86,10 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
                 .placeholder("https://")
                 .validate(|s, _| s.chars().count() <= MAX_LINK_CHARS)
         });
-        let typed = |this: &mut Profile, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Profile>| {
+        let typed = |this: &mut Profile,
+                     _: Entity<InputState>,
+                     event: &InputEvent,
+                     cx: &mut Context<Profile>| {
             if matches!(event, InputEvent::Change) {
                 this.typed(cx);
             }
@@ -97,28 +98,35 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&name, typed),
             cx.subscribe(&about, typed),
-            cx.subscribe(&username, |this: &mut Profile, _, event: &InputEvent, cx| match event {
-                // Only new words clear the problem: the field also says Change when it
-                // merely settles what was typed (on Enter, or when it loses the focus).
-                InputEvent::Change => {
-                    if stale(&this.username_problem, this.typed_username(cx)) {
-                        this.username_problem = None;
-                        cx.notify();
+            cx.subscribe(
+                &username,
+                |this: &mut Profile, _, event: &InputEvent, cx| match event {
+                    // Only new words clear the problem: the field also says Change when it
+                    // merely settles what was typed (on Enter, or when it loses the focus).
+                    InputEvent::Change => {
+                        if stale(&this.username_problem, this.typed_username(cx)) {
+                            this.username_problem = None;
+                            cx.notify();
+                        }
                     }
-                }
-                InputEvent::PressEnter { .. } => this.claim(cx),
-                _ => {}
-            }),
-            cx.subscribe_in(&new_link, window, |this: &mut Profile, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    if stale(&this.link_problem, this.typed_link(cx)) {
-                        this.link_problem = None;
-                        cx.notify();
+                    InputEvent::PressEnter { .. } => this.claim(cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &new_link,
+                window,
+                |this: &mut Profile, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        if stale(&this.link_problem, this.typed_link(cx)) {
+                            this.link_problem = None;
+                            cx.notify();
+                        }
                     }
-                }
-                InputEvent::PressEnter { .. } => this.add_link(window, cx),
-                _ => {}
-            }),
+                    InputEvent::PressEnter { .. } => this.add_link(window, cx),
+                    _ => {}
+                },
+            ),
         ];
         run(
             cx,
@@ -156,7 +164,9 @@ impl Profile {
         self.saved = None;
         self.name_problem = None;
         self.save = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(900)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(900))
+                .await;
             let _gone = this.update(cx, |this, cx| this.save_now(cx));
         }));
         cx.notify();
@@ -199,7 +209,12 @@ impl Profile {
             prompt: Some("Choose photo".into()),
         });
         cx.spawn(async move |this, cx| {
-            let path = picked.await.ok().and_then(Result::ok).flatten().and_then(|mut p| p.pop());
+            let path = picked
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|mut p| p.pop());
             if let Some(path) = path {
                 let _gone = this.update(cx, |this, cx| this.use_photo(path, cx));
             }
@@ -215,9 +230,11 @@ impl Profile {
         }
         self.photo_busy = true;
         cx.notify();
-        let made = cx
-            .background_executor()
-            .spawn(async move { std::fs::read(&path).ok().and_then(|bytes| avatar_jpeg(&bytes)) });
+        let made = cx.background_executor().spawn(async move {
+            std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| avatar_jpeg(&bytes))
+        });
         cx.spawn(async move |this, cx| {
             let jpeg = made.await;
             let _gone = this.update(cx, |this, cx| match jpeg {
@@ -262,7 +279,12 @@ impl Profile {
 
     /// The username typed, without the @ people put before it.
     fn typed_username(&self, cx: &App) -> String {
-        self.username.read(cx).value().trim().trim_start_matches('@').to_owned()
+        self.username
+            .read(cx)
+            .value()
+            .trim()
+            .trim_start_matches('@')
+            .to_owned()
     }
 
     /// Claims the username typed.
@@ -300,7 +322,10 @@ impl Profile {
                         toast::show("Username saved. New username link made.", cx);
                     }
                     Ok(None) => toast::show("Username saved", cx),
-                    Err(e) => this.username_problem = Some((this.typed_username(cx), e.to_string().into())),
+                    Err(e) => {
+                        this.username_problem =
+                            Some((this.typed_username(cx), e.to_string().into()))
+                    }
                 }
                 cx.notify();
             },
@@ -334,14 +359,18 @@ impl Profile {
     /// Changes the profile's links to `links`.
     fn set_links(&mut self, links: Vec<String>, cx: &mut Context<Self>) {
         let page = cx.weak_entity();
-        change_settings(cx, move |s| s.links = links, move |set, cx| {
-            if let Err(e) = set {
-                let _gone = page.update(cx, |this, cx| {
-                    this.link_problem = Some((this.typed_link(cx), e.to_string().into()));
-                    cx.notify();
-                });
-            }
-        });
+        change_settings(
+            cx,
+            move |s| s.links = links,
+            move |set, cx| {
+                if let Err(e) = set {
+                    let _gone = page.update(cx, |this, cx| {
+                        this.link_problem = Some((this.typed_link(cx), e.to_string().into()));
+                        cx.notify();
+                    });
+                }
+            },
+        );
     }
 
     /// The link being typed, trimmed.
@@ -369,7 +398,8 @@ impl Profile {
         } else {
             links.push(link);
             self.set_links(links, cx);
-            self.new_link.update(cx, |input, cx| input.set_value("", window, cx));
+            self.new_link
+                .update(cx, |input, cx| input.set_value("", window, cx));
         }
         cx.notify();
     }
@@ -380,9 +410,17 @@ impl Render for Profile {
         let l = look(window, cx);
         let (me, profile, links) = {
             let m = self.model.read(cx);
-            (m.me().unwrap_or_default(), m.profile.clone(), m.settings.links.clone())
+            (
+                m.me().unwrap_or_default(),
+                m.profile.clone(),
+                m.settings.links.clone(),
+            )
         };
-        let shown_name = if profile.name.trim().is_empty() { "You" } else { profile.name.as_str() };
+        let shown_name = if profile.name.trim().is_empty() {
+            "You"
+        } else {
+            profile.name.as_str()
+        };
 
         // The photo.
         let photo = div()
@@ -395,7 +433,11 @@ impl Render for Profile {
                 div()
                     .id("profile-photo")
                     .role(Role::Image)
-                    .aria_label(if profile.avatar.is_some() { "Your photo" } else { "No photo yet" })
+                    .aria_label(if profile.avatar.is_some() {
+                        "Your photo"
+                    } else {
+                        "No photo yet"
+                    })
                     .rounded_full()
                     .drag_over::<ExternalPaths>(move |s, _, _, _| s.shadow(ring(l)))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
@@ -450,7 +492,10 @@ impl Render for Profile {
             .child(labelled_field(
                 &self.name,
                 "Name",
-                Some(format!("The people you talk to see this name. {name_count} of {MAX_NAME}").into()),
+                Some(
+                    format!("The people you talk to see this name. {name_count} of {MAX_NAME}")
+                        .into(),
+                ),
                 self.name_problem.clone(),
                 l,
             ))
@@ -465,7 +510,11 @@ impl Render for Profile {
 
         // The username.
         let typed = self.typed_username(cx);
-        let live_problem = if typed.is_empty() { None } else { check_username(&typed).err() };
+        let live_problem = if typed.is_empty() {
+            None
+        } else {
+            check_username(&typed).err()
+        };
         let same = profile.username.as_deref() == Some(typed.as_str());
         let username = div()
             .px_4()
@@ -592,10 +641,17 @@ impl Render for Profile {
 
         // The status.
         let status = profile.status.clone().filter(|s| s.live_at(now_ms()));
-        let mut status_row = row("profile-status", if status.is_some() { "Change status" } else { "Set a status" })
-            .tile(Icon::Smile)
-            .chevron()
-            .on_click(|_, window, cx| status_sheet(window, cx));
+        let mut status_row = row(
+            "profile-status",
+            if status.is_some() {
+                "Change status"
+            } else {
+                "Set a status"
+            },
+        )
+        .tile(Icon::Smile)
+        .chevron()
+        .on_click(|_, window, cx| status_sheet(window, cx));
         if let Some(status) = &status {
             status_row = status_row.subtitle(status_words(status));
         }
@@ -608,13 +664,16 @@ impl Render for Profile {
                 let all = links.clone();
                 row(("profile-link-row", i), link.clone())
                     .trailing(
-                        icon_btn(("profile-link-remove", i), Icon::Close, format!("Remove {link}")).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let mut next = all.clone();
-                                next.remove(i);
-                                this.set_links(next, cx);
-                            }),
-                        ),
+                        icon_btn(
+                            ("profile-link-remove", i),
+                            Icon::Close,
+                            format!("Remove {link}"),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut next = all.clone();
+                            next.remove(i);
+                            this.set_links(next, cx);
+                        })),
                     )
                     .into_any_element()
             })
@@ -630,7 +689,9 @@ impl Render for Profile {
             .child(section_title("Username", l))
             .child(username);
         if let Some(link_part) = link_part {
-            body = body.child(section_title("Username link", l)).child(link_part);
+            body = body
+                .child(section_title("Username link", l))
+                .child(link_part);
         }
         body = body
             .child(section_title("Status", l))
@@ -699,7 +760,14 @@ const PRESETS: [(&str, &str); 5] = [
 ];
 
 /// When a status clears itself.
-const EXPIRY: [&str; 6] = ["30 minutes", "1 hour", "4 hours", "Today", "This week", "Don't clear"];
+const EXPIRY: [&str; 6] = [
+    "30 minutes",
+    "1 hour",
+    "4 hours",
+    "Today",
+    "This week",
+    "Don't clear",
+];
 
 /// The moment choice `index` of [`EXPIRY`] means, from now (0: never).
 fn expiry_ms(index: usize) -> u64 {
@@ -738,7 +806,12 @@ struct StatusSheet {
 pub fn status_sheet(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let model = model(cx);
-        let now = model.read(cx).profile.status.clone().filter(|s| s.live_at(now_ms()));
+        let now = model
+            .read(cx)
+            .profile
+            .status
+            .clone()
+            .filter(|s| s.live_at(now_ms()));
         let words = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("What's happening?")
@@ -747,14 +820,18 @@ pub fn status_sheet(window: &mut Window, cx: &mut App) {
         });
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&words, window, |this: &mut StatusSheet, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    this.problem = None;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => this.save(window, cx),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &words,
+                window,
+                |this: &mut StatusSheet, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.problem = None;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.save(window, cx),
+                    _ => {}
+                },
+            ),
         ];
         words.update(cx, |input, cx| input.focus(window, cx));
         let emoji = now
@@ -766,7 +843,11 @@ pub fn status_sheet(window: &mut Window, cx: &mut App) {
             words,
             emoji,
             // A status kept from before keeps its end unless another is chosen.
-            expiry: if now.as_ref().is_some_and(|s| s.expires_ms == 0) { 5 } else { 3 },
+            expiry: if now.as_ref().is_some_and(|s| s.expires_ms == 0) {
+                5
+            } else {
+                3
+            },
             busy: false,
             problem: None,
             _subscriptions: subscriptions,
@@ -799,7 +880,9 @@ impl StatusSheet {
         run(
             cx,
             |core| async move { core.clear_status().await },
-            move |this, cleared: Result<(), CoreError>, cx| done(this, cleared, "Status cleared", handle, cx),
+            move |this, cleared: Result<(), CoreError>, cx| {
+                done(this, cleared, "Status cleared", handle, cx)
+            },
         );
     }
 }
@@ -826,7 +909,13 @@ fn done(
 impl Render for StatusSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
-        let live = self.model.read(cx).profile.status.clone().is_some_and(|s| s.live_at(now_ms()));
+        let live = self
+            .model
+            .read(cx)
+            .profile
+            .status
+            .clone()
+            .is_some_and(|s| s.live_at(now_ms()));
         let empty = self.words.read(cx).value().trim().is_empty();
         let emoji = EMOJI.iter().enumerate().map(|(i, (glyph, spoken))| {
             let glyph = *glyph;
@@ -853,7 +942,8 @@ impl Render for StatusSheet {
                 l,
                 cx.listener(move |this, _, window, cx| {
                     this.emoji = glyph;
-                    this.words.update(cx, |input, cx| input.set_value(words, window, cx));
+                    this.words
+                        .update(cx, |input, cx| input.set_value(words, window, cx));
                     cx.notify();
                 }),
             )
@@ -893,10 +983,13 @@ impl Render for StatusSheet {
             .child(labelled_field(
                 &self.words,
                 "Status",
-                Some(format!(
-                    "{} of {MAX_STATUS_CHARS}. The people you chose in Privacy see it.",
-                    self.words.read(cx).value().chars().count()
-                ).into()),
+                Some(
+                    format!(
+                        "{} of {MAX_STATUS_CHARS}. The people you chose in Privacy see it.",
+                        self.words.read(cx).value().chars().count()
+                    )
+                    .into(),
+                ),
                 self.problem.clone(),
                 l,
             ))
@@ -930,14 +1023,19 @@ impl Render for StatusSheet {
                             button("status-clear", "Clear status")
                                 .ghost()
                                 .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.clear(window, cx)),
+                                ),
                         )
                     })
                     .child(
-                        button("status-save", if self.busy { "Saving…" } else { "Set status" })
-                            .primary()
-                            .disabled(self.busy || empty)
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        button(
+                            "status-save",
+                            if self.busy { "Saving…" } else { "Set status" },
+                        )
+                        .primary()
+                        .disabled(self.busy || empty)
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),
             )
     }

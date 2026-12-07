@@ -5,8 +5,8 @@
 //! key before it leaves (the core's `backup.rs`, which also runs them on schedule: BK-8).
 
 use gpui_kit::{
-    AnyView, App, ClickEvent, Context, Entity, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    AnyView, App, ClickEvent, Context, Entity, SharedString, Subscription, Window, div, prelude::*,
+    px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{
@@ -20,9 +20,9 @@ use crate::core::model::{core, follow, run, send};
 use crate::design::parts::Spoken as _;
 use crate::design::time::when_label;
 use crate::design::{
-    INSET_PLAIN, INSET_TILE, Icon, Look, Tone, banner, button, card, empty_state, footnote,
-    group, heading, hero_icon, icon_tile, look, muted, overlay, row, section_title, segmented,
-    small, text, toast,
+    INSET_PLAIN, INSET_TILE, Icon, Look, Tone, banner, button, card, empty_state, footnote, group,
+    heading, hero_icon, icon_tile, look, muted, overlay, row, section_title, segmented, small,
+    text, toast,
 };
 use crate::shell::{nav, page::page};
 
@@ -42,7 +42,11 @@ pub fn open(_window: &mut Window, cx: &mut App) {
         let navigation = nav::state(cx);
         // Back from the wizard or a restore: the settings may have changed.
         let subscriptions = vec![cx.observe(&navigation, |this: &mut Backups, nav, cx| {
-            if nav.read(cx).top().is_some_and(|top| top.as_ref() == "backups") {
+            if nav
+                .read(cx)
+                .top()
+                .is_some_and(|top| top.as_ref() == "backups")
+            {
                 this.load(cx);
             }
         })];
@@ -53,9 +57,13 @@ pub fn open(_window: &mut Window, cx: &mut App) {
             starting: false,
             _subscriptions: subscriptions,
         };
-        follow(cx, core(cx).backup_status().changes(), |this: &mut Backups, status, _| {
-            this.status = status;
-        });
+        follow(
+            cx,
+            core(cx).backup_status().changes(),
+            |this: &mut Backups, status, _| {
+                this.status = status;
+            },
+        );
         page.load(cx);
         page
     });
@@ -199,19 +207,26 @@ impl Backups {
             ),
         };
         let page = cx.weak_entity();
-        overlay::confirm("Turn off backups?", &detail, "Turn off", window, cx, move |_, cx| {
-            send(
-                cx,
-                |core| async move { core.delete_backup().await },
-                move |done: Result<(), CoreError>, cx| {
-                    match done {
-                        Ok(()) => toast::show("Backups are off", cx),
-                        Err(e) => toast::show(sentence(&e.to_string()), cx),
-                    }
-                    let _gone = page.update(cx, |this, cx| this.load(cx));
-                },
-            );
-        });
+        overlay::confirm(
+            "Turn off backups?",
+            &detail,
+            "Turn off",
+            window,
+            cx,
+            move |_, cx| {
+                send(
+                    cx,
+                    |core| async move { core.delete_backup().await },
+                    move |done: Result<(), CoreError>, cx| {
+                        match done {
+                            Ok(()) => toast::show("Backups are off", cx),
+                            Err(e) => toast::show(sentence(&e.to_string()), cx),
+                        }
+                        let _gone = page.update(cx, |this, cx| this.load(cx));
+                    },
+                );
+            },
+        );
     }
 
     fn off(&self, l: Look, cx: &mut Context<Self>) -> impl IntoElement {
@@ -266,7 +281,12 @@ impl Backups {
         group(rows, INSET_TILE, l)
     }
 
-    fn status_card(&self, config: &BackupConfig, l: Look, cx: &mut Context<Self>) -> impl IntoElement {
+    fn status_card(
+        &self,
+        config: &BackupConfig,
+        l: Look,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let status = &self.status;
         let running = status.running;
         let last = if status.last_ms == 0 {
@@ -281,11 +301,17 @@ impl Backups {
         let what = format!(
             "{} · {}",
             frequency(config.frequency),
-            if config.include_media { "Photos and videos included" } else { "Messages only" }
+            if config.include_media {
+                "Photos and videos included"
+            } else {
+                "Messages only"
+            }
         );
         let heading_line = format!("Backing up to {}", label(config.destination));
         let mut spoken = format!("{heading_line}. {last}. {what}.");
-        let second = config.second.map(|d| format!("A second copy in {}", label(d)));
+        let second = config
+            .second
+            .map(|d| format!("A second copy in {}", label(d)));
         if let Some(second) = &second {
             spoken.push_str(&format!(" {second}."));
         }
@@ -312,7 +338,11 @@ impl Backups {
             );
         let progress = running.map(|p| {
             #[allow(clippy::cast_precision_loss)]
-            let fraction = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0. };
+            let fraction = if p.total > 0 {
+                p.done as f32 / p.total as f32
+            } else {
+                0.
+            };
             let words = if p.total > 0 {
                 format!("Backing up… {}%", (fraction.clamp(0., 1.) * 100.).round())
             } else {
@@ -384,11 +414,14 @@ impl Backups {
             .children(problem)
             .child(
                 div().flex().child(
-                    button("backup-now", if busy { "Backing up…" } else { "Back up now" })
-                        .outline()
-                        .icon(Icon::Upload)
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.back_up_now(cx))),
+                    button(
+                        "backup-now",
+                        if busy { "Backing up…" } else { "Back up now" },
+                    )
+                    .outline()
+                    .icon(Icon::Upload)
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.back_up_now(cx))),
                 ),
             )
     }
@@ -417,7 +450,10 @@ impl Backups {
                 .into_any_element(),
         );
         let labels: Vec<SharedString> = FREQUENCIES.iter().map(|f| frequency(*f).into()).collect();
-        let chosen = FREQUENCIES.iter().position(|f| *f == config.frequency).unwrap_or(0);
+        let chosen = FREQUENCIES
+            .iter()
+            .position(|f| *f == config.frequency)
+            .unwrap_or(0);
         let page = cx.weak_entity();
         let media = config.include_media;
         div()
@@ -442,18 +478,33 @@ impl Backups {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().flex_1().child(text("How often", dt::font::BODY_DESKTOP, 20., l.p.foreground)))
-                        .child(segmented("backup-often", "How often", &labels, chosen, l, move |i, _, cx| {
-                            let _gone = page.update(cx, |this, cx| {
-                                this.change(cx, |c| c.frequency = FREQUENCIES[i]);
-                            });
-                        }))
+                        .child(div().flex_1().child(text(
+                            "How often",
+                            dt::font::BODY_DESKTOP,
+                            20.,
+                            l.p.foreground,
+                        )))
+                        .child(segmented(
+                            "backup-often",
+                            "How often",
+                            &labels,
+                            chosen,
+                            l,
+                            move |i, _, cx| {
+                                let _gone = page.update(cx, |this, cx| {
+                                    this.change(cx, |c| c.frequency = FREQUENCIES[i]);
+                                });
+                            },
+                        ))
                         .into_any_element(),
                 ],
                 INSET_PLAIN,
                 l,
             ))
-            .child(footnote("A backup runs when one is due, while Songbird is open.", l))
+            .child(footnote(
+                "A backup runs when one is due, while Songbird is open.",
+                l,
+            ))
             .child(section_title("More", l))
             .child(self.more(true, l, cx))
     }
@@ -483,15 +534,10 @@ impl Render for Backups {
                 .into_any_element(),
             None => div().h(px(120.)).into_any_element(),
         };
-        let body = div()
-            .pt_2()
-            .flex()
-            .flex_col()
-            .child(body)
-            .child(footnote(
-                "Backups are encrypted with your recovery key before they leave this computer.",
-                l,
-            ));
+        let body = div().pt_2().flex().flex_col().child(body).child(footnote(
+            "Backups are encrypted with your recovery key before they leave this computer.",
+            l,
+        ));
         page("backups", "Chat backup", Vec::new(), body, window, cx)
     }
 }
@@ -524,7 +570,10 @@ impl Render for Choose {
                     .flex_col()
                     .gap_4()
                     .child(self.places.clone())
-                    .child(footnote("Wherever you choose, the backup is encrypted on this device first.", l)),
+                    .child(footnote(
+                        "Wherever you choose, the backup is encrypted on this device first.",
+                        l,
+                    )),
             )
             .child(
                 div()
@@ -547,7 +596,8 @@ impl Render for Choose {
                                 if next.second == Some(next.destination) {
                                     next.second = None;
                                 }
-                                let _gone = this.page.update(cx, |page, cx| page.save(next, true, cx));
+                                let _gone =
+                                    this.page.update(cx, |page, cx| page.save(next, true, cx));
                                 overlay::close_sheet(window, cx);
                             })),
                     ),

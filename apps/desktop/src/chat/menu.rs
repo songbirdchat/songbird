@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, FontWeight, KeyDownEvent, MouseButton, Pixels, Point,
-    Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+    AnyElement, ClipboardItem, Context, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role,
+    SharedString, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{ChatKind, Core, CoreError, MessageBody, MessageItem};
@@ -24,7 +24,11 @@ use crate::design::{Icon, Look, c, icon, popup, ring, text, toast, wash};
 /// How long after it was sent a message can still be deleted for everyone (two days).
 const EVERYONE_WINDOW_MS: u64 = 2 * 24 * 3_600_000;
 /// How long a pin can last.
-const PIN_FOR: [(u32, &str); 3] = [(86_400, "24 hours"), (7 * 86_400, "7 days"), (30 * 86_400, "30 days")];
+const PIN_FOR: [(u32, &str); 3] = [
+    (86_400, "24 hours"),
+    (7 * 86_400, "7 days"),
+    (30 * 86_400, "30 days"),
+];
 /// The menu's width.
 const MENU_W: f32 = 240.;
 
@@ -68,25 +72,35 @@ impl Conversation {
         T: Send + 'static,
         Fut: Future<Output = Result<T, CoreError>> + Send + 'static,
     {
-        crate::core::model::run(cx, work, move |this, answer: Result<T, CoreError>, cx| match answer {
-            Ok(_) => {
-                if let Some(target) = target {
-                    this.refresh_one(target, cx);
+        crate::core::model::run(
+            cx,
+            work,
+            move |this, answer: Result<T, CoreError>, cx| match answer {
+                Ok(_) => {
+                    if let Some(target) = target {
+                        this.refresh_one(target, cx);
+                    }
+                    if this.paged {
+                        this.read_latest(cx);
+                    }
                 }
-                if this.paged {
-                    this.read_latest(cx);
+                Err(CoreError::Refused(why)) => toast::show(why, cx),
+                Err(e) => {
+                    log::warn!("{failed}: {e}");
+                    toast::show(failed, cx);
                 }
-            }
-            Err(CoreError::Refused(why)) => toast::show(why, cx),
-            Err(e) => {
-                log::warn!("{failed}: {e}");
-                toast::show(failed, cx);
-            }
-        });
+            },
+        );
     }
 
     /// Opens the menu of a message at `at`.
-    pub(super) fn open_menu(&mut self, target: Name, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_menu(
+        &mut self,
+        target: Name,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(message) = self.items.iter().find(|m| name(m) == target).cloned() else {
             return;
         };
@@ -94,7 +108,13 @@ impl Conversation {
         self.current = Some(target);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.menu = Some(MessageMenu { at, message, all_emoji: false, pinning: false, focus });
+        self.menu = Some(MessageMenu {
+            at,
+            message,
+            all_emoji: false,
+            pinning: false,
+            focus,
+        });
         cx.notify();
     }
 
@@ -105,14 +125,21 @@ impl Conversation {
         };
         match self.message_focus.get(&name(&menu.message)) {
             Some(focus) => window.focus(focus, cx),
-            None => self.composer.update(cx, |state, cx| state.focus(window, cx)),
+            None => self
+                .composer
+                .update(cx, |state, cx| state.focus(window, cx)),
         }
         cx.notify();
     }
 
     /// What the menu offers for `m`: what each row does, its glyph and words, and whether it
     /// deletes.
-    fn actions(&self, m: &MessageItem, pinning: bool, cx: &Context<Self>) -> Vec<(Action, Icon, String, bool)> {
+    fn actions(
+        &self,
+        m: &MessageItem,
+        pinning: bool,
+        cx: &Context<Self>,
+    ) -> Vec<(Action, Icon, String, bool)> {
         if pinning {
             return PIN_FOR
                 .iter()
@@ -132,7 +159,12 @@ impl Conversation {
             if !matches!(m.body, MessageBody::ViewOnce { .. }) {
                 rows.push((Action::Forward, Icon::Forward, "Forward".to_owned(), false));
             }
-            rows.push((Action::Star, Icon::Star, if m.starred { "Unstar" } else { "Star" }.to_owned(), false));
+            rows.push((
+                Action::Star,
+                Icon::Star,
+                if m.starred { "Unstar" } else { "Star" }.to_owned(),
+                false,
+            ));
             if writes {
                 if m.pinned {
                     rows.push((Action::Unpin, Icon::Pin, "Unpin".to_owned(), false));
@@ -175,16 +207,22 @@ impl Conversation {
             Action::Forward => self.ask_forward(vec![m], window, cx),
             Action::Star => self.star(&[m], cx),
             Action::PinFor(secs) => {
-                self.act(Some(target), "Couldn't pin the message", cx, move |core| async move {
-                    core.pin(chat, author, id, secs, false).await
-                });
+                self.act(
+                    Some(target),
+                    "Couldn't pin the message",
+                    cx,
+                    move |core| async move { core.pin(chat, author, id, secs, false).await },
+                );
                 toast::show("Message pinned", cx);
                 self.refresh_soon(target, cx);
             }
             Action::Unpin => {
-                self.act(Some(target), "Couldn't unpin the message", cx, move |core| async move {
-                    core.pin(chat, author, id, 0, true).await
-                });
+                self.act(
+                    Some(target),
+                    "Couldn't unpin the message",
+                    cx,
+                    move |core| async move { core.pin(chat, author, id, 0, true).await },
+                );
                 toast::show("Message unpinned", cx);
                 self.refresh_soon(target, cx);
             }
@@ -203,26 +241,44 @@ impl Conversation {
         };
         self.close_menu(window, cx);
         let mine = m.reactions.iter().any(|r| r.mine && r.emoji == emoji);
-        let send = if mine { String::new() } else { emoji.to_owned() };
+        let send = if mine {
+            String::new()
+        } else {
+            emoji.to_owned()
+        };
         let chat = self.chat;
         let target = name(&m);
         let (author, id) = target;
-        self.act(Some(target), "Couldn't react to the message", cx, move |core| async move {
-            core.react(chat, author, id, send).await
-        });
+        self.act(
+            Some(target),
+            "Couldn't react to the message",
+            cx,
+            move |core| async move { core.react(chat, author, id, send).await },
+        );
     }
 
     // ---------------------------------------------------------------- the actions
 
     /// Copies the words of `messages`, one after another.
     pub(super) fn copy(&mut self, messages: &[MessageItem], cx: &mut Context<Self>) {
-        let words: Vec<String> = messages.iter().map(copy_text).filter(|w| !w.is_empty()).collect();
+        let words: Vec<String> = messages
+            .iter()
+            .map(copy_text)
+            .filter(|w| !w.is_empty())
+            .collect();
         if words.is_empty() {
             toast::show("There are no words to copy in these messages.", cx);
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(words.join("\n")));
-        toast::show(if words.len() > 1 { "Messages copied" } else { "Message copied" }, cx);
+        toast::show(
+            if words.len() > 1 {
+                "Messages copied"
+            } else {
+                "Message copied"
+            },
+            cx,
+        );
     }
 
     /// Stars `messages`, or unstars them when they all are.
@@ -250,7 +306,12 @@ impl Conversation {
     }
 
     /// Asks where to send copies of `messages`.
-    pub(super) fn ask_forward(&mut self, messages: Vec<MessageItem>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_forward(
+        &mut self,
+        messages: Vec<MessageItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if messages.is_empty() {
             return;
         }
@@ -261,33 +322,54 @@ impl Conversation {
     /// Shows who `message` reached and when.
     fn message_info(&mut self, message: MessageItem, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.is_group(cx);
-        let members = self.group.as_ref().map(|g| g.members.clone()).unwrap_or_default();
+        let members = self
+            .group
+            .as_ref()
+            .map(|g| g.members.clone())
+            .unwrap_or_default();
         let names = self.names.clone();
         super::sheets::info(message, group, members, names, window, cx);
     }
 
     /// Asks how to delete `messages`: for everyone (this account's own, not two days old yet,
     /// or one message by anyone where this account moderates the group), or only here.
-    pub(super) fn ask_delete(&mut self, messages: Vec<MessageItem>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_delete(
+        &mut self,
+        messages: Vec<MessageItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if messages.is_empty() {
             return;
         }
         let now = now_ms();
         let all_mine = messages.iter().all(|m| {
-            m.mine && !matches!(m.body, MessageBody::Deleted) && now.saturating_sub(m.sent_ms) < EVERYONE_WINDOW_MS
+            m.mine
+                && !matches!(m.body, MessageBody::Deleted)
+                && now.saturating_sub(m.sent_ms) < EVERYONE_WINDOW_MS
         });
         let moderates = self.is_group(cx)
             && messages.len() == 1
             && self.group.as_ref().is_some_and(|g| g.may_moderate)
-            && messages.iter().all(|m| !matches!(m.body, MessageBody::Deleted));
+            && messages
+                .iter()
+                .all(|m| !matches!(m.body, MessageBody::Deleted));
         let for_everyone = all_mine || moderates;
         let chat = self.chat;
         let weak = cx.entity().downgrade();
         let count = messages.len();
-        let title = if count > 1 { format!("Delete {count} messages?") } else { "Delete message?".to_owned() };
+        let title = if count > 1 {
+            format!("Delete {count} messages?")
+        } else {
+            "Delete message?".to_owned()
+        };
         let detail = match (for_everyone, count > 1) {
-            (true, false) => "Delete for everyone removes it from everyone's devices in this chat. They'll see that a message was deleted.",
-            (true, true) => "Delete for everyone removes them from everyone's devices in this chat. They'll see that messages were deleted.",
+            (true, false) => {
+                "Delete for everyone removes it from everyone's devices in this chat. They'll see that a message was deleted."
+            }
+            (true, true) => {
+                "Delete for everyone removes them from everyone's devices in this chat. They'll see that messages were deleted."
+            }
             (false, false) => "It will be removed from this device only.",
             (false, true) => "They will be removed from this device only.",
         };
@@ -301,16 +383,21 @@ impl Conversation {
                     let _gone = weak.update(cx, |this, cx| {
                         this.stop_selecting(cx);
                         let targets: Vec<Name> = gone.iter().map(name).collect();
-                        this.act(None, "Couldn't delete the message", cx, move |core| async move {
-                            for m in gone {
-                                if m.mine {
-                                    core.delete_for_everyone(chat, m.id).await?;
-                                } else {
-                                    core.delete_member_message(chat, m.author, m.id).await?;
+                        this.act(
+                            None,
+                            "Couldn't delete the message",
+                            cx,
+                            move |core| async move {
+                                for m in gone {
+                                    if m.mine {
+                                        core.delete_for_everyone(chat, m.id).await?;
+                                    } else {
+                                        core.delete_member_message(chat, m.author, m.id).await?;
+                                    }
                                 }
-                            }
-                            Ok::<(), CoreError>(())
-                        });
+                                Ok::<(), CoreError>(())
+                            },
+                        );
                         for target in targets {
                             this.refresh_soon(target, cx);
                         }
@@ -327,12 +414,17 @@ impl Conversation {
                 let _gone = weak.update(cx, |this, cx| {
                     this.stop_selecting(cx);
                     let targets: Vec<Name> = gone.iter().map(name).collect();
-                    this.act(None, "Couldn't delete the message", cx, move |core| async move {
-                        for m in gone {
-                            core.delete_for_me(m.author, m.id).await?;
-                        }
-                        Ok::<(), CoreError>(())
-                    });
+                    this.act(
+                        None,
+                        "Couldn't delete the message",
+                        cx,
+                        move |core| async move {
+                            for m in gone {
+                                core.delete_for_me(m.author, m.id).await?;
+                            }
+                            Ok::<(), CoreError>(())
+                        },
+                    );
                     for target in targets {
                         this.refresh_soon(target, cx);
                     }
@@ -394,12 +486,19 @@ impl Conversation {
 
     /// The selected messages, oldest first.
     fn chosen(&self) -> Vec<MessageItem> {
-        self.items.iter().filter(|m| self.selected.contains(&name(m))).cloned().collect()
+        self.items
+            .iter()
+            .filter(|m| self.selected.contains(&name(m)))
+            .cloned()
+            .collect()
     }
 
     pub(super) fn star_selected(&mut self, cx: &mut Context<Self>) {
-        let chosen: Vec<MessageItem> =
-            self.chosen().into_iter().filter(|m| !matches!(m.body, MessageBody::Deleted)).collect();
+        let chosen: Vec<MessageItem> = self
+            .chosen()
+            .into_iter()
+            .filter(|m| !matches!(m.body, MessageBody::Deleted))
+            .collect();
         if chosen.is_empty() {
             return;
         }
@@ -439,7 +538,8 @@ impl Conversation {
     pub(super) fn message_menu(&mut self, l: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let m = menu.message.clone();
-        let (at, all_emoji, pinning, focus) = (menu.at, menu.all_emoji, menu.pinning, menu.focus.clone());
+        let (at, all_emoji, pinning, focus) =
+            (menu.at, menu.all_emoji, menu.pinning, menu.focus.clone());
         let deleted = matches!(m.body, MessageBody::Deleted);
         let follower = self
             .chat_item(cx)
@@ -449,7 +549,11 @@ impl Conversation {
 
         let emoji_button = |i: usize, emoji: String, cx: &mut Context<Self>| {
             let on = mine_reaction.as_deref() == Some(emoji.as_str());
-            let label = if on { format!("Remove {emoji}") } else { format!("React with {emoji}") };
+            let label = if on {
+                format!("Remove {emoji}")
+            } else {
+                format!("React with {emoji}")
+            };
             let picked = emoji.clone();
             div()
                 .id(("react", i))
@@ -468,7 +572,12 @@ impl Conversation {
                 .when(on, |el| el.bg(c(l.p.accent)))
                 .hover(move |s| s.bg(c(l.p.accent)))
                 .on_click(cx.listener(move |this, _, window, cx| this.react(&picked, window, cx)))
-                .child(div().text_size(px(22.)).line_height(px(26.)).child(SharedString::from(emoji)))
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .line_height(px(26.))
+                        .child(SharedString::from(emoji)),
+                )
         };
 
         let reactions = reacts.then(|| {
@@ -481,11 +590,23 @@ impl Conversation {
                     .p_1()
                     .flex()
                     .flex_wrap()
-                    .children(EMOJI.iter().enumerate().map(|(i, e)| emoji_button(100 + i, (*e).to_owned(), cx)))
+                    .children(
+                        EMOJI
+                            .iter()
+                            .enumerate()
+                            .map(|(i, e)| emoji_button(100 + i, (*e).to_owned(), cx)),
+                    )
                     .into_any_element()
             } else {
-                let quick: Vec<String> =
-                    self.model.read(cx).settings.default_reactions.iter().take(6).cloned().collect();
+                let quick: Vec<String> = self
+                    .model
+                    .read(cx)
+                    .settings
+                    .default_reactions
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .collect();
                 popup(l, 22.)
                     .id("reactions")
                     .role(Role::Group)
@@ -494,7 +615,12 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    .children(quick.into_iter().enumerate().map(|(i, e)| emoji_button(i, e, cx)))
+                    .children(
+                        quick
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, e)| emoji_button(i, e, cx)),
+                    )
                     .child(
                         div()
                             .id("react-more")
@@ -531,9 +657,18 @@ impl Conversation {
             .into_iter()
             .enumerate()
             .map(|(i, (action, glyph, label, danger))| {
-                let ink = if danger { l.p.destructive } else { l.p.foreground };
-                let spoken = SharedString::from(if pinning { format!("Pin for {label}") } else { label.clone() });
-                let rule = (danger && i > 0).then(|| div().h(px(1.)).my_1().mx_3().bg(c(l.p.border)));
+                let ink = if danger {
+                    l.p.destructive
+                } else {
+                    l.p.foreground
+                };
+                let spoken = SharedString::from(if pinning {
+                    format!("Pin for {label}")
+                } else {
+                    label.clone()
+                });
+                let rule =
+                    (danger && i > 0).then(|| div().h(px(1.)).my_1().mx_3().bg(c(l.p.border)));
                 let row = div()
                     .id(("message-action", i))
                     .role(Role::MenuItem)
@@ -551,16 +686,32 @@ impl Conversation {
                     .rounded(px(l.r.control))
                     .hover(move |s| s.bg(c(l.p.accent)))
                     .focus(move |s| s.bg(c(l.p.accent)))
-                    .on_click(cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)),
+                    )
                     .child(icon(glyph, 18., ink))
-                    .child(text(label, dt::font::BODY_DESKTOP, 20., ink).flex_1().whitespace_nowrap());
-                div().flex().flex_col().children(rule).child(row).into_any_element()
+                    .child(
+                        text(label, dt::font::BODY_DESKTOP, 20., ink)
+                            .flex_1()
+                            .whitespace_nowrap(),
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(rule)
+                    .child(row)
+                    .into_any_element()
             })
             .collect();
         let heading = pinning.then(|| {
             div().px_3().pt_1().pb_1().child(
-                text("Keep it pinned for", dt::font::CAPTION, 16., l.p.muted_foreground)
-                    .font_weight(FontWeight::MEDIUM),
+                text(
+                    "Keep it pinned for",
+                    dt::font::CAPTION,
+                    16.,
+                    l.p.muted_foreground,
+                )
+                .font_weight(FontWeight::MEDIUM),
             )
         });
         let panel = popup(l, l.r.card)
@@ -594,7 +745,11 @@ impl Conversation {
             .children(reactions)
             .child(panel);
         // This account's messages open the menu leftwards, under the bubble's own side.
-        let at = if m.mine { at - point(px(MENU_W), px(0.)) } else { at };
+        let at = if m.mine {
+            at - point(px(MENU_W), px(0.))
+        } else {
+            at
+        };
         Some(
             div()
                 .id("message-menu-scrim")
@@ -602,11 +757,22 @@ impl Conversation {
                 .inset_0()
                 .occlude()
                 .bg(wash(l.p.foreground, 0.04))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_menu(window, cx)))
-                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.close_menu(window, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_menu(window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| this.close_menu(window, cx)),
+                )
                 .child(
-                    deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(stack))
-                        .with_priority(1),
+                    deferred(
+                        anchored()
+                            .position(at)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(stack),
+                    )
+                    .with_priority(1),
                 )
                 .into_any_element(),
         )

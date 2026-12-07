@@ -39,7 +39,11 @@ impl Ink {
             .get(usize::from(theme))
             .filter(|_| theme != 0 && settings.theme != ThemeChoice::HighContrast);
         let (canvas, out, on_out) = match own {
-            Some(theme) => (pick(theme.canvas), pick(theme.bubble), pick(theme.on_bubble)),
+            Some(theme) => (
+                pick(theme.canvas),
+                pick(theme.bubble),
+                pick(theme.on_bubble),
+            ),
             None => (l.p.chat_bg, l.p.bubble_out, l.p.bubble_out_foreground),
         };
         // A wallpaper tints the default theme only: a chat's own theme has its own canvas.
@@ -100,7 +104,11 @@ impl Ink {
 
 fn parts(color: dt::Rgba) -> [f32; 3] {
     let [r, g, b, _] = color.channels();
-    [f32::from(r) / 255., f32::from(g) / 255., f32::from(b) / 255.]
+    [
+        f32::from(r) / 255.,
+        f32::from(g) / 255.,
+        f32::from(b) / 255.,
+    ]
 }
 
 fn solid(parts: [f32; 3]) -> dt::Rgba {

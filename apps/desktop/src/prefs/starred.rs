@@ -8,10 +8,12 @@ use gpui_kit::{AnyElement, AnyView, App, Context, SharedString, Subscription, Wi
 use songbird_session::{CoreError, Known, MessageBody, MessageItem, preview};
 
 use super::parts::column;
+use crate::chat;
 use crate::core::model::{core, model, run};
 use crate::design::time::when_label;
-use crate::design::{INSET_PLAIN, Icon, empty_state, footnote, group, icon_btn, look, row, section_title, toast};
-use crate::chat;
+use crate::design::{
+    INSET_PLAIN, Icon, empty_state, footnote, group, icon_btn, look, row, section_title, toast,
+};
 use crate::shell::nav;
 use crate::shell::page::page as frame;
 
@@ -106,7 +108,11 @@ impl Starred {
             move |core| async move { core.known(author).await },
             move |this, known: Result<Known, CoreError>, cx| {
                 if let Ok(known) = known {
-                    let name = if known.name.is_empty() { known.username } else { known.name };
+                    let name = if known.name.is_empty() {
+                        known.username
+                    } else {
+                        known.name
+                    };
                     this.names.insert(author, name);
                     cx.notify();
                 }
@@ -121,13 +127,17 @@ impl Starred {
         if let Some(name) = self.names.get(&m.author).filter(|n| !n.is_empty()) {
             return name.clone();
         }
-        model(cx).read(cx).chat(m.author).map_or_else(|| "Someone".to_owned(), |c| c.title.clone())
+        model(cx)
+            .read(cx)
+            .chat(m.author)
+            .map_or_else(|| "Someone".to_owned(), |c| c.title.clone())
     }
 
     fn unstar(&mut self, m: MessageItem, cx: &mut Context<Self>) {
         match core(cx).set_starred(m.chat, m.author, m.id, false) {
             Ok(()) => {
-                self.stars.retain(|s| !(s.id == m.id && s.author == m.author));
+                self.stars
+                    .retain(|s| !(s.id == m.id && s.author == m.author));
                 toast::show("Unstarred", cx);
             }
             Err(e) => toast::show(e.to_string(), cx),
@@ -149,10 +159,15 @@ impl Render for Starred {
                 l,
             ));
         }
-        let groups: Vec<([u8; 16], Vec<MessageItem>)> =
-            by_chat(&self.stars).into_iter().map(|(chat, list)| (chat, list.into_iter().cloned().collect())).collect();
+        let groups: Vec<([u8; 16], Vec<MessageItem>)> = by_chat(&self.stars)
+            .into_iter()
+            .map(|(chat, list)| (chat, list.into_iter().cloned().collect()))
+            .collect();
         for (chat, list) in groups {
-            let title = model(cx).read(cx).chat(chat).map_or_else(|| "Chat".to_owned(), |c| c.title.clone());
+            let title = model(cx)
+                .read(cx)
+                .chat(chat)
+                .map_or_else(|| "Chat".to_owned(), |c| c.title.clone());
             let rows: Vec<AnyElement> = list
                 .into_iter()
                 .map(|m| {
@@ -163,15 +178,25 @@ impl Render for Starred {
                     row(SharedString::from(key.clone()), text)
                         .subtitle(sub)
                         .trailing(
-                            icon_btn(SharedString::from(format!("{key}-unstar")), Icon::Star, "Unstar")
-                                .ink(l.p.primary)
-                                .on_click(cx.listener(move |this, _, _, cx| this.unstar(gone.clone(), cx))),
+                            icon_btn(
+                                SharedString::from(format!("{key}-unstar")),
+                                Icon::Star,
+                                "Unstar",
+                            )
+                            .ink(l.p.primary)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.unstar(gone.clone(), cx)),
+                            ),
                         )
-                        .on_click(move |_, window, cx| chat::reveal(open.chat, open.author, open.id, window, cx))
+                        .on_click(move |_, window, cx| {
+                            chat::reveal(open.chat, open.author, open.id, window, cx)
+                        })
                         .into_any_element()
                 })
                 .collect();
-            body = body.child(section_title(title, l)).child(group(rows, INSET_PLAIN, l));
+            body = body
+                .child(section_title(title, l))
+                .child(group(rows, INSET_PLAIN, l));
         }
         if !self.stars.is_empty() {
             body = body.child(footnote(
@@ -196,7 +221,10 @@ mod tests {
             sent_ms,
             stored_ms: sent_ms,
             status: songbird_session::Status::Delivered,
-            body: MessageBody::Text { text: format!("m{id}"), link: None },
+            body: MessageBody::Text {
+                text: format!("m{id}"),
+                link: None,
+            },
             reply_to: None,
             reactions: Vec::new(),
             starred: true,
@@ -213,20 +241,37 @@ mod tests {
     #[test]
     fn stars_are_grouped_by_chat_newest_chat_first() {
         // The core hands them newest first.
-        let stars = [star(2, 5, 50), star(1, 4, 40), star(2, 3, 30), star(1, 2, 20)];
+        let stars = [
+            star(2, 5, 50),
+            star(1, 4, 40),
+            star(2, 3, 30),
+            star(1, 2, 20),
+        ];
         let groups = by_chat(&stars);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].0, [2; 16]);
-        assert_eq!(groups[0].1.iter().map(|m| m.id[0]).collect::<Vec<_>>(), [5, 3]);
-        assert_eq!(groups[1].1.iter().map(|m| m.id[0]).collect::<Vec<_>>(), [4, 2]);
+        assert_eq!(
+            groups[0].1.iter().map(|m| m.id[0]).collect::<Vec<_>>(),
+            [5, 3]
+        );
+        assert_eq!(
+            groups[1].1.iter().map(|m| m.id[0]).collect::<Vec<_>>(),
+            [4, 2]
+        );
     }
 
     #[test]
     fn a_star_reads_as_one_line() {
         let mut m = star(1, 1, 1);
-        m.body = MessageBody::Text { text: "two\nlines  here".to_owned(), link: None };
+        m.body = MessageBody::Text {
+            text: "two\nlines  here".to_owned(),
+            link: None,
+        };
         assert_eq!(line(&m), "two lines here");
-        m.body = MessageBody::Text { text: "  ".to_owned(), link: None };
+        m.body = MessageBody::Text {
+            text: "  ".to_owned(),
+            link: None,
+        };
         assert_eq!(line(&m), "Message");
     }
 }

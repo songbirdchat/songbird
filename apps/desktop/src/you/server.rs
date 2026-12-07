@@ -5,7 +5,9 @@
 //! The addresses only show (D-0235): an account lives on the server it was made on, and a
 //! desktop never makes one (D-0208), so there is nothing to choose here.
 
-use gpui_kit::{AnyElement, AnyView, App, Context, Entity, SharedString, Subscription, Window, div, prelude::*};
+use gpui_kit::{
+    AnyElement, AnyView, App, Context, Entity, SharedString, Subscription, Window, div, prelude::*,
+};
 use songbird_session::Link;
 
 use super::Setting;
@@ -34,9 +36,13 @@ pub fn build(_window: &mut Window, cx: &mut App) -> AnyView {
         let model = model(cx);
         let subscriptions = vec![cx.observe(&model, |_, _, cx| cx.notify())];
         let core = core(cx);
-        follow(cx, core.sync_problem().changes(), |this: &mut Server, problem, _| {
-            this.sync_problem = problem;
-        });
+        follow(
+            cx,
+            core.sync_problem().changes(),
+            |this: &mut Server, problem, _| {
+                this.sync_problem = problem;
+            },
+        );
         Server {
             model,
             main: core.is_main_device(),
@@ -123,27 +129,51 @@ impl Render for Server {
             fact("server-which", "Server", which, l),
             fact("server-api", "Server address", e.api.clone(), l),
             fact("server-api-name", "Server name", e.api_name.clone(), l),
-            fact("server-ws", "Message delivery address", e.ws_addr.clone(), l),
-            fact("server-ws-name", "Message delivery name", e.ws_name.clone(), l),
+            fact(
+                "server-ws",
+                "Message delivery address",
+                e.ws_addr.clone(),
+                l,
+            ),
+            fact(
+                "server-ws-name",
+                "Message delivery name",
+                e.ws_name.clone(),
+                l,
+            ),
             fact("server-billing", "Payments address", e.billing.clone(), l),
             fact(
                 "server-relay",
                 "Link preview relay",
-                e.content_relay.clone().unwrap_or_else(|| "None: no link previews".to_owned()),
+                e.content_relay
+                    .clone()
+                    .unwrap_or_else(|| "None: no link previews".to_owned()),
                 l,
             ),
             fact(
                 "server-proxy",
                 "Proxy",
-                e.proxy.clone().unwrap_or_else(|| "None: connects directly".to_owned()),
+                e.proxy
+                    .clone()
+                    .unwrap_or_else(|| "None: connects directly".to_owned()),
                 l,
             ),
         ];
 
         let mut device: Vec<AnyElement> = Vec::new();
         if let Some(account) = account {
-            device.push(fact("server-account", "Account ID", short_id(&account.id), l));
-            device.push(fact("server-device", "Device ID", short_id(&account.device), l));
+            device.push(fact(
+                "server-account",
+                "Account ID",
+                short_id(&account.id),
+                l,
+            ));
+            device.push(fact(
+                "server-device",
+                "Device ID",
+                short_id(&account.device),
+                l,
+            ));
         }
         device.push(
             row("server-username", "Username")
@@ -162,7 +192,9 @@ impl Render for Server {
                 row("server-can-see", "What Songbird can see")
                     .tile(Icon::ShieldCheck)
                     .chevron()
-                    .on_click(|_, window, cx| super::list::open(Setting::WhatSongbirdSees, window, cx))
+                    .on_click(|_, window, cx| {
+                        super::list::open(Setting::WhatSongbirdSees, window, cx)
+                    })
                     .into_any_element(),
             ],
             INSET_TILE,
@@ -207,6 +239,13 @@ impl Render for Server {
                 l,
             ));
         }
-        page("Server connection", "Server connection", Vec::new(), body, window, cx)
+        page(
+            "Server connection",
+            "Server connection",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }

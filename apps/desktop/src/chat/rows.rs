@@ -257,7 +257,10 @@ mod tests {
             sent_ms: at,
             stored_ms: at,
             status: Status::Sent,
-            body: MessageBody::Text { text: "hi".to_owned(), link: None },
+            body: MessageBody::Text {
+                text: "hi".to_owned(),
+                link: None,
+            },
             reply_to: None,
             reactions: Vec::new(),
             starred: false,
@@ -303,7 +306,12 @@ mod tests {
             .collect();
         assert_eq!(
             lines,
-            vec![(true, false, false), (false, true, false), (true, true, true), (true, true, false)]
+            vec![
+                (true, false, false),
+                (false, true, false),
+                (true, true, true),
+                (true, true, false)
+            ]
         );
         assert!(matches!(rows.get(1), Some(Row::Time { day: true, .. })));
     }
@@ -311,7 +319,10 @@ mod tests {
     #[test]
     fn a_long_pause_gets_a_time_label_and_ends_the_run() {
         let now = now_ms();
-        let messages = vec![message(1, 1, false, now), message(2, 1, false, now + PAUSE_MS)];
+        let messages = vec![
+            message(1, 1, false, now),
+            message(2, 1, false, now + PAUSE_MS),
+        ];
         let (_, rows) = rows_of(&messages);
         assert!(matches!(rows.get(3), Some(Row::Time { day: false, .. })));
         assert!(matches!(rows.get(2), Some(Row::Message(l)) if l.last));

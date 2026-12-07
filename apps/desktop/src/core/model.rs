@@ -89,7 +89,9 @@ impl EventEmitter<CoreEvent> for AppModel {}
 
 impl AppModel {
     fn new(core: &Arc<Core>, cx: &mut Context<Self>) -> Self {
-        follow(cx, core.lifecycle().changes(), |this, v, _| this.lifecycle = v);
+        follow(cx, core.lifecycle().changes(), |this, v, _| {
+            this.lifecycle = v
+        });
         follow(cx, core.account().changes(), |this, v, _| {
             // Another account's photos are never shown under this one.
             if this.account.map(|a| a.id) != v.map(|a| a.id) {
@@ -99,7 +101,9 @@ impl AppModel {
         });
         follow(cx, core.link().changes(), |this, v, _| this.link = v);
         follow(cx, core.chats().changes(), |this, v, _| this.chats = v);
-        follow(cx, core.settings().changes(), |this, v, _| this.settings = v);
+        follow(cx, core.settings().changes(), |this, v, _| {
+            this.settings = v
+        });
         follow(cx, core.profile().changes(), |this, v, _| {
             // This account's own photo follows its profile.
             if this.profile.avatar != v.avatar
@@ -111,8 +115,12 @@ impl AppModel {
         });
         follow(cx, core.plan().changes(), |this, v, _| this.plan = v);
         follow(cx, core.call().changes(), |this, v, _| this.call = v);
-        follow(cx, core.contacts().changes(), |this, v, _| this.contacts = v);
-        follow(cx, core.contact_presence().changes(), |this, v, _| this.presence = v);
+        follow(cx, core.contacts().changes(), |this, v, _| {
+            this.contacts = v
+        });
+        follow(cx, core.contact_presence().changes(), |this, v, _| {
+            this.presence = v
+        });
 
         let mut events = core.events();
         cx.spawn(async move |this, cx| {
@@ -242,7 +250,21 @@ pub fn image_of(bytes: Vec<u8>) -> Option<Arc<Image>> {
         [0xFF, 0xD8, ..] => ImageFormat::Jpeg,
         [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
         [b'G', b'I', b'F', ..] => ImageFormat::Gif,
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => ImageFormat::Webp,
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => ImageFormat::Webp,
         _ => return None,
     };
     Some(Arc::new(Image::from_bytes(format, bytes)))

@@ -143,7 +143,10 @@ pub fn search_help(query: &str) -> Vec<&'static Article> {
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    scored.into_iter().filter_map(|(_, i)| ARTICLES.get(i)).collect()
+    scored
+        .into_iter()
+        .filter_map(|(_, i)| ARTICLES.get(i))
+        .collect()
 }
 
 /// The article with this id.

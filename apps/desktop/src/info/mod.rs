@@ -10,7 +10,12 @@ pub fn open(chat: [u8; 16], window: &mut Window, cx: &mut App) {
 
 /// Opens the safety number with `account`, shown as `name` (DEV-4): for a member's sheet, a
 /// security notice, or a device's page.
-pub fn safety_number(account: [u8; 16], name: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+pub fn safety_number(
+    account: [u8; 16],
+    name: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     safety::open(account, name.into(), window, cx);
 }
 

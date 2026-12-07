@@ -10,7 +10,9 @@ use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, Context, Entity, SharedString, Subscription,
     WeakEntity, Window, div, prelude::*,
 };
-use songbird_session::{CoreError, CoreEvent, DeviceInfo, MAX_DEVICE_NAME_CHARS, ScannedCode, parse_code};
+use songbird_session::{
+    CoreError, CoreEvent, DeviceInfo, MAX_DEVICE_NAME_CHARS, ScannedCode, parse_code,
+};
 
 use super::parts::{fact, failed, loading, short_id};
 use crate::core::model::{AppModel, core, model, run};
@@ -105,8 +107,11 @@ impl Render for Devices {
             .gap_3()
             .child(hero_icon(Icon::Laptop, l))
             .child(
-                muted("Use Songbird on your computers and tablets, even when your phone is off.", l)
-                    .text_center(),
+                muted(
+                    "Use Songbird on your computers and tablets, even when your phone is off.",
+                    l,
+                )
+                .text_center(),
             );
         let mut body = div().flex().flex_col().child(intro).child(div().h_5());
         match self.devices.clone() {
@@ -130,7 +135,11 @@ impl Render for Devices {
                     .map(|(i, device)| {
                         let (kind, page, device) = (kind(device), page.clone(), device.clone());
                         row(("device", i), device.name.clone())
-                            .tile(if device.primary { Icon::Smartphone } else { Icon::Laptop })
+                            .tile(if device.primary {
+                                Icon::Smartphone
+                            } else {
+                                Icon::Laptop
+                            })
                             .subtitle(if device.name == kind { "" } else { kind })
                             .chevron()
                             .on_click(move |_, window, cx| {
@@ -181,7 +190,14 @@ impl Render for Devices {
                 }
             }
         }
-        page("Linked devices", "Linked devices", actions, body, window, cx)
+        page(
+            "Linked devices",
+            "Linked devices",
+            actions,
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -202,7 +218,13 @@ struct DeviceSheet {
     _subscriptions: Vec<Subscription>,
 }
 
-fn device_sheet(device: DeviceInfo, main: bool, page: WeakEntity<Devices>, window: &mut Window, cx: &mut App) {
+fn device_sheet(
+    device: DeviceInfo,
+    main: bool,
+    page: WeakEntity<Devices>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let title = device.name.clone();
     let view = cx.new(|cx| {
         let name = cx.new(|cx| {
@@ -271,7 +293,11 @@ impl DeviceSheet {
     fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = true;
         cx.notify();
-        let (device, name, handle) = (self.device.id, self.device.name.clone(), window.window_handle());
+        let (device, name, handle) = (
+            self.device.id,
+            self.device.name.clone(),
+            window.window_handle(),
+        );
         run(
             cx,
             move |core| async move { core.remove_device(device).await },
@@ -310,22 +336,27 @@ impl Render for DeviceSheet {
             ))
             .child(
                 div().flex().child(
-                    button("device-rename", if self.busy { "Saving…" } else { "Save name" })
-                        .primary()
-                        .small()
-                        .disabled(self.busy || typed.is_empty() || typed == device.name)
-                        .on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))),
+                    button(
+                        "device-rename",
+                        if self.busy { "Saving…" } else { "Save name" },
+                    )
+                    .primary()
+                    .small()
+                    .disabled(self.busy || typed.is_empty() || typed == device.name)
+                    .on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))),
                 ),
             )
-            .child(group(
-                [
-                    fact("device-kind", "Device", kind(device), l),
-                    fact("device-id", "Device ID", short_id(&device.id), l),
-                ],
-                crate::design::INSET_PLAIN,
-                l,
-            )
-            .mx_0());
+            .child(
+                group(
+                    [
+                        fact("device-kind", "Device", kind(device), l),
+                        fact("device-id", "Device ID", short_id(&device.id), l),
+                    ],
+                    crate::design::INSET_PLAIN,
+                    l,
+                )
+                .mx_0(),
+            );
         if device.this_device && !device.primary {
             content = content.child(
                 div().flex().child(
@@ -367,7 +398,10 @@ impl Render for DeviceSheet {
                 l,
             ));
         } else if !self.main {
-            content = content.child(small("Log this device out from your main phone, or from the device itself.", l));
+            content = content.child(small(
+                "Log this device out from your main phone, or from the device itself.",
+                l,
+            ));
         }
         content
     }
@@ -386,12 +420,15 @@ struct LinkSheet {
 fn link_sheet(page: WeakEntity<Devices>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("SONGBIRD:LINK:…"));
-        let subscriptions = vec![cx.subscribe(&code, |this: &mut LinkSheet, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.problem = None;
-                cx.notify();
-            }
-        })];
+        let subscriptions =
+            vec![
+                cx.subscribe(&code, |this: &mut LinkSheet, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.problem = None;
+                        cx.notify();
+                    }
+                }),
+            ];
         code.update(cx, |input, cx| input.focus(window, cx));
         LinkSheet {
             page,
@@ -440,7 +477,8 @@ impl LinkSheet {
                                 Ok(()) => {
                                     close_sheet(handle, cx);
                                     toast::show("Your new device is linked", cx);
-                                    let _gone = this.page.update(cx, |page, cx| page.load(false, cx));
+                                    let _gone =
+                                        this.page.update(cx, |page, cx| page.load(false, cx));
                                 }
                                 Err(e) => this.problem = Some(e.to_string().into()),
                             }

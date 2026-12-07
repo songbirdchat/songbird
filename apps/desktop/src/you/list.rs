@@ -58,58 +58,269 @@ struct Entry {
 }
 
 const fn entry(title: &'static str, keywords: &'static str, glyph: Icon, target: Target) -> Entry {
-    Entry { title, keywords, glyph, target }
+    Entry {
+        title,
+        keywords,
+        glyph,
+        target,
+    }
 }
 
 /// Every entry. A page's own entry (the one [`describe`] answers with) comes before the
 /// entries that only lead into it.
 const ENTRIES: [Entry; 37] = [
-    entry("Profile", "name photo picture about username link qr code status links", Icon::User, Target::Page(Setting::Profile)),
-    entry("Account", "security notifications two-step pin passkey recovery key delete request info report inactivity log out", Icon::Key, Target::Page(Setting::Account)),
-    entry("Privacy", "last seen online profile photo about status read receipts typing groups requests username blocked timer disappearing app lock screenshots link previews ip", Icon::Lock, Target::Page(Setting::Privacy)),
-    entry("Chats", "wallpaper animations reactions enter send archive media download export clear history", Icon::Chats, Target::Page(Setting::ChatSettings)),
-    entry("Backups", "backup restore recovery key transfer new phone cloud nextcloud s3 export", Icon::Cloud, Target::Backups),
-    entry("Appearance", "theme dark light mode high contrast app icon text size reduce motion", Icon::Palette, Target::Page(Setting::Appearance)),
-    entry("Notifications", "sounds tone ringtone reactions groups calls preview hide sender alerts quiet mentions", Icon::Bell, Target::Page(Setting::Notifications)),
-    entry("Storage and data", "storage space files delete network usage data wifi auto-download hd upload quality less data calls", Icon::Database, Target::Page(Setting::Storage)),
-    entry("Contacts", "people address book save buddy groups notes friends work", Icon::Contact, Target::Page(Setting::Contacts)),
-    entry("Linked devices", "devices computer tablet laptop phone link log out rename desktop", Icon::Laptop, Target::Page(Setting::LinkedDevices)),
-    entry("Broadcast lists", "broadcast send many people megaphone announce", Icon::Megaphone, Target::Page(Setting::BroadcastLists)),
-    entry("Starred messages", "saved favourite favourites star", Icon::Star, Target::Page(Setting::Starred)),
-    entry("Parental controls", "child children kids family supervise supervision parent safety rules approve", Icon::Users, Target::Page(Setting::Parental)),
-    entry("WhatsApp chats", "whatsapp bridge interop import", Icon::Chats, Target::Page(Setting::WhatsApp)),
-    entry("Subscription", "plan plus family premium pay billing price manage cancel", Icon::Sparkles, Target::Plans),
-    entry("Help and feedback", "help support faq articles contact us question problem bug feedback ticket", Icon::HelpCircle, Target::Help),
-    entry("Invite a friend", "invite link qr share friend join beta codes", Icon::Heart, Target::Invite),
-    entry("Server connection", "server connection connected delivery reconnect endpoint address self-host own server account device id proxy", Icon::Server, Target::Page(Setting::Server)),
-    entry("Desktop", "start at login tray menu bar close minimise spell check window", Icon::Laptop, Target::Desktop),
-    entry("Keyboard shortcuts", "keys hotkeys commands palette", Icon::Keyboard, Target::Shortcuts),
-    entry("About", "version build service status welcome open source licenses licences credits", Icon::Info, Target::Page(Setting::About)),
-    entry("What Songbird can see", "privacy centre center servers data metadata encryption threat model gdpr trackers", Icon::ShieldCheck, Target::Page(Setting::WhatSongbirdSees)),
+    entry(
+        "Profile",
+        "name photo picture about username link qr code status links",
+        Icon::User,
+        Target::Page(Setting::Profile),
+    ),
+    entry(
+        "Account",
+        "security notifications two-step pin passkey recovery key delete request info report inactivity log out",
+        Icon::Key,
+        Target::Page(Setting::Account),
+    ),
+    entry(
+        "Privacy",
+        "last seen online profile photo about status read receipts typing groups requests username blocked timer disappearing app lock screenshots link previews ip",
+        Icon::Lock,
+        Target::Page(Setting::Privacy),
+    ),
+    entry(
+        "Chats",
+        "wallpaper animations reactions enter send archive media download export clear history",
+        Icon::Chats,
+        Target::Page(Setting::ChatSettings),
+    ),
+    entry(
+        "Backups",
+        "backup restore recovery key transfer new phone cloud nextcloud s3 export",
+        Icon::Cloud,
+        Target::Backups,
+    ),
+    entry(
+        "Appearance",
+        "theme dark light mode high contrast app icon text size reduce motion",
+        Icon::Palette,
+        Target::Page(Setting::Appearance),
+    ),
+    entry(
+        "Notifications",
+        "sounds tone ringtone reactions groups calls preview hide sender alerts quiet mentions",
+        Icon::Bell,
+        Target::Page(Setting::Notifications),
+    ),
+    entry(
+        "Storage and data",
+        "storage space files delete network usage data wifi auto-download hd upload quality less data calls",
+        Icon::Database,
+        Target::Page(Setting::Storage),
+    ),
+    entry(
+        "Contacts",
+        "people address book save buddy groups notes friends work",
+        Icon::Contact,
+        Target::Page(Setting::Contacts),
+    ),
+    entry(
+        "Linked devices",
+        "devices computer tablet laptop phone link log out rename desktop",
+        Icon::Laptop,
+        Target::Page(Setting::LinkedDevices),
+    ),
+    entry(
+        "Broadcast lists",
+        "broadcast send many people megaphone announce",
+        Icon::Megaphone,
+        Target::Page(Setting::BroadcastLists),
+    ),
+    entry(
+        "Starred messages",
+        "saved favourite favourites star",
+        Icon::Star,
+        Target::Page(Setting::Starred),
+    ),
+    entry(
+        "Parental controls",
+        "child children kids family supervise supervision parent safety rules approve",
+        Icon::Users,
+        Target::Page(Setting::Parental),
+    ),
+    entry(
+        "WhatsApp chats",
+        "whatsapp bridge interop import",
+        Icon::Chats,
+        Target::Page(Setting::WhatsApp),
+    ),
+    entry(
+        "Subscription",
+        "plan plus family premium pay billing price manage cancel",
+        Icon::Sparkles,
+        Target::Plans,
+    ),
+    entry(
+        "Help and feedback",
+        "help support faq articles contact us question problem bug feedback ticket",
+        Icon::HelpCircle,
+        Target::Help,
+    ),
+    entry(
+        "Invite a friend",
+        "invite link qr share friend join beta codes",
+        Icon::Heart,
+        Target::Invite,
+    ),
+    entry(
+        "Server connection",
+        "server connection connected delivery reconnect endpoint address self-host own server account device id proxy",
+        Icon::Server,
+        Target::Page(Setting::Server),
+    ),
+    entry(
+        "Desktop",
+        "start at login tray menu bar close minimise spell check window",
+        Icon::Laptop,
+        Target::Desktop,
+    ),
+    entry(
+        "Keyboard shortcuts",
+        "keys hotkeys commands palette",
+        Icon::Keyboard,
+        Target::Shortcuts,
+    ),
+    entry(
+        "About",
+        "version build service status welcome open source licenses licences credits",
+        Icon::Info,
+        Target::Page(Setting::About),
+    ),
+    entry(
+        "What Songbird can see",
+        "privacy centre center servers data metadata encryption threat model gdpr trackers",
+        Icon::ShieldCheck,
+        Target::Page(Setting::WhatSongbirdSees),
+    ),
     // Found by the search only: each opens the page that holds it.
-    entry("Status", "custom status emoji away meeting", Icon::Smile, Target::Status),
-    entry("Two-step PIN", "account security pin passkey recovery key", Icon::Key, Target::Security),
-    entry("Read receipts", "privacy seen read ticks", Icon::Check, Target::Page(Setting::Privacy)),
-    entry("Last seen and online", "privacy presence invisible", Icon::Eye, Target::Page(Setting::Privacy)),
-    entry("Presence and nudges", "online away busy invisible nudge shake attention buzz", Icon::Zap, Target::Page(Setting::Privacy)),
-    entry("Blocked contacts", "privacy block unblock", Icon::Ban, Target::Page(Setting::Privacy)),
-    entry("Default message timer", "privacy disappearing messages timer", Icon::Timer, Target::Page(Setting::Privacy)),
-    entry("Crash reports", "privacy help diagnostics send crash reports", Icon::Alert, Target::Page(Setting::Privacy)),
-    entry("App lock", "passcode touch id windows hello lock privacy", Icon::Lock, Target::Lock),
-    entry("Theme", "appearance dark light high contrast", Icon::Moon, Target::Page(Setting::Appearance)),
-    entry("Chat wallpaper", "chats background colour", Icon::Image, Target::Page(Setting::ChatSettings)),
-    entry("Lists", "custom chat lists family work filters", Icon::Filter, Target::Page(Setting::Contacts)),
-    entry("Ringtone", "notifications calls sound ring message tone", Icon::Phone, Target::Page(Setting::Notifications)),
-    entry("Proxy", "network blocked censorship circumvention connect ip address", Icon::Globe, Target::Page(Setting::Server)),
-    entry("Open-source licences", "about licenses credits third party", Icon::File, Target::Page(Setting::About)),
+    entry(
+        "Status",
+        "custom status emoji away meeting",
+        Icon::Smile,
+        Target::Status,
+    ),
+    entry(
+        "Two-step PIN",
+        "account security pin passkey recovery key",
+        Icon::Key,
+        Target::Security,
+    ),
+    entry(
+        "Read receipts",
+        "privacy seen read ticks",
+        Icon::Check,
+        Target::Page(Setting::Privacy),
+    ),
+    entry(
+        "Last seen and online",
+        "privacy presence invisible",
+        Icon::Eye,
+        Target::Page(Setting::Privacy),
+    ),
+    entry(
+        "Presence and nudges",
+        "online away busy invisible nudge shake attention buzz",
+        Icon::Zap,
+        Target::Page(Setting::Privacy),
+    ),
+    entry(
+        "Blocked contacts",
+        "privacy block unblock",
+        Icon::Ban,
+        Target::Page(Setting::Privacy),
+    ),
+    entry(
+        "Default message timer",
+        "privacy disappearing messages timer",
+        Icon::Timer,
+        Target::Page(Setting::Privacy),
+    ),
+    entry(
+        "Crash reports",
+        "privacy help diagnostics send crash reports",
+        Icon::Alert,
+        Target::Page(Setting::Privacy),
+    ),
+    entry(
+        "App lock",
+        "passcode touch id windows hello lock privacy",
+        Icon::Lock,
+        Target::Lock,
+    ),
+    entry(
+        "Theme",
+        "appearance dark light high contrast",
+        Icon::Moon,
+        Target::Page(Setting::Appearance),
+    ),
+    entry(
+        "Chat wallpaper",
+        "chats background colour",
+        Icon::Image,
+        Target::Page(Setting::ChatSettings),
+    ),
+    entry(
+        "Lists",
+        "custom chat lists family work filters",
+        Icon::Filter,
+        Target::Page(Setting::Contacts),
+    ),
+    entry(
+        "Ringtone",
+        "notifications calls sound ring message tone",
+        Icon::Phone,
+        Target::Page(Setting::Notifications),
+    ),
+    entry(
+        "Proxy",
+        "network blocked censorship circumvention connect ip address",
+        Icon::Globe,
+        Target::Page(Setting::Server),
+    ),
+    entry(
+        "Open-source licences",
+        "about licenses credits third party",
+        Icon::File,
+        Target::Page(Setting::About),
+    ),
 ];
 
 /// The rows of the list, group by group, in NSH's order.
 const GROUPS: [&[&str]; 4] = [
-    &["Account", "Privacy", "Chats", "Backups", "Appearance", "Notifications", "Storage and data"],
-    &["Contacts", "Linked devices", "Broadcast lists", "Starred messages"],
+    &[
+        "Account",
+        "Privacy",
+        "Chats",
+        "Backups",
+        "Appearance",
+        "Notifications",
+        "Storage and data",
+    ],
+    &[
+        "Contacts",
+        "Linked devices",
+        "Broadcast lists",
+        "Starred messages",
+    ],
     &["Parental controls", "WhatsApp chats"],
-    &["Subscription", "Help and feedback", "Invite a friend", "Server connection", "Desktop", "Keyboard shortcuts", "About"],
+    &[
+        "Subscription",
+        "Help and feedback",
+        "Invite a friend",
+        "Server connection",
+        "Desktop",
+        "Keyboard shortcuts",
+        "About",
+    ],
 ];
 
 /// The choices of presence, as the pills name them.
@@ -190,7 +401,11 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         ];
         let core = core(cx);
         let now = core.presence().get();
-        follow(cx, core.presence().changes(), |this: &mut List, choice, _| this.presence = choice);
+        follow(
+            cx,
+            core.presence().changes(),
+            |this: &mut List, choice, _| this.presence = choice,
+        );
         List {
             model,
             nav,
@@ -253,16 +468,24 @@ impl List {
     }
 
     fn set_presence(choice: PresenceChoice, cx: &mut App) {
-        attempt(cx, "Couldn't change your presence", move |core| async move {
-            core.set_presence(choice).await
-        });
+        attempt(
+            cx,
+            "Couldn't change your presence",
+            move |core| async move { core.set_presence(choice).await },
+        );
         if choice == PresenceChoice::Invisible {
             toast::show("You're invisible. You can still chat.", cx);
         }
     }
 
     /// One entry's row.
-    fn entry_row(&self, index: usize, wide: bool, root: Option<&SharedString>, cx: &mut Context<Self>) -> AnyElement {
+    fn entry_row(
+        &self,
+        index: usize,
+        wide: bool,
+        root: Option<&SharedString>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let entry = &ENTRIES[index];
         let mut line = row(("you-row", index), entry.title)
             .tile(entry.glyph)
@@ -277,7 +500,13 @@ impl List {
     }
 
     /// The card that opens the profile: the photo, the name, the username.
-    fn profile_card(&self, wide: bool, root: Option<&SharedString>, l: Look, cx: &mut Context<Self>) -> AnyElement {
+    fn profile_card(
+        &self,
+        wide: bool,
+        root: Option<&SharedString>,
+        l: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (me, profile) = {
             let m = self.model.read(cx);
             (m.me().unwrap_or_default(), m.profile.clone())
@@ -310,9 +539,16 @@ impl List {
             .rounded(px(l.r.card))
             .bg(c(if chosen { l.p.sidebar_accent } else { l.p.card }))
             .when(l.m.card_stroke || chosen, |el| {
-                el.border_1().border_color(c(if chosen { l.p.primary } else { l.p.border }))
+                el.border_1()
+                    .border_color(c(if chosen { l.p.primary } else { l.p.border }))
             })
-            .hover(move |s| if chosen { s } else { s.bg(wash(l.p.foreground, 0.05)) })
+            .hover(move |s| {
+                if chosen {
+                    s
+                } else {
+                    s.bg(wash(l.p.foreground, 0.05))
+                }
+            })
             .focus_visible(move |s| s.shadow(ring(l)))
             .on_click(|_, window, cx| open(Setting::Profile, window, cx))
             .child(avatar(me, &name, 56., l, cx))
@@ -339,15 +575,22 @@ impl List {
                     )
                     .when(!profile.about.trim().is_empty(), |el| {
                         el.child(
-                            text(profile.about.clone(), dt::font::SMALL, 18., l.p.muted_foreground)
-                                .truncate(),
+                            text(
+                                profile.about.clone(),
+                                dt::font::SMALL,
+                                18.,
+                                l.p.muted_foreground,
+                            )
+                            .truncate(),
                         )
                     })
-                    .children(status.map(|line| {
-                        text(line, dt::font::SMALL, 18., l.p.primary).truncate()
-                    })),
+                    .children(
+                        status.map(|line| text(line, dt::font::SMALL, 18., l.p.primary).truncate()),
+                    ),
             )
-            .when(!wide, |el| el.child(icon(Icon::ChevronRight, 18., l.p.muted_foreground)))
+            .when(!wide, |el| {
+                el.child(icon(Icon::ChevronRight, 18., l.p.muted_foreground))
+            })
             .into_any_element()
     }
 
@@ -363,13 +606,24 @@ impl List {
         let pills = PRESENCES.iter().enumerate().map(|(i, (choice, label))| {
             let choice = *choice;
             let mark = presence_mark(choice, l);
-            pill(("presence", i), *label, Some(mark), self.presence == choice, l, move |_, _, cx| {
-                Self::set_presence(choice, cx);
-            })
+            pill(
+                ("presence", i),
+                *label,
+                Some(mark),
+                self.presence == choice,
+                l,
+                move |_, _, cx| {
+                    Self::set_presence(choice, cx);
+                },
+            )
         });
         let mut status_row = row(
             "you-status",
-            if status.is_some() { "Change status" } else { "Set a status" },
+            if status.is_some() {
+                "Change status"
+            } else {
+                "Set a status"
+            },
         )
         .tile(Icon::Smile)
         .on_click(|_, window, cx| super::profile::status_sheet(window, cx));
@@ -413,7 +667,11 @@ impl List {
             .items_center()
             .gap_3()
             .rounded(px(l.r.card))
-            .bg(c(if chosen { l.p.sidebar_accent } else { l.p.info_bg }))
+            .bg(c(if chosen {
+                l.p.sidebar_accent
+            } else {
+                l.p.info_bg
+            }))
             .when(chosen, |el| el.border_1().border_color(c(l.p.primary)))
             .hover(|s| s.opacity(0.9))
             .focus_visible(move |s| s.shadow(ring(l)))
@@ -516,7 +774,11 @@ impl Render for List {
             .flex()
             .flex_col()
             .child(list_header("You", actions, l))
-            .child(div().px_4().pt_1().pb_2().flex().child(search_field(&self.search, "Search settings", l)))
+            .child(div().px_4().pt_1().pb_2().flex().child(search_field(
+                &self.search,
+                "Search settings",
+                l,
+            )))
             .child(
                 div()
                     .id("you-list")
@@ -544,16 +806,26 @@ mod tests {
     #[test]
     fn every_row_has_an_entry_and_no_title_is_there_twice() {
         for title in GROUPS.iter().flat_map(|g| g.iter()) {
-            assert_eq!(ENTRIES.iter().filter(|e| e.title == *title).count(), 1, "{title}");
+            assert_eq!(
+                ENTRIES.iter().filter(|e| e.title == *title).count(),
+                1,
+                "{title}"
+            );
         }
         for e in &ENTRIES {
-            assert_eq!(ENTRIES.iter().filter(|o| o.title == e.title).count(), 1, "{}", e.title);
+            assert_eq!(
+                ENTRIES.iter().filter(|o| o.title == e.title).count(),
+                1,
+                "{}",
+                e.title
+            );
         }
     }
 
     #[test]
     fn every_word_of_a_search_must_match() {
-        let titles = |q: &str| -> Vec<&str> { found(q).into_iter().map(|i| ENTRIES[i].title).collect() };
+        let titles =
+            |q: &str| -> Vec<&str> { found(q).into_iter().map(|i| ENTRIES[i].title).collect() };
         assert!(titles("theme").contains(&"Appearance"));
         assert!(titles("theme").contains(&"Theme"));
         assert_eq!(titles("LOG out rename"), ["Linked devices"]);

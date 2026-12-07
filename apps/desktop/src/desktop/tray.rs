@@ -20,7 +20,10 @@ pub enum Pick {
     /// Quit Songbird.
     #[cfg_attr(
         not(any(target_os = "macos", target_os = "windows")),
-        expect(dead_code, reason = "Linux has no tray menu to quit from (see OFFERED)")
+        expect(
+            dead_code,
+            reason = "Linux has no tray menu to quit from (see OFFERED)"
+        )
     )]
     Quit,
 }
@@ -49,7 +52,11 @@ pub fn install(cx: &mut App) {
         cx.observe(&model, |_, cx| follow_count(cx)),
         crate::lock::observe(cx, follow_count),
     ];
-    cx.set_global(Tray { icon: None, count: 0, _subscriptions: subscriptions });
+    cx.set_global(Tray {
+        icon: None,
+        count: 0,
+        _subscriptions: subscriptions,
+    });
     let (picks, mut heard) = tokio::sync::mpsc::unbounded_channel();
     cx.set_global(Picks(picks));
     cx.spawn(async move |cx| {
@@ -90,7 +97,11 @@ pub fn is_shown(cx: &App) -> bool {
 /// The unread count beside the feather, and the tooltip, follow the chats. While the app is
 /// locked the icon shows no count: how many are waiting is the app's to say (PHX-M6).
 fn follow_count(cx: &mut App) {
-    let count = if crate::lock::is_locked(cx) { 0 } else { core(cx).badge() };
+    let count = if crate::lock::is_locked(cx) {
+        0
+    } else {
+        core(cx).badge()
+    };
     let tray = cx.global_mut::<Tray>();
     if tray.count == count {
         return;
@@ -128,7 +139,11 @@ pub fn picked(pick: Pick, cx: &mut App) {
 pub fn describe(cx: &App) -> String {
     let tray = cx.global::<Tray>();
     match &tray.icon {
-        Some(icon) => format!("tray=shown title={:?} tooltip={:?}", icon.title(), icon.tooltip()),
+        Some(icon) => format!(
+            "tray=shown title={:?} tooltip={:?}",
+            icon.title(),
+            icon.tooltip()
+        ),
         None => "tray=hidden".to_owned(),
     }
 }
@@ -195,7 +210,8 @@ mod imp {
             let target = mtm.alloc::<MenuTarget>().set_ivars(Ivars { picks });
             // SAFETY: NSObject's `init` is its designated initializer.
             let target: Retained<MenuTarget> = unsafe { msg_send![super(target), init] };
-            let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+            let item =
+                NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
             if let Some(button) = item.button(mtm) {
                 let svg = FEATHER.replace("currentColor", "#000");
                 let data = NSData::with_bytes(svg.as_bytes());
@@ -233,7 +249,10 @@ mod imp {
             menu.addItem(&NSMenuItem::separatorItem(mtm));
             menu.addItem(&entry("Quit Songbird", sel!(quitSongbird:)));
             item.setMenu(Some(&menu));
-            Some(Self { item, _target: target })
+            Some(Self {
+                item,
+                _target: target,
+            })
         }
 
         /// Shows `count` beside the feather (nothing at 0) and `tooltip`.
@@ -242,7 +261,11 @@ mod imp {
                 return;
             };
             if let Some(button) = self.item.button(mtm) {
-                let title = if count == 0 { String::new() } else { count.to_string() };
+                let title = if count == 0 {
+                    String::new()
+                } else {
+                    count.to_string()
+                };
                 button.setTitle(&NSString::from_str(&title));
                 button.setToolTip(Some(&NSString::from_str(tooltip)));
             }
@@ -305,7 +328,9 @@ mod imp {
         let image = image::load_from_memory_with_format(PICTURE, image::ImageFormat::Png)
             .map_err(|e| log::warn!("the tray icon's picture: {e}"))
             .ok()?;
-        let rgba = image.resize_exact(SIDE, SIDE, image::imageops::FilterType::Lanczos3).into_rgba8();
+        let rgba = image
+            .resize_exact(SIDE, SIDE, image::imageops::FilterType::Lanczos3)
+            .into_rgba8();
         tray_icon::Icon::from_rgba(rgba.into_raw(), SIDE, SIDE)
             .map_err(|e| log::warn!("the tray icon's picture: {e}"))
             .ok()
@@ -362,7 +387,10 @@ mod imp {
                 .build()
                 .map_err(|e| log::warn!("the tray icon: {e}"))
                 .ok()?;
-            Some(Self { tray, tooltip: RefCell::new("Songbird".to_owned()) })
+            Some(Self {
+                tray,
+                tooltip: RefCell::new("Songbird".to_owned()),
+            })
         }
 
         /// Windows shows no text beside a notification-area icon: the count is in `tooltip`.

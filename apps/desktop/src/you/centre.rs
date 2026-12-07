@@ -152,40 +152,41 @@ fn details(window: &mut Window, cx: &mut App) {
 }
 
 impl Centre {
-    fn topic(&self, index: usize, topic: &Topic, cx: &mut Context<Self>, l: crate::design::Look) -> AnyElement {
+    fn topic(
+        &self,
+        index: usize,
+        topic: &Topic,
+        cx: &mut Context<Self>,
+        l: crate::design::Look,
+    ) -> AnyElement {
         let open = self.open[index];
-        let mut plate = card(l)
-            .mx_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_3()
-                    .child(icon_tile(topic.glyph, l))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("topic-{index}")))
-                                    .role(Role::Heading)
-                                    .aria_level(3)
-                                    .aria_label(topic.title)
-                                    .child(
-                                        text(topic.title, dt::font::BODY_DESKTOP, 20., l.p.foreground)
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    ),
-                            )
-                            .child(small(topic.says, l)),
-                    ),
-            );
+        let mut plate = card(l).mx_4().flex().flex_col().gap_3().child(
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .child(icon_tile(topic.glyph, l))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("topic-{index}")))
+                                .role(Role::Heading)
+                                .aria_level(3)
+                                .aria_label(topic.title)
+                                .child(
+                                    text(topic.title, dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                ),
+                        )
+                        .child(small(topic.says, l)),
+                ),
+        );
         if open {
             plate = plate.child(small(topic.more, l));
         }
@@ -196,7 +197,11 @@ impl Centre {
             )
             .ghost()
             .small()
-            .icon(if open { Icon::ChevronUp } else { Icon::ChevronDown })
+            .icon(if open {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            })
             .spoken(format!(
                 "{}, {}",
                 if open { "Show less" } else { "Learn more" },
@@ -214,7 +219,9 @@ impl Centre {
                     .small()
                     .on_click(move |_, window, cx| match action {
                         Action::Backups => crate::backups::open(window, cx),
-                        Action::Notifications => super::list::open(Setting::Notifications, window, cx),
+                        Action::Notifications => {
+                            super::list::open(Setting::Notifications, window, cx)
+                        }
                     }),
             );
         }
@@ -240,8 +247,12 @@ impl Render for Centre {
                 )
                 .text_center(),
             );
-        let sees = SEES.iter().map(|line| point(Icon::Eye, l.p.muted_foreground, *line, l));
-        let never = NEVER.iter().map(|line| point(Icon::EyeOff, l.p.primary, *line, l));
+        let sees = SEES
+            .iter()
+            .map(|line| point(Icon::Eye, l.p.muted_foreground, *line, l));
+        let never = NEVER
+            .iter()
+            .map(|line| point(Icon::EyeOff, l.p.primary, *line, l));
         let mut page_body = div()
             .flex()
             .flex_col()
@@ -270,6 +281,13 @@ impl Render for Centre {
             )
             .mt_4(),
         );
-        page("What Songbird can see", "What Songbird can see", Vec::new(), page_body, window, cx)
+        page(
+            "What Songbird can see",
+            "What Songbird can see",
+            Vec::new(),
+            page_body,
+            window,
+            cx,
+        )
     }
 }

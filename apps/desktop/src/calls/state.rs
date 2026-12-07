@@ -199,7 +199,11 @@ fn upright(width: u32, height: u32, rotation: u16, mut rgba: Vec<u8>) -> Option<
     }
     let turn = rotation % 360;
     if turn == 0 {
-        return Some(Picture { width, height, bgra: rgba });
+        return Some(Picture {
+            width,
+            height,
+            bgra: rgba,
+        });
     }
     let (out_w, out_h) = if turn == 180 { (w, h) } else { (h, w) };
     let mut out = vec![0u8; rgba.len()];
@@ -276,12 +280,22 @@ impl Center {
                 while let Some(event) = events.recv().await {
                     let mut heard = inbox.lock().unwrap_or_else(PoisonError::into_inner);
                     match event {
-                        MediaEvent::Frame { identity, screen, width, height, rotation, pixels } => {
+                        MediaEvent::Frame {
+                            identity,
+                            screen,
+                            width,
+                            height,
+                            rotation,
+                            pixels,
+                        } => {
                             if let Some(picture) = upright(width, height, rotation, pixels) {
                                 heard.frames.insert((identity, screen), picture);
                             }
                         }
-                        MediaEvent::Off { ref identity, screen } => {
+                        MediaEvent::Off {
+                            ref identity,
+                            screen,
+                        } => {
                             heard.frames.remove(&(identity.clone(), screen));
                             heard.events.push(event);
                         }
@@ -296,7 +310,8 @@ impl Center {
             let inbox = Arc::clone(&inbox);
             cx.spawn(async move |this, cx| {
                 while woken.changed().await.is_ok() {
-                    let heard = std::mem::take(&mut *inbox.lock().unwrap_or_else(PoisonError::into_inner));
+                    let heard =
+                        std::mem::take(&mut *inbox.lock().unwrap_or_else(PoisonError::into_inner));
                     if this.update(cx, |this, cx| this.heard(heard, cx)).is_err() {
                         break;
                     }
@@ -417,7 +432,11 @@ impl Center {
                 move |core| async move { core.known(id).await },
                 move |this: &mut Self, known, cx| {
                     if let Ok(known) = known {
-                        let name = if known.name.is_empty() { known.username } else { known.name };
+                        let name = if known.name.is_empty() {
+                            known.username
+                        } else {
+                            known.name
+                        };
                         if !name.is_empty() {
                             this.names.insert(id, name);
                             cx.notify();
@@ -552,7 +571,8 @@ impl Center {
             std::future::pending::<()>().await;
         }));
         let wants = std::mem::take(&mut self.wants_camera) || call.video;
-        if wants && system::CAMERA && system::camera_access() == Access::Allowed && !self.camera_on {
+        if wants && system::CAMERA && system::camera_access() == Access::Allowed && !self.camera_on
+        {
             self.set_camera(true, cx);
         }
     }
@@ -667,7 +687,11 @@ impl Center {
         }
         let media = media(cx);
         let frames: system::Frames = {
-            let (media, inbox, wake) = (Arc::clone(&media), Arc::clone(&self.inbox), Arc::clone(&self.wake));
+            let (media, inbox, wake) = (
+                Arc::clone(&media),
+                Arc::clone(&self.inbox),
+                Arc::clone(&self.wake),
+            );
             let (started, count) = (Instant::now(), AtomicU64::new(0));
             Box::new(move |width, height, bgra, stride| {
                 let at = i64::try_from(started.elapsed().as_micros()).unwrap_or(i64::MAX);
@@ -899,7 +923,9 @@ pub fn choose_mic(id: String, cx: &mut App) {
     use songbird_calls_media::PlatformAudio;
     let wanted = id.clone();
     let done = media(cx).with_audio_devices(move |audio: &PlatformAudio| {
-        let device = audio.recording_devices().find(|d| d.id.as_str() == wanted)?;
+        let device = audio
+            .recording_devices()
+            .find(|d| d.id.as_str() == wanted)?;
         audio.switch_recording_device(&device.id).ok()
     });
     if done.flatten().is_some() {
@@ -984,7 +1010,9 @@ pub fn show_sheet(sheet: Option<Sheet>, cx: &mut App) {
 /// Puts the call in its corner. Only a call going on: an ended one just shows its last line.
 pub fn minimise(cx: &mut App) {
     with(cx, |c, cx| {
-        if c.live().is_some_and(|call| call.phase != CallPhase::Incoming) {
+        if c.live()
+            .is_some_and(|call| call.phase != CallPhase::Incoming)
+        {
             c.minimised = true;
             c.sheet = None;
             c.changed(cx);
@@ -1018,7 +1046,11 @@ pub fn admit(handle: [u8; 16], let_in: bool, cx: &mut App) {
             if let Err(e) = answer {
                 log::warn!("someone in the lobby couldn't be answered: {e}");
                 toast::show(
-                    if let_in { "They couldn't be let in" } else { "They couldn't be turned away" },
+                    if let_in {
+                        "They couldn't be let in"
+                    } else {
+                        "They couldn't be turned away"
+                    },
                     cx,
                 );
             }

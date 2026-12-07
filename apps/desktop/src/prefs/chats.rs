@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AnyView, Context, Div, Entity, Role, SharedString, Subscription, Window, div,
+    AnyElement, AnyView, App, Context, Div, Entity, Role, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
 use songbird_design_tokens as dt;
@@ -198,7 +198,9 @@ fn wallpaper(s: &Settings, l: Look) -> Div {
         .aria_label(SharedString::from(format!("Preview, {name} wallpaper")))
         .relative()
         .bg(c(l.p.chat_bg))
-        .when_some(tint, |el, tint| el.child(div().absolute().inset_0().bg(c(tint))))
+        .when_some(tint, |el, tint| {
+            el.child(div().absolute().inset_0().bg(c(tint)))
+        })
         .child(
             div()
                 .relative()
@@ -250,7 +252,11 @@ fn wallpaper(s: &Settings, l: Look) -> Div {
                         el.child(crate::design::icon(
                             Icon::Check,
                             14.,
-                            if w.avatar.is_some() { l.p.primary_foreground } else { l.p.foreground },
+                            if w.avatar.is_some() {
+                                l.p.primary_foreground
+                            } else {
+                                l.p.foreground
+                            },
                         ))
                     }),
             )
@@ -260,7 +266,9 @@ fn wallpaper(s: &Settings, l: Look) -> Div {
             .rounded(px(l.r.card))
             .overflow_hidden()
             .bg(c(l.p.card))
-            .when(l.m.card_stroke, |el| el.border_1().border_color(c(l.p.border)))
+            .when(l.m.card_stroke, |el| {
+                el.border_1().border_color(c(l.p.border))
+            })
             .child(preview)
             .child(
                 div()
@@ -288,12 +296,20 @@ fn slots(s: &Settings) -> Vec<String> {
 fn reactions(s: &Settings, l: Look) -> Div {
     let slots = slots(s);
     div().px_4().child(
-        card(l).p_3().flex().flex_wrap().justify_center().gap(px(10.)).children(
-            slots.into_iter().enumerate().map(move |(i, emoji)| {
+        card(l)
+            .p_3()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(10.))
+            .children(slots.into_iter().enumerate().map(move |(i, emoji)| {
                 div()
                     .id(("reaction", i))
                     .role(Role::Button)
-                    .aria_label(SharedString::from(format!("Reaction {}, {emoji}. Change", i + 1)))
+                    .aria_label(SharedString::from(format!(
+                        "Reaction {}, {emoji}. Change",
+                        i + 1
+                    )))
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
@@ -308,8 +324,7 @@ fn reactions(s: &Settings, l: Look) -> Div {
                     .focus_visible(move |s| s.shadow(ring(l)))
                     .on_click(move |_, window, cx| reaction_sheet(i, window, cx))
                     .child(text(emoji, 26., 32., l.p.foreground))
-            }),
-        ),
+            })),
     )
 }
 
@@ -398,7 +413,10 @@ fn export_sheet(window: &mut Window, cx: &mut App) {
             }),
             cx.observe(&model(cx), |_, _, cx| cx.notify()),
         ];
-        ExportChoice { query, _subscriptions: subscriptions }
+        ExportChoice {
+            query,
+            _subscriptions: subscriptions,
+        }
     });
     overlay::sheet("Export chat", view.into(), window, cx);
 }
@@ -415,7 +433,13 @@ impl Render for ExportChoice {
             .map(|c| (c.id, c.title.clone()))
             .collect();
         if chats.is_empty() {
-            return div().child(empty_state(Icon::Chats, "No chats to export", "Chats you start show here.", None, l));
+            return div().child(empty_state(
+                Icon::Chats,
+                "No chats to export",
+                "Chats you start show here.",
+                None,
+                l,
+            ));
         }
         let shown: Vec<AnyElement> = chats
             .iter()
@@ -450,7 +474,13 @@ impl Render for ExportChoice {
 fn file_name(title: &str) -> String {
     let kept: String = title
         .chars()
-        .map(|ch| if ch.is_alphanumeric() || ch == ' ' || ch == '-' || ch == '_' { ch } else { '-' })
+        .map(|ch| {
+            if ch.is_alphanumeric() || ch == ' ' || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
         .collect();
     let kept = kept.trim().trim_matches('-').trim();
     if kept.is_empty() {
@@ -502,7 +532,10 @@ fn export(chat: [u8; 16], title: String, cx: &mut App) {
                 move |answer: Result<String, CoreError>, cx| match answer {
                     Ok(words) => match write_private(&path, &words) {
                         Ok(()) => {
-                            let shown = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let shown = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
                             toast::show(format!("Saved {shown}"), cx);
                         }
                         Err(e) => {
@@ -524,7 +557,10 @@ mod tests {
 
     #[test]
     fn a_file_name_keeps_letters_and_drops_what_a_path_cannot_hold() {
-        assert_eq!(file_name("Mara Ionescu"), "Songbird chat with Mara Ionescu.txt");
+        assert_eq!(
+            file_name("Mara Ionescu"),
+            "Songbird chat with Mara Ionescu.txt"
+        );
         assert_eq!(file_name("a/b:c"), "Songbird chat with a-b-c.txt");
         assert_eq!(file_name("///"), "Songbird chat.txt");
     }

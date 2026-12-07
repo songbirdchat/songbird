@@ -139,7 +139,8 @@ pub(crate) async fn fetch(
             let at = m.file_here(&author, &id, idx)?;
             // Deleted here to free space: the server let it go once everyone had it.
             let gone = matches!(at, FileAt::Fetch(_))
-                && crate::usage::removed(&m.store).contains(&crate::usage::file_key(&author, &id, idx));
+                && crate::usage::removed(&m.store)
+                    .contains(&crate::usage::file_key(&author, &id, idx));
             Ok::<_, songbird_app_core::Error>((!gone).then_some(at))
         })
         .await??;
@@ -264,7 +265,9 @@ impl Core {
         file: OutgoingFile,
     ) -> Result<[u8; 16], CoreError> {
         if !file.visual() || file.gif {
-            return Err(CoreError::Invalid("only a photo or a video can be sent to view once"));
+            return Err(CoreError::Invalid(
+                "only a photo or a video can be sent to view once",
+            ));
         }
         if file.bytes.is_empty() || file.bytes.len() > MAX_FILE {
             return Err(CoreError::Invalid("a file is empty or larger than 100 MB"));

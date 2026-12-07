@@ -16,5 +16,7 @@ pub extern "system" fn Java_chat_songbird_app_calls_WebRtc_init<'local>(
     context: JObject<'local>,
 ) -> jboolean {
     let Ok(vm) = env.get_java_vm() else { return 0 };
-    u8::from(songbird_calls_media::initialize_android_context(&vm, &context))
+    u8::from(songbird_calls_media::initialize_android_context(
+        &vm, &context,
+    ))
 }

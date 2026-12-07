@@ -18,7 +18,9 @@ use zeroize::Zeroizing;
 use super::parts::{key_groups, key_symbols, mono, tail_matches};
 use crate::core::model::run;
 use crate::design::parts::Spoken as _;
-use crate::design::{Icon, Tone, banner, button, c, icon, labelled_field, look, muted, text, toast};
+use crate::design::{
+    Icon, Tone, banner, button, c, icon, labelled_field, look, muted, text, toast,
+};
 
 /// The key, the reveal and the check.
 pub struct KeyCheck {
@@ -39,11 +41,14 @@ impl KeyCheck {
                 .placeholder("Last 4 characters")
                 .validate(|t, _| key_symbols(t).len() <= 4 && t.len() <= 8)
         });
-        let subscriptions = vec![cx.subscribe_in(&typed, window, |_, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })];
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&typed, window, |_, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+            ];
         Self {
             key: None,
             problem: None,
@@ -69,32 +74,37 @@ impl KeyCheck {
         self.asking = true;
         cx.notify();
         let this = cx.weak_entity();
-        crate::lock::confirm("show your recovery key", window, cx, move |yes, window, cx| {
-            let _gone = this.update(cx, |this, cx| {
-                if !yes {
-                    this.asking = false;
-                    cx.notify();
-                    return;
-                }
-                run(
-                    cx,
-                    |core| async move { core.recovery_key() },
-                    |this: &mut Self, key: Result<String, CoreError>, cx| {
+        crate::lock::confirm(
+            "show your recovery key",
+            window,
+            cx,
+            move |yes, window, cx| {
+                let _gone = this.update(cx, |this, cx| {
+                    if !yes {
                         this.asking = false;
-                        match key {
-                            Ok(key) => {
-                                this.key = Some(Zeroizing::new(key));
-                                this.problem = None;
-                                this.focus_field = true;
-                            }
-                            Err(e) => this.problem = Some(e.to_string().into()),
-                        }
                         cx.notify();
-                    },
-                );
-            });
-            let _ = window;
-        });
+                        return;
+                    }
+                    run(
+                        cx,
+                        |core| async move { core.recovery_key() },
+                        |this: &mut Self, key: Result<String, CoreError>, cx| {
+                            this.asking = false;
+                            match key {
+                                Ok(key) => {
+                                    this.key = Some(Zeroizing::new(key));
+                                    this.problem = None;
+                                    this.focus_field = true;
+                                }
+                                Err(e) => this.problem = Some(e.to_string().into()),
+                            }
+                            cx.notify();
+                        },
+                    );
+                });
+                let _ = window;
+            },
+        );
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
@@ -126,7 +136,10 @@ impl KeyCheck {
                 .background_spawn(async move { std::fs::write(&path, sheet.as_bytes()) })
                 .await;
             cx.update(|cx| match written {
-                Ok(()) => toast::show("Recovery key saved. Keep the file somewhere safe and offline.", cx),
+                Ok(()) => toast::show(
+                    "Recovery key saved. Keep the file somewhere safe and offline.",
+                    cx,
+                ),
                 Err(e) => {
                     log::warn!("the recovery sheet couldn't be saved: {e}");
                     toast::show("The sheet couldn't be saved there. Try another place.", cx);
@@ -149,13 +162,24 @@ impl Render for KeyCheck {
                 .flex_col()
                 .items_center()
                 .gap_3()
-                .children(self.problem.clone().map(|p| banner(Tone::Danger, Icon::Alert, p, l)))
+                .children(
+                    self.problem
+                        .clone()
+                        .map(|p| banner(Tone::Danger, Icon::Alert, p, l)),
+                )
                 .child(
-                    button("key-reveal", if self.asking { "Showing…" } else { "Show my recovery key" })
-                        .primary()
-                        .icon(Icon::Key)
-                        .disabled(self.asking)
-                        .on_click(cx.listener(|this, _, window, cx| this.reveal(window, cx))),
+                    button(
+                        "key-reveal",
+                        if self.asking {
+                            "Showing…"
+                        } else {
+                            "Show my recovery key"
+                        },
+                    )
+                    .primary()
+                    .icon(Icon::Key)
+                    .disabled(self.asking)
+                    .on_click(cx.listener(|this, _, window, cx| this.reveal(window, cx))),
                 )
                 .child(muted("Songbird asks you to confirm it's you first.", l).text_center())
                 .into_any_element();
@@ -191,7 +215,11 @@ impl Render for KeyCheck {
         let typed = key_symbols(&self.typed.read(cx).value());
         let ok = self.ok(cx);
         let (line, glyph, ink) = match (typed.len() >= 4, ok) {
-            (false, _) => ("It's the last block of the key above.", Icon::Key, l.p.muted_foreground),
+            (false, _) => (
+                "It's the last block of the key above.",
+                Icon::Key,
+                l.p.muted_foreground,
+            ),
             (true, true) => ("That's right.", Icon::Check, l.p.foreground),
             (true, false) => (
                 "That doesn't match. Check the last block of your key.",

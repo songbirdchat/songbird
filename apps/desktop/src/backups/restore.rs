@@ -54,27 +54,35 @@ pub fn open(from: BackupConfig, window: &mut Window, cx: &mut App) {
         });
         let subscriptions = vec![
             watch(&places, cx),
-            cx.subscribe_in(&key, window, |this: &mut Restore, key, event: &InputEvent, window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        // Typed or pasted, the key shows in dashed groups of four.
-                        let typed = key.read(cx).value().to_string();
-                        let shaped = format_key(&typed);
-                        if shaped != typed {
-                            key.update(cx, |key, cx| key.set_value(shaped, window, cx));
+            cx.subscribe_in(
+                &key,
+                window,
+                |this: &mut Restore, key, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::Change => {
+                            // Typed or pasted, the key shows in dashed groups of four.
+                            let typed = key.read(cx).value().to_string();
+                            let shaped = format_key(&typed);
+                            if shaped != typed {
+                                key.update(cx, |key, cx| key.set_value(shaped, window, cx));
+                            }
+                            this.typo = false;
+                            cx.notify();
                         }
-                        this.typo = false;
-                        cx.notify();
+                        InputEvent::PressEnter { .. } => this.restore(cx),
+                        _ => {}
                     }
+                },
+            ),
+            cx.subscribe_in(
+                &pin,
+                window,
+                |this: &mut Restore, _, event: &InputEvent, _, cx| match event {
                     InputEvent::PressEnter { .. } => this.restore(cx),
+                    InputEvent::Change => cx.notify(),
                     _ => {}
-                }
-            }),
-            cx.subscribe_in(&pin, window, |this: &mut Restore, _, event: &InputEvent, _, cx| match event {
-                InputEvent::PressEnter { .. } => this.restore(cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            }),
+                },
+            ),
         ];
         Restore {
             phase: Phase::Start,
@@ -103,7 +111,9 @@ impl Restore {
         }
         let from = draft(&self.places, cx);
         let key = key_symbols(&self.key.read(cx).value());
-        let pin = self.needs_pin.then(|| self.pin.read(cx).value().to_string());
+        let pin = self
+            .needs_pin
+            .then(|| self.pin.read(cx).value().to_string());
         self.phase = Phase::Running;
         self.problem = None;
         cx.notify();
@@ -137,9 +147,9 @@ impl Restore {
 
     fn start(&self, l: Look, cx: &mut Context<Self>) -> impl IntoElement {
         let help: SharedString = "Spaces and dashes don't matter.".into();
-        let typo = self
-            .typo
-            .then(|| SharedString::from("That key doesn't check out. Look for a mistyped character."));
+        let typo = self.typo.then(|| {
+            SharedString::from("That key doesn't check out. Look for a mistyped character.")
+        });
         div()
             .flex()
             .flex_col()
@@ -183,13 +193,21 @@ impl Restore {
 
 /// "1 message", "12,480 messages".
 fn count(n: u32, one: &str, many: &str) -> String {
-    format!("{} {}", thousands(u64::from(n)), if n == 1 { one } else { many })
+    format!(
+        "{} {}",
+        thousands(u64::from(n)),
+        if n == 1 { one } else { many }
+    )
 }
 
 /// The line under the key: what to know, or the typo the core found. A screen reader hears
 /// it too.
 fn line(id: &'static str, words: SharedString, problem: bool, l: Look) -> impl IntoElement {
-    let ink = if problem { l.p.destructive } else { l.p.muted_foreground };
+    let ink = if problem {
+        l.p.destructive
+    } else {
+        l.p.muted_foreground
+    };
     div()
         .id(id)
         .spoken(words.clone())
@@ -279,7 +297,20 @@ impl Render for Restore {
                 )
                 .into_any_element(),
         };
-        let body = div().px_2().py_4().max_w(px(560.)).w_full().mx_auto().child(body);
-        page("backup-restore", "Restore from a backup", Vec::new(), body, window, cx)
+        let body = div()
+            .px_2()
+            .py_4()
+            .max_w(px(560.))
+            .w_full()
+            .mx_auto()
+            .child(body);
+        page(
+            "backup-restore",
+            "Restore from a backup",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }

@@ -65,11 +65,15 @@ impl Slot {
 
     fn help(self) -> Option<&'static str> {
         match self {
-            Self::NextcloudUrl => Some("Your Nextcloud's address. Backups go in a Songbird folder there."),
+            Self::NextcloudUrl => {
+                Some("Your Nextcloud's address. Backups go in a Songbird folder there.")
+            }
             Self::NextcloudPassword => {
                 Some("Make one in Nextcloud under Settings → Security. It stays on this device.")
             }
-            Self::S3Secret => Some("It stays on this device. Give the key access to this bucket only."),
+            Self::S3Secret => {
+                Some("It stays on this device. Give the key access to this bucket only.")
+            }
             Self::S3Region => Some("Leave empty unless your provider needs one."),
             _ => None,
         }
@@ -104,7 +108,12 @@ pub struct Places {
 }
 
 impl Places {
-    pub fn new(key: &'static str, config: BackupConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        key: &'static str,
+        config: BackupConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut draft = config.clone();
         let mut fields = Vec::new();
         let mut subscriptions = Vec::new();
@@ -142,7 +151,9 @@ impl Places {
         let c = &self.config;
         match c.destination {
             BackupDestination::Nextcloud => {
-                !c.nextcloud.url.is_empty() && !c.nextcloud.user.is_empty() && !c.nextcloud.password.is_empty()
+                !c.nextcloud.url.is_empty()
+                    && !c.nextcloud.user.is_empty()
+                    && !c.nextcloud.password.is_empty()
             }
             BackupDestination::S3 => {
                 !c.s3.endpoint.is_empty()
@@ -237,10 +248,13 @@ impl Render for Places {
                                     .child(small(folder_words(&self.config.folder), l)),
                             )
                             .child(
-                                button(SharedString::from(format!("{key}-folder")), "Choose folder…")
-                                    .outline()
-                                    .small()
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_folder(cx))),
+                                button(
+                                    SharedString::from(format!("{key}-folder")),
+                                    "Choose folder…",
+                                )
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| this.pick_folder(cx))),
                             ),
                     )
                     .into_any_element(),
@@ -261,19 +275,20 @@ impl Render for Places {
                         .flex_col()
                         .gap_3()
                         .children(shown.map(|(slot, field)| {
-                            labelled_field(field, slot.label(), slot.help().map(SharedString::from), None, l)
+                            labelled_field(
+                                field,
+                                slot.label(),
+                                slot.help().map(SharedString::from),
+                                None,
+                                l,
+                            )
                         }))
                         .into_any_element(),
                 )
             }
             _ => None,
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(list)
-            .children(extra)
+        div().flex().flex_col().gap_3().child(list).children(extra)
     }
 }
 

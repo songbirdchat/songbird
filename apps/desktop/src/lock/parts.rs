@@ -7,8 +7,8 @@ use std::sync::Arc;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight, SharedString,
-    Window, div, prelude::*, px,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight, SharedString, Window,
+    div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{Core, PASSCODE_DIGITS};
@@ -20,9 +20,11 @@ use crate::design::{Icon, Look, c, icon, ring, ring_in};
 /// The field a passcode is typed into: digits only, as many as a passcode has, never shown.
 pub fn passcode_field(window: &mut Window, cx: &mut App) -> Entity<InputState> {
     cx.new(|cx| {
-        InputState::new(window, cx).masked(true).validate(|typed, _| {
-            typed.len() <= PASSCODE_DIGITS && typed.bytes().all(|b| b.is_ascii_digit())
-        })
+        InputState::new(window, cx)
+            .masked(true)
+            .validate(|typed, _| {
+                typed.len() <= PASSCODE_DIGITS && typed.bytes().all(|b| b.is_ascii_digit())
+            })
     })
 }
 
@@ -70,7 +72,11 @@ pub fn cells(
                 .border_1()
                 .border_color(c(edge))
                 .when(focused && block == active, |el| {
-                    el.shadow(if wrong { ring_in(l.p.destructive) } else { ring(l) })
+                    el.shadow(if wrong {
+                        ring_in(l.p.destructive)
+                    } else {
+                        ring(l)
+                    })
                 })
                 .children((0..half).map(|cell| {
                     let filled = block * half + cell < typed;
@@ -80,7 +86,11 @@ pub fn cells(
                         .justify_center()
                         .text_size(px(dt::font::TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(if filled { l.p.foreground } else { l.p.muted_foreground }))
+                        .text_color(c(if filled {
+                            l.p.foreground
+                        } else {
+                            l.p.muted_foreground
+                        }))
                         .child(if filled { "●" } else { "·" })
                 }))
         }))
@@ -127,9 +137,18 @@ pub fn status_line(
     l: Look,
 ) -> Div {
     let message: SharedString = message.into();
-    let ink = if problem { l.p.destructive } else { l.p.muted_foreground };
+    let ink = if problem {
+        l.p.destructive
+    } else {
+        l.p.muted_foreground
+    };
     let glyph = problem.then(|| div().pt(px(2.)).child(icon(Icon::Alert, 16., ink)));
-    let line = div().flex().items_start().justify_center().gap(px(6.)).children(glyph);
+    let line = div()
+        .flex()
+        .items_start()
+        .justify_center()
+        .gap(px(6.))
+        .children(glyph);
     let Some(once) = once else {
         let said = LiveRegion::new(id, message)
             .text_size(px(dt::font::BODY_DESKTOP))

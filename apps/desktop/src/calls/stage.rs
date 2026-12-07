@@ -68,7 +68,11 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
         Some((frame, screen)) if t.decrypting => img(frame)
             .size_full()
             .rounded(px(l.r.card))
-            .object_fit(if screen { ObjectFit::Contain } else { ObjectFit::Cover })
+            .object_fit(if screen {
+                ObjectFit::Contain
+            } else {
+                ObjectFit::Cover
+            })
             .into_any_element(),
         _ => div()
             .size_full()
@@ -77,9 +81,20 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
             .items_center()
             .justify_center()
             .gap_2()
-            .child(avatar(t.account, t.pictured, if t.big { 112. } else { 64. }, l, cx))
+            .child(avatar(
+                t.account,
+                t.pictured,
+                if t.big { 112. } else { 64. },
+                l,
+                cx,
+            ))
             .children((!t.decrypting).then(|| {
-                text("Can't decrypt", dt::font::SMALL, 18., l.p.call_foreground.opacity(0.8))
+                text(
+                    "Can't decrypt",
+                    dt::font::SMALL,
+                    18.,
+                    l.p.call_foreground.opacity(0.8),
+                )
             }))
             .into_any_element(),
     };
@@ -120,7 +135,12 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
                 .rounded_full()
                 .bg(wash(l.p.call_bg, 0.6))
                 .child(icon(Icon::Hand, 13., l.p.call_foreground))
-                .child(text("Hand raised", dt::font::CAPTION, 16., l.p.call_foreground))
+                .child(text(
+                    "Hand raised",
+                    dt::font::CAPTION,
+                    16.,
+                    l.p.call_foreground,
+                ))
         }))
         .child(
             div()
@@ -135,11 +155,19 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
                 .gap(px(6.))
                 .rounded_full()
                 .bg(wash(l.p.call_bg, 0.6))
-                .children(t.muted.then(|| icon(Icon::MicOff, 13., l.p.call_foreground)))
+                .children(
+                    t.muted
+                        .then(|| icon(Icon::MicOff, 13., l.p.call_foreground)),
+                )
                 .child(
-                    text(t.name.to_owned(), dt::font::CAPTION, 16., l.p.call_foreground)
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate(),
+                    text(
+                        t.name.to_owned(),
+                        dt::font::CAPTION,
+                        16.,
+                        l.p.call_foreground,
+                    )
+                    .font_weight(FontWeight::MEDIUM)
+                    .truncate(),
                 ),
         )
         // Who is speaking: a ring drawn over everything, inside the tile's edge.
@@ -149,7 +177,11 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
                 .inset_0()
                 .rounded(px(l.r.card))
                 .border_2()
-                .border_color(if t.speaking { c(l.p.primary) } else { wash(l.p.call_foreground, 0.) }),
+                .border_color(if t.speaking {
+                    c(l.p.primary)
+                } else {
+                    wash(l.p.call_foreground, 0.)
+                }),
         )
 }
 
@@ -179,9 +211,17 @@ fn tiles<'a>(seen: &'a Seen) -> Vec<Tile<'a>> {
     out.push(Tile {
         key: "tile-you".into(),
         name: "You",
-        pictured: if seen.me.1.is_empty() { "You" } else { &seen.me.1 },
+        pictured: if seen.me.1.is_empty() {
+            "You"
+        } else {
+            &seen.me.1
+        },
         account: seen.me.0,
-        video: seen.own.clone().filter(|_| seen.camera_on).map(|f| (f, false)),
+        video: seen
+            .own
+            .clone()
+            .filter(|_| seen.camera_on)
+            .map(|f| (f, false)),
         muted: seen.call.muted,
         hand: seen.call.hand,
         decrypting: true,
@@ -270,9 +310,10 @@ fn speaker(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
         .iter()
         .position(|t| t.video.as_ref().is_some_and(|(_, screen)| *screen))
         .or_else(|| {
-            seen.speaking
-                .iter()
-                .find_map(|who| all.iter().position(|t| t.key.as_ref() == format!("tile-{who}")))
+            seen.speaking.iter().find_map(|who| {
+                all.iter()
+                    .position(|t| t.key.as_ref() == format!("tile-{who}"))
+            })
         })
         .unwrap_or(0);
     let mut big = all.remove(lead);
@@ -295,9 +336,10 @@ fn speaker(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
                 .justify_center()
                 .gap_2()
                 .overflow_x_scroll()
-                .children(all.into_iter().map(|t| {
-                    div().w(px(160.)).h_full().flex_none().child(tile(t, l, cx))
-                })),
+                .children(
+                    all.into_iter()
+                        .map(|t| div().w(px(160.)).h_full().flex_none().child(tile(t, l, cx))),
+                ),
         )
         .into_any_element()
 }
@@ -321,10 +363,17 @@ fn waiting(seen: &Seen, size: f32, l: Look, cx: &mut App) -> AnyElement {
         .px_6()
         .child(picture)
         .children((!seen.group).then(|| {
-            on_call("call-name", seen.title.clone(), dt::font::DISPLAY, 34., 1., l)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_center()
-                .mt_2()
+            on_call(
+                "call-name",
+                seen.title.clone(),
+                dt::font::DISPLAY,
+                34.,
+                1.,
+                l,
+            )
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_center()
+            .mt_2()
         }))
         .child(on_call("call-status", seen.status(), dt::font::TITLE, 22., 0.8, l).mt_2())
         .children((seen.call.phase == CallPhase::Lobby).then(|| {
@@ -369,7 +418,10 @@ fn waiting(seen: &Seen, size: f32, l: Look, cx: &mut App) -> AnyElement {
 /// and this device's camera sits in a corner.
 fn face_to_face(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
     let them: Option<Tile<'_>> = seen.people.first().map(|p| {
-        let screen = seen.feeds.get(&(p.identity.clone(), true)).map(|f| (Arc::clone(f), true));
+        let screen = seen
+            .feeds
+            .get(&(p.identity.clone(), true))
+            .map(|f| (Arc::clone(f), true));
         let mut t = person_tile(seen, p, true);
         t.speaking = false;
         if screen.is_some() {
@@ -377,23 +429,41 @@ fn face_to_face(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
         }
         t
     });
-    let label = if seen.camera_on { "Your camera" } else { "Your camera is off" };
+    let label = if seen.camera_on {
+        "Your camera"
+    } else {
+        "Your camera is off"
+    };
     div()
         .relative()
         .size_full()
         .p_2()
         .children(them.map(|t| tile(t, l, cx)))
         .child(
-            div().absolute().top(px(16.)).left_0().right_0().flex().justify_center().child(
-                div()
-                    .h(px(28.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .bg(wash(l.p.call_bg, 0.6))
-                    .child(on_call("call-status", seen.status(), dt::font::SMALL, 18., 1., l)),
-            ),
+            div()
+                .absolute()
+                .top(px(16.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .h(px(28.))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(wash(l.p.call_bg, 0.6))
+                        .child(on_call(
+                            "call-status",
+                            seen.status(),
+                            dt::font::SMALL,
+                            18.,
+                            1.,
+                            l,
+                        )),
+                ),
         )
         .children(system::CAMERA.then(|| {
             div()
@@ -418,7 +488,8 @@ fn face_to_face(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
                         .rounded(px(l.r.card))
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
-                    None => icon(Icon::VideoOff, 22., l.p.call_foreground.opacity(0.7)).into_any_element(),
+                    None => icon(Icon::VideoOff, 22., l.p.call_foreground.opacity(0.7))
+                        .into_any_element(),
                 })
         }))
         .into_any_element()

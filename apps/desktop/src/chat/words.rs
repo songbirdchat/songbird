@@ -43,7 +43,11 @@ pub(super) fn emphasis(text: &str) -> Vec<Piece> {
             && let Some(j) = closing(i, ch)
         {
             if !plain.is_empty() {
-                out.push(Piece { text: std::mem::take(&mut plain), bold: false, italic: false });
+                out.push(Piece {
+                    text: std::mem::take(&mut plain),
+                    bold: false,
+                    italic: false,
+                });
             }
             out.push(Piece {
                 text: chars.get(i + 1..j).unwrap_or_default().iter().collect(),
@@ -57,7 +61,11 @@ pub(super) fn emphasis(text: &str) -> Vec<Piece> {
         i += 1;
     }
     if !plain.is_empty() {
-        out.push(Piece { text: plain, bold: false, italic: false });
+        out.push(Piece {
+            text: plain,
+            bold: false,
+            italic: false,
+        });
     }
     out
 }
@@ -144,7 +152,13 @@ pub(super) fn address(link: &str) -> String {
 
 /// A message's words, drawn in `ink` at `size` on a `line` high line. `key` names the element
 /// (one per message), so a link remembers which press it is under.
-pub(super) fn rich(key: SharedString, text: &str, ink: dt::Rgba, size: f32, line: f32) -> AnyElement {
+pub(super) fn rich(
+    key: SharedString,
+    text: &str,
+    ink: dt::Rgba,
+    size: f32,
+    line: f32,
+) -> AnyElement {
     let pieces = emphasis(text);
     let mut shown = String::with_capacity(text.len());
     let mut marks: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -179,7 +193,10 @@ pub(super) fn rich(key: SharedString, text: &str, ink: dt::Rgba, size: f32, line
     for range in mentions(&shown) {
         marks.push((
             range,
-            HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..HighlightStyle::default() },
+            HighlightStyle {
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..HighlightStyle::default()
+            },
         ));
     }
     let marks = flatten(marks, shown.len());
@@ -195,18 +212,23 @@ pub(super) fn rich(key: SharedString, text: &str, ink: dt::Rgba, size: f32, line
     if links.is_empty() {
         body.child(styled).into_any_element()
     } else {
-        body.child(InteractiveText::new(key, styled).on_click(links, move |index, window, cx| {
-            if let Some(url) = urls.get(index) {
-                super::links::open(url, window, cx);
-            }
-        }))
+        body.child(
+            InteractiveText::new(key, styled).on_click(links, move |index, window, cx| {
+                if let Some(url) = urls.get(index) {
+                    super::links::open(url, window, cx);
+                }
+            }),
+        )
         .into_any_element()
     }
 }
 
 /// Highlights as GPUI takes them: in order and never overlapping. Where two cover the same
 /// words (a bold link), the later one's set fields win.
-fn flatten(marks: Vec<(Range<usize>, HighlightStyle)>, len: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+fn flatten(
+    marks: Vec<(Range<usize>, HighlightStyle)>,
+    len: usize,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     let mut cuts: Vec<usize> = marks.iter().flat_map(|(r, _)| [r.start, r.end]).collect();
     cuts.push(0);
     cuts.push(len);
@@ -237,7 +259,11 @@ mod tests {
     use super::*;
 
     fn piece(text: &str, bold: bool, italic: bool) -> Piece {
-        Piece { text: text.to_owned(), bold, italic }
+        Piece {
+            text: text.to_owned(),
+            bold,
+            italic,
+        }
     }
 
     #[test]
@@ -257,22 +283,37 @@ mod tests {
     #[test]
     fn a_marker_inside_a_word_is_kept() {
         assert_eq!(emphasis("2*3*4"), vec![piece("2*3*4", false, false)]);
-        assert_eq!(emphasis("snake_case_name"), vec![piece("snake_case_name", false, false)]);
-        assert_eq!(emphasis("* not bold *"), vec![piece("* not bold *", false, false)]);
+        assert_eq!(
+            emphasis("snake_case_name"),
+            vec![piece("snake_case_name", false, false)]
+        );
+        assert_eq!(
+            emphasis("* not bold *"),
+            vec![piece("* not bold *", false, false)]
+        );
     }
 
     #[test]
     fn links_lose_the_sentences_punctuation() {
         let text = "Look at https://songbird.chat/a?b=1, then www.example.org.";
-        let found: Vec<&str> = links(text).into_iter().filter_map(|r| text.get(r)).collect();
-        assert_eq!(found, vec!["https://songbird.chat/a?b=1", "www.example.org"]);
+        let found: Vec<&str> = links(text)
+            .into_iter()
+            .filter_map(|r| text.get(r))
+            .collect();
+        assert_eq!(
+            found,
+            vec!["https://songbird.chat/a?b=1", "www.example.org"]
+        );
         assert_eq!(address("www.example.org"), "https://www.example.org");
     }
 
     #[test]
     fn mentions_need_three_letters() {
         let text = "hi @ana.pop and @ab and mail@x";
-        let found: Vec<&str> = mentions(text).into_iter().filter_map(|r| text.get(r)).collect();
+        let found: Vec<&str> = mentions(text)
+            .into_iter()
+            .filter_map(|r| text.get(r))
+            .collect();
         assert_eq!(found, vec!["@ana.pop"]);
     }
 
@@ -286,8 +327,14 @@ mod tests {
 
     #[test]
     fn overlapping_highlights_are_cut_apart() {
-        let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..HighlightStyle::default() };
-        let italic = HighlightStyle { font_style: Some(FontStyle::Italic), ..HighlightStyle::default() };
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let italic = HighlightStyle {
+            font_style: Some(FontStyle::Italic),
+            ..HighlightStyle::default()
+        };
         let out = flatten(vec![(0..6, bold), (3..9, italic)], 12);
         let ranges: Vec<Range<usize>> = out.iter().map(|(r, _)| r.clone()).collect();
         assert_eq!(ranges, vec![0..3, 3..6, 6..9]);

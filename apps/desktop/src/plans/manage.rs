@@ -48,7 +48,13 @@ pub fn open(_window: &mut Window, cx: &mut App) {
 
 impl ManagePage {
     /// Cancels renewal, or turns it back on; says so once billing has it.
-    fn set_renewal(&mut self, renew: bool, name: &'static str, end: String, cx: &mut Context<Self>) {
+    fn set_renewal(
+        &mut self,
+        renew: bool,
+        name: &'static str,
+        end: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }

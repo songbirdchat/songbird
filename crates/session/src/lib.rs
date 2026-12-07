@@ -78,6 +78,7 @@ pub use crate::chats::MAX_LIST_CHARS;
 pub use crate::chats::{
     CHAT_THEMES, ChatItem, ChatKind, ChatState, MAX_PINNED, MUTED_ALWAYS, SearchHit,
 };
+pub use crate::codes::{Scanned as ScannedCode, parse as parse_code, safety_code, safety_matches};
 pub use crate::contacts::{DEFAULT_GROUPS, Safety, SavedContact};
 pub use crate::contacts::{MAX_NAME_CHARS as MAX_CONTACT_NAME_CHARS, MAX_NOTES_CHARS};
 pub use crate::conversation::{
@@ -88,7 +89,6 @@ pub use crate::conversation::{MAX_OPTIONS, MAX_PAGE, MAX_QUESTION_CHARS, MAX_TEX
 pub use crate::core::{
     Account, Config, Core, CoreError, CoreEvent, Failure, Lifecycle, StartError,
 };
-pub use crate::maps::{MAP_MAX_ZOOM, MapClass, MapShape};
 pub use crate::delivery::{Delivery, Link, PROXY_WEB_DOMAINS, proxy_address};
 pub use crate::endpoint::{Endpoint, EndpointError};
 pub use crate::groups::{Change, GroupInfo, GroupPolicy, Member};
@@ -103,6 +103,7 @@ pub use crate::link::{
     DeviceInfo, LINK_SCHEME, LinkStep, MAX_DEVICE_NAME_CHARS, PasskeyAssertion, PasskeyChallenge,
     link_code, parse_link_code,
 };
+pub use crate::maps::{MAP_MAX_ZOOM, MapClass, MapShape};
 pub use crate::media::{MAX_ALBUM, MAX_FILE, OutgoingFile, blurhash_of_pixels, blurhash_pixels};
 pub use crate::notify::{Notice, NoticeKind, PRIVATE_TITLE};
 pub use crate::observable::{Changes, Observable};
@@ -129,7 +130,6 @@ pub use crate::supervision::{
     MAX_CHILD_NAME_CHARS, MyRules, NEEDS_APPROVAL, ParentalRules, PendingContact, RevealedRules,
     RulesInForce, SupervisedChild, supervision_date_label,
 };
-pub use crate::codes::{Scanned as ScannedCode, parse as parse_code, safety_code, safety_matches};
 pub use crate::uploads::Upload;
 pub use crate::usage::{NetworkUsage, StoredFile, StoredKind, Traffic};
 pub use crate::vault::VaultError;

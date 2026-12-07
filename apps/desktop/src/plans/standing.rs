@@ -74,7 +74,11 @@ pub fn standing_banner(window: &Window, cx: &mut App) -> Option<AnyElement> {
     if standing == Standing::Good {
         return None;
     }
-    let tone = if standing == Standing::Suspended { Tone::Danger } else { Tone::Warning };
+    let tone = if standing == Standing::Suspended {
+        Tone::Danger
+    } else {
+        Tone::Warning
+    };
     Some(
         div()
             .flex()
@@ -131,7 +135,11 @@ pub fn open(window: &mut Window, cx: &mut App) {
         }
     });
     // The standing comes with the plan: read it again, so the page never shows an old one.
-    send(cx, |core| async move { core.refresh_plan().await }, |_, _| {});
+    send(
+        cx,
+        |core| async move { core.refresh_plan().await },
+        |_, _| {},
+    );
     nav::push(KEY, view, cx);
 }
 
@@ -148,7 +156,10 @@ impl StandingPage {
         cx.notify();
         run(
             cx,
-            move |core| async move { core.open_ticket(TicketKind::Appeal, written, None, true).await },
+            move |core| async move {
+                core.open_ticket(TicketKind::Appeal, written, None, true)
+                    .await
+            },
             |this, sent: Result<Ticket, CoreError>, cx| {
                 this.sending = false;
                 match sent {
@@ -174,8 +185,16 @@ impl Render for StandingPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
         let standing = self.model.read(cx).plan.standing;
-        let ink = if standing == Standing::Suspended { l.p.destructive } else { l.p.primary };
-        let plate = if standing == Standing::Suspended { l.p.danger_bg } else { l.p.accent };
+        let ink = if standing == Standing::Suspended {
+            l.p.destructive
+        } else {
+            l.p.primary
+        };
+        let plate = if standing == Standing::Suspended {
+            l.p.danger_bg
+        } else {
+            l.p.accent
+        };
         let summary = card(l)
             .flex()
             .items_center()
@@ -256,23 +275,25 @@ impl Render for StandingPage {
                     );
             }
         }
-        page_body = page_body.child(section_title("Always available", l)).child(group(
-            [
-                row("standing-account", "Account")
-                    .tile(Icon::User)
-                    .subtitle("Log out, or delete your account")
-                    .chevron()
-                    .on_click(|_, window, cx| crate::you::open(Setting::Account, window, cx))
-                    .into_any_element(),
-                row("standing-help", "Help")
-                    .tile(Icon::HelpCircle)
-                    .chevron()
-                    .on_click(|_, window, cx| crate::help::open(window, cx))
-                    .into_any_element(),
-            ],
-            INSET_TILE,
-            l,
-        ));
+        page_body = page_body
+            .child(section_title("Always available", l))
+            .child(group(
+                [
+                    row("standing-account", "Account")
+                        .tile(Icon::User)
+                        .subtitle("Log out, or delete your account")
+                        .chevron()
+                        .on_click(|_, window, cx| crate::you::open(Setting::Account, window, cx))
+                        .into_any_element(),
+                    row("standing-help", "Help")
+                        .tile(Icon::HelpCircle)
+                        .chevron()
+                        .on_click(|_, window, cx| crate::help::open(window, cx))
+                        .into_any_element(),
+                ],
+                INSET_TILE,
+                l,
+            ));
         page(KEY, KEY, Vec::new(), page_body, window, cx)
     }
 }

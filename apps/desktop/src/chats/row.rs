@@ -85,7 +85,11 @@ fn presence_of(chat: &ChatItem, cx: &App) -> Option<Presence> {
     if chat.kind != ChatKind::Direct {
         return None;
     }
-    app_model(cx).read(cx).presence.get(&chat.id).and_then(Presence::of)
+    app_model(cx)
+        .read(cx)
+        .presence
+        .get(&chat.id)
+        .and_then(Presence::of)
 }
 
 /// A chat's avatar: with the presence badge for a person, with the group's or the channel's
@@ -184,7 +188,13 @@ pub fn marked(content: String, range: Option<std::ops::Range<usize>>, l: Look) -
 }
 
 /// One chat's row.
-pub fn chat_row(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut App) -> Stateful<Div> {
+pub fn chat_row(
+    chat: &ChatItem,
+    place: &Place,
+    wide: bool,
+    l: Look,
+    cx: &mut App,
+) -> Stateful<Div> {
     let id = chat.id;
     let title = shown_title(chat);
     let when = if chat.last_ms == 0 {
@@ -228,13 +238,12 @@ pub fn chat_row(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut Ap
     }
     title_line = title_line.child(div().flex_1().min_w(px(8.)));
     if unread {
-        title_line = title_line.child(
-            div()
-                .size(px(8.))
-                .flex_none()
-                .rounded_full()
-                .bg(c(if loud { l.p.primary } else { l.p.muted_foreground })),
-        );
+        title_line =
+            title_line.child(div().size(px(8.)).flex_none().rounded_full().bg(c(if loud {
+                l.p.primary
+            } else {
+                l.p.muted_foreground
+            })));
     }
     title_line = title_line.child(
         text(when, dt::font::CAPTION, 16., l.p.muted_foreground)
@@ -246,8 +255,11 @@ pub fn chat_row(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut Ap
     let mut preview_line = div().flex().items_center().gap_1();
     match &shown {
         Preview::None if chat.last_ms == 0 => {
-            preview_line = preview_line
-                .child(small("No messages yet".into(), l.p.muted_foreground).flex_1().truncate());
+            preview_line = preview_line.child(
+                small("No messages yet".into(), l.p.muted_foreground)
+                    .flex_1()
+                    .truncate(),
+            );
         }
         Preview::None => {
             preview_line = preview_line.child(div().flex_1());
@@ -263,9 +275,17 @@ pub fn chat_row(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut Ap
                         .flex_none()
                         .font_weight(FontWeight::MEDIUM),
                 )
-                .child(small(draft.clone(), l.p.muted_foreground).flex_1().min_w_0().truncate());
+                .child(
+                    small(draft.clone(), l.p.muted_foreground)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                );
         }
-        Preview::Message { prefix, text: words } => {
+        Preview::Message {
+            prefix,
+            text: words,
+        } => {
             if model::failed(chat) {
                 preview_line = preview_line.child(icon(Icon::Alert, 14., l.p.warning));
             }
@@ -279,8 +299,12 @@ pub fn chat_row(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut Ap
                         .font_weight(FontWeight::MEDIUM),
                 );
             }
-            preview_line = preview_line
-                .child(small(words.clone(), l.p.muted_foreground).flex_1().min_w_0().truncate());
+            preview_line = preview_line.child(
+                small(words.clone(), l.p.muted_foreground)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            );
         }
     }
     if chat.timer_secs > 0 {
@@ -341,10 +365,13 @@ pub fn chat_row(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut Ap
         .hover(move |s| if chosen { s } else { s.bg(c(l.p.muted)) })
         .focus_visible(move |s| s.bg(c(l.p.accent)).shadow(ring(l)))
         .on_click(move |_, _, cx| nav::open_chat(id, cx))
-        .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, window, cx| {
-            open_menu(id, event.position, window, cx);
-            cx.stop_propagation();
-        })
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                open_menu(id, event.position, window, cx);
+                cx.stop_propagation();
+            },
+        )
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if menu_key(event) {
                 open_menu(id, key_at.get(), window, cx);
@@ -370,7 +397,13 @@ pub fn chat_row(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut Ap
 
 /// One of the pinned people above the list: a large avatar with a ring while unread, the
 /// count on the ring, and the first name under it.
-pub fn pinned_tile(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut App) -> Stateful<Div> {
+pub fn pinned_tile(
+    chat: &ChatItem,
+    place: &Place,
+    wide: bool,
+    l: Look,
+    cx: &mut App,
+) -> Stateful<Div> {
     let id = chat.id;
     let title = shown_title(chat);
     let when = if chat.last_ms == 0 {
@@ -386,7 +419,11 @@ pub fn pinned_tile(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut
     let chosen = place.open && wide;
     let at = Rc::new(Cell::new(point(px(0.), px(0.))));
     let (key_at, a11y_at) = (Rc::clone(&at), Rc::clone(&at));
-    let ring_ink = if loud { l.p.primary } else { l.p.muted_foreground };
+    let ring_ink = if loud {
+        l.p.primary
+    } else {
+        l.p.muted_foreground
+    };
     let mut portrait = div()
         .relative()
         .size(px(60.))
@@ -429,10 +466,13 @@ pub fn pinned_tile(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut
         .hover(move |s| if chosen { s } else { s.bg(c(l.p.muted)) })
         .focus_visible(move |s| s.shadow(ring(l)))
         .on_click(move |_, _, cx| nav::open_chat(id, cx))
-        .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, window, cx| {
-            open_menu(id, event.position, window, cx);
-            cx.stop_propagation();
-        })
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                open_menu(id, event.position, window, cx);
+                cx.stop_propagation();
+            },
+        )
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if menu_key(event) {
                 open_menu(id, key_at.get(), window, cx);
@@ -503,23 +543,32 @@ fn menu_items(chat: &ChatItem, at: Point<Pixels>) -> Vec<MenuItem> {
     let mut items = Vec::new();
     if !chat.request {
         items.push(
-            item("Open in new window", move |_, cx| crate::desktop::pop_out(id, cx))
-                .icon(Icon::Maximize),
+            item("Open in new window", move |_, cx| {
+                crate::desktop::pop_out(id, cx)
+            })
+            .icon(Icon::Maximize),
         );
     }
     if model::in_inbox(chat) {
         let pinned = chat.state.pinned;
         items.push(
-            item(if pinned { "Unpin chat" } else { "Pin chat" }, move |_, cx| {
-                said(core(cx).set_pinned(id, !pinned), None, cx);
-            })
+            item(
+                if pinned { "Unpin chat" } else { "Pin chat" },
+                move |_, cx| {
+                    said(core(cx).set_pinned(id, !pinned), None, cx);
+                },
+            )
             .icon(Icon::Pin),
         );
     }
     if chat.muted {
         items.push(
             item("Unmute notifications", move |_, cx| {
-                said(core(cx).set_muted_until(id, 0), Some("Notifications on"), cx);
+                said(
+                    core(cx).set_muted_until(id, 0),
+                    Some("Notifications on"),
+                    cx,
+                );
             })
             .icon(Icon::Bell),
         );
@@ -534,11 +583,19 @@ fn menu_items(chat: &ChatItem, at: Point<Pixels>) -> Vec<MenuItem> {
     let archived = chat.state.archived;
     items.push(
         item(
-            if archived { "Unarchive chat" } else { "Archive chat" },
+            if archived {
+                "Unarchive chat"
+            } else {
+                "Archive chat"
+            },
             move |_, cx| {
                 said(
                     core(cx).set_archived(id, !archived),
-                    Some(if archived { "Chat unarchived" } else { "Chat archived" }),
+                    Some(if archived {
+                        "Chat unarchived"
+                    } else {
+                        "Chat archived"
+                    }),
                     cx,
                 );
             },
@@ -547,24 +604,35 @@ fn menu_items(chat: &ChatItem, at: Point<Pixels>) -> Vec<MenuItem> {
     );
     let unread = model::is_unread(chat);
     items.push(
-        item(if unread { "Mark as read" } else { "Mark as unread" }, move |_, cx| {
+        item(
             if unread {
-                said(core(cx).set_marked_unread(id, false), None, cx);
-                send(
-                    cx,
-                    move |core| async move { core.mark_read(id).await },
-                    |answer, cx| said(answer, None, cx),
-                );
+                "Mark as read"
             } else {
-                said(core(cx).set_marked_unread(id, true), None, cx);
-            }
-        })
+                "Mark as unread"
+            },
+            move |_, cx| {
+                if unread {
+                    said(core(cx).set_marked_unread(id, false), None, cx);
+                    send(
+                        cx,
+                        move |core| async move { core.mark_read(id).await },
+                        |answer, cx| said(answer, None, cx),
+                    );
+                } else {
+                    said(core(cx).set_marked_unread(id, true), None, cx);
+                }
+            },
+        )
         .icon(Icon::Check),
     );
     let favourite = chat.state.favourite;
     items.push(
         item(
-            if favourite { "Remove from favourites" } else { "Add to favourites" },
+            if favourite {
+                "Remove from favourites"
+            } else {
+                "Add to favourites"
+            },
             move |_, cx| {
                 said(
                     core(cx).set_favourite(id, !favourite),
@@ -587,34 +655,42 @@ fn menu_items(chat: &ChatItem, at: Point<Pixels>) -> Vec<MenuItem> {
     );
     let locked = chat.locked;
     items.push(
-        item(if locked { "Unlock chat" } else { "Lock chat" }, move |_, cx| {
-            set_locked(id, !locked, cx);
-        })
+        item(
+            if locked { "Unlock chat" } else { "Lock chat" },
+            move |_, cx| {
+                set_locked(id, !locked, cx);
+            },
+        )
         .icon(if locked { Icon::Unlock } else { Icon::Lock }),
     );
     if chat.kind == ChatKind::Direct {
         let blocked = chat.blocked;
         let who = title.clone();
         items.push(
-            item(if blocked { "Unblock" } else { "Block" }, move |window, cx| {
-                if blocked {
-                    send(
-                        cx,
-                        move |core| async move { core.unblock(id).await },
-                        |answer, cx| said(answer, Some("Unblocked"), cx),
-                    );
-                } else {
-                    confirm_block(id, &who, window, cx);
-                }
-            })
+            item(
+                if blocked { "Unblock" } else { "Block" },
+                move |window, cx| {
+                    if blocked {
+                        send(
+                            cx,
+                            move |core| async move { core.unblock(id).await },
+                            |answer, cx| said(answer, Some("Unblocked"), cx),
+                        );
+                    } else {
+                        confirm_block(id, &who, window, cx);
+                    }
+                },
+            )
             .icon(Icon::Ban),
         );
     }
     items.push(
-        item("Delete chat", move |window, cx| confirm_delete(id, &title, window, cx))
-            .icon(Icon::Trash)
-            .danger()
-            .rule(),
+        item("Delete chat", move |window, cx| {
+            confirm_delete(id, &title, window, cx)
+        })
+        .icon(Icon::Trash)
+        .danger()
+        .rule(),
     );
     items
 }
@@ -632,7 +708,11 @@ fn mute_items(id: [u8; 16]) -> Vec<MenuItem> {
     .map(|(label, length)| {
         item(label, move |_, cx| {
             let until = length.map_or(MUTED_ALWAYS, |ms| now_ms().saturating_add(ms));
-            said(core(cx).set_muted_until(id, until), Some("Notifications muted"), cx);
+            said(
+                core(cx).set_muted_until(id, until),
+                Some("Notifications muted"),
+                cx,
+            );
         })
     })
     .collect()
@@ -644,7 +724,9 @@ fn list_items(id: [u8; 16], cx: &mut App) -> Vec<MenuItem> {
         let app = app_model(cx).read(cx);
         (
             model::list_names(&app.settings.lists, &app.chats),
-            app.chat(id).map(|c| c.state.lists.clone()).unwrap_or_default(),
+            app.chat(id)
+                .map(|c| c.state.lists.clone())
+                .unwrap_or_default(),
         )
     };
     let mut items: Vec<MenuItem> = names
@@ -662,9 +744,11 @@ fn list_items(id: [u8; 16], cx: &mut App) -> Vec<MenuItem> {
             } else {
                 format!("Added to {name}")
             };
-            item(name, move |_, cx| match core(cx).set_chat_lists(id, next.clone()) {
-                Ok(()) => toast::show(done.clone(), cx),
-                Err(e) => toast::show(sentence(&e.to_string()), cx),
+            item(name, move |_, cx| {
+                match core(cx).set_chat_lists(id, next.clone()) {
+                    Ok(()) => toast::show(done.clone(), cx),
+                    Err(e) => toast::show(sentence(&e.to_string()), cx),
+                }
             })
             .checked(on)
         })

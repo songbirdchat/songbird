@@ -43,7 +43,10 @@ const TIMERS: [(Option<Disappear>, &str); 4] = [
 ];
 
 fn timer_label(timer: Option<Disappear>) -> &'static str {
-    TIMERS.iter().find(|(t, _)| *t == timer).map_or("Off", |(_, label)| label)
+    TIMERS
+        .iter()
+        .find(|(t, _)| *t == timer)
+        .map_or("Off", |(_, label)| label)
 }
 
 pub(super) const fn presence_label(choice: PresenceChoice) -> &'static str {
@@ -93,7 +96,13 @@ impl Blocked {
                 for account in accounts {
                     let known = core.known(account).await.ok();
                     let name = known
-                        .map(|k| if k.name.is_empty() { k.username } else { k.name })
+                        .map(|k| {
+                            if k.name.is_empty() {
+                                k.username
+                            } else {
+                                k.name
+                            }
+                        })
                         .unwrap_or_default();
                     out.push((account, name));
                 }
@@ -110,7 +119,12 @@ impl Blocked {
 }
 
 fn blocked_chats(model: &AppModel) -> Vec<[u8; 16]> {
-    model.chats.iter().filter(|c| c.blocked).map(|c| c.id).collect()
+    model
+        .chats
+        .iter()
+        .filter(|c| c.blocked)
+        .map(|c| c.id)
+        .collect()
 }
 
 /// The name a blocked account shows by: its chat's title, else its profile's name.
@@ -135,7 +149,11 @@ pub(super) fn page(cx: &mut App) -> AnyView {
             cx.observe(&model(cx), |_, _, cx| cx.notify()),
             cx.observe(&blocked, |_, _, cx| cx.notify()),
         ];
-        follow(cx, core(cx).presence().changes(), |this: &mut Privacy, v, _| this.presence = v);
+        follow(
+            cx,
+            core(cx).presence().changes(),
+            |this: &mut Privacy, v, _| this.presence = v,
+        );
         Privacy {
             blocked,
             presence: core(cx).presence().get(),
@@ -342,7 +360,11 @@ impl Part {
 /// Who sees one piece of the profile.
 fn audience_page(part: Part, cx: &mut App) -> AnyView {
     let (key, title, heading) = match part {
-        Part::Photo => ("privacy-photo", "Profile photo", "Who can see my profile photo"),
+        Part::Photo => (
+            "privacy-photo",
+            "Profile photo",
+            "Who can see my profile photo",
+        ),
         Part::About => ("privacy-about", "About", "Who can see my about"),
         Part::Status => ("privacy-status", "Status", "Who can see my custom status"),
     };
@@ -540,7 +562,10 @@ fn blocked_page(blocked: Entity<Blocked>, _window: &mut Window, cx: &mut App) ->
             cx.observe(&blocked, |_, _, cx| cx.notify()),
             cx.observe(&model(cx), |_, _, cx| cx.notify()),
         ];
-        BlockedPage { blocked, _subscriptions: subscriptions }
+        BlockedPage {
+            blocked,
+            _subscriptions: subscriptions,
+        }
     })
     .into()
 }
@@ -613,27 +638,29 @@ impl Render for BlockedPage {
                     l,
                 ));
             } else {
-                let rows: Vec<AnyElement> = list
-                    .iter()
-                    .map(|(account, known)| {
-                        let account = *account;
-                        let name = blocked_name(account, known, cx);
-                        let r = row(account_id("blocked", &account), name.clone())
-                            .lead(avatar(account, &name, 36., l, cx));
-                        if main {
-                            r.trailing(
-                                button(account_id("unblock", &account), "Unblock")
-                                    .outline()
-                                    .small()
-                                    .spoken(format!("Unblock {name}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| this.unblock(account, cx))),
-                            )
-                            .into_any_element()
-                        } else {
-                            r.into_any_element()
-                        }
-                    })
-                    .collect();
+                let rows: Vec<AnyElement> =
+                    list.iter()
+                        .map(|(account, known)| {
+                            let account = *account;
+                            let name = blocked_name(account, known, cx);
+                            let r = row(account_id("blocked", &account), name.clone())
+                                .lead(avatar(account, &name, 36., l, cx));
+                            if main {
+                                r.trailing(
+                                    button(account_id("unblock", &account), "Unblock")
+                                        .outline()
+                                        .small()
+                                        .spoken(format!("Unblock {name}"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.unblock(account, cx)
+                                        })),
+                                )
+                                .into_any_element()
+                            } else {
+                                r.into_any_element()
+                            }
+                        })
+                        .collect();
                 body = body.child(div().pt_4().child(group(rows, INSET_AVATAR, l)));
                 if !main {
                     body = body.child(footnote(
@@ -656,7 +683,14 @@ impl Render for BlockedPage {
                 "Blocking is kept on your devices. Songbird's servers only keep a code that drops their message requests, not who you blocked.",
                 l,
             ));
-        frame("privacy-blocked", "Blocked contacts", Vec::new(), body, window, cx)
+        frame(
+            "privacy-blocked",
+            "Blocked contacts",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -672,7 +706,11 @@ struct PresencePage {
 /// The Presence and nudges page.
 pub(super) fn presence(cx: &mut App) -> AnyView {
     cx.new(|cx| {
-        follow(cx, core(cx).presence().changes(), |this: &mut PresencePage, v, _| this.presence = v);
+        follow(
+            cx,
+            core(cx).presence().changes(),
+            |this: &mut PresencePage, v, _| this.presence = v,
+        );
         let mut this = PresencePage {
             presence: core(cx).presence().get(),
             off: Vec::new(),
@@ -685,10 +723,19 @@ pub(super) fn presence(cx: &mut App) -> AnyView {
 }
 
 const PRESENCES: [(PresenceChoice, &str); 4] = [
-    (PresenceChoice::Online, "Contacts you allow see you're here."),
-    (PresenceChoice::Away, "When you're idle, or when you choose it."),
+    (
+        PresenceChoice::Online,
+        "Contacts you allow see you're here.",
+    ),
+    (
+        PresenceChoice::Away,
+        "When you're idle, or when you choose it.",
+    ),
     (PresenceChoice::Busy, "Nudges and call sounds stay quiet."),
-    (PresenceChoice::Invisible, "You look offline. Your last seen stops updating."),
+    (
+        PresenceChoice::Invisible,
+        "You look offline. Your last seen stops updating.",
+    ),
 ];
 
 impl PresencePage {
@@ -822,7 +869,9 @@ impl Render for PresencePage {
                                     .outline()
                                     .small()
                                     .spoken(format!("Allow nudges from {name}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| this.set(account, true, cx))),
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set(account, true, cx)
+                                    })),
                             )
                             .into_any_element()
                     })
@@ -843,6 +892,13 @@ impl Render for PresencePage {
                     l,
                 ));
         }
-        frame("presence", "Presence and nudges", Vec::new(), body, window, cx)
+        frame(
+            "presence",
+            "Presence and nudges",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }

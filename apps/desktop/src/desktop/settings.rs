@@ -1,8 +1,8 @@
 //! The Desktop settings page (DT-8) and the keyboard shortcuts' cheat sheet (DT-3), NSH's.
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, FocusHandle, Role, SharedString,
-    Window, div, prelude::*, px,
+    AnyElement, App, AppContext as _, Context, FocusHandle, Role, SharedString, Window, div,
+    prelude::*, px,
 };
 use songbird_design_tokens as dt;
 
@@ -30,7 +30,10 @@ struct DesktopSettings {
 
 /// Opens the Desktop settings page beside the You list.
 pub fn open(window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| DesktopSettings { login: login::status(), focus: cx.focus_handle() });
+    let view = cx.new(|cx| DesktopSettings {
+        login: login::status(),
+        focus: cx.focus_handle(),
+    });
     let focus = view.read(cx).focus.clone();
     nav::set_tab(Tab::You, cx);
     nav::show(DESKTOP_KEY, view, cx);
@@ -76,7 +79,8 @@ impl Render for DesktopSettings {
             .switch(login_on)
             .disabled(unavailable.is_some());
         if unavailable.is_none() {
-            startup = startup.on_click(cx.listener(move |this, _, _, cx| this.set_login(!login_on, cx)));
+            startup =
+                startup.on_click(cx.listener(move |this, _, _, cx| this.set_login(!login_on, cx)));
         }
         let mut body = div()
             .flex()
@@ -161,12 +165,17 @@ struct CheatSheet {
 
 /// Opens the cheat sheet over what is showing, or closes it when it is on top.
 pub fn shortcuts(window: &mut Window, cx: &mut App) {
-    let on_top = nav::state(cx).read(cx).top().is_some_and(|k| k.as_ref() == SHORTCUTS_KEY);
+    let on_top = nav::state(cx)
+        .read(cx)
+        .top()
+        .is_some_and(|k| k.as_ref() == SHORTCUTS_KEY);
     if on_top {
         nav::pop(cx);
         return;
     }
-    let view = cx.new(|cx| CheatSheet { focus: cx.focus_handle() });
+    let view = cx.new(|cx| CheatSheet {
+        focus: cx.focus_handle(),
+    });
     let focus = view.read(cx).focus.clone();
     nav::push(SHORTCUTS_KEY, view, cx);
     window.focus(&focus, cx);
@@ -209,14 +218,22 @@ fn line(at: usize, label: &'static str, keys: &'static [&'static str], l: Look) 
     }
     div()
         .id(("shortcut", at))
-        .spoken(SharedString::from(format!("{label}: {}", said.join(" or "))))
+        .spoken(SharedString::from(format!(
+            "{label}: {}",
+            said.join(" or ")
+        )))
         .min_h(px(l.m.row_h))
         .flex()
         .items_center()
         .gap_3()
         .px_4()
         .py_2()
-        .child(div().flex_1().min_w_0().child(text(label, dt::font::BODY_DESKTOP, 20., l.p.foreground)))
+        .child(div().flex_1().min_w_0().child(text(
+            label,
+            dt::font::BODY_DESKTOP,
+            20.,
+            l.p.foreground,
+        )))
         .child(caps)
         .into_any_element()
 }
@@ -246,7 +263,14 @@ impl Render for CheatSheet {
             .aria_label("Keyboard shortcuts")
             .track_focus(&self.focus)
             .size_full()
-            .child(page(SHORTCUTS_KEY, "Keyboard shortcuts", Vec::new(), body, window, cx))
+            .child(page(
+                SHORTCUTS_KEY,
+                "Keyboard shortcuts",
+                Vec::new(),
+                body,
+                window,
+                cx,
+            ))
     }
 }
 
@@ -256,7 +280,11 @@ mod tests {
 
     #[test]
     fn keys_are_said_in_words() {
-        let modifier = if cfg!(target_os = "macos") { "Command" } else { "Ctrl" };
+        let modifier = if cfg!(target_os = "macos") {
+            "Command"
+        } else {
+            "Ctrl"
+        };
         assert_eq!(spoken("mod+shift+u"), format!("{modifier} Shift U"));
         assert!(spoken("ctrl+tab").ends_with("Tab"));
         assert_eq!(spoken("mod+]"), format!("{modifier} Right bracket"));

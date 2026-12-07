@@ -118,7 +118,11 @@ pub fn ask_log_out(window: &mut Window, cx: &mut App) {
 }
 
 impl Account {
-    fn change(&mut self, change: impl FnOnce(&mut Settings) + Send + 'static, cx: &mut Context<Self>) {
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut Settings) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         change_settings(cx, change, |set, cx| {
             if let Err(e) = set {
                 toast::show(format!("Couldn't change that: {e}"), cx);
@@ -175,7 +179,11 @@ impl Render for Account {
         let l = look(window, cx);
         let (me, profile, settings) = {
             let m = self.model.read(cx);
-            (m.me().unwrap_or_default(), m.profile.clone(), m.settings.clone())
+            (
+                m.me().unwrap_or_default(),
+                m.profile.clone(),
+                m.settings.clone(),
+            )
         };
         let handle = profile.username.as_ref().map(|u| format!("@{u}"));
         let name = if profile.name.trim().is_empty() {
@@ -259,19 +267,27 @@ impl Render for Account {
         let away = if self.main {
             group(
                 [6_u8, 12, 24].into_iter().map(|choice| {
-                    row(("account-away", usize::from(choice)), format!("{choice} months"))
-                        .radio(months == choice)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.change(move |s| s.inactivity_months = choice, cx);
-                        }))
-                        .into_any_element()
+                    row(
+                        ("account-away", usize::from(choice)),
+                        format!("{choice} months"),
+                    )
+                    .radio(months == choice)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change(move |s| s.inactivity_months = choice, cx);
+                    }))
+                    .into_any_element()
                 }),
                 INSET_PLAIN,
                 l,
             )
         } else {
             group(
-                [fact("account-away", "Away for", format!("{months} months"), l)],
+                [fact(
+                    "account-away",
+                    "Away for",
+                    format!("{months} months"),
+                    l,
+                )],
                 INSET_PLAIN,
                 l,
             )
@@ -398,7 +414,12 @@ impl Security {
     }
 
     /// A change of the factors was asked: says how it went and reads them again.
-    fn changed(&mut self, answer: Result<(), CoreError>, told: &'static str, cx: &mut Context<Self>) {
+    fn changed(
+        &mut self,
+        answer: Result<(), CoreError>,
+        told: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         self.busy = false;
         match answer {
             Ok(()) => {
@@ -467,9 +488,12 @@ impl Security {
                         Ok(Ok(made)) => run(
                             cx,
                             |core| async move {
-                                core.add_passkey(made.client_data_json, made.attestation_object).await
+                                core.add_passkey(made.client_data_json, made.attestation_object)
+                                    .await
                             },
-                            |this: &mut Security, added, cx| this.changed(added, "Passkey added", cx),
+                            |this: &mut Security, added, cx| {
+                                this.changed(added, "Passkey added", cx)
+                            },
                         ),
                         Ok(Err(passkeys::Failure::Cancelled)) | Err(_) => {
                             this.busy = false;
@@ -507,7 +531,9 @@ impl Render for Security {
                 cx.listener(|this, _, _, cx| this.load(cx)),
             )
             .into_any_element(),
-            Some(Ok(factors)) => self.loaded(factors, cx.weak_entity(), window, cx).into_any_element(),
+            Some(Ok(factors)) => self
+                .loaded(factors, cx.weak_entity(), window, cx)
+                .into_any_element(),
         };
         page(SECURITY, SECURITY, Vec::new(), body, window, cx)
     }
@@ -526,15 +552,27 @@ impl Security {
         let elsewhere = " Change it on your main phone: You, then Account.";
 
         // The PIN.
-        let mut pin_rows = vec![fact("security-pin", "Two-step PIN", if factors.pin { "On" } else { "Off" }, l)];
+        let mut pin_rows = vec![fact(
+            "security-pin",
+            "Two-step PIN",
+            if factors.pin { "On" } else { "Off" },
+            l,
+        )];
         if main {
             let page = this.clone();
             pin_rows.push(
-                row("security-pin-set", if factors.pin { "Change PIN" } else { "Set a PIN" })
-                    .tile(Icon::Key)
-                    .chevron()
-                    .on_click(move |_, window, cx| pin_sheet(page.clone(), window, cx))
-                    .into_any_element(),
+                row(
+                    "security-pin-set",
+                    if factors.pin {
+                        "Change PIN"
+                    } else {
+                        "Set a PIN"
+                    },
+                )
+                .tile(Icon::Key)
+                .chevron()
+                .on_click(move |_, window, cx| pin_sheet(page.clone(), window, cx))
+                .into_any_element(),
             );
             if factors.pin {
                 pin_rows.push(
@@ -575,16 +613,24 @@ impl Security {
         if main {
             for (i, id) in self.passkeys.iter().enumerate() {
                 let (name, id) = (
-                    format!("Passkey {}", id.chars().take(8).collect::<String>().to_uppercase()),
+                    format!(
+                        "Passkey {}",
+                        id.chars().take(8).collect::<String>().to_uppercase()
+                    ),
                     id.clone(),
                 );
                 passkey_rows.push(
                     row(("security-passkey", i), name.clone())
                         .tile(Icon::ShieldCheck)
                         .trailing(
-                            icon_btn(("security-passkey-remove", i), Icon::Trash, format!("Remove {name}"))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(move |_, _, window, cx| {
+                            icon_btn(
+                                ("security-passkey-remove", i),
+                                Icon::Trash,
+                                format!("Remove {name}"),
+                            )
+                            .disabled(self.busy)
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
                                     let (this, id) = (cx.weak_entity(), id.clone());
                                     overlay::confirm(
                                         "Remove this passkey?",
@@ -593,21 +639,30 @@ impl Security {
                                         window,
                                         cx,
                                         move |_, cx| {
-                                            let _gone = this.update(cx, |this, cx| this.remove_passkey(id, cx));
+                                            let _gone = this
+                                                .update(cx, |this, cx| this.remove_passkey(id, cx));
                                         },
                                     );
-                                })),
+                                },
+                            )),
                         )
                         .into_any_element(),
                 );
             }
             if passkeys::available() {
                 passkey_rows.push(
-                    row("security-passkey-add", if self.busy { "Waiting for your device…" } else { "Add a passkey" })
-                        .tile(Icon::Plus)
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.add_passkey(cx)))
-                        .into_any_element(),
+                    row(
+                        "security-passkey-add",
+                        if self.busy {
+                            "Waiting for your device…"
+                        } else {
+                            "Add a passkey"
+                        },
+                    )
+                    .tile(Icon::Plus)
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.add_passkey(cx)))
+                    .into_any_element(),
                 );
             }
         }
@@ -631,11 +686,16 @@ impl Security {
                 .tile(Icon::Key)
                 .chevron()
                 .on_click(|_, window, cx| {
-                    crate::lock::confirm("Show your recovery key", window, cx, |yes, window, cx| {
-                        if yes {
-                            recovery_sheet(window, cx);
-                        }
-                    });
+                    crate::lock::confirm(
+                        "Show your recovery key",
+                        window,
+                        cx,
+                        |yes, window, cx| {
+                            if yes {
+                                recovery_sheet(window, cx);
+                            }
+                        },
+                    );
                 })
                 .into_any_element()],
             INSET_TILE,
@@ -695,9 +755,23 @@ struct PinSheet {
 fn pin_sheet(page: WeakEntity<Security>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let digits = |s: &str, _: &mut App| s.len() <= 12 && s.bytes().all(|b| b.is_ascii_digit());
-        let first = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("6 to 12 digits").validate(digits));
-        let again = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("The same PIN again").validate(digits));
-        let heard = |this: &mut PinSheet, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<PinSheet>| match event {
+        let first = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("6 to 12 digits")
+                .validate(digits)
+        });
+        let again = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("The same PIN again")
+                .validate(digits)
+        });
+        let heard = |this: &mut PinSheet,
+                     _: &Entity<InputState>,
+                     event: &InputEvent,
+                     window: &mut Window,
+                     cx: &mut Context<PinSheet>| match event {
             InputEvent::Change => {
                 this.problem = None;
                 cx.notify();
@@ -796,7 +870,9 @@ struct RecoverySheet {
 }
 
 fn recovery_sheet(window: &mut Window, cx: &mut App) {
-    let key = core(cx).recovery_key().map_err(|e| SharedString::from(e.to_string()));
+    let key = core(cx)
+        .recovery_key()
+        .map_err(|e| SharedString::from(e.to_string()));
     let view = cx.new(|_| RecoverySheet { key });
     overlay::sheet("Recovery key", view.into(), window, cx);
 }
@@ -857,12 +933,15 @@ fn delete_sheet(window: &mut Window, cx: &mut App) {
             .filter(|u| !u.is_empty())
             .unwrap_or_else(|| "DELETE".to_owned());
         let typed = cx.new(|cx| InputState::new(window, cx).placeholder(expected.clone()));
-        let subscriptions = vec![cx.subscribe(&typed, |this: &mut DeleteSheet, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.problem = None;
-                cx.notify();
-            }
-        })];
+        let subscriptions = vec![cx.subscribe(
+            &typed,
+            |this: &mut DeleteSheet, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.problem = None;
+                    cx.notify();
+                }
+            },
+        )];
         typed.update(cx, |input, cx| input.focus(window, cx));
         DeleteSheet {
             expected,

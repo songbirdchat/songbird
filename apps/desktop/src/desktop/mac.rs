@@ -55,6 +55,8 @@ pub fn set_badge(count: u32) {
             1..=999 => Some(NSString::from_str(&count.to_string())),
             _ => Some(NSString::from_str("999+")),
         };
-        NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(label.as_deref());
+        NSApplication::sharedApplication(mtm)
+            .dockTile()
+            .setBadgeLabel(label.as_deref());
     }
 }

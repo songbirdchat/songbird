@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, Context, Entity, FocusHandle,
-    FontWeight, KeyDownEvent, Role, SharedString, Subscription, Window, WindowControlArea, div, prelude::*, px,
+    FontWeight, KeyDownEvent, Role, SharedString, Subscription, Window, WindowControlArea, div,
+    prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{Lifecycle, ThemeChoice};
@@ -431,7 +432,11 @@ impl Render for Root {
         let l = look(window, cx);
         let (lifecycle, account, reduced) = {
             let m = self.model.read(cx);
-            (m.lifecycle.clone(), m.account.is_some(), !m.settings.animations)
+            (
+                m.lifecycle.clone(),
+                m.account.is_some(),
+                !m.settings.animations,
+            )
         };
         // Just linked here, the flow keeps the window until its Continue.
         let linked = account && !(self.onboarding.is_some() && crate::onboarding::linking(cx));
@@ -483,7 +488,8 @@ impl Render for Root {
         // covers the conversation and the keyboard is nowhere in the window (the control that
         // opened the page went with what it was on), the root takes it; once nothing covers
         // the conversation it gives it back, and the conversation takes the keys again.
-        let covered = linked && nav::conversation_covered(f32::from(window.viewport_size().width), cx);
+        let covered =
+            linked && nav::conversation_covered(f32::from(window.viewport_size().width), cx);
         if covered && !locked && !self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         } else if !covered && self.focus.is_focused(window) {

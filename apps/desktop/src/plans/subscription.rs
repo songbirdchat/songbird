@@ -19,8 +19,8 @@ use super::catalog::{
 use super::facts::{self, Facts, Reading};
 use super::parts::{bullet, card_heading, words};
 use crate::core::model::{AppModel, model, run};
-use crate::design::parts::Spoken as _;
 use crate::design::overlay;
+use crate::design::parts::Spoken as _;
 use crate::design::{
     INSET_TILE, Icon, Look, Tone, banner, button, c, card, footnote, group, icon, icon_tile, look,
     muted, row, said, section_title, segmented, small, tag, toast,
@@ -168,13 +168,7 @@ impl SubscriptionPage {
     }
 
     /// One plan's card: its name, price, what it adds, and its action.
-    fn plan_card(
-        &self,
-        plan: Plan,
-        current: Plan,
-        can_buy: bool,
-        l: Look,
-    ) -> AnyElement {
+    fn plan_card(&self, plan: Plan, current: Plan, can_buy: bool, l: Look) -> AnyElement {
         let p = plan.info();
         let is_current = plan == current;
         let billing = self.billing;
@@ -337,11 +331,13 @@ impl Render for SubscriptionPage {
                         "Couldn't check what this computer pays for. Check your connection.",
                         l,
                     ))
-                    .child(div().flex().child(
-                        button("plans-retry", "Try again")
-                            .small()
-                            .on_click(|_, _, cx| facts::load(cx)),
-                    )),
+                    .child(
+                        div().flex().child(
+                            button("plans-retry", "Try again")
+                                .small()
+                                .on_click(|_, _, cx| facts::load(cx)),
+                        ),
+                    ),
             );
         }
         // A plan paid for on this computer is changed in Manage subscription, not bought twice.
@@ -349,13 +345,18 @@ impl Render for SubscriptionPage {
         body = body
             .child(section_title("Choose how you pay", l))
             .child(div().px_4().flex().child(segmented(
-                "plans-billing", "Choose how you pay",
+                "plans-billing",
+                "Choose how you pay",
                 &labels,
                 chosen,
                 l,
                 move |i, _, cx| {
                     let _gone = weak.update(cx, |this, cx| {
-                        this.billing = if i == 1 { Billing::Yearly } else { Billing::Monthly };
+                        this.billing = if i == 1 {
+                            Billing::Yearly
+                        } else {
+                            Billing::Monthly
+                        };
                         cx.notify();
                     });
                 },
@@ -464,12 +465,7 @@ pub fn open_purchase(plan: Plan, billing: Billing, window: &mut Window, cx: &mut
             _subscriptions: subscriptions,
         }
     });
-    overlay::sheet(
-        format!("Songbird {}", plan.name()),
-        view.into(),
-        window,
-        cx,
-    );
+    overlay::sheet(format!("Songbird {}", plan.name()), view.into(), window, cx);
 }
 
 impl Render for PurchaseSheet {

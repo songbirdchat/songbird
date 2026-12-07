@@ -27,7 +27,10 @@ const ZOOM_MAX: f32 = 4.;
 
 /// Whether a message is shown in the viewer: a photo or a video, not deleted to free space.
 fn visual(m: &MessageItem) -> bool {
-    matches!(m.body, MessageBody::Image { .. } | MessageBody::Video { .. }) && !m.removed
+    matches!(
+        m.body,
+        MessageBody::Image { .. } | MessageBody::Video { .. }
+    ) && !m.removed
 }
 
 /// The viewer.
@@ -43,11 +46,23 @@ pub struct Viewer {
 pub fn open(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx: &mut App) {
     let first = message.clone();
     let view = cx.new(|cx| {
-        let mut this = Viewer { chat, items: vec![first.clone()], at: 0, zoom: 1., focus: cx.focus_handle() };
+        let mut this = Viewer {
+            chat,
+            items: vec![first.clone()],
+            at: 0,
+            zoom: 1.,
+            focus: cx.focus_handle(),
+        };
         // The open conversation has them at once; the chat's older ones come from the core.
         let open = store(cx).read(cx).open.clone();
         if open.chat == Some(chat) {
-            this.take(open.messages.iter().filter(|m| visual(m)).cloned().collect());
+            this.take(
+                open.messages
+                    .iter()
+                    .filter(|m| visual(m))
+                    .cloned()
+                    .collect(),
+            );
         }
         run(
             cx,
@@ -108,20 +123,33 @@ impl Viewer {
 
     /// Why saving is off for this chat, if it is.
     fn save_blocked(&self, cx: &App) -> Option<&'static str> {
-        let chat = model(cx).read(cx).chat(self.chat).map(|c| (c.locked, c.timer_secs));
+        let chat = model(cx)
+            .read(cx)
+            .chat(self.chat)
+            .map(|c| (c.locked, c.timer_secs));
         match chat {
-            Some((true, _)) => Some("Saving is off in locked chats, so their media stays inside Songbird."),
-            Some((_, secs)) if secs > 0 => Some("Saving is off while disappearing messages are on in this chat."),
+            Some((true, _)) => {
+                Some("Saving is off in locked chats, so their media stays inside Songbird.")
+            }
+            Some((_, secs)) if secs > 0 => {
+                Some("Saving is off while disappearing messages are on in this chat.")
+            }
             _ => None,
         }
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(m) = self.current().cloned() else { return };
+        let Some(m) = self.current().cloned() else {
+            return;
+        };
         let video = matches!(m.body, MessageBody::Video { .. });
         let this = cx.entity();
         overlay::confirm(
-            if video { "Delete this video?" } else { "Delete this photo?" },
+            if video {
+                "Delete this video?"
+            } else {
+                "Delete this photo?"
+            },
             "It's removed from this device. Others in the chat still have it.",
             "Delete for me",
             window,
@@ -160,9 +188,22 @@ impl Viewer {
                     "You".to_owned()
                 } else {
                     let name = store(cx).update(cx, |s, cx| s.name(m.author, cx));
-                    if name.is_empty() { "Someone".to_owned() } else { name }
+                    if name.is_empty() {
+                        "Someone".to_owned()
+                    } else {
+                        name
+                    }
                 };
-                (who, format!("{}, {} · {} of {}", day_label(m.sent_ms), time_label(m.sent_ms, false), self.at + 1, self.items.len()))
+                (
+                    who,
+                    format!(
+                        "{}, {} · {} of {}",
+                        day_label(m.sent_ms),
+                        time_label(m.sent_ms, false),
+                        self.at + 1,
+                        self.items.len()
+                    ),
+                )
             }
             None => (String::new(), String::new()),
         };
@@ -174,7 +215,10 @@ impl Viewer {
             .items_center()
             .gap_2()
             .px_2()
-            .child(dark_button("viewer-close", Icon::Close, "Close", false, l).on_click(|_, _, cx| Viewer::close(cx)))
+            .child(
+                dark_button("viewer-close", Icon::Close, "Close", false, l)
+                    .on_click(|_, _, cx| Viewer::close(cx)),
+            )
             .child(
                 div()
                     .id("viewer-who")
@@ -185,12 +229,22 @@ impl Viewer {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(text(who, dt::font::BODY_DESKTOP, 20., ink).font_weight(FontWeight::SEMIBOLD).truncate())
+                    .child(
+                        text(who, dt::font::BODY_DESKTOP, 20., ink)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
                     .child(text(when, dt::font::SMALL, 18., ink.opacity(0.75)).truncate()),
             )
             .child(
-                dark_button("viewer-zoom-out", Icon::ZoomOut, "Zoom out", self.zoom <= 1., l)
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(-ZOOM_STEP, cx))),
+                dark_button(
+                    "viewer-zoom-out",
+                    Icon::ZoomOut,
+                    "Zoom out",
+                    self.zoom <= 1.,
+                    l,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.zoom_by(-ZOOM_STEP, cx))),
             )
             .child(
                 div()
@@ -202,8 +256,14 @@ impl Viewer {
                     .child(text(percent, dt::font::SMALL, 18., ink)),
             )
             .child(
-                dark_button("viewer-zoom-in", Icon::ZoomIn, "Zoom in", self.zoom >= ZOOM_MAX, l)
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(ZOOM_STEP, cx))),
+                dark_button(
+                    "viewer-zoom-in",
+                    Icon::ZoomIn,
+                    "Zoom in",
+                    self.zoom >= ZOOM_MAX,
+                    l,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.zoom_by(ZOOM_STEP, cx))),
             )
             .into_any_element()
     }
@@ -227,7 +287,11 @@ impl Viewer {
                 let (w, h) = ((w * self.zoom).floor(), (h * self.zoom).floor());
                 let shown = store(cx).update(cx, |s, cx| s.picture(&m, 0, true, cx));
                 let picture: AnyElement = match shown {
-                    Shown::Ready(pic) => img(source(&pic)).w(px(w)).h(px(h)).object_fit(ObjectFit::Contain).into_any_element(),
+                    Shown::Ready(pic) => img(source(&pic))
+                        .w(px(w))
+                        .h(px(h))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
                     Shown::Failed => {
                         let file = FileRef::of(&m);
                         div()
@@ -235,14 +299,20 @@ impl Viewer {
                             .flex_col()
                             .items_center()
                             .gap_3()
-                            .child(text("Couldn't download the photo. Try again.", dt::font::BODY_DESKTOP, 20., ink))
+                            .child(text(
+                                "Couldn't download the photo. Try again.",
+                                dt::font::BODY_DESKTOP,
+                                20.,
+                                ink,
+                            ))
                             .child(
-                                dark_button("viewer-retry", Icon::Refresh, "Try again", false, l).on_click(move |_, _, cx| {
-                                    store(cx).update(cx, |s, cx| {
-                                        s.forget(file, cx);
-                                        s.fetch(file, true, cx);
-                                    });
-                                }),
+                                dark_button("viewer-retry", Icon::Refresh, "Try again", false, l)
+                                    .on_click(move |_, _, cx| {
+                                        store(cx).update(cx, |s, cx| {
+                                            s.forget(file, cx);
+                                            s.fetch(file, true, cx);
+                                        });
+                                    }),
                             )
                             .into_any_element()
                     }
@@ -255,7 +325,11 @@ impl Viewer {
                 div()
                     .id("viewer-picture")
                     .role(Role::Image)
-                    .aria_label(SharedString::from(if caption.is_empty() { "Photo".to_owned() } else { format!("Photo: {caption}") }))
+                    .aria_label(SharedString::from(if caption.is_empty() {
+                        "Photo".to_owned()
+                    } else {
+                        format!("Photo: {caption}")
+                    }))
                     .rounded(px(l.r.small))
                     .overflow_hidden()
                     .flex_none()
@@ -265,29 +339,34 @@ impl Viewer {
             MessageBody::Video { secs, .. } => {
                 let open = m.clone();
                 let clock = crate::design::time::length(u64::from(*secs));
-                pressable("viewer-video", Role::Button, format!("Video, {clock}, plays it in the system's player"), l)
-                    .w(px(room.0.min(560.)))
-                    .h(px(room.0.min(560.) * 10. / 16.))
-                    .rounded(px(l.r.small))
-                    .bg(c(ink.opacity(0.08)))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .on_click(move |_, _, cx| super::files::open_with_system(&open, 0, cx))
-                    .child(
-                        div()
-                            .size(px(64.))
-                            .rounded_full()
-                            .bg(c(ink.opacity(0.16)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(Icon::Play, 28., ink)),
-                    )
-                    .child(text(clock, dt::font::SMALL, 18., ink.opacity(0.75)))
-                    .into_any_element()
+                pressable(
+                    "viewer-video",
+                    Role::Button,
+                    format!("Video, {clock}, plays it in the system's player"),
+                    l,
+                )
+                .w(px(room.0.min(560.)))
+                .h(px(room.0.min(560.) * 10. / 16.))
+                .rounded(px(l.r.small))
+                .bg(c(ink.opacity(0.08)))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .on_click(move |_, _, cx| super::files::open_with_system(&open, 0, cx))
+                .child(
+                    div()
+                        .size(px(64.))
+                        .rounded_full()
+                        .bg(c(ink.opacity(0.16)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(Icon::Play, 28., ink)),
+                )
+                .child(text(clock, dt::font::SMALL, 18., ink.opacity(0.75)))
+                .into_any_element()
             }
             _ => div().into_any_element(),
         }
@@ -310,23 +389,39 @@ impl Viewer {
             .gap_1()
             .pb_3()
             .when(can_reply, |el| {
-                el.child(action("viewer-reply", Icon::Reply, "Reply", l).on_click(move |_, window, cx| {
-                    let hook = store(cx).read(cx).reply.clone();
-                    Viewer::close(cx);
-                    if let Some(hook) = hook {
-                        hook(&reply_m, window, cx);
-                    }
-                }))
+                el.child(action("viewer-reply", Icon::Reply, "Reply", l).on_click(
+                    move |_, window, cx| {
+                        let hook = store(cx).read(cx).reply.clone();
+                        Viewer::close(cx);
+                        if let Some(hook) = hook {
+                            hook(&reply_m, window, cx);
+                        }
+                    },
+                ))
             })
-            .child(action("viewer-forward", Icon::Forward, "Forward", l).on_click(move |_, window, cx| {
-                forward(&fwd_m, window, cx);
-            }))
-            .child(action("viewer-star", Icon::Star, if starred { "Unstar" } else { "Star" }, l).on_click(cx.listener(
-                move |this, _, _, cx| {
+            .child(
+                action("viewer-forward", Icon::Forward, "Forward", l).on_click(
+                    move |_, window, cx| {
+                        forward(&fwd_m, window, cx);
+                    },
+                ),
+            )
+            .child(
+                action(
+                    "viewer-star",
+                    Icon::Star,
+                    if starred { "Unstar" } else { "Star" },
+                    l,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let on = !star_m.starred;
                     match core(cx).set_starred(chat, star_m.author, star_m.id, on) {
                         Ok(()) => {
-                            if let Some(item) = this.items.iter_mut().find(|x| x.author == star_m.author && x.id == star_m.id) {
+                            if let Some(item) = this
+                                .items
+                                .iter_mut()
+                                .find(|x| x.author == star_m.author && x.id == star_m.id)
+                            {
                                 item.starred = on;
                             }
                             toast::show(if on { "Starred" } else { "Unstarred" }, cx);
@@ -337,12 +432,14 @@ impl Viewer {
                             toast::show("Couldn't star it", cx);
                         }
                     }
+                })),
+            )
+            .child(action("viewer-save", Icon::Download, "Save", l).on_click(
+                move |_, window, cx| match blocked {
+                    Some(reason) => overlay::tell("Saving is off", reason, window, cx),
+                    None => super::files::keep_and_say(FileRef::of(&save_m), video, cx),
                 },
-            )))
-            .child(action("viewer-save", Icon::Download, "Save", l).on_click(move |_, window, cx| match blocked {
-                Some(reason) => overlay::tell("Saving is off", reason, window, cx),
-                None => super::files::keep_and_say(FileRef::of(&save_m), video, cx),
-            }))
+            ))
             .child(
                 action("viewer-delete", Icon::Trash, "Delete", l)
                     .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
@@ -352,7 +449,13 @@ impl Viewer {
 }
 
 /// A round button on the dark page.
-fn dark_button(id: &'static str, glyph: Icon, label: &'static str, disabled: bool, l: Look) -> gpui_kit::Stateful<gpui_kit::Div> {
+fn dark_button(
+    id: &'static str,
+    glyph: Icon,
+    label: &'static str,
+    disabled: bool,
+    l: Look,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let ink = l.p.call_foreground;
     let el = div()
         .id(id)
@@ -377,7 +480,12 @@ fn dark_button(id: &'static str, glyph: Icon, label: &'static str, disabled: boo
 }
 
 /// One of the action bar's buttons: a glyph over its word.
-fn action(id: &'static str, glyph: Icon, label: &'static str, l: Look) -> gpui_kit::Stateful<gpui_kit::Div> {
+fn action(
+    id: &'static str,
+    glyph: Icon,
+    label: &'static str,
+    l: Look,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let ink = l.p.call_foreground;
     div()
         .id(id)
@@ -411,13 +519,19 @@ impl Render for Viewer {
         let ink = l.p.call_foreground;
         let viewport = window.viewport_size();
         let wide = crate::shell::root::is_wide(window);
-        let list = if wide { crate::design::LIST_W + 2. * crate::design::MARGIN + crate::design::GAP } else { 0. };
+        let list = if wide {
+            crate::design::LIST_W + 2. * crate::design::MARGIN + crate::design::GAP
+        } else {
+            0.
+        };
         let room = (
             (f32::from(viewport.width) - list - 120.).max(160.),
             (f32::from(viewport.height) - 250.).max(160.),
         );
         let caption = match self.current().map(|m| &m.body) {
-            Some(MessageBody::Image { caption, .. } | MessageBody::Video { caption, .. }) => caption.clone(),
+            Some(MessageBody::Image { caption, .. } | MessageBody::Video { caption, .. }) => {
+                caption.clone()
+            }
             _ => String::new(),
         };
         let first = self.at == 0;
@@ -473,18 +587,32 @@ impl Render for Viewer {
                             ),
                     )
                     .child(
-                        div().absolute().left(px(12.)).top_0().bottom_0().flex().items_center().child(
-                            dark_button("viewer-previous", Icon::Back, "Previous", first, l)
-                                .bg(c(ink.opacity(0.16)))
-                                .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
-                        ),
+                        div()
+                            .absolute()
+                            .left(px(12.))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(
+                                dark_button("viewer-previous", Icon::Back, "Previous", first, l)
+                                    .bg(c(ink.opacity(0.16)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
+                            ),
                     )
                     .child(
-                        div().absolute().right(px(12.)).top_0().bottom_0().flex().items_center().child(
-                            dark_button("viewer-next", Icon::ChevronRight, "Next", last, l)
-                                .bg(c(ink.opacity(0.16)))
-                                .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
-                        ),
+                        div()
+                            .absolute()
+                            .right(px(12.))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(
+                                dark_button("viewer-next", Icon::ChevronRight, "Next", last, l)
+                                    .bg(c(ink.opacity(0.16)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
+                            ),
                     ),
             )
             .when(!caption.trim().is_empty(), |el| {
@@ -493,7 +621,13 @@ impl Render for Viewer {
                         div()
                             .max_w(px(640.))
                             .min_h(px(36.))
-                            .child(super::text::words(&caption, dt::font::BODY_DESKTOP, 20., ink, l)),
+                            .child(super::text::words(
+                                &caption,
+                                dt::font::BODY_DESKTOP,
+                                20.,
+                                ink,
+                                l,
+                            )),
                     ),
                 )
             })
@@ -509,7 +643,9 @@ struct Forward {
 
 /// Opens "Forward to…" for `message`'s files.
 pub fn forward(message: &MessageItem, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|_| Forward { message: message.clone() });
+    let view = cx.new(|_| Forward {
+        message: message.clone(),
+    });
     overlay::sheet("Forward to…", view.into(), window, cx);
 }
 
@@ -530,34 +666,44 @@ impl Render for Forward {
             let face = avatar(chat, &title, 36., l, cx);
             let name = title.clone();
             // Its own row, so what it does is read with the name: "Forward to Mara".
-            super::bubbles::pressable(format!("forward-to-{i}"), Role::Button, format!("Forward to {title}"), l)
-                .aria_position_in_set(i + 1)
-                .aria_size_of_set(count)
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .rounded(px(l.r.control))
-                .hover(move |s| s.bg(c(l.p.accent)))
-                .child(face)
-                .child(text(title, dt::font::BODY_DESKTOP, 20., l.p.foreground).flex_1().min_w_0().truncate())
-                .on_click(move |_, window, cx| {
-                    overlay::close_sheet(window, cx);
-                    let name = name.clone();
-                    send(
-                        cx,
-                        move |core| async move { core.forward_files(author, id, vec![chat]).await },
-                        move |done, cx| match done {
-                            Ok(_) => toast::show(format!("Forwarded to {name}"), cx),
-                            Err(e) => {
-                                log::warn!("forward: {e}");
-                                toast::show("Couldn't forward it", cx);
-                            }
-                        },
-                    );
-                })
-                .into_any_element()
+            super::bubbles::pressable(
+                format!("forward-to-{i}"),
+                Role::Button,
+                format!("Forward to {title}"),
+                l,
+            )
+            .aria_position_in_set(i + 1)
+            .aria_size_of_set(count)
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .rounded(px(l.r.control))
+            .hover(move |s| s.bg(c(l.p.accent)))
+            .child(face)
+            .child(
+                text(title, dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .on_click(move |_, window, cx| {
+                overlay::close_sheet(window, cx);
+                let name = name.clone();
+                send(
+                    cx,
+                    move |core| async move { core.forward_files(author, id, vec![chat]).await },
+                    move |done, cx| match done {
+                        Ok(_) => toast::show(format!("Forwarded to {name}"), cx),
+                        Err(e) => {
+                            log::warn!("forward: {e}");
+                            toast::show("Couldn't forward it", cx);
+                        }
+                    },
+                );
+            })
+            .into_any_element()
         });
         div()
             .px_4()
@@ -572,7 +718,13 @@ impl Render for Forward {
                     .aria_size_of_set(count)
                     .child(crate::design::group(rows, crate::design::INSET_AVATAR, l).mx_0()),
             )
-            .child(crate::design::footnote("Forwarded media is marked as forwarded. It stays end-to-end encrypted.", l).mx_0())
+            .child(
+                crate::design::footnote(
+                    "Forwarded media is marked as forwarded. It stays end-to-end encrypted.",
+                    l,
+                )
+                .mx_0(),
+            )
     }
 }
 
@@ -584,13 +736,19 @@ struct Once {
 
 /// Opens a view-once message.
 pub fn view_once(message: &MessageItem, window: &mut Window, cx: &mut App) {
-    let MessageBody::ViewOnce { photo, opened: false } = message.body else {
+    let MessageBody::ViewOnce {
+        photo,
+        opened: false,
+    } = message.body
+    else {
         toast::show("Already viewed.", cx);
         return;
     };
     let (author, id) = (message.author, message.id);
     let consume = move |cx: &mut App| {
-        attempt(cx, "Couldn't finish viewing it", move |core| async move { core.consume_view_once(author, id).await });
+        attempt(cx, "Couldn't finish viewing it", move |core| async move {
+            core.consume_view_once(author, id).await
+        });
     };
     if !photo {
         super::files::open_with_system(message, 0, cx);
@@ -598,29 +756,42 @@ pub fn view_once(message: &MessageItem, window: &mut Window, cx: &mut App) {
         return;
     }
     let handle = window.window_handle();
-    super::files::fetch(FileRef::of(message), "Couldn't download it. Try again.", cx, move |bytes, cx| {
-        cx.spawn(async move |cx| {
-            let picture = cx.background_executor().spawn(async move { super::store::decode_for_viewer(bytes) }).await;
-            let _gone = handle.update(cx, |_, window, cx| {
-                let Some(picture) = picture else {
-                    toast::show("Couldn't open it.", cx);
-                    return;
-                };
-                let view: Entity<Once> = cx.new(|_| Once { picture: Some(picture) });
-                overlay::sheet_wide("View once", view.into(), 720., window, cx);
-                consume(cx);
-                redraw(cx);
-            });
-        })
-        .detach();
-    });
+    super::files::fetch(
+        FileRef::of(message),
+        "Couldn't download it. Try again.",
+        cx,
+        move |bytes, cx| {
+            cx.spawn(async move |cx| {
+                let picture = cx
+                    .background_executor()
+                    .spawn(async move { super::store::decode_for_viewer(bytes) })
+                    .await;
+                let _gone = handle.update(cx, |_, window, cx| {
+                    let Some(picture) = picture else {
+                        toast::show("Couldn't open it.", cx);
+                        return;
+                    };
+                    let view: Entity<Once> = cx.new(|_| Once {
+                        picture: Some(picture),
+                    });
+                    overlay::sheet_wide("View once", view.into(), 720., window, cx);
+                    consume(cx);
+                    redraw(cx);
+                });
+            })
+            .detach();
+        },
+    );
 }
 
 impl Render for Once {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
         let viewport = window.viewport_size();
-        let (w, h) = ((f32::from(viewport.width) - 120.).clamp(200., 680.), (f32::from(viewport.height) - 200.).max(200.));
+        let (w, h) = (
+            (f32::from(viewport.width) - 120.).clamp(200., 680.),
+            (f32::from(viewport.height) - 200.).max(200.),
+        );
         let _ = cx;
         div()
             .px_4()
@@ -633,8 +804,16 @@ impl Render for Once {
                     .id("view-once-picture")
                     .role(Role::Image)
                     .aria_label("View once photo")
-                    .child(img(source(pic)).max_w(px(w)).max_h(px(h)).object_fit(ObjectFit::Contain))
+                    .child(
+                        img(source(pic))
+                            .max_w(px(w))
+                            .max_h(px(h))
+                            .object_fit(ObjectFit::Contain),
+                    )
             }))
-            .child(crate::design::footnote("This photo can be viewed only once. Closing it removes it.", l))
+            .child(crate::design::footnote(
+                "This photo can be viewed only once. Closing it removes it.",
+                l,
+            ))
     }
 }

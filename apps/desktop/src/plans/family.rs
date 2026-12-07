@@ -15,8 +15,8 @@ use songbird_session::{CoreError, FamilySeat, MAX_SEATS};
 use super::facts::{self, Facts, Reading};
 use super::parts::{card_heading, copy, initials_circle, loading, noted_field, reduced, words};
 use crate::core::model::{AppModel, model, run};
-use crate::design::parts::Spoken as _;
 use crate::design::overlay;
+use crate::design::parts::Spoken as _;
 use crate::design::{
     INSET_AVATAR, Icon, Look, Tone, avatar, banner, button, c, empty_state, footnote, group,
     icon_btn, look, muted, row, section_title, text, toast,
@@ -485,12 +485,19 @@ impl Render for InviteSheet {
             l,
         ))
         .child(
-            button("seat-make", if self.busy { "Making their seat…" } else { "Make their seat" })
-                .primary()
-                .large()
-                .full()
-                .disabled(empty || self.busy)
-                .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
+            button(
+                "seat-make",
+                if self.busy {
+                    "Making their seat…"
+                } else {
+                    "Make their seat"
+                },
+            )
+            .primary()
+            .large()
+            .full()
+            .disabled(empty || self.busy)
+            .on_click(cx.listener(|this, _, _, cx| this.invite(cx))),
         )
     }
 }

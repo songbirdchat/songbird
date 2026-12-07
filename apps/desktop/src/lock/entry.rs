@@ -5,7 +5,9 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{App, Context, Entity, FontWeight, SharedString, Subscription, Window, div, prelude::*};
+use gpui_kit::{
+    App, Context, Entity, FontWeight, SharedString, Subscription, Window, div, prelude::*,
+};
 use songbird_design_tokens as dt;
 use songbird_session::{CoreError, Unlock};
 
@@ -96,7 +98,9 @@ impl Entry {
     /// Gives the passcode the keyboard, once what is being drawn now is on the screen.
     pub fn focus(entry: &Entity<Self>, window: &Window, cx: &mut App) {
         let field = entry.read(cx).field.clone();
-        window.defer(cx, move |window, cx| field.update(cx, |field, cx| field.focus(window, cx)));
+        window.defer(cx, move |window, cx| {
+            field.update(cx, |field, cx| field.focus(window, cx))
+        });
     }
 
     /// Whether the core has said if a wait is owed.
@@ -125,7 +129,9 @@ impl Entry {
         }
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
                 let waiting = this.update(cx, |this, cx| {
                     if this.wait_left().is_none() {
                         this.wait_until = None;
@@ -201,7 +207,10 @@ impl Render for Entry {
         } else if self.wrong {
             ("That passcode isn't right.".into(), true)
         } else if self.failed {
-            ("Songbird couldn't check the passcode. Try again.".into(), true)
+            (
+                "Songbird couldn't check the passcode. Try again.".into(),
+                true,
+            )
         } else {
             (self.idle.clone(), false)
         };
@@ -217,7 +226,11 @@ impl Render for Entry {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(cells(&self.field, "Passcode", self.wrong, l, window, cx))
-            .child(div().pt_2().child(status_line("passcode-status", status, once, problem, l)))
+            .child(
+                div()
+                    .pt_2()
+                    .child(status_line("passcode-status", status, once, problem, l)),
+            )
     }
 }
 

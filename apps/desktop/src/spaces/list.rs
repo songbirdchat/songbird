@@ -87,7 +87,11 @@ pub fn space_mark(id: [u8; 16], name: &str, size: f32, l: Look) -> AnyElement {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(Icon::Spaces, (disc * 0.6 / 2.).round() * 2., l.p.muted_foreground)),
+                        .child(icon(
+                            Icon::Spaces,
+                            (disc * 0.6 / 2.).round() * 2.,
+                            l.p.muted_foreground,
+                        )),
                 ),
         )
         .into_any_element()
@@ -189,9 +193,10 @@ pub fn list_row(
                 .flex_col()
                 .gap(px(2.))
                 .child(text(title, dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
-                .children(subtitle.map(|s| {
-                    text(s, dt::font::SMALL, 18., l.p.muted_foreground).truncate()
-                })),
+                .children(
+                    subtitle
+                        .map(|s| text(s, dt::font::SMALL, 18., l.p.muted_foreground).truncate()),
+                ),
         )
         .children(trailing)
         .into_any_element()
@@ -208,7 +213,10 @@ pub fn chat_line(chat: &ChatItem, at: At, l: Look, cx: &mut App) -> AnyElement {
     };
     let mut spoken = format!("{title}, {line}");
     if chat.unread > 0 {
-        spoken.push_str(&format!(", {}", counted(chat.unread as usize, "unread message", "unread messages")));
+        spoken.push_str(&format!(
+            ", {}",
+            counted(chat.unread as usize, "unread message", "unread messages")
+        ));
     }
     let trailing = (chat.unread > 0).then(|| count(chat.unread, chat.muted, l));
     list_row(
@@ -225,7 +233,11 @@ pub fn chat_line(chat: &ChatItem, at: At, l: Look, cx: &mut App) -> AnyElement {
 }
 
 /// A run of rows: a list box named `label`.
-pub fn list_box(id: impl Into<gpui_kit::ElementId>, label: impl Into<SharedString>, rows: Vec<AnyElement>) -> AnyElement {
+pub fn list_box(
+    id: impl Into<gpui_kit::ElementId>,
+    label: impl Into<SharedString>,
+    rows: Vec<AnyElement>,
+) -> AnyElement {
     div()
         .id(id)
         .role(Role::ListBox)
@@ -261,7 +273,9 @@ pub fn build(_window: &mut Window, cx: &mut App) -> AnyView {
             cx.observe(&nav, |_, _, cx| cx.notify()),
             cx.subscribe(&model, |this: &mut List, _, event: &CoreEvent, cx| {
                 if let CoreEvent::Received(
-                    Received::GroupUpdated { .. } | Received::Joined { .. } | Received::RemovedFromGroup { .. },
+                    Received::GroupUpdated { .. }
+                    | Received::Joined { .. }
+                    | Received::RemovedFromGroup { .. },
                 ) = event
                 {
                     this.reread(true, cx);
@@ -312,20 +326,34 @@ impl List {
             return;
         }
         self.read_for.clone_from(&announcements);
-        run(cx, move |core| read_spaces(core, announcements), |this: &mut List, found, cx| {
-            this.spaces = found;
-            cx.notify();
-        });
+        run(
+            cx,
+            move |core| read_spaces(core, announcements),
+            |this: &mut List, found, cx| {
+                this.spaces = found;
+                cx.notify();
+            },
+        );
     }
 
     /// One space: its row, its first groups, and View all.
-    fn block(&self, space: &ChatItem, open: Option<&SharedString>, chat: Option<[u8; 16]>, l: Look, cx: &mut App) -> AnyElement {
+    fn block(
+        &self,
+        space: &ChatItem,
+        open: Option<&SharedString>,
+        chat: Option<[u8; 16]>,
+        l: Look,
+        cx: &mut App,
+    ) -> AnyElement {
         let id = space.id;
         let title = shown_title(space);
         let groups = self.spaces.get(&id).cloned().unwrap_or_default();
         let mine: Vec<ChatItem> = {
             let app = self.model.read(cx);
-            groups.iter().filter_map(|g| app.chat(*g).cloned()).collect()
+            groups
+                .iter()
+                .filter_map(|g| app.chat(*g).cloned())
+                .collect()
         };
         let shown: Vec<&ChatItem> = mine.iter().take(BLOCK_GROUPS).collect();
         let more = groups.len() > shown.len();
@@ -343,14 +371,22 @@ impl List {
             Some(summary.clone()),
             Some(icon(Icon::ChevronRight, 18., l.p.muted_foreground).into_any_element()),
             format!("{title}, space, {summary}"),
-            At { index: 0, count, chosen: here },
+            At {
+                index: 0,
+                count,
+                chosen: here,
+            },
             l,
             move |_, window, cx| super::open(id, window, cx),
         )];
         for (i, group) in shown.iter().enumerate() {
             rows.push(chat_line(
                 group,
-                At { index: i + 1, count, chosen: chat == Some(group.id) && open.is_none() },
+                At {
+                    index: i + 1,
+                    count,
+                    chosen: chat == Some(group.id) && open.is_none(),
+                },
                 l,
                 cx,
             ));
@@ -367,35 +403,35 @@ impl List {
 
 /// A block's last row: View all, to the space's home.
 fn view_all(id: [u8; 16], title: &str, count: usize, l: Look) -> AnyElement {
-            div()
-                .id(("space-all", key(&id)))
-                .role(Role::ListBoxOption)
-                .aria_label(SharedString::from(format!("View all of {title}")))
-                .aria_selected(false)
-                .aria_position_in_set(count)
-                .aria_size_of_set(count)
-                .focusable()
-                .tab_stop(true)
-                .cursor_pointer()
-                .mx_2()
-                .pl(px(60.))
-                .pr_2()
-                .h(px(44.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .rounded(px(l.r.control))
-                .text_color(c(l.p.primary))
-                .hover(move |s| s.bg(c(l.p.muted)))
-                .focus_visible(move |s| s.bg(c(l.p.accent)).shadow(ring(l)))
-                .on_click(move |_, window, cx| super::open(id, window, cx))
-                .child(
-                    text("View all", dt::font::BODY_DESKTOP, 20., l.p.primary)
-                        .flex_1()
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(icon(Icon::ChevronRight, 18., l.p.primary))
-                .into_any_element()
+    div()
+        .id(("space-all", key(&id)))
+        .role(Role::ListBoxOption)
+        .aria_label(SharedString::from(format!("View all of {title}")))
+        .aria_selected(false)
+        .aria_position_in_set(count)
+        .aria_size_of_set(count)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .mx_2()
+        .pl(px(60.))
+        .pr_2()
+        .h(px(44.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .rounded(px(l.r.control))
+        .text_color(c(l.p.primary))
+        .hover(move |s| s.bg(c(l.p.muted)))
+        .focus_visible(move |s| s.bg(c(l.p.accent)).shadow(ring(l)))
+        .on_click(move |_, window, cx| super::open(id, window, cx))
+        .child(
+            text("View all", dt::font::BODY_DESKTOP, 20., l.p.primary)
+                .flex_1()
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .child(icon(Icon::ChevronRight, 18., l.p.primary))
+        .into_any_element()
 }
 
 impl Render for List {
@@ -414,7 +450,11 @@ impl Render for List {
                     .filter(|c| c.kind == ChatKind::Announcement && self.spaces.contains_key(&c.id))
                     .cloned()
                     .collect(),
-                app.chats.iter().filter(|c| c.kind == ChatKind::Channel).cloned().collect(),
+                app.chats
+                    .iter()
+                    .filter(|c| c.kind == ChatKind::Channel)
+                    .cloned()
+                    .collect(),
             )
         };
         let actions = vec![
@@ -473,23 +513,25 @@ impl Render for List {
                 ),
             );
         } else {
-            body = body.child(
-                div().pt_2().child(list_box(
-                    "spaces-new",
-                    "New space",
-                    vec![list_row(
-                        "space-new",
-                        square_tile(Icon::Plus, l),
-                        "New space".into(),
-                        None,
-                        None,
-                        "New space".into(),
-                        At { index: 0, count: 1, chosen: open.as_ref().is_some_and(|k| k.as_ref() == "new-space") },
-                        l,
-                        |_, window, cx| super::new_space(window, cx),
-                    )],
-                )),
-            );
+            body = body.child(div().pt_2().child(list_box(
+                "spaces-new",
+                "New space",
+                vec![list_row(
+                    "space-new",
+                    square_tile(Icon::Plus, l),
+                    "New space".into(),
+                    None,
+                    None,
+                    "New space".into(),
+                    At {
+                        index: 0,
+                        count: 1,
+                        chosen: open.as_ref().is_some_and(|k| k.as_ref() == "new-space"),
+                    },
+                    l,
+                    |_, window, cx| super::new_space(window, cx),
+                )],
+            )));
             for space in &spaces {
                 let block = self.block(space, open.as_ref(), chat, l, cx);
                 body = body.child(block);
@@ -501,11 +543,24 @@ impl Render for List {
             .iter()
             .enumerate()
             .map(|(i, ch)| {
-                chat_line(ch, At { index: i, count, chosen: chat == Some(ch.id) && open.is_none() }, l, cx)
+                chat_line(
+                    ch,
+                    At {
+                        index: i,
+                        count,
+                        chosen: chat == Some(ch.id) && open.is_none(),
+                    },
+                    l,
+                    cx,
+                )
             })
             .collect();
         let finding = open.is_none()
-            && self.nav.read(cx).root_key().is_some_and(|k| k.as_ref() == "find-channels");
+            && self
+                .nav
+                .read(cx)
+                .root_key()
+                .is_some_and(|k| k.as_ref() == "find-channels");
         rows.push(list_row(
             "find-channels",
             square_tile(Icon::Search, l),
@@ -513,13 +568,20 @@ impl Render for List {
             None,
             Some(icon(Icon::ChevronRight, 18., l.p.muted_foreground).into_any_element()),
             "Find channels".into(),
-            At { index: count - 1, count, chosen: finding },
+            At {
+                index: count - 1,
+                count,
+                chosen: finding,
+            },
             l,
             |_, window, cx| super::find_channels(window, cx),
         ));
         body = body
             .child(list_box("channels", "Channels", rows))
-            .child(footnote("Channels are one-way: admins post, followers read.", l));
+            .child(footnote(
+                "Channels are one-way: admins post, followers read.",
+                l,
+            ));
         div()
             .size_full()
             .flex()

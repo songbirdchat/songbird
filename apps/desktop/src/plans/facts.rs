@@ -115,7 +115,11 @@ impl Facts {
                 if let Ok(member) = answer.member {
                     this.member = member;
                 }
-                this.reading = if failed { Reading::Failed } else { Reading::Ready };
+                this.reading = if failed {
+                    Reading::Failed
+                } else {
+                    Reading::Ready
+                };
                 cx.notify();
             },
         );
@@ -169,9 +173,7 @@ impl Facts {
             for _ in 0..ASKS {
                 cx.background_executor().timer(ASK_EVERY).await;
                 let asked = Arc::clone(&core);
-                let paid = core
-                    .spawn(async move { asked.subscription().await })
-                    .await;
+                let paid = core.spawn(async move { asked.subscription().await }).await;
                 let paid = matches!(
                     paid,
                     Ok(Ok(Some(ref s))) if !s.revoked && s.paid_through >= today()

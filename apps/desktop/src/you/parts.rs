@@ -105,7 +105,11 @@ pub fn pill(
         .border_1()
         .border_color(c(if on { l.p.primary } else { plate }))
         .text_size(px(dt::font::SMALL))
-        .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+        .font_weight(if on {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
         .text_color(c(ink))
         .whitespace_nowrap()
         .hover(|s| s.opacity(0.85))
@@ -128,7 +132,13 @@ pub fn presence_mark(choice: PresenceChoice, l: Look) -> AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .child(div().w(px(6.)).h(px(2.)).rounded_full().bg(c(l.p.primary_foreground)))
+            .child(
+                div()
+                    .w(px(6.))
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(c(l.p.primary_foreground)),
+            )
             .into_any_element(),
         PresenceChoice::Invisible => disc()
             .border_2()
@@ -197,7 +207,11 @@ pub fn failed(
         .child(icon(Icon::WifiOff, 28., l.p.muted_foreground))
         .child(crate::design::title(heading, l))
         .child(muted(why, l).text_center())
-        .child(div().mt_2().child(button(id, "Try again").outline().on_click(retry)))
+        .child(
+            div()
+                .mt_2()
+                .child(button(id, "Try again").outline().on_click(retry)),
+        )
 }
 
 /// A line with a glyph before it: one thing among a list of things said.
@@ -213,6 +227,10 @@ pub fn point(glyph: Icon, ink: dt::Rgba, words: impl Into<SharedString>, l: Look
         .px_4()
         .py(px(10.))
         .child(div().pt(px(2.)).child(icon(glyph, 16., ink)))
-        .child(text(words, dt::font::BODY_DESKTOP, 20., l.p.foreground).flex_1().min_w_0())
+        .child(
+            text(words, dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                .flex_1()
+                .min_w_0(),
+        )
         .into_any_element()
 }

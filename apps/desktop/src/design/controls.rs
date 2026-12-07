@@ -2,8 +2,8 @@
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, Entity, FontWeight, Role, SharedString, Stateful, Window,
-    div, prelude::*, px,
+    App, ClickEvent, Div, ElementId, Entity, FontWeight, Role, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 use songbird_design_tokens as dt;
 
@@ -94,7 +94,11 @@ pub fn segmented(
         .p(px(3.))
         .gap(px(2.))
         .bg(c(l.p.secondary))
-        .rounded(px(if round { dt::RADIUS_FULL } else { l.r.control + 2. }))
+        .rounded(px(if round {
+            dt::RADIUS_FULL
+        } else {
+            l.r.control + 2.
+        }))
         .children(labels.iter().enumerate().map(|(i, label)| {
             let on = i == chosen;
             let on_choose = on_choose.clone();
@@ -168,7 +172,9 @@ pub fn chip(
         .items_center()
         .rounded(px(l.r.chip))
         .bg(c(plate))
-        .when(fluent && !on, |el| el.border_1().border_color(c(l.p.border)))
+        .when(fluent && !on, |el| {
+            el.border_1().border_color(c(l.p.border))
+        })
         .text_size(px(dt::font::BODY_DESKTOP))
         .font_weight(FontWeight::MEDIUM)
         .text_color(c(ink))
@@ -193,11 +199,7 @@ pub fn field(state: &Entity<InputState>, label: impl Into<SharedString>, l: Look
         .border_1()
         .border_color(c(l.p.input))
         .text_size(px(dt::font::BODY_DESKTOP))
-        .child(
-            Input::new(state)
-                .appearance(false)
-                .aria_label(label.into()),
-        )
+        .child(Input::new(state).appearance(false).aria_label(label.into()))
 }
 
 /// A field with its label over it and a help line under it; the help turns into the problem

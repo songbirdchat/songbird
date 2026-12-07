@@ -14,8 +14,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Font, FontWeight,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    Point, Role, ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div, fill,
-    point, prelude::*, px, rgb,
+    Point, Role, ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div, fill, point,
+    prelude::*, px, rgb,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{MAP_MAX_ZOOM, MapClass, MapShape};
@@ -23,9 +23,9 @@ use songbird_session::{MAP_MAX_ZOOM, MapClass, MapShape};
 use super::store::{Store, redraw, store};
 use crate::core::model::{attempt, core};
 use crate::design::parts::Spoken as _;
-use crate::design::{Icon, Look, button, c, field, icon, icon_btn, look, overlay, small};
 #[cfg(not(target_os = "macos"))]
 use crate::design::toast;
+use crate::design::{Icon, Look, button, c, field, icon, icon_btn, look, overlay, small};
 
 /// A tile's side in points at its own zoom.
 const TILE: f64 = 256.;
@@ -55,8 +55,14 @@ fn project(p: Geo, z: f64) -> (f64, f64) {
 fn unproject(x: f64, y: f64, z: f64) -> Geo {
     let n = 2_f64.powf(z);
     let lon = x / n * 360. - 180.;
-    let lat = (std::f64::consts::PI * (1. - 2. * y / n)).sinh().atan().to_degrees();
-    Geo { lat, lon: lon.clamp(-180., 180.) }
+    let lat = (std::f64::consts::PI * (1. - 2. * y / n))
+        .sinh()
+        .atan()
+        .to_degrees();
+    Geo {
+        lat,
+        lon: lon.clamp(-180., 180.),
+    }
 }
 
 /// Where the centre is once the map has been dragged by `(dx, dy)` points at `zoom`.
@@ -65,7 +71,11 @@ fn moved(center: Geo, dx: f64, dy: f64, zoom: f64) -> Geo {
     let scale = TILE * 2_f64.powf(zoom - fz);
     let (x, y) = project(center, fz);
     let n = 2_f64.powf(fz);
-    unproject((x - dx / scale).clamp(0., n), (y - dy / scale).clamp(0., n), fz)
+    unproject(
+        (x - dx / scale).clamp(0., n),
+        (y - dy / scale).clamp(0., n),
+        fz,
+    )
 }
 
 type Key = (u8, u32, u32);
@@ -142,7 +152,11 @@ struct Scene {
 
 /// What a map at `center` and `zoom`, `w` by `h` points, draws now: the tiles at the integer
 /// zoom below `zoom` (at most the server's deepest) that are here.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "tile numbers, clamped to the grid")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "tile numbers, clamped to the grid"
+)]
 fn scene(center: Geo, zoom: f64, w: f64, h: f64, dark: bool, cx: &mut App) -> Scene {
     let iz = zoom.floor().clamp(0., f64::from(MAP_MAX_ZOOM));
     let scale = TILE * 2_f64.powf(zoom - iz);
@@ -170,7 +184,15 @@ fn scene(center: Geo, zoom: f64, w: f64, h: f64, dark: bool, cx: &mut App) -> Sc
             }
         });
     }
-    Scene { dark, zoom, scale, iz, cx: x, cy: y, tiles }
+    Scene {
+        dark,
+        zoom,
+        scale,
+        iz,
+        cx: x,
+        cy: y,
+        tiles,
+    }
 }
 
 /// A class's colour, by day and by night (the phones' table).
@@ -194,7 +216,10 @@ impl Scene {
     /// Where `p` falls in a map `w` by `h` points.
     fn place(&self, p: Geo, w: f64, h: f64) -> (f64, f64) {
         let (x, y) = project(p, self.iz);
-        ((x - self.cx) * self.scale + w / 2., (y - self.cy) * self.scale + h / 2.)
+        (
+            (x - self.cx) * self.scale + w / 2.,
+            (y - self.cy) * self.scale + h / 2.,
+        )
     }
 
     /// Fills first, then lines with their class's width, then place names: the most important
@@ -216,7 +241,10 @@ impl Scene {
                             && let Some(text) = &shape.label
                             && let Some((x, y)) = shape.parts.first().and_then(|p| p.first())
                         {
-                            let (px_, py_) = (ox + f64::from(*x) * self.scale, oy + f64::from(*y) * self.scale);
+                            let (px_, py_) = (
+                                ox + f64::from(*x) * self.scale,
+                                oy + f64::from(*y) * self.scale,
+                            );
                             if px_ > -40. && px_ < w + 40. && py_ > 0. && py_ < h + 10. {
                                 labels.push((shape.rank, labels.len(), text, px_, py_));
                             }
@@ -229,16 +257,24 @@ impl Scene {
                     }
                     #[allow(clippy::cast_possible_truncation, reason = "a zoom")]
                     let width = shape.class.width(self.zoom as f32).max(0.5);
-                    let mut path = if filled { PathBuilder::fill() } else { PathBuilder::stroke(px(width)) };
+                    let mut path = if filled {
+                        PathBuilder::fill()
+                    } else {
+                        PathBuilder::stroke(px(width))
+                    };
                     let mut any = false;
                     for part in &shape.parts {
                         if part.len() < 2 {
                             continue;
                         }
                         // A part wholly off the map is not built.
-                        let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+                        let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) =
+                            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
                         for (x, y) in part {
-                            let (sx, sy) = (ox + f64::from(*x) * self.scale, oy + f64::from(*y) * self.scale);
+                            let (sx, sy) = (
+                                ox + f64::from(*x) * self.scale,
+                                oy + f64::from(*y) * self.scale,
+                            );
                             lo_x = lo_x.min(sx);
                             hi_x = hi_x.max(sx);
                             lo_y = lo_y.min(sy);
@@ -273,7 +309,10 @@ impl Scene {
         let mut placed: Vec<(f64, f64)> = Vec::new();
         let ink: gpui_kit::Hsla = colour(MapClass::Place, self.dark).into();
         for (_, _, text, x, y) in labels {
-            if placed.iter().any(|(px_, py_)| (px_ - x).abs() < 90. && (py_ - y).abs() < 22.) {
+            if placed
+                .iter()
+                .any(|(px_, py_)| (px_ - x).abs() < 90. && (py_ - y).abs() < 22.)
+            {
                 continue;
             }
             placed.push((x, y));
@@ -299,14 +338,25 @@ impl Scene {
 /// A map `w` by `h` points centred on `center` at `zoom`, with `pin` marked when it is on it.
 /// Decorative by itself: what holds it says what it is.
 #[allow(clippy::cast_possible_truncation, reason = "points on a screen")]
-fn map(center: Geo, zoom: f64, w: f32, h: f32, pin: Option<Geo>, l: Look, cx: &mut App) -> gpui_kit::Div {
+fn map(
+    center: Geo,
+    zoom: f64,
+    w: f32,
+    h: f32,
+    pin: Option<Geo>,
+    l: Look,
+    cx: &mut App,
+) -> gpui_kit::Div {
     let dark = l.mode == dt::Mode::Dark;
     let scene = scene(center, zoom, f64::from(w), f64::from(h), dark, cx);
     let pin = pin.map(|p| scene.place(p, f64::from(w), f64::from(h)));
     let painted = canvas(
         |_, _, _| {},
         move |bounds, (), window, cx| {
-            let font = Font { weight: FontWeight::SEMIBOLD, ..window.text_style().font() };
+            let font = Font {
+                weight: FontWeight::SEMIBOLD,
+                ..window.text_style().font()
+            };
             window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
                 scene.paint(bounds, &font, window, cx);
             });
@@ -391,7 +441,12 @@ struct Moving {
 
 impl Moving {
     fn new(center: Geo, zoom: f64, cx: &mut App) -> Self {
-        Self { center, zoom, drag: None, focus: cx.focus_handle() }
+        Self {
+            center,
+            zoom,
+            drag: None,
+            focus: cx.focus_handle(),
+        }
     }
 
     fn zoom_by(&mut self, by: f64) {
@@ -481,26 +536,22 @@ fn moving_map<V: 'static>(
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(
-                    div().rounded(px(l.r.icon_button)).bg(c(l.p.card)).child(
-                        icon_btn("map-zoom-in", Icon::ZoomIn, "Zoom in").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                get(this).zoom_by(1.);
-                                cx.notify();
-                            },
-                        )),
-                    ),
-                )
-                .child(
-                    div().rounded(px(l.r.icon_button)).bg(c(l.p.card)).child(
-                        icon_btn("map-zoom-out", Icon::ZoomOut, "Zoom out").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                get(this).zoom_by(-1.);
-                                cx.notify();
-                            },
-                        )),
-                    ),
-                ),
+                .child(div().rounded(px(l.r.icon_button)).bg(c(l.p.card)).child(
+                    icon_btn("map-zoom-in", Icon::ZoomIn, "Zoom in").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            get(this).zoom_by(1.);
+                            cx.notify();
+                        },
+                    )),
+                ))
+                .child(div().rounded(px(l.r.icon_button)).bg(c(l.p.card)).child(
+                    icon_btn("map-zoom-out", Icon::ZoomOut, "Zoom out").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            get(this).zoom_by(-1.);
+                            cx.notify();
+                        },
+                    )),
+                )),
         )
         .into_any_element()
 }
@@ -525,8 +576,16 @@ struct PlaceMap {
 
 /// Opens the map of `place`.
 pub fn open_place(label: &str, place: Geo, window: &mut Window, cx: &mut App) {
-    let title = if label.is_empty() { "Location".to_owned() } else { label.to_owned() };
-    let view = cx.new(|cx| PlaceMap { label: title.clone(), place, moving: Moving::new(place, 15., cx) });
+    let title = if label.is_empty() {
+        "Location".to_owned()
+    } else {
+        label.to_owned()
+    };
+    let view = cx.new(|cx| PlaceMap {
+        label: title.clone(),
+        place,
+        moving: Moving::new(place, 15., cx),
+    });
     let focus = view.read(cx).moving.focus.clone();
     overlay::sheet_wide(title, view.into(), SHEET_W, window, cx);
     window.focus(&focus, cx);
@@ -537,9 +596,18 @@ fn open_in_maps(place: Geo, label: &str, cx: &mut App) {
     let url = if cfg!(target_os = "macos") {
         let name: String = label
             .chars()
-            .map(|ch| if ch.is_alphanumeric() { ch.to_string() } else { "+".to_owned() })
+            .map(|ch| {
+                if ch.is_alphanumeric() {
+                    ch.to_string()
+                } else {
+                    "+".to_owned()
+                }
+            })
             .collect();
-        format!("https://maps.apple.com/?ll={:.6},{:.6}&q={name}", place.lat, place.lon)
+        format!(
+            "https://maps.apple.com/?ll={:.6},{:.6}&q={name}",
+            place.lat, place.lon
+        )
     } else if cfg!(target_os = "windows") {
         format!("bingmaps:?cp={:.6}~{:.6}&lvl=16", place.lat, place.lon)
     } else {
@@ -553,7 +621,16 @@ impl Render for PlaceMap {
         let l = look(window, cx);
         let (w, h) = map_size(SHEET_W, window);
         let label = format!("Map of {}", self.label);
-        let map = moving_map(w, h, Some(self.place), &label, |v: &mut Self| &mut v.moving, &self.moving, l, cx);
+        let map = moving_map(
+            w,
+            h,
+            Some(self.place),
+            &label,
+            |v: &mut Self| &mut v.moving,
+            &self.moving,
+            l,
+            cx,
+        );
         let (place, name) = (self.place, self.label.clone());
         div()
             .px_4()
@@ -561,10 +638,14 @@ impl Render for PlaceMap {
             .flex_col()
             .gap_3()
             .child(map)
-            .child(small(format!("{:.5}, {:.5}", self.place.lat, self.place.lon), l))
+            .child(small(
+                format!("{:.5}, {:.5}", self.place.lat, self.place.lon),
+                l,
+            ))
             .child(
                 div().flex().justify_end().child(
-                    button("map-open", "Open in Maps").on_click(move |_, _, cx| open_in_maps(place, &name, cx)),
+                    button("map-open", "Open in Maps")
+                        .on_click(move |_, _, cx| open_in_maps(place, &name, cx)),
                 ),
             )
     }
@@ -579,23 +660,40 @@ struct Picker {
     typed: Entity<InputState>,
     problem: Option<SharedString>,
     /// A fix is being asked of the system (not offered on macOS, see `locate`).
-    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "no one-shot location on macOS yet"))]
+    #[cfg_attr(
+        target_os = "macos",
+        expect(dead_code, reason = "no one-shot location on macOS yet")
+    )]
     locating: bool,
 }
 
 /// Opens "Send a location" for `chat`.
 pub fn open_picker(chat: [u8; 16], window: &mut Window, cx: &mut App) {
     // Where the map was last left, this session; else the middle of Europe at country scale.
-    let (center, zoom) = store(cx).read(cx).tiles.last.unwrap_or((Geo { lat: 48., lon: 12. }, 5.));
+    let (center, zoom) = store(cx)
+        .read(cx)
+        .tiles
+        .last
+        .unwrap_or((Geo { lat: 48., lon: 12. }, 5.));
     let view = cx.new(|cx| {
         let typed = cx.new(|cx| InputState::new(window, cx).placeholder("48.2082, 16.3738"));
-        cx.subscribe_in(&typed, window, |this: &mut Picker, _, event: &InputEvent, _, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.go(cx);
-            }
-        })
+        cx.subscribe_in(
+            &typed,
+            window,
+            |this: &mut Picker, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.go(cx);
+                }
+            },
+        )
         .detach();
-        Picker { chat, moving: Moving::new(center, zoom, cx), typed, problem: None, locating: false }
+        Picker {
+            chat,
+            moving: Moving::new(center, zoom, cx),
+            typed,
+            problem: None,
+            locating: false,
+        }
     });
     let focus = view.read(cx).moving.focus.clone();
     overlay::sheet_wide("Send a location", view.into(), SHEET_W, window, cx);
@@ -623,7 +721,8 @@ impl Picker {
                 self.problem = None;
             }
             None => {
-                self.problem = Some("Write a latitude and a longitude, like 48.2082, 16.3738.".into());
+                self.problem =
+                    Some("Write a latitude and a longitude, like 48.2082, 16.3738.".into());
             }
         }
         cx.notify();
@@ -676,7 +775,16 @@ impl Render for Picker {
         let (w, h) = map_size(SHEET_W, window);
         let at = self.moving.center;
         let label = format!("Map. The pin is at {:.5}, {:.5}", at.lat, at.lon);
-        let map = moving_map(w, h, None, &label, |v: &mut Self| &mut v.moving, &self.moving, l, cx);
+        let map = moving_map(
+            w,
+            h,
+            None,
+            &label,
+            |v: &mut Self| &mut v.moving,
+            &self.moving,
+            l,
+            cx,
+        );
         // The pin stays in the middle; the map moves under it.
         let fixed = div()
             .absolute()
@@ -709,7 +817,10 @@ impl Render for Picker {
                     .items_center()
                     .gap_2()
                     .child(field(&self.typed, "Go to coordinates: latitude, longitude", l).flex_1())
-                    .child(button("location-go", "Go").on_click(cx.listener(|this, _, _, cx| this.go(cx)))),
+                    .child(
+                        button("location-go", "Go")
+                            .on_click(cx.listener(|this, _, _, cx| this.go(cx))),
+                    ),
             )
             .children(self.problem.clone().map(|problem| {
                 div()
@@ -733,7 +844,10 @@ mod tests {
 
     #[test]
     fn projection_round_trips() {
-        let vienna = Geo { lat: 48.2082, lon: 16.3738 };
+        let vienna = Geo {
+            lat: 48.2082,
+            lon: 16.3738,
+        };
         let (x, y) = project(vienna, 14.);
         let back = unproject(x, y, 14.);
         assert!((back.lat - vienna.lat).abs() < 1e-6 && (back.lon - vienna.lon).abs() < 1e-6);
@@ -745,16 +859,40 @@ mod tests {
     fn dragging_right_moves_the_centre_west() {
         let from = Geo { lat: 0., lon: 0. };
         let to = moved(from, 256., 0., 3.);
-        assert!((to.lon + 45.).abs() < 1e-6, "one tile at zoom 3 is 45 degrees, got {}", to.lon);
+        assert!(
+            (to.lon + 45.).abs() < 1e-6,
+            "one tile at zoom 3 is 45 degrees, got {}",
+            to.lon
+        );
         // The map never leaves the world.
-        let edge = moved(Geo { lat: 0., lon: -179. }, 100_000., 0., 3.);
+        let edge = moved(
+            Geo {
+                lat: 0.,
+                lon: -179.,
+            },
+            100_000.,
+            0.,
+            3.,
+        );
         assert!(edge.lon >= -180.);
     }
 
     #[test]
     fn typed_coordinates_are_read() {
-        assert_eq!(typed_place("48.2082, 16.3738"), Some(Geo { lat: 48.2082, lon: 16.3738 }));
-        assert_eq!(typed_place("-33.9 151.2"), Some(Geo { lat: -33.9, lon: 151.2 }));
+        assert_eq!(
+            typed_place("48.2082, 16.3738"),
+            Some(Geo {
+                lat: 48.2082,
+                lon: 16.3738
+            })
+        );
+        assert_eq!(
+            typed_place("-33.9 151.2"),
+            Some(Geo {
+                lat: -33.9,
+                lon: 151.2
+            })
+        );
         assert_eq!(typed_place("91, 0"), None);
         assert_eq!(typed_place("vienna"), None);
         assert_eq!(typed_place("1, 2, 3"), None);

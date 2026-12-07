@@ -203,7 +203,11 @@ impl NewChat {
                 Icon::AtSign,
             )
         };
-        let input = if link { raw.to_owned() } else { name.to_owned() };
+        let input = if link {
+            raw.to_owned()
+        } else {
+            name.to_owned()
+        };
         row("new-chat-typed", title)
             .subtitle(subtitle)
             .tile(glyph)
@@ -304,13 +308,14 @@ impl Render for NewChat {
         } else {
             model::contacts_az(&self.model.read(cx).contacts, &name)
         };
-        let mut body = div().flex().flex_col().child(
-            div().px_4().pt_2().pb_3().flex().child(search_field(
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .child(div().px_4().pt_2().pb_3().flex().child(search_field(
                 &self.search,
                 "Search name or username, or paste a link",
                 l,
-            )),
-        );
+            )));
         if reachable {
             let typed_row = self.typed_row(&raw, &name, link, cx);
             body = body.child(group(vec![typed_row], INSET_TILE, l));
@@ -461,8 +466,13 @@ impl NewGroup {
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(person.clone(), cx)))
                     .child(avatar(p.id, &p.name, 24., l, cx))
                     .child(
-                        text(model::first_name(&p.name), dt::font::SMALL, 18., l.p.foreground)
-                            .font_weight(FontWeight::MEDIUM),
+                        text(
+                            model::first_name(&p.name),
+                            dt::font::SMALL,
+                            18.,
+                            l.p.foreground,
+                        )
+                        .font_weight(FontWeight::MEDIUM),
                     )
                     .child(icon(Icon::Close, 13., l.p.muted_foreground))
                     .into_any_element()
@@ -490,14 +500,15 @@ impl Render for NewGroup {
             .filter(|p| q.is_empty() || model::holds(&p.name, &q))
             .cloned()
             .collect();
-        let mut body = div().flex().flex_col().child(
+        let mut body =
             div()
-                .px_4()
-                .pt_2()
-                .pb_3()
                 .flex()
-                .child(search_field(&self.search, "Search name or username", l)),
-        );
+                .flex_col()
+                .child(div().px_4().pt_2().pb_3().flex().child(search_field(
+                    &self.search,
+                    "Search name or username",
+                    l,
+                )));
         if !self.picked.is_empty() {
             body = body.child(self.chips(l, cx));
         }
@@ -703,7 +714,10 @@ impl Details {
                 {
                     missed.push("adding it to the space");
                 }
-                let link = core.create_group_link(id, approve, LINK_TTL_S, 0).await.ok();
+                let link = core
+                    .create_group_link(id, approve, LINK_TTL_S, 0)
+                    .await
+                    .ok();
                 Ok::<_, CoreError>((id, link, missed))
             },
             move |this: &mut Details, made, cx| {
@@ -775,12 +789,19 @@ impl Render for Details {
             .position(|(s, _)| *s == self.timer)
             .unwrap_or(0);
         let me = cx.entity().downgrade();
-        let timer = segmented("new-group-timer", "Disappearing messages", &labels, chosen, l, move |i, _, cx| {
-            let _gone = me.update(cx, |this, cx| {
-                this.timer = TIMERS.get(i).map_or(0, |(s, _)| *s);
-                cx.notify();
-            });
-        });
+        let timer = segmented(
+            "new-group-timer",
+            "Disappearing messages",
+            &labels,
+            chosen,
+            l,
+            move |i, _, cx| {
+                let _gone = me.update(cx, |this, cx| {
+                    this.timer = TIMERS.get(i).map_or(0, |(s, _)| *s);
+                    cx.notify();
+                });
+            },
+        );
         let settings = vec![
             div()
                 .px_4()
@@ -865,7 +886,14 @@ impl Render for Details {
                     .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
                 ),
             );
-        page("new-group-details", "New group", Vec::new(), body, window, cx)
+        page(
+            "new-group-details",
+            "New group",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -962,7 +990,14 @@ impl Render for Share {
             }
         }
         body = body.child(div().pt_2().child(open));
-        page("new-group-link", "Share invite link", Vec::new(), body, window, cx)
+        page(
+            "new-group-link",
+            "Share invite link",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 

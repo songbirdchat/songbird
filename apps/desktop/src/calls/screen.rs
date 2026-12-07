@@ -14,9 +14,7 @@ use gpui_kit::{
 use songbird_design_tokens as dt;
 use songbird_session::{CallPhase, CallState, LobbyGuest};
 
-use super::parts::{
-    Fill, call_btn, call_icon_btn, call_pill, captioned, on_call, status_line,
-};
+use super::parts::{Fill, call_btn, call_icon_btn, call_pill, captioned, on_call, status_line};
 use super::state::{self, Center, Sheet, Surface, center};
 use super::system::{self, Access};
 use super::{sheets, stage};
@@ -139,8 +137,12 @@ impl Center {
         let title = match (&call.link, call.group, call.peer) {
             (Some(link), _, _) if !link.title.is_empty() => link.title.clone(),
             (Some(_), _, _) => "Songbird call".to_owned(),
-            (None, Some(group), _) => self.name(group, cx).unwrap_or_else(|| "Group call".to_owned()),
-            (None, None, Some(peer)) => self.name(peer, cx).unwrap_or_else(|| "Songbird user".to_owned()),
+            (None, Some(group), _) => self
+                .name(group, cx)
+                .unwrap_or_else(|| "Group call".to_owned()),
+            (None, None, Some(peer)) => self
+                .name(peer, cx)
+                .unwrap_or_else(|| "Songbird user".to_owned()),
             (None, None, None) => "Songbird call".to_owned(),
         };
         let people = call
@@ -173,7 +175,8 @@ impl Center {
                     .iter()
                     .map(|guest| {
                         let name = if guest.name.is_empty() {
-                            self.name(guest.account, cx).unwrap_or_else(|| "Someone".to_owned())
+                            self.name(guest.account, cx)
+                                .unwrap_or_else(|| "Someone".to_owned())
                         } else {
                             guest.name.clone()
                         };
@@ -198,7 +201,11 @@ impl Center {
             own: self.own.clone(),
             speaking: self.speaking.clone(),
             level: self.level,
-            chosen: (self.mic_id.clone(), self.camera_id.clone(), self.speaker_id.clone()),
+            chosen: (
+                self.mic_id.clone(),
+                self.camera_id.clone(),
+                self.speaker_id.clone(),
+            ),
             wide: is_wide(window),
             still,
             top: pane_top(window),
@@ -225,7 +232,11 @@ pub fn install(cx: &mut App) {
     let layer = cx.new(|cx| {
         let (center, model) = (center(cx), model(cx));
         let follow = vec![cx.observe(&center, |_, _, cx| cx.notify())];
-        Layer { center, model, _follow: follow }
+        Layer {
+            center,
+            model,
+            _follow: follow,
+        }
     });
     cx.set_global(Shared(layer));
 }
@@ -245,7 +256,8 @@ fn arrive(el: Div, key: &'static str, rise: f32, still: bool) -> AnyElement {
     }
     el.with_animation(
         key,
-        Animation::new(Duration::from_secs_f32(dt::motion::SLOW / 1000.)).with_easing(ease_out_quint()),
+        Animation::new(Duration::from_secs_f32(dt::motion::SLOW / 1000.))
+            .with_easing(ease_out_quint()),
         move |el, t| el.opacity(t).mt(px(rise * (1. - t))),
     )
     .into_any_element()
@@ -270,11 +282,18 @@ pub fn pulsing(picture: Div, size: f32, on: bool, still: bool, l: Look) -> Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().rounded_full().bg(wash(l.p.call_foreground, 0.22)).with_animation(
-                    "ring-pulse",
-                    Animation::new(Duration::from_millis(1800)).repeat(),
-                    move |ring, t| ring.size(px(size * (1. + 0.4 * t))).opacity(0.9 * (1. - t)),
-                )),
+                .child(
+                    div()
+                        .rounded_full()
+                        .bg(wash(l.p.call_foreground, 0.22))
+                        .with_animation(
+                            "ring-pulse",
+                            Animation::new(Duration::from_millis(1800)).repeat(),
+                            move |ring, t| {
+                                ring.size(px(size * (1. + 0.4 * t))).opacity(0.9 * (1. - t))
+                            },
+                        ),
+                ),
         );
     }
     holder.child(picture)
@@ -289,7 +308,12 @@ fn lock_line(words: &'static str, l: Look) -> Stateful<Div> {
         .items_center()
         .gap(px(6.))
         .child(icon(Icon::Lock, 12., l.p.call_foreground.opacity(0.65)))
-        .child(text(words, dt::font::CAPTION, 16., l.p.call_foreground.opacity(0.65)))
+        .child(text(
+            words,
+            dt::font::CAPTION,
+            16.,
+            l.p.call_foreground.opacity(0.65),
+        ))
 }
 
 /// The three answers to a ringing call.
@@ -299,15 +323,29 @@ fn answers(size: f32, l: Look) -> Div {
         .items_start()
         .justify_around()
         .child(captioned(
-            call_btn("call-decline", Icon::PhoneOff, "Decline", size, Fill::Decline, l)
-                .on_click(|_, _, cx| state::decline(cx)),
+            call_btn(
+                "call-decline",
+                Icon::PhoneOff,
+                "Decline",
+                size,
+                Fill::Decline,
+                l,
+            )
+            .on_click(|_, _, cx| state::decline(cx)),
             "Decline",
             l,
         ))
         .children(system::CAMERA.then(|| {
             captioned(
-                call_btn("call-answer-video", Icon::Video, "Answer with video", size, Fill::Off, l)
-                    .on_click(|_, _, cx| state::answer(true, cx)),
+                call_btn(
+                    "call-answer-video",
+                    Icon::Video,
+                    "Answer with video",
+                    size,
+                    Fill::Off,
+                    l,
+                )
+                .on_click(|_, _, cx| state::answer(true, cx)),
                 "Answer with video",
                 l,
             )
@@ -334,10 +372,22 @@ fn ringing(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
     } else {
         format!("{}, {}", seen.title, seen.status()).into()
     };
-    let name = text(seen.title.clone(), dt::font::TITLE, 22., l.p.call_foreground)
-        .font_weight(FontWeight::SEMIBOLD)
-        .truncate();
-    let status = on_call("call-status", seen.status(), dt::font::BODY_DESKTOP, 20., 0.8, l);
+    let name = text(
+        seen.title.clone(),
+        dt::font::TITLE,
+        22.,
+        l.p.call_foreground,
+    )
+    .font_weight(FontWeight::SEMIBOLD)
+    .truncate();
+    let status = on_call(
+        "call-status",
+        seen.status(),
+        dt::font::BODY_DESKTOP,
+        20.,
+        0.8,
+        l,
+    );
     if !seen.wide {
         return div()
             .id("call-ringing")
@@ -353,12 +403,23 @@ fn ringing(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
             .px_6()
             .pb_10()
             .child(div().flex_1())
-            .child(pulsing(avatar(seen.chat, &seen.title, 112., l, cx), 112., rings, seen.still, l))
+            .child(pulsing(
+                avatar(seen.chat, &seen.title, 112., l, cx),
+                112.,
+                rings,
+                seen.still,
+                l,
+            ))
             .child(
-                text(seen.title.clone(), dt::font::DISPLAY, 34., l.p.call_foreground)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_center()
-                    .mt_4(),
+                text(
+                    seen.title.clone(),
+                    dt::font::DISPLAY,
+                    34.,
+                    l.p.call_foreground,
+                )
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_center()
+                .mt_4(),
             )
             .child(status.mt_2())
             .child(div().mt_3().child(lock_line(lock, l)))
@@ -382,7 +443,13 @@ fn ringing(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(pulsing(avatar(seen.chat, &seen.title, 48., l, cx), 48., rings, seen.still, l))
+                .child(pulsing(
+                    avatar(seen.chat, &seen.title, 48., l, cx),
+                    48.,
+                    rings,
+                    seen.still,
+                    l,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -516,12 +583,22 @@ fn notice(id: &'static str, words: String, strong: bool, actions: Vec<AnyElement
 fn notices(seen: &Seen, l: Look) -> Option<Div> {
     let mut out: Vec<Div> = Vec::new();
     if let Some(window) = seen.sharing {
-        let words = if window { "You are sharing a window" } else { "You are sharing your screen" };
+        let words = if window {
+            "You are sharing a window"
+        } else {
+            "You are sharing your screen"
+        };
         let stop = call_pill("stop-sharing", None, "Stop sharing", l)
             .h(px(32.))
             .on_click(|_, _, cx| state::stop_sharing(cx))
             .into_any_element();
-        out.push(notice("notice-sharing", words.to_owned(), true, vec![stop], l));
+        out.push(notice(
+            "notice-sharing",
+            words.to_owned(),
+            true,
+            vec![stop],
+            l,
+        ));
     }
     if seen.call.link.as_ref().is_some_and(|link| link.admin) && !seen.waiting.is_empty() {
         let words = match seen.waiting.as_slice() {
@@ -552,12 +629,29 @@ fn notices(seen: &Seen, l: Look) -> Option<Div> {
         };
         out.push(notice("notice-lobby", words, false, actions, l));
     }
-    let hands: Vec<&str> = seen.people.iter().filter(|p| p.hand).map(|p| p.name.as_str()).collect();
+    let hands: Vec<&str> = seen
+        .people
+        .iter()
+        .filter(|p| p.hand)
+        .map(|p| p.name.as_str())
+        .collect();
     if !hands.is_empty() {
-        out.push(notice("notice-hands", format!("{} raised a hand", hands.join(", ")), false, Vec::new(), l));
+        out.push(notice(
+            "notice-hands",
+            format!("{} raised a hand", hands.join(", ")),
+            false,
+            Vec::new(),
+            l,
+        ));
     }
     if seen.call.low_data && seen.connected() {
-        out.push(notice("notice-data", "Using less data".to_owned(), false, Vec::new(), l));
+        out.push(notice(
+            "notice-data",
+            "Using less data".to_owned(),
+            false,
+            Vec::new(),
+            l,
+        ));
     }
     (!out.is_empty()).then(|| {
         div()
@@ -576,15 +670,19 @@ fn notices(seen: &Seen, l: Look) -> Option<Div> {
 /// opens "Verify this call", and a group's views and participants.
 fn top_bar(seen: &Seen, l: Look) -> Div {
     let lane = if seen.wide { 132. } else { 44. };
-    let left = div().w(px(lane)).flex().flex_none().children((!seen.ended()).then(|| {
-        if seen.wide {
-            call_pill("call-minimise", Some(Icon::Minimize), "Minimise", l)
-                .on_click(|_, _, cx| state::minimise(cx))
-        } else {
-            call_icon_btn("call-minimise", Icon::Minimize, "Minimise", 36., l)
-                .on_click(|_, _, cx| state::minimise(cx))
-        }
-    }));
+    let left = div()
+        .w(px(lane))
+        .flex()
+        .flex_none()
+        .children((!seen.ended()).then(|| {
+            if seen.wide {
+                call_pill("call-minimise", Some(Icon::Minimize), "Minimise", l)
+                    .on_click(|_, _, cx| state::minimise(cx))
+            } else {
+                call_icon_btn("call-minimise", Icon::Minimize, "Minimise", 36., l)
+                    .on_click(|_, _, cx| state::minimise(cx))
+            }
+        }));
     let centre = div()
         .flex_1()
         .min_w_0()
@@ -593,10 +691,17 @@ fn top_bar(seen: &Seen, l: Look) -> Div {
         .items_center()
         .gap(px(2.))
         .children(seen.group.then(|| {
-            on_call("call-title", seen.title.clone(), dt::font::TITLE, 22., 1., l)
-                .font_weight(FontWeight::SEMIBOLD)
-                .max_w_full()
-                .truncate()
+            on_call(
+                "call-title",
+                seen.title.clone(),
+                dt::font::TITLE,
+                22.,
+                1.,
+                l,
+            )
+            .font_weight(FontWeight::SEMIBOLD)
+            .max_w_full()
+            .truncate()
         }))
         .child(
             div()
@@ -617,8 +722,13 @@ fn top_bar(seen: &Seen, l: Look) -> Div {
                 .on_click(|_, _, cx| state::show_sheet(Some(Sheet::Verify), cx))
                 .child(icon(Icon::Lock, 13., l.p.call_foreground.opacity(0.8)))
                 .child(
-                    text("End-to-end encrypted", dt::font::CAPTION, 16., l.p.call_foreground.opacity(0.8))
-                        .font_weight(FontWeight::MEDIUM),
+                    text(
+                        "End-to-end encrypted",
+                        dt::font::CAPTION,
+                        16.,
+                        l.p.call_foreground.opacity(0.8),
+                    )
+                    .font_weight(FontWeight::MEDIUM),
                 ),
         );
     let right = div()
@@ -679,8 +789,16 @@ fn controls(seen: &Seen, l: Look) -> Div {
     let camera = with_video.then(|| {
         call_btn(
             "call-camera",
-            if seen.camera_on { Icon::Video } else { Icon::VideoOff },
-            if seen.camera_on { "Turn camera off" } else { "Turn camera on" },
+            if seen.camera_on {
+                Icon::Video
+            } else {
+                Icon::VideoOff
+            },
+            if seen.camera_on {
+                "Turn camera off"
+            } else {
+                "Turn camera on"
+            },
             size,
             if seen.camera_on { Fill::On } else { Fill::Off },
             l,
@@ -692,7 +810,11 @@ fn controls(seen: &Seen, l: Look) -> Div {
         call_btn(
             "call-share",
             Icon::ScreenShare,
-            if sharing { "Stop sharing" } else { "Share screen" },
+            if sharing {
+                "Stop sharing"
+            } else {
+                "Share screen"
+            },
             size,
             if sharing { Fill::On } else { Fill::Off },
             l,
@@ -705,10 +827,24 @@ fn controls(seen: &Seen, l: Look) -> Div {
             }
         })
     });
-    let more = call_btn("call-more", Icon::MoreHorizontal, "More", size, Fill::Off, l)
-        .on_click(|_, _, cx| state::show_sheet(Some(Sheet::More), cx));
-    let end = call_btn("call-end", Icon::PhoneOff, "End call", size, Fill::Decline, l)
-        .on_click(|_, _, cx| state::hang_up(cx));
+    let more = call_btn(
+        "call-more",
+        Icon::MoreHorizontal,
+        "More",
+        size,
+        Fill::Off,
+        l,
+    )
+    .on_click(|_, _, cx| state::show_sheet(Some(Sheet::More), cx));
+    let end = call_btn(
+        "call-end",
+        Icon::PhoneOff,
+        "End call",
+        size,
+        Fill::Decline,
+        l,
+    )
+    .on_click(|_, _, cx| state::hang_up(cx));
     let bar = div()
         .flex()
         .flex_none()
@@ -731,15 +867,26 @@ fn controls(seen: &Seen, l: Look) -> Div {
         call_btn(
             "call-hand",
             Icon::Hand,
-            if call.hand { "Lower hand" } else { "Raise hand" },
+            if call.hand {
+                "Lower hand"
+            } else {
+                "Raise hand"
+            },
             size,
             if call.hand { Fill::On } else { Fill::Off },
             l,
         )
         .on_click(|_, _, cx| state::toggle_hand(cx))
     });
-    let devices = call_btn("call-devices", Icon::Sliders, "Audio and video settings", size, Fill::Off, l)
-        .on_click(|_, _, cx| state::show_sheet(Some(Sheet::Devices), cx));
+    let devices = call_btn(
+        "call-devices",
+        Icon::Sliders,
+        "Audio and video settings",
+        size,
+        Fill::Off,
+        l,
+    )
+    .on_click(|_, _, cx| state::show_sheet(Some(Sheet::Devices), cx));
     bar.child(mute)
         .children(camera)
         .children(share)
@@ -815,7 +962,11 @@ fn mini(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
         let holder = if in_band {
             div().absolute().top(px(4.)).left(px(80.)).right(px(12.))
         } else {
-            div().absolute().bottom(px(72.)).left(px(12.)).right(px(12.))
+            div()
+                .absolute()
+                .bottom(px(72.))
+                .left(px(12.))
+                .right(px(12.))
         };
         return holder
             .child(
@@ -872,9 +1023,16 @@ fn mini(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
                         .flex_col()
                         .gap(px(2.))
                         .child(
-                            on_call("mini-title", seen.title.clone(), dt::font::BODY_DESKTOP, 20., 1., l)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate(),
+                            on_call(
+                                "mini-title",
+                                seen.title.clone(),
+                                dt::font::BODY_DESKTOP,
+                                20.,
+                                1.,
+                                l,
+                            )
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
                         )
                         .child(
                             div()
@@ -882,11 +1040,25 @@ fn mini(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
                                 .items_center()
                                 .gap(px(6.))
                                 .child(icon(Icon::Lock, 12., l.p.call_foreground.opacity(0.75)))
-                                .child(on_call("mini-status", status, dt::font::SMALL, 18., 0.75, l)),
+                                .child(on_call(
+                                    "mini-status",
+                                    status,
+                                    dt::font::SMALL,
+                                    18.,
+                                    0.75,
+                                    l,
+                                )),
                         )
                         .children(seen.sharing.is_some().then(|| {
-                            on_call("mini-sharing", "Sharing your screen", dt::font::CAPTION, 16., 0.85, l)
-                                .font_weight(FontWeight::MEDIUM)
+                            on_call(
+                                "mini-sharing",
+                                "Sharing your screen",
+                                dt::font::CAPTION,
+                                16.,
+                                0.85,
+                                l,
+                            )
+                            .font_weight(FontWeight::MEDIUM)
                         }))
                         .children(seen.group.then(|| {
                             on_call("mini-group", "Group call", dt::font::CAPTION, 16., 0.6, l)
@@ -912,8 +1084,16 @@ fn mini(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
                 .children((system::CAMERA && !(seen.group && !call.video)).then(|| {
                     call_btn(
                         "mini-camera",
-                        if seen.camera_on { Icon::Video } else { Icon::VideoOff },
-                        if seen.camera_on { "Turn camera off" } else { "Turn camera on" },
+                        if seen.camera_on {
+                            Icon::Video
+                        } else {
+                            Icon::VideoOff
+                        },
+                        if seen.camera_on {
+                            "Turn camera off"
+                        } else {
+                            "Turn camera on"
+                        },
                         36.,
                         if seen.camera_on { Fill::On } else { Fill::Off },
                         l,
@@ -926,8 +1106,15 @@ fn mini(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
                         .on_click(|_, _, cx| state::restore(cx)),
                 )
                 .child(
-                    call_btn("mini-end", Icon::PhoneOff, "End call", 36., Fill::Decline, l)
-                        .on_click(|_, _, cx| state::hang_up(cx)),
+                    call_btn(
+                        "mini-end",
+                        Icon::PhoneOff,
+                        "End call",
+                        36.,
+                        Fill::Decline,
+                        l,
+                    )
+                    .on_click(|_, _, cx| state::hang_up(cx)),
                 ),
         );
     div()

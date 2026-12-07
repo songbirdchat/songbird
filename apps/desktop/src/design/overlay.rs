@@ -133,13 +133,17 @@ pub fn state(window: &Window, cx: &mut App) -> Entity<Layer> {
         return layer.clone();
     }
     let layer = cx.new(|_| Layer::default());
-    cx.default_global::<Layers>().0.insert(handle, layer.clone());
+    cx.default_global::<Layers>()
+        .0
+        .insert(handle, layer.clone());
     layer
 }
 
 /// Forgets a closed window's layer.
 pub fn forget(window: &Window, cx: &mut App) {
-    cx.default_global::<Layers>().0.remove(&window.window_handle());
+    cx.default_global::<Layers>()
+        .0
+        .remove(&window.window_handle());
 }
 
 /// Opens a menu at `at` (a click's position), at least 220 points wide.
@@ -165,7 +169,13 @@ pub fn menu_wide(
     window.focus(&focus, cx);
     state(window, cx).update(cx, |layer, cx| {
         let back = layer.menu.take().map_or(back, |open| open.back);
-        layer.menu = Some(Menu { at, items, min_w, focus, back });
+        layer.menu = Some(Menu {
+            at,
+            items,
+            min_w,
+            focus,
+            back,
+        });
         cx.notify();
     });
 }
@@ -195,7 +205,13 @@ pub fn sheet_wide(
             (Some(open), None) => open.back,
             (None, None) => back,
         };
-        layer.sheet = Some(Sheet { title, content, width, focus, back });
+        layer.sheet = Some(Sheet {
+            title,
+            content,
+            width,
+            focus,
+            back,
+        });
         cx.notify();
     });
 }
@@ -212,7 +228,9 @@ pub fn dismiss(window: &mut Window, cx: &mut App) -> bool {
         }
         closed
     });
-    let Some((focus, back)) = closed else { return false };
+    let Some((focus, back)) = closed else {
+        return false;
+    };
     give_back(&focus, back, window, cx);
     true
 }
@@ -264,7 +282,15 @@ pub fn confirm(
     cx: &mut App,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    ask(PromptLevel::Warning, title, detail, action, window, cx, then);
+    ask(
+        PromptLevel::Warning,
+        title,
+        detail,
+        action,
+        window,
+        cx,
+        then,
+    );
 }
 
 /// Asks before something that matters but can be undone, in the system's own alert.
@@ -478,7 +504,8 @@ pub fn layer(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
                             run(window, cx);
                         });
                 }
-                rule.into_iter().chain(std::iter::once(row.into_any_element()))
+                rule.into_iter()
+                    .chain(std::iter::once(row.into_any_element()))
             }));
         deferred(
             anchored()

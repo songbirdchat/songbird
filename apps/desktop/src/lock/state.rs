@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity,
-    Global, Keystroke, Subscription, Window, WindowControlArea, div, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, Global, Keystroke,
+    Subscription, Window, WindowControlArea, div, prelude::*, px,
 };
 use songbird_device::biometrics::{Failure, Kind};
 use songbird_session::{Lifecycle, LockAfter, LockStatus};
@@ -254,7 +254,10 @@ impl Lock {
             LockAfter::Minute => 60,
             LockAfter::Hour => 3600,
         });
-        steady.elapsed() >= delay || SystemTime::now().duration_since(wall).map_or(true, |d| d >= delay)
+        steady.elapsed() >= delay
+            || SystemTime::now()
+                .duration_since(wall)
+                .map_or(true, |d| d >= delay)
     }
 
     /// Songbird left the front.
@@ -516,7 +519,12 @@ fn cover(l: Look, window: &Window) -> impl IntoElement {
     plate(l, window)
         .gap_4()
         .child(hero_icon(Icon::Lock, l))
-        .child(said("Songbird", songbird_design_tokens::font::TITLE, 22., l.p.foreground))
+        .child(said(
+            "Songbird",
+            songbird_design_tokens::font::TITLE,
+            22.,
+            l.p.foreground,
+        ))
 }
 
 /// Whether a key may reach the lock screen: the passcode's digits, moving between its
@@ -528,7 +536,15 @@ fn reaches_the_lock(keystroke: &Keystroke) -> bool {
         return (key.len() == 1 && key.bytes().all(|b| b.is_ascii_digit()))
             || matches!(
                 key,
-                "backspace" | "delete" | "tab" | "enter" | "space" | "left" | "right" | "home" | "end"
+                "backspace"
+                    | "delete"
+                    | "tab"
+                    | "enter"
+                    | "space"
+                    | "left"
+                    | "right"
+                    | "home"
+                    | "end"
             );
     }
     if cfg!(target_os = "macos") {
@@ -600,7 +616,9 @@ mod tests {
         for allowed in ["0", "9", "backspace", "tab", "shift-tab", "enter", "space"] {
             assert!(reaches_the_lock(&key(allowed)), "{allowed}");
         }
-        for stopped in ["a", "escape", "cmd-k", "ctrl-k", "cmd-n", "cmd-1", "ctrl-1", "f1", "cmd-,"] {
+        for stopped in [
+            "a", "escape", "cmd-k", "ctrl-k", "cmd-n", "cmd-1", "ctrl-1", "f1", "cmd-,",
+        ] {
             assert!(!reaches_the_lock(&key(stopped)), "{stopped}");
         }
     }

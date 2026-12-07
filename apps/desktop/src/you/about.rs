@@ -13,8 +13,8 @@ use gpui_kit::{
 };
 use songbird_design_tokens as dt;
 
-use crate::design::parts::Spoken as _;
 use crate::design::overlay;
+use crate::design::parts::Spoken as _;
 use crate::design::{
     CONTENT_MAX_W, INSET_TILE, Icon, Look, body, c, empty_state, footnote, group, hero_icon, icon,
     icon_tile, look, muted, row, search_field, text, title, wash,
@@ -50,13 +50,20 @@ fn components() -> &'static [Component] {
         head.lines()
             .filter_map(|line| {
                 let mut fields = line.split('\t');
-                let (name, version, licence, keys) =
-                    (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+                let (name, version, licence, keys) = (
+                    fields.next()?,
+                    fields.next()?,
+                    fields.next()?,
+                    fields.next()?,
+                );
                 Some(Component {
                     name,
                     version,
                     licence,
-                    texts: keys.split(',').filter_map(|key| texts.get(key).copied()).collect(),
+                    texts: keys
+                        .split(',')
+                        .filter_map(|key| texts.get(key).copied())
+                        .collect(),
                 })
             })
             .collect()
@@ -144,23 +151,28 @@ struct Welcome;
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
-        div().p_4().flex().flex_col().gap_5().children(PROMISES.iter().map(|(glyph, heading, sentence)| {
-            div()
-                .flex()
-                .items_start()
-                .gap_3()
-                .child(icon_tile(*glyph, l))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(body(*heading, l).font_weight(FontWeight::SEMIBOLD))
-                        .child(muted(*sentence, l)),
-                )
-        }))
+        div()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .children(PROMISES.iter().map(|(glyph, heading, sentence)| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(icon_tile(*glyph, l))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(body(*heading, l).font_weight(FontWeight::SEMIBOLD))
+                            .child(muted(*sentence, l)),
+                    )
+            }))
     }
 }
 
@@ -184,11 +196,14 @@ struct Licences {
 fn licences(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search licences"));
-        let subscriptions = vec![cx.subscribe(&search, |_: &mut Licences, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })];
+        let subscriptions =
+            vec![
+                cx.subscribe(&search, |_: &mut Licences, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+            ];
         Licences {
             search,
             scroll: UniformListScrollHandle::new(),
@@ -247,7 +262,15 @@ fn component_row(index: usize, place: usize, count: usize, l: Look) -> AnyElemen
                 .flex()
                 .flex_col()
                 .child(text(name, dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
-                .child(text(component.licence, dt::font::SMALL, 18., l.p.muted_foreground).truncate()),
+                .child(
+                    text(
+                        component.licence,
+                        dt::font::SMALL,
+                        18.,
+                        l.p.muted_foreground,
+                    )
+                    .truncate(),
+                ),
         )
         .child(icon(Icon::ChevronRight, 16., l.p.muted_foreground));
     div().w_full().px_4().child(line).into_any_element()
@@ -274,7 +297,14 @@ impl Render for Licences {
         let found = matching(self.search.read(cx).value().as_ref());
         let count = found.len();
         let rows: AnyElement = if found.is_empty() {
-            empty_state(Icon::Search, "Nothing by that name", "Try a shorter word.", None, l).into_any_element()
+            empty_state(
+                Icon::Search,
+                "Nothing by that name",
+                "Try a shorter word.",
+                None,
+                l,
+            )
+            .into_any_element()
         } else {
             div()
                 .id("licences")
@@ -414,7 +444,11 @@ mod tests {
             assert!(!component.name.is_empty());
             assert!(!component.licence.is_empty(), "{}", component.name);
             assert!(!component.texts.is_empty(), "{}", component.name);
-            assert!(component.texts.iter().all(|t| t.len() > 100), "{}", component.name);
+            assert!(
+                component.texts.iter().all(|t| t.len() > 100),
+                "{}",
+                component.name
+            );
         }
         assert!(all.iter().any(|c| c.name == "WebRTC"));
         assert!(all.iter().any(|c| c.name == "Lucide icons"));
@@ -422,8 +456,16 @@ mod tests {
 
     #[test]
     fn the_search_finds_by_name_and_by_licence() {
-        assert!(matching("webrtc").iter().any(|i| components()[*i].name == "WebRTC"));
-        assert!(matching("ISC").iter().any(|i| components()[*i].name == "Lucide icons"));
+        assert!(
+            matching("webrtc")
+                .iter()
+                .any(|i| components()[*i].name == "WebRTC")
+        );
+        assert!(
+            matching("ISC")
+                .iter()
+                .any(|i| components()[*i].name == "Lucide icons")
+        );
         assert!(matching("no such crate at all").is_empty());
     }
 }

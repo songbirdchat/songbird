@@ -226,7 +226,9 @@ pub fn conversation_covered(width: f32, cx: &App) -> bool {
         return false;
     };
     let nav = shared.0.read(cx);
-    !nav.stack.is_empty() || nav.tab != Tab::Chats || (nav.info.is_some() && !crate::design::info_fits(width))
+    !nav.stack.is_empty()
+        || nav.tab != Tab::Chats
+        || (nav.info.is_some() && !crate::design::info_fits(width))
 }
 
 /// Goes back from what covers the conversation pane, as Escape does: the page on top, else

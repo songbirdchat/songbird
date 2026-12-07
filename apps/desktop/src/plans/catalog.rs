@@ -92,7 +92,11 @@ impl Plan {
     /// The plan billing names `word` ("plus", "family").
     #[must_use]
     pub fn of_word(word: &str) -> Self {
-        if word == "family" { Plan::Family } else { Plan::Plus }
+        if word == "family" {
+            Plan::Family
+        } else {
+            Plan::Plus
+        }
     }
 }
 
@@ -116,7 +120,11 @@ impl Billing {
     /// The interval billing names `word` ("month", "year").
     #[must_use]
     pub fn of_word(word: &str) -> Self {
-        if word == "year" { Billing::Yearly } else { Billing::Monthly }
+        if word == "year" {
+            Billing::Yearly
+        } else {
+            Billing::Monthly
+        }
     }
 
     /// "Monthly" or "Yearly".
@@ -214,7 +222,10 @@ pub fn date_of_day(day: u32) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    let month = usize::try_from(m - 1).ok().and_then(|i| MONTHS.get(i)).unwrap_or(&MONTHS[0]);
+    let month = usize::try_from(m - 1)
+        .ok()
+        .and_then(|i| MONTHS.get(i))
+        .unwrap_or(&MONTHS[0]);
     format!("{d} {month} {y}")
 }
 
@@ -250,7 +261,12 @@ mod tests {
         assert_eq!(Plan::Plus.info().includes.len(), 5);
         assert!(Plan::Plus.info().includes.contains(&"Chat themes"));
         assert!(Plan::Family.info().includes[0].contains("6 people"));
-        assert!(Plan::Free.info().includes.contains(&"Up to 5 linked devices"));
+        assert!(
+            Plan::Free
+                .info()
+                .includes
+                .contains(&"Up to 5 linked devices")
+        );
     }
 
     #[test]

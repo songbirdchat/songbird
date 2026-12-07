@@ -263,7 +263,11 @@ pub struct IconButton {
 }
 
 /// An icon button showing `glyph`, named `label`.
-pub fn icon_btn(id: impl Into<ElementId>, glyph: Icon, label: impl Into<SharedString>) -> IconButton {
+pub fn icon_btn(
+    id: impl Into<ElementId>,
+    glyph: Icon,
+    label: impl Into<SharedString>,
+) -> IconButton {
     IconButton {
         id: id.into(),
         glyph,
@@ -375,7 +379,11 @@ super::component!(IconButton);
 struct Hint(SharedString);
 
 impl Render for Hint {
-    fn render(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl IntoElement {
         let l: Look = look(window, cx);
         div()
             .px_2()

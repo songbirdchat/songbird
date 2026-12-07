@@ -18,8 +18,8 @@ use gpui_kit::{
     WeakEntity, Window, div, list, prelude::*, px,
 };
 use songbird_session::{
-    CallRecord, Change, ChatItem, ChatKind, ChatNotice, Conversation as Open, CoreError, CoreEvent, GroupInfo,
-    Known, MessageItem, Received, SearchHit, Status,
+    CallRecord, Change, ChatItem, ChatKind, ChatNotice, Conversation as Open, CoreError, CoreEvent,
+    GroupInfo, Known, MessageItem, Received, SearchHit, Status,
 };
 
 use super::ink::Ink;
@@ -54,10 +54,18 @@ struct Waiting {
 impl Global for Waiting {}
 
 /// The open views of `chat`, the one in `window` first.
-fn views(chat: [u8; 16], window: Option<AnyWindowHandle>, cx: &mut App) -> Vec<Entity<Conversation>> {
+fn views(
+    chat: [u8; 16],
+    window: Option<AnyWindowHandle>,
+    cx: &mut App,
+) -> Vec<Entity<Conversation>> {
     let waiting = cx.default_global::<Waiting>();
     waiting.views.retain(|v| v.upgrade().is_some());
-    let mut open: Vec<Entity<Conversation>> = waiting.views.iter().filter_map(WeakEntity::upgrade).collect();
+    let mut open: Vec<Entity<Conversation>> = waiting
+        .views
+        .iter()
+        .filter_map(WeakEntity::upgrade)
+        .collect();
     open.retain(|v| v.read(cx).chat == chat);
     open.sort_by_key(|v| Some(v.read(cx).window) != window);
     open
@@ -77,7 +85,10 @@ pub fn opened(chat: [u8; 16], cx: &mut App) {
 pub fn reveal(chat: [u8; 16], author: [u8; 16], id: [u8; 16], window: &mut Window, cx: &mut App) {
     cx.default_global::<Waiting>().reveal = Some((chat, (author, id)));
     nav::open_chat(chat, cx);
-    for view in views(chat, Some(window.window_handle()), cx).into_iter().take(1) {
+    for view in views(chat, Some(window.window_handle()), cx)
+        .into_iter()
+        .take(1)
+    {
         view.update(cx, |view, cx| view.take_waiting(window, cx));
     }
 }
@@ -86,7 +97,10 @@ pub fn reveal(chat: [u8; 16], author: [u8; 16], id: [u8; 16], window: &mut Windo
 pub fn reply_to(chat: [u8; 16], author: [u8; 16], id: [u8; 16], window: &mut Window, cx: &mut App) {
     cx.default_global::<Waiting>().reply = Some((chat, (author, id)));
     nav::open_chat(chat, cx);
-    for view in views(chat, Some(window.window_handle()), cx).into_iter().take(1) {
+    for view in views(chat, Some(window.window_handle()), cx)
+        .into_iter()
+        .take(1)
+    {
         view.update(cx, |view, cx| view.take_waiting(window, cx));
     }
 }
@@ -95,14 +109,20 @@ pub fn reply_to(chat: [u8; 16], author: [u8; 16], id: [u8; 16], window: &mut Win
 pub fn search_in(chat: [u8; 16], window: &mut Window, cx: &mut App) {
     cx.default_global::<Waiting>().search = Some(chat);
     nav::open_chat(chat, cx);
-    for view in views(chat, Some(window.window_handle()), cx).into_iter().take(1) {
+    for view in views(chat, Some(window.window_handle()), cx)
+        .into_iter()
+        .take(1)
+    {
         view.update(cx, |view, cx| view.take_waiting(window, cx));
     }
 }
 
 /// Puts `text` into the composer of `chat` where the caret is.
 pub fn insert_text(chat: [u8; 16], text: &str, window: &mut Window, cx: &mut App) {
-    for view in views(chat, Some(window.window_handle()), cx).into_iter().take(1) {
+    for view in views(chat, Some(window.window_handle()), cx)
+        .into_iter()
+        .take(1)
+    {
         view.update(cx, |view, cx| view.insert(text, window, cx));
     }
 }
@@ -220,7 +240,8 @@ pub struct Conversation {
 
 /// The conversation with `chat`.
 pub fn build(chat: [u8; 16], standalone: bool, window: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| Conversation::new(chat, standalone, window, cx)).into()
+    cx.new(|cx| Conversation::new(chat, standalone, window, cx))
+        .into()
 }
 
 impl Conversation {
@@ -245,17 +266,27 @@ impl Conversation {
         let weak = cx.entity().downgrade();
         let subscriptions = vec![
             cx.observe(&model, |this, _, cx| this.model_changed(cx)),
-            cx.subscribe(&model, |this, _, event: &CoreEvent, cx| this.heard(event, cx)),
-            cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { secondary, shift } => {
-                    let sends = if this.enter_sends { !*shift } else { *secondary };
-                    if sends {
-                        this.send(window, cx);
-                    }
-                }
-                InputEvent::Change => this.typed(window, cx),
-                _ => {}
+            cx.subscribe(&model, |this, _, event: &CoreEvent, cx| {
+                this.heard(event, cx)
             }),
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { secondary, shift } => {
+                        let sends = if this.enter_sends {
+                            !*shift
+                        } else {
+                            *secondary
+                        };
+                        if sends {
+                            this.send(window, cx);
+                        }
+                    }
+                    InputEvent::Change => this.typed(window, cx),
+                    _ => {}
+                },
+            ),
             cx.intercept_keystrokes(move |event: &KeystrokeEvent, window, cx| {
                 if let Some(view) = weak.upgrade() {
                     view.update(cx, |this, cx| this.key(event, window, cx));
@@ -264,16 +295,22 @@ impl Conversation {
             cx.on_release(|this, cx| this.closed(cx)),
         ];
         let core = core(cx);
-        follow(cx, core.conversation().changes(), |this, open: Open, cx| this.took(open, cx));
+        follow(cx, core.conversation().changes(), |this, open: Open, cx| {
+            this.took(open, cx)
+        });
         let history = core.call_history();
         let calls = calls_of(chat, history.get());
-        follow(cx, history.changes(), |this: &mut Self, all: Vec<CallRecord>, cx| {
-            let calls = calls_of(this.chat, all);
-            if calls != this.calls {
-                this.calls = calls;
-                this.lay(cx);
-            }
-        });
+        follow(
+            cx,
+            history.changes(),
+            |this: &mut Self, all: Vec<CallRecord>, cx| {
+                let calls = calls_of(this.chat, all);
+                if calls != this.calls {
+                    this.calls = calls;
+                    this.lay(cx);
+                }
+            },
+        );
 
         let list = ListState::new(1, ListAlignment::Bottom, px(600.));
         list.set_follow_mode(FollowMode::Tail);
@@ -347,7 +384,8 @@ impl Conversation {
         if locked {
             this.ask_unlock(window, cx);
         } else {
-            this.composer.update(cx, |state, cx| state.focus(window, cx));
+            this.composer
+                .update(cx, |state, cx| state.focus(window, cx));
         }
         this.take_waiting(window, cx);
         this
@@ -360,7 +398,8 @@ impl Conversation {
 
     /// Whether this is a group, an announcement group or a channel.
     pub(super) fn is_group(&self, cx: &App) -> bool {
-        self.chat_item(cx).is_some_and(|c| c.kind != ChatKind::Direct)
+        self.chat_item(cx)
+            .is_some_and(|c| c.kind != ChatKind::Direct)
     }
 
     /// The colours this conversation is drawn in.
@@ -374,7 +413,8 @@ impl Conversation {
     pub(super) fn whole(&self) -> bool {
         self.loaded
             && (self.exhausted
-                || (self.older.is_empty() && self.latest.len() < usize::try_from(WINDOW).unwrap_or(usize::MAX)))
+                || (self.older.is_empty()
+                    && self.latest.len() < usize::try_from(WINDOW).unwrap_or(usize::MAX)))
     }
 
     /// What `author` is called here: "You", the chat's title in a direct chat, else the name
@@ -400,15 +440,21 @@ impl Conversation {
     pub(super) fn ask_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
-            crate::lock::confirm("Open this locked chat", window, cx, move |yes, window, cx| {
-                let _gone = weak.update(cx, |this, cx| {
-                    this.unlocked = yes;
-                    if yes {
-                        this.composer.update(cx, |state, cx| state.focus(window, cx));
-                    }
-                    cx.notify();
-                });
-            });
+            crate::lock::confirm(
+                "Open this locked chat",
+                window,
+                cx,
+                move |yes, window, cx| {
+                    let _gone = weak.update(cx, |this, cx| {
+                        this.unlocked = yes;
+                        if yes {
+                            this.composer
+                                .update(cx, |state, cx| state.focus(window, cx));
+                        }
+                        cx.notify();
+                    });
+                },
+            );
         });
     }
 
@@ -508,7 +554,12 @@ impl Conversation {
     }
 
     /// The latest messages are these now.
-    fn set_latest(&mut self, latest: Vec<MessageItem>, notices: Vec<ChatNotice>, cx: &mut Context<Self>) {
+    fn set_latest(
+        &mut self,
+        latest: Vec<MessageItem>,
+        notices: Vec<ChatNotice>,
+        cx: &mut Context<Self>,
+    ) {
         let first_time = !self.loaded;
         self.loaded = true;
         let now: HashSet<Name> = latest.iter().map(name).collect();
@@ -531,7 +582,10 @@ impl Conversation {
         let fresh: Vec<&MessageItem> = if first_time {
             Vec::new()
         } else {
-            latest.iter().filter(|m| !before.contains(&name(m))).collect()
+            latest
+                .iter()
+                .filter(|m| !before.contains(&name(m)))
+                .collect()
         };
         let incoming = fresh.iter().filter(|m| !m.mine).count();
         let mine = fresh.iter().any(|m| m.mine);
@@ -557,14 +611,21 @@ impl Conversation {
                 self.unseen += u32::try_from(incoming).unwrap_or(1);
             }
             let chat = self.chat;
-            attempt(cx, "Couldn't mark the chat as read", move |core| async move {
-                core.mark_read(chat).await
-            });
+            attempt(
+                cx,
+                "Couldn't mark the chat as read",
+                move |core| async move { core.mark_read(chat).await },
+            );
         }
         if mine {
             self.unread = None;
         }
-        let authors: HashSet<[u8; 16]> = self.latest.iter().filter(|m| !m.mine).map(|m| m.author).collect();
+        let authors: HashSet<[u8; 16]> = self
+            .latest
+            .iter()
+            .filter(|m| !m.mine)
+            .map(|m| m.author)
+            .collect();
         for author in authors {
             self.learn_name(author, cx);
         }
@@ -572,7 +633,10 @@ impl Conversation {
         if self.unread_wait > 8 {
             // Many unread: the list opens at the first of them.
             if let Some(row) = self.keys.iter().position(|k| *k == Key::Unread) {
-                self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+                self.list.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(0.),
+                });
             }
         }
         if !self.latest.is_empty() {
@@ -604,9 +668,14 @@ impl Conversation {
         let head = range.start;
         let tail = self.keys.len() - range.end;
         // Rows that stay but changed (a reaction, a receipt) may have another height.
-        let mut changed: Vec<usize> = (0..head).filter(|&i| self.rows.get(i) != new.get(i)).collect();
+        let mut changed: Vec<usize> = (0..head)
+            .filter(|&i| self.rows.get(i) != new.get(i))
+            .collect();
         changed.extend((1..=tail).filter_map(|back| {
-            let (was, is) = (self.rows.len().checked_sub(back)?, new.len().checked_sub(back)?);
+            let (was, is) = (
+                self.rows.len().checked_sub(back)?,
+                new.len().checked_sub(back)?,
+            );
             (self.rows.get(was) != new.get(is)).then_some(is)
         }));
         if !range.is_empty() || count > 0 {
@@ -644,8 +713,10 @@ impl Conversation {
                             this.exhausted = true;
                         }
                         let here: HashSet<Name> = this.items.iter().map(name).collect();
-                        let mut page: Vec<MessageItem> =
-                            page.into_iter().filter(|m| !here.contains(&name(m))).collect();
+                        let mut page: Vec<MessageItem> = page
+                            .into_iter()
+                            .filter(|m| !here.contains(&name(m)))
+                            .collect();
                         let authors: HashSet<[u8; 16]> =
                             page.iter().filter(|m| !m.mine).map(|m| m.author).collect();
                         page.append(&mut this.older);
@@ -680,7 +751,11 @@ impl Conversation {
             move |core| async move { core.known(author).await },
             move |this, known: Result<Known, CoreError>, cx| {
                 if let Ok(known) = known {
-                    let name = if known.name.is_empty() { known.username.clone() } else { known.name };
+                    let name = if known.name.is_empty() {
+                        known.username.clone()
+                    } else {
+                        known.name
+                    };
                     if !name.is_empty() {
                         this.names.insert(author, name);
                     }
@@ -703,7 +778,9 @@ impl Conversation {
         run(
             cx,
             move |core| async move { (core.group_info(chat).await, core.change_log(chat).await) },
-            |this, (info, log): (Result<GroupInfo, CoreError>, Result<Vec<Change>, CoreError>), cx| {
+            |this,
+             (info, log): (Result<GroupInfo, CoreError>, Result<Vec<Change>, CoreError>),
+             cx| {
                 if let Ok(info) = info {
                     for member in &info.members {
                         if !member.name.is_empty() {
@@ -785,11 +862,18 @@ impl Conversation {
         };
         if enter_sends != self.enter_sends {
             self.enter_sends = enter_sends;
-            self.composer.update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
+            self.composer
+                .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
         }
         if item != self.item {
-            let was_group = self.item.as_ref().is_some_and(|c| c.kind != ChatKind::Direct);
-            let said = |c: &Option<ChatItem>| c.as_ref().map(|c| (c.last_ms, c.preview.clone(), c.last_status, c.unread));
+            let was_group = self
+                .item
+                .as_ref()
+                .is_some_and(|c| c.kind != ChatKind::Direct);
+            let said = |c: &Option<ChatItem>| {
+                c.as_ref()
+                    .map(|c| (c.last_ms, c.preview.clone(), c.last_status, c.unread))
+            };
             let moved = said(&item) != said(&self.item);
             self.item = item;
             if self.paged && moved {
@@ -811,7 +895,11 @@ impl Conversation {
             Received::Typing { account, started } if *account == self.chat => {
                 self.typing_sign(*account, *started, cx);
             }
-            Received::GroupTyping { account, started, group } if *group == self.chat => {
+            Received::GroupTyping {
+                account,
+                started,
+                group,
+            } if *group == self.chat => {
                 self.learn_name(*account, cx);
                 self.typing_sign(*account, *started, cx);
             }
@@ -840,7 +928,9 @@ impl Conversation {
                 }
                 self.count_readers(cx);
             }
-            Received::Pinned { chat, author, id, .. } if *chat == self.chat => {
+            Received::Pinned {
+                chat, author, id, ..
+            } if *chat == self.chat => {
                 self.refresh_one((*author, *id), cx);
                 self.refresh(cx);
             }
@@ -1045,7 +1135,10 @@ impl Conversation {
             self.close_search(window, cx);
         } else if self.editing.is_some() || self.reply.is_some() {
             self.cancel_bar(window, cx);
-        } else if !self.standalone && !crate::shell::root::is_wide(window) && nav::current_chat(cx) == Some(self.chat) {
+        } else if !self.standalone
+            && !crate::shell::root::is_wide(window)
+            && nav::current_chat(cx) == Some(self.chat)
+        {
             nav::close_chat(cx);
         } else {
             return false;
@@ -1099,7 +1192,8 @@ impl Render for Conversation {
             self.dragging = false;
         }
         if std::mem::take(&mut self.focus_composer) {
-            self.composer.update(cx, |state, cx| state.focus(window, cx));
+            self.composer
+                .update(cx, |state, cx| state.focus(window, cx));
         }
         if self.list.is_following_tail() {
             self.unseen = 0;
@@ -1134,7 +1228,9 @@ impl Render for Conversation {
         let drop_target = self.drop_target(&chat, l);
         let messages = list(
             self.list.clone(),
-            cx.processor(move |this: &mut Self, index: usize, window, cx| this.row(index, wide, window, cx)),
+            cx.processor(move |this: &mut Self, index: usize, window, cx| {
+                this.row(index, wide, window, cx)
+            }),
         )
         .size_full();
         let shake = self.shakes;
@@ -1172,15 +1268,23 @@ impl Render for Conversation {
                 el.child(div().absolute().inset_0().bg(c(tint)))
             })
             .drag_over::<ExternalPaths>(|style, _, _, _| style)
-            .on_drag_move(cx.listener(|this, event: &gpui_kit::DragMoveEvent<ExternalPaths>, _, cx| {
-                let over = event.bounds.contains(&event.event.position);
-                if over != this.dragging {
-                    this.dragging = over;
-                    cx.notify();
-                }
+            .on_drag_move(cx.listener(
+                |this, event: &gpui_kit::DragMoveEvent<ExternalPaths>, _, cx| {
+                    let over = event.bounds.contains(&event.event.position);
+                    if over != this.dragging {
+                        this.dragging = over;
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.dropped(paths, window, cx)
             }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
-            .child(super::parts::shaken(div().relative().size_full().child(body), shake, reduced))
+            .child(super::parts::shaken(
+                div().relative().size_full().child(body),
+                shake,
+                reduced,
+            ))
             .children(menu)
             .children(drop_target)
             .into_any_element()

@@ -9,7 +9,9 @@ use gpui_kit::{
     div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{ChatItem, ChatKind, CoreError, MUTED_ALWAYS, MessageBody, Role as Rank, SearchHit, preview};
+use songbird_session::{
+    ChatItem, ChatKind, CoreError, MUTED_ALWAYS, MessageBody, Role as Rank, SearchHit, preview,
+};
 
 use super::ink::Ink;
 use super::parts::{choice, choose, first_name, presence_line, timer_words};
@@ -37,7 +39,10 @@ impl Conversation {
             .is_some_and(|g| matches!(g.my_role, Rank::Admin | Rank::Owner));
         match chat.kind {
             ChatKind::Direct => true,
-            ChatKind::Group => self.group.as_ref().is_none_or(|g| !g.policy.admins_send || admin),
+            ChatKind::Group => self
+                .group
+                .as_ref()
+                .is_none_or(|g| !g.policy.admins_send || admin),
             ChatKind::Announcement | ChatKind::Channel => admin,
         }
     }
@@ -75,10 +80,21 @@ impl Conversation {
                     let online = group
                         .members
                         .iter()
-                        .filter(|m| !m.me && model.presence.get(&m.account).and_then(Presence::of).is_some())
+                        .filter(|m| {
+                            !m.me
+                                && model
+                                    .presence
+                                    .get(&m.account)
+                                    .and_then(Presence::of)
+                                    .is_some()
+                        })
                         .count();
                     let people = format!("{n} {}", if n == 1 { "person" } else { "people" });
-                    if online > 0 { format!("{people} · {online} online") } else { people }
+                    if online > 0 {
+                        format!("{people} · {online} online")
+                    } else {
+                        people
+                    }
                 }
                 None => "Group".to_owned(),
             },
@@ -87,7 +103,15 @@ impl Conversation {
 
     /// The header: the selection's bar while messages are being selected, the search while
     /// it is open, else who this is and what can be done with them.
-    pub(super) fn header(&mut self, chat: &ChatItem, ink: Ink, l: Look, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn header(
+        &mut self,
+        chat: &ChatItem,
+        ink: Ink,
+        l: Look,
+        wide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.selecting {
             return self.selection_bar(l, cx);
         }
@@ -111,10 +135,18 @@ impl Conversation {
             .flex_none()
             .items_center()
             .gap_1()
-            .when(chat.verified, |el| el.child(icon(Icon::ShieldCheck, 13., l.p.primary)))
-            .when(chat.locked, |el| el.child(icon(Icon::Lock, 12., l.p.muted_foreground)))
-            .when(chat.muted, |el| el.child(icon(Icon::BellOff, 12., l.p.muted_foreground)))
-            .when(chat.timer_secs > 0, |el| el.child(icon(Icon::Timer, 12., l.p.muted_foreground)));
+            .when(chat.verified, |el| {
+                el.child(icon(Icon::ShieldCheck, 13., l.p.primary))
+            })
+            .when(chat.locked, |el| {
+                el.child(icon(Icon::Lock, 12., l.p.muted_foreground))
+            })
+            .when(chat.muted, |el| {
+                el.child(icon(Icon::BellOff, 12., l.p.muted_foreground))
+            })
+            .when(chat.timer_secs > 0, |el| {
+                el.child(icon(Icon::Timer, 12., l.p.muted_foreground))
+            });
         let mut said = format!("{name}, {subtitle}");
         if chat.verified {
             said.push_str(", verified");
@@ -123,7 +155,10 @@ impl Conversation {
             said.push_str(", muted");
         }
         if chat.timer_secs > 0 {
-            said.push_str(&format!(", messages disappear after {}", timer_words(chat.timer_secs)));
+            said.push_str(&format!(
+                ", messages disappear after {}",
+                timer_words(chat.timer_secs)
+            ));
         }
         said.push_str(", chat info");
         let who = capsule(l)
@@ -161,40 +196,58 @@ impl Conversation {
                             .child(marks),
                     )
                     .child(
-                        text(subtitle, dt::font::CAPTION, 15., if typing { l.p.primary } else { l.p.muted_foreground })
-                            .truncate(),
+                        text(
+                            subtitle,
+                            dt::font::CAPTION,
+                            15.,
+                            if typing {
+                                l.p.primary
+                            } else {
+                                l.p.muted_foreground
+                            },
+                        )
+                        .truncate(),
                     ),
             );
-        let calls = (matches!(chat.kind, ChatKind::Direct | ChatKind::Group) && !chat.blocked && !chat.request).then(|| {
-            capsule(l)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(2.))
-                .px(px(5.))
-                .child(
-                    icon_btn("conversation-video", Icon::Video, "Video call")
-                        .on_click(move |_, window, cx| crate::calls::start(id, true, window, cx)),
-                )
-                .child(
-                    icon_btn("conversation-voice", Icon::Phone, "Voice call")
-                        .on_click(move |_, window, cx| crate::calls::start(id, false, window, cx)),
-                )
-        });
+        let calls = (matches!(chat.kind, ChatKind::Direct | ChatKind::Group)
+            && !chat.blocked
+            && !chat.request)
+            .then(|| {
+                capsule(l)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .px(px(5.))
+                    .child(
+                        icon_btn("conversation-video", Icon::Video, "Video call").on_click(
+                            move |_, window, cx| crate::calls::start(id, true, window, cx),
+                        ),
+                    )
+                    .child(
+                        icon_btn("conversation-voice", Icon::Phone, "Voice call").on_click(
+                            move |_, window, cx| crate::calls::start(id, false, window, cx),
+                        ),
+                    )
+            });
         let weak = cx.entity().downgrade();
         let chat_for_menu = chat.clone();
         let nudges = self.model.read(cx).settings.nudges;
-        let main = !self.standalone && nav::current_chat(cx) == Some(id) && window.window_handle() == self.window;
+        let main = !self.standalone
+            && nav::current_chat(cx) == Some(id)
+            && window.window_handle() == self.window;
         let more = capsule(l)
             .w(px(l.m.capsule_h))
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .child(icon_btn("conversation-more", Icon::More, "More").on_click(move |event, window, cx| {
-                let items = more_items(&weak, &chat_for_menu, nudges, main);
-                overlay::menu_at_click(event, items, window, cx);
-            }));
+            .child(icon_btn("conversation-more", Icon::More, "More").on_click(
+                move |event, window, cx| {
+                    let items = more_items(&weak, &chat_for_menu, nudges, main);
+                    overlay::menu_at_click(event, items, window, cx);
+                },
+            ));
         let back = (!wide && !self.standalone).then(|| {
             capsule(l)
                 .w(px(l.m.capsule_h))
@@ -205,7 +258,11 @@ impl Conversation {
                 .child(
                     icon_btn(
                         "conversation-back",
-                        if l.m.back_arrow { Icon::ArrowLeft } else { Icon::Back },
+                        if l.m.back_arrow {
+                            Icon::ArrowLeft
+                        } else {
+                            Icon::Back
+                        },
                         "Back to chats",
                     )
                     .on_click(|_, _, cx| nav::close_chat(cx)),
@@ -423,7 +480,14 @@ impl Conversation {
             move |core| async move { core.nudge(chat).await },
             |this, sent: Result<u32, CoreError>, cx| match sent {
                 Ok(left) => {
-                    toast::show(if left == 0 { "Nudge sent. That's all for today." } else { "Nudge sent" }, cx);
+                    toast::show(
+                        if left == 0 {
+                            "Nudge sent. That's all for today."
+                        } else {
+                            "Nudge sent"
+                        },
+                        cx,
+                    );
                     this.refresh(cx);
                 }
                 Err(CoreError::Refused(why)) => toast::show(why, cx),
@@ -450,11 +514,15 @@ impl Conversation {
         self.selected.clear();
         if self.search.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search this chat"));
-            let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Change => this.search_changed(cx),
-                InputEvent::PressEnter { shift, .. } => this.step_search(!*shift, cx),
-                _ => {}
-            });
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => this.search_changed(cx),
+                    InputEvent::PressEnter { shift, .. } => this.step_search(!*shift, cx),
+                    _ => {}
+                },
+            );
             self.search = Some(Search {
                 input,
                 hits: Vec::new(),
@@ -471,13 +539,16 @@ impl Conversation {
 
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = None;
-        self.composer.update(cx, |state, cx| state.focus(window, cx));
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
     /// The words searched for changed: at least two characters find this chat's matches.
     fn search_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(search) = &mut self.search else { return };
+        let Some(search) = &mut self.search else {
+            return;
+        };
         let query = search.input.read(cx).value().trim().to_owned();
         if query == search.query {
             return;
@@ -495,7 +566,9 @@ impl Conversation {
             cx,
             move |core| async move { core.search(query, SEARCH_LIMIT).await },
             move |this, found: Result<Vec<SearchHit>, CoreError>, cx| {
-                let Some(search) = &mut this.search else { return };
+                let Some(search) = &mut this.search else {
+                    return;
+                };
                 if search.query != asked {
                     return;
                 }
@@ -518,7 +591,9 @@ impl Conversation {
 
     /// Goes to the next older match, or the next newer one.
     fn step_search(&mut self, older: bool, cx: &mut Context<Self>) {
-        let Some(search) = &mut self.search else { return };
+        let Some(search) = &mut self.search else {
+            return;
+        };
         if search.hits.is_empty() {
             return;
         }
@@ -551,7 +626,10 @@ impl Conversation {
         } else {
             String::new()
         };
-        let (oldest, newest) = (count == 0 || search.at + 1 >= count, count == 0 || search.at == 0);
+        let (oldest, newest) = (
+            count == 0 || search.at + 1 >= count,
+            count == 0 || search.at == 0,
+        );
         div()
             .flex()
             .flex_none()
@@ -569,15 +647,20 @@ impl Conversation {
                     .gap_1()
                     .px(px(6.))
                     .child(
-                        icon_btn("chat-search-close", Icon::Close, "Close search")
-                            .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+                        icon_btn("chat-search-close", Icon::Close, "Close search").on_click(
+                            cx.listener(|this, _, window, cx| this.close_search(window, cx)),
+                        ),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_size(px(dt::font::BODY_DESKTOP))
-                            .child(Input::new(&search.input).appearance(false).aria_label("Search this chat")),
+                            .child(
+                                Input::new(&search.input)
+                                    .appearance(false)
+                                    .aria_label("Search this chat"),
+                            ),
                     )
                     .when(!said.is_empty(), |el| {
                         el.child(
@@ -659,13 +742,19 @@ impl Conversation {
                     .child(
                         icon_btn("selection-forward", Icon::Forward, "Forward")
                             .disabled(none)
-                            .on_click(cx.listener(|this, _, window, cx| this.forward_selected(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.forward_selected(window, cx)
+                                }),
+                            ),
                     )
                     .child(
                         icon_btn("selection-delete", Icon::Trash, "Delete")
                             .ink(l.p.destructive)
                             .disabled(none)
-                            .on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.delete_selected(window, cx)),
+                            ),
                     ),
             )
             .into_any_element()
@@ -675,7 +764,12 @@ impl Conversation {
 
     /// The banner under the header while the chat has pinned messages (GAP-18): pressing it
     /// goes to the one it shows and then shows the one before; the list has them all.
-    pub(super) fn pinned_bar(&mut self, ink: Ink, l: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn pinned_bar(
+        &mut self,
+        ink: Ink,
+        l: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.pinned.is_empty() || self.selecting {
             return None;
         }
@@ -724,7 +818,8 @@ impl Conversation {
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.reveal_message(target, cx);
-                                    this.pinned_at = (this.pinned_at + 1) % this.pinned.len().max(1);
+                                    this.pinned_at =
+                                        (this.pinned_at + 1) % this.pinned.len().max(1);
                                 }))
                                 .flex_1()
                                 .min_w_0()
@@ -732,13 +827,17 @@ impl Conversation {
                                 .flex()
                                 .flex_col()
                                 .child(
-                                    text(label, 11., 14., l.p.primary).font_weight(FontWeight::SEMIBOLD),
+                                    text(label, 11., 14., l.p.primary)
+                                        .font_weight(FontWeight::SEMIBOLD),
                                 )
-                                .child(text(words, dt::font::SMALL, 17., l.p.foreground).truncate()),
+                                .child(
+                                    text(words, dt::font::SMALL, 17., l.p.foreground).truncate(),
+                                ),
                         )
                         .child(
-                            icon_btn("pinned-all", Icon::Layers, "All pinned messages")
-                                .on_click(cx.listener(|this, _, window, cx| this.open_pinned(window, cx))),
+                            icon_btn("pinned-all", Icon::Layers, "All pinned messages").on_click(
+                                cx.listener(|this, _, window, cx| this.open_pinned(window, cx)),
+                            ),
                         ),
                 )
                 .into_any_element(),
@@ -794,23 +893,38 @@ impl Conversation {
     }
 
     /// A locked chat before the person proved it is them.
-    pub(super) fn locked(&mut self, chat: &ChatItem, ink: Ink, l: Look, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn locked(
+        &mut self,
+        chat: &ChatItem,
+        ink: Ink,
+        l: Look,
+        wide: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let back = (!wide && !self.standalone).then(|| {
-            div().absolute().top(px(CAPSULE_INSET)).left(px(CAPSULE_INSET)).child(
-                capsule(l)
-                    .w(px(l.m.capsule_h))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        icon_btn(
-                            "conversation-back",
-                            if l.m.back_arrow { Icon::ArrowLeft } else { Icon::Back },
-                            "Back to chats",
-                        )
-                        .on_click(|_, _, cx| nav::close_chat(cx)),
-                    ),
-            )
+            div()
+                .absolute()
+                .top(px(CAPSULE_INSET))
+                .left(px(CAPSULE_INSET))
+                .child(
+                    capsule(l)
+                        .w(px(l.m.capsule_h))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            icon_btn(
+                                "conversation-back",
+                                if l.m.back_arrow {
+                                    Icon::ArrowLeft
+                                } else {
+                                    Icon::Back
+                                },
+                                "Back to chats",
+                            )
+                            .on_click(|_, _, cx| nav::close_chat(cx)),
+                        ),
+                )
         });
         div()
             .id("conversation")
@@ -858,8 +972,13 @@ impl Conversation {
                 .drag_over::<ExternalPaths>(|style, _, _, _| style.opacity(1.))
                 .child(icon(Icon::Upload, 28., l.p.primary))
                 .child(
-                    text(format!("Drop to send to {}", chat.title), dt::font::TITLE, 22., l.p.foreground)
-                        .font_weight(FontWeight::SEMIBOLD),
+                    text(
+                        format!("Drop to send to {}", chat.title),
+                        dt::font::TITLE,
+                        22.,
+                        l.p.foreground,
+                    )
+                    .font_weight(FontWeight::SEMIBOLD),
                 )
                 .into_any_element(),
         )
@@ -867,7 +986,12 @@ impl Conversation {
 }
 
 /// What the More menu offers for `chat`.
-fn more_items(view: &WeakEntity<Conversation>, chat: &ChatItem, nudges: bool, main: bool) -> Vec<overlay::MenuItem> {
+fn more_items(
+    view: &WeakEntity<Conversation>,
+    chat: &ChatItem,
+    nudges: bool,
+    main: bool,
+) -> Vec<overlay::MenuItem> {
     let id = chat.id;
     let on = |view: &WeakEntity<Conversation>,
               f: fn(&mut Conversation, &mut Window, &mut Context<Conversation>)| {
@@ -882,26 +1006,43 @@ fn more_items(view: &WeakEntity<Conversation>, chat: &ChatItem, nudges: bool, ma
         ChatKind::Channel => "Channel info",
     };
     let mut items = vec![
-        item("Search", on(view, |this, window, cx| this.open_search(window, cx)))
-            .icon(Icon::Search)
-            .hint(key_label("mod+f")),
+        item(
+            "Search",
+            on(view, |this, window, cx| this.open_search(window, cx)),
+        )
+        .icon(Icon::Search)
+        .hint(key_label("mod+f")),
         item(info, move |window, cx| crate::info::open(id, window, cx)).icon(Icon::Info),
-        item("Select messages", on(view, |this, _, cx| this.start_selecting(None, cx))).icon(Icon::Check),
+        item(
+            "Select messages",
+            on(view, |this, _, cx| this.start_selecting(None, cx)),
+        )
+        .icon(Icon::Check),
     ];
     if main {
-        items.push(item("Open in new window", move |_, cx| crate::desktop::pop_out(id, cx)).icon(Icon::Maximize));
+        items.push(
+            item("Open in new window", move |_, cx| {
+                crate::desktop::pop_out(id, cx)
+            })
+            .icon(Icon::Maximize),
+        );
     }
     if chat.muted {
         items.push(
-            item("Unmute notifications", on(view, |this, _, cx| this.mute(0, "Notifications on", cx)))
-                .icon(Icon::Bell)
-                .rule(),
+            item(
+                "Unmute notifications",
+                on(view, |this, _, cx| this.mute(0, "Notifications on", cx)),
+            )
+            .icon(Icon::Bell)
+            .rule(),
         );
     } else {
         items.push(
             item(
                 "Mute for 8 hours",
-                on(view, |this, _, cx| this.mute(now_ms() + 8 * 3_600_000, "Muted for 8 hours", cx)),
+                on(view, |this, _, cx| {
+                    this.mute(now_ms() + 8 * 3_600_000, "Muted for 8 hours", cx)
+                }),
             )
             .icon(Icon::BellOff)
             .rule(),
@@ -909,45 +1050,70 @@ fn more_items(view: &WeakEntity<Conversation>, chat: &ChatItem, nudges: bool, ma
         items.push(
             item(
                 "Mute for 1 week",
-                on(view, |this, _, cx| this.mute(now_ms() + 7 * 24 * 3_600_000, "Muted for 1 week", cx)),
+                on(view, |this, _, cx| {
+                    this.mute(now_ms() + 7 * 24 * 3_600_000, "Muted for 1 week", cx)
+                }),
             )
             .icon(Icon::BellOff),
         );
         items.push(
-            item("Mute always", on(view, |this, _, cx| this.mute(MUTED_ALWAYS, "Muted until you unmute", cx)))
-                .icon(Icon::BellOff),
+            item(
+                "Mute always",
+                on(view, |this, _, cx| {
+                    this.mute(MUTED_ALWAYS, "Muted until you unmute", cx)
+                }),
+            )
+            .icon(Icon::BellOff),
         );
     }
     if chat.kind != ChatKind::Channel && !chat.request {
         items.push(
-            item("Disappearing messages", on(view, |this, window, cx| this.ask_timer(window, cx)))
-                .icon(Icon::Timer)
-                .hint(timer_words(chat.timer_secs)),
+            item(
+                "Disappearing messages",
+                on(view, |this, window, cx| this.ask_timer(window, cx)),
+            )
+            .icon(Icon::Timer)
+            .hint(timer_words(chat.timer_secs)),
         );
     }
     if chat.kind == ChatKind::Direct && nudges && !chat.blocked && !chat.request {
-        items.push(item("Send a nudge", on(view, |this, window, cx| this.nudge(window, cx))).icon(Icon::Zap));
+        items.push(
+            item(
+                "Send a nudge",
+                on(view, |this, window, cx| this.nudge(window, cx)),
+            )
+            .icon(Icon::Zap),
+        );
     }
     items.push(
-        item("Clear chat", on(view, |this, window, cx| this.ask_clear(window, cx)))
-            .icon(Icon::Trash)
-            .danger()
-            .rule(),
+        item(
+            "Clear chat",
+            on(view, |this, window, cx| this.ask_clear(window, cx)),
+        )
+        .icon(Icon::Trash)
+        .danger()
+        .rule(),
     );
     if chat.kind == ChatKind::Direct {
         let first = first_name(&chat.title).to_owned();
         if !chat.blocked {
             items.push(
-                item(format!("Block {first}"), on(view, |this, window, cx| this.ask_block(window, cx)))
-                    .icon(Icon::Ban)
-                    .danger(),
+                item(
+                    format!("Block {first}"),
+                    on(view, |this, window, cx| this.ask_block(window, cx)),
+                )
+                .icon(Icon::Ban)
+                .danger(),
             );
         }
     }
     items.push(
-        item("Report", on(view, |this, window, cx| this.ask_report(window, cx)))
-            .icon(Icon::Flag)
-            .danger(),
+        item(
+            "Report",
+            on(view, |this, window, cx| this.ask_report(window, cx)),
+        )
+        .icon(Icon::Flag)
+        .danger(),
     );
     items
 }

@@ -3,8 +3,7 @@
 //! camera pointed at a phone, so here the comparing is by reading the number.
 
 use gpui_kit::{
-    App, Context, Entity, FontWeight, Role, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    App, Context, Entity, FontWeight, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{CoreError, Safety, safety_code};
@@ -13,8 +12,8 @@ use super::parts::{copy, first_word};
 use crate::core::model::{AppModel, model, run};
 use crate::design::parts::Spoken as _;
 use crate::design::{
-    INSET_PLAIN, Icon, Tone, avatar, banner, button, c, footnote, group, icon, look, row,
-    spinner, text, toast,
+    INSET_PLAIN, Icon, Tone, avatar, banner, button, c, footnote, group, icon, look, row, spinner,
+    text, toast,
 };
 use crate::shell::nav;
 use crate::shell::page::page;
@@ -148,8 +147,11 @@ impl Render for SafetyNumber {
                 !model.settings.animations,
             )
         };
-        let heading: SharedString =
-            format!("Verify end\u{2011}to\u{2011}end encryption with {}", self.name).into();
+        let heading: SharedString = format!(
+            "Verify end\u{2011}to\u{2011}end encryption with {}",
+            self.name
+        )
+        .into();
         let mut body = div().flex().flex_col().child(
             div()
                 .flex()
@@ -353,7 +355,14 @@ impl Render for SafetyNumber {
                         ),
                 ),
             );
-        page(self.key.clone(), "Safety number", Vec::new(), body, window, cx)
+        page(
+            self.key.clone(),
+            "Safety number",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 

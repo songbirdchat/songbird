@@ -1201,9 +1201,7 @@ impl App {
             | "/v1/groups/log"
             | "/v1/groups/avatar/fetch"
             | "/v1/communities/state"
-            | "/v1/groups/ds" => {
-                Some((g.read_record(&device), g.reads_per_sec, g.read_burst))
-            }
+            | "/v1/groups/ds" => Some((g.read_record(&device), g.reads_per_sec, g.read_burst)),
             // Anything a link opens has its own, smaller budget per account (D-0071), shared by
             // its devices: links are not guessable, but a leaked one should not be tried at speed.
             "/v1/groups/links/open" | "/v1/groups/join" | "/v1/groups/requests" => {

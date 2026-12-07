@@ -10,12 +10,14 @@ use gpui_kit::{
     Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{ChatKind, CoreError, Member, MessageBody, MessageItem, ReceiptTimes, Status, preview};
+use songbird_session::{
+    ChatKind, CoreError, Member, MessageBody, MessageItem, ReceiptTimes, Status, preview,
+};
 
 use super::rows::name;
 use super::view::Conversation;
 use crate::core::model::{model, run, send};
-use crate::design::time::{day_label, clock, full};
+use crate::design::time::{clock, day_label, full};
 use crate::design::{
     Icon, avatar, button, c, footnote, group, icon, look, muted, overlay, ring, row, search_field,
     section_title, text, toast,
@@ -49,7 +51,12 @@ fn fact(id: &'static str, title: &str, value: String, l: crate::design::Look) ->
         .items_center()
         .justify_between()
         .gap_3()
-        .child(text(title.to_owned(), dt::font::BODY_DESKTOP, 20., l.p.foreground))
+        .child(text(
+            title.to_owned(),
+            dt::font::BODY_DESKTOP,
+            20.,
+            l.p.foreground,
+        ))
         .child(text(value, dt::font::BODY_DESKTOP, 20., l.p.muted_foreground).whitespace_nowrap())
         .into_any_element()
 }
@@ -66,12 +73,23 @@ struct Forward {
 }
 
 /// Opens Forward to… for `messages`.
-pub(super) fn forward(messages: Vec<MessageItem>, conversation: WeakEntity<Conversation>, window: &mut Window, cx: &mut App) {
+pub(super) fn forward(
+    messages: Vec<MessageItem>,
+    conversation: WeakEntity<Conversation>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let view: AnyView = cx
         .new(|cx| {
             let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
             let subscription = cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify());
-            Forward { messages, chosen: Vec::new(), query, conversation, _subscription: subscription }
+            Forward {
+                messages,
+                chosen: Vec::new(),
+                query,
+                conversation,
+                _subscription: subscription,
+            }
         })
         .into();
     overlay::sheet("Forward to…", view, window, cx);
@@ -97,7 +115,9 @@ impl Forward {
         let messages: Vec<([u8; 16], [u8; 16])> = self.messages.iter().map(name).collect();
         let count = to.len();
         overlay::close_sheet(window, cx);
-        let _gone = self.conversation.update(cx, |this, cx| this.stop_selecting(cx));
+        let _gone = self
+            .conversation
+            .update(cx, |this, cx| this.stop_selecting(cx));
         send(
             cx,
             move |core| async move {
@@ -107,7 +127,14 @@ impl Forward {
                 Ok::<(), CoreError>(())
             },
             move |sent, cx| match sent {
-                Ok(()) => toast::show(if count == 1 { "Forwarded".to_owned() } else { format!("Forwarded to {count} chats") }, cx),
+                Ok(()) => toast::show(
+                    if count == 1 {
+                        "Forwarded".to_owned()
+                    } else {
+                        format!("Forwarded to {count} chats")
+                    },
+                    cx,
+                ),
                 Err(CoreError::Refused(why)) => toast::show(why, cx),
                 Err(e) => {
                     log::warn!("forwarding failed: {e}");
@@ -146,8 +173,15 @@ impl Render for Forward {
                     .items_center()
                     .justify_center()
                     .border_2()
-                    .border_color(c(if on { l.p.primary } else { l.p.muted_foreground }))
-                    .when(on, |el| el.bg(c(l.p.primary)).child(icon(Icon::Check, 14., l.p.primary_foreground)));
+                    .border_color(c(if on {
+                        l.p.primary
+                    } else {
+                        l.p.muted_foreground
+                    }))
+                    .when(on, |el| {
+                        el.bg(c(l.p.primary))
+                            .child(icon(Icon::Check, 14., l.p.primary_foreground))
+                    });
                 div()
                     .id(SharedString::from(format!("forward-{}", nav::hex(&id))))
                     .role(Role::ListBoxOption)
@@ -158,7 +192,9 @@ impl Render for Forward {
                     .focusable()
                     .tab_stop(true)
                     .focus_visible(move |s| s.shadow(ring(l)))
-                    .when(!off, |el| el.cursor_pointer().hover(move |s| s.bg(c(l.p.accent))))
+                    .when(!off, |el| {
+                        el.cursor_pointer().hover(move |s| s.bg(c(l.p.accent)))
+                    })
                     .when(off, |el| el.opacity(0.45))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx)))
                     .min_h(px(48.))
@@ -167,20 +203,33 @@ impl Render for Forward {
                     .items_center()
                     .gap_3()
                     .child(avatar(id, &title, 36., l, cx))
-                    .child(text(title, dt::font::BODY_DESKTOP, 20., l.p.foreground).flex_1().truncate())
+                    .child(
+                        text(title, dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                            .flex_1()
+                            .truncate(),
+                    )
                     .child(mark)
                     .into_any_element()
             })
             .collect();
         let chosen = self.chosen.len();
-        let label = if chosen == 0 { "Forward".to_owned() } else { format!("Forward to {chosen}") };
+        let label = if chosen == 0 {
+            "Forward".to_owned()
+        } else {
+            format!("Forward to {chosen}")
+        };
         div()
             .flex()
             .flex_col()
             .gap_2()
             .pb_2()
             .child(footnote("You can forward to up to 5 chats at a time.", l).mt_0())
-            .child(div().px_4().flex().child(search_field(&self.query, "Search chats", l)))
+            .child(
+                div()
+                    .px_4()
+                    .flex()
+                    .child(search_field(&self.query, "Search chats", l)),
+            )
             .child(
                 div()
                     .id("forward-chats")
@@ -189,7 +238,9 @@ impl Render for Forward {
                     .max_h(px(380.))
                     .overflow_y_scroll()
                     .children(rows)
-                    .when(count == 0, |el| el.child(div().px_4().py_3().child(muted("No chats found.", l)))),
+                    .when(count == 0, |el| {
+                        el.child(div().px_4().py_3().child(muted("No chats found.", l)))
+                    }),
             )
             .child(
                 div().px_4().pt_1().child(
@@ -237,7 +288,13 @@ pub(super) fn info(
                 cx.notify();
             },
         );
-        Info { message, group, members, names, receipts: None }
+        Info {
+            message,
+            group,
+            members,
+            names,
+            receipts: None,
+        }
     });
     overlay::sheet("Message info", view.into(), window, cx);
 }
@@ -272,7 +329,11 @@ impl Render for Info {
                     .line_clamp(4)
                     .child(SharedString::from(words_of(m))),
             );
-        let sent = if m.status == Status::Sending { "Not yet".to_owned() } else { sent_at(m.sent_ms) };
+        let sent = if m.status == Status::Sending {
+            "Not yet".to_owned()
+        } else {
+            sent_at(m.sent_ms)
+        };
         let mut body = div().flex().flex_col().pb_2().child(quote);
         let Some(receipts) = &self.receipts else {
             return body.child(div().px_4().pt_4().child(muted("Loading…", l)));
@@ -280,7 +341,9 @@ impl Render for Info {
         if m.status == Status::Failed {
             return body.child(
                 div().pt_4().child(group(
-                    [row("info-failed", "Not sent").subtitle("Press Retry under the message to try again").into_any_element()],
+                    [row("info-failed", "Not sent")
+                        .subtitle("Press Retry under the message to try again")
+                        .into_any_element()],
                     16.,
                     l,
                 )),
@@ -297,15 +360,38 @@ impl Render for Info {
             let reached = |s: Status| level as u8 >= s as u8;
             let mut rows = Vec::new();
             if r.and_then(|r| r.played_ms).is_some() || level == Status::Played {
-                rows.push(fact("info-played", "Played", at(r.and_then(|r| r.played_ms), true), l));
+                rows.push(fact(
+                    "info-played",
+                    "Played",
+                    at(r.and_then(|r| r.played_ms), true),
+                    l,
+                ));
             }
-            rows.push(fact("info-read", "Read", at(r.and_then(|r| r.read_ms), reached(Status::Read)), l));
-            rows.push(fact("info-delivered", "Delivered", at(r.and_then(|r| r.delivered_ms), reached(Status::Delivered)), l));
+            rows.push(fact(
+                "info-read",
+                "Read",
+                at(r.and_then(|r| r.read_ms), reached(Status::Read)),
+                l,
+            ));
+            rows.push(fact(
+                "info-delivered",
+                "Delivered",
+                at(r.and_then(|r| r.delivered_ms), reached(Status::Delivered)),
+                l,
+            ));
             rows.push(fact("info-sent", "Sent", sent, l));
             return body.child(div().pt_4().child(group(rows, 16., l)));
         }
-        body = body.child(div().pt_4().child(group([fact("info-sent", "Sent", sent.clone(), l)], 16., l)));
-        let person = |id: &str, account: [u8; 16], name: String, at: Option<String>, cx: &mut Context<Self>| {
+        body = body.child(div().pt_4().child(group(
+            [fact("info-sent", "Sent", sent.clone(), l)],
+            16.,
+            l,
+        )));
+        let person = |id: &str,
+                      account: [u8; 16],
+                      name: String,
+                      at: Option<String>,
+                      cx: &mut Context<Self>| {
             let said = match &at {
                 Some(at) => format!("{name}, {at}"),
                 None => format!("{name}, their devices may be off"),
@@ -328,16 +414,32 @@ impl Render for Info {
                         .flex_col()
                         .child(text(name, dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
                         .when(at.is_none(), |el| {
-                            el.child(text("Their devices may be off", dt::font::SMALL, 18., l.p.muted_foreground))
+                            el.child(text(
+                                "Their devices may be off",
+                                dt::font::SMALL,
+                                18.,
+                                l.p.muted_foreground,
+                            ))
                         }),
                 )
-                .children(at.map(|at| text(at, dt::font::BODY_DESKTOP, 20., l.p.muted_foreground).whitespace_nowrap()))
+                .children(at.map(|at| {
+                    text(at, dt::font::BODY_DESKTOP, 20., l.p.muted_foreground).whitespace_nowrap()
+                }))
                 .into_any_element()
         };
         let when = |ms: Option<u64>| Some(ms.map_or_else(|| "Earlier".to_owned(), sent_at));
-        let played: Vec<&ReceiptTimes> = receipts.iter().filter(|r| r.level == Status::Played).collect();
-        let read: Vec<&ReceiptTimes> = receipts.iter().filter(|r| r.level == Status::Read).collect();
-        let delivered: Vec<&ReceiptTimes> = receipts.iter().filter(|r| r.level == Status::Delivered).collect();
+        let played: Vec<&ReceiptTimes> = receipts
+            .iter()
+            .filter(|r| r.level == Status::Played)
+            .collect();
+        let read: Vec<&ReceiptTimes> = receipts
+            .iter()
+            .filter(|r| r.level == Status::Read)
+            .collect();
+        let delivered: Vec<&ReceiptTimes> = receipts
+            .iter()
+            .filter(|r| r.level == Status::Delivered)
+            .collect();
         let reached: Vec<[u8; 16]> = receipts.iter().map(|r| r.account).collect();
         let waiting: Vec<[u8; 16]> = self
             .members
@@ -346,16 +448,38 @@ impl Render for Info {
             .map(|p| p.account)
             .collect();
         if !played.is_empty() {
-            let rows: Vec<AnyElement> =
-                played.iter().map(|r| person("info-played", r.account, self.who(r.account), when(r.played_ms), cx)).collect();
-            body = body.child(section_title("Played by", l)).child(group(rows, 60., l));
+            let rows: Vec<AnyElement> = played
+                .iter()
+                .map(|r| {
+                    person(
+                        "info-played",
+                        r.account,
+                        self.who(r.account),
+                        when(r.played_ms),
+                        cx,
+                    )
+                })
+                .collect();
+            body = body
+                .child(section_title("Played by", l))
+                .child(group(rows, 60., l));
         }
         body = body.child(section_title("Read by", l));
         if read.is_empty() {
             body = body.child(footnote("Nobody has read it yet.", l).mt_0());
         } else {
-            let rows: Vec<AnyElement> =
-                read.iter().map(|r| person("info-read", r.account, self.who(r.account), when(r.read_ms), cx)).collect();
+            let rows: Vec<AnyElement> = read
+                .iter()
+                .map(|r| {
+                    person(
+                        "info-read",
+                        r.account,
+                        self.who(r.account),
+                        when(r.read_ms),
+                        cx,
+                    )
+                })
+                .collect();
             body = body.child(group(rows, 60., l));
         }
         body = body.child(section_title("Delivered to", l));
@@ -369,14 +493,26 @@ impl Render for Info {
         } else {
             let rows: Vec<AnyElement> = delivered
                 .iter()
-                .map(|r| person("info-delivered", r.account, self.who(r.account), when(r.delivered_ms), cx))
+                .map(|r| {
+                    person(
+                        "info-delivered",
+                        r.account,
+                        self.who(r.account),
+                        when(r.delivered_ms),
+                        cx,
+                    )
+                })
                 .collect();
             body = body.child(group(rows, 60., l));
         }
         if !waiting.is_empty() {
-            let rows: Vec<AnyElement> =
-                waiting.iter().map(|a| person("info-waiting", *a, self.who(*a), None, cx)).collect();
-            body = body.child(section_title("Not delivered yet", l)).child(group(rows, 60., l));
+            let rows: Vec<AnyElement> = waiting
+                .iter()
+                .map(|a| person("info-waiting", *a, self.who(*a), None, cx))
+                .collect();
+            body = body
+                .child(section_title("Not delivered yet", l))
+                .child(group(rows, 60., l));
         }
         body
     }
@@ -400,9 +536,18 @@ impl Conversation {
             .map(|m| (m.clone(), self.author_name(m.author, cx)))
             .collect();
         let conversation = cx.entity().downgrade();
-        let view: AnyView = cx.new(|_| Pinned { conversation, items }).into();
+        let view: AnyView = cx
+            .new(|_| Pinned {
+                conversation,
+                items,
+            })
+            .into();
         let count = self.pinned.len();
-        let title = if count == 1 { "1 pinned message".to_owned() } else { format!("{count} pinned messages") };
+        let title = if count == 1 {
+            "1 pinned message".to_owned()
+        } else {
+            format!("{count} pinned messages")
+        };
         overlay::sheet(title, view, window, cx);
     }
 }
@@ -434,7 +579,8 @@ impl Render for Pinned {
                     .hover(move |s| s.bg(c(l.p.accent)))
                     .on_click(move |_, window, cx| {
                         overlay::close_sheet(window, cx);
-                        let _gone = conversation.update(cx, |this, cx| this.reveal_message(target, cx));
+                        let _gone =
+                            conversation.update(cx, |this, cx| this.reveal_message(target, cx));
                     })
                     .px_4()
                     .py_2()
@@ -449,11 +595,19 @@ impl Render for Pinned {
                             .flex()
                             .flex_col()
                             .child(
-                                text(format!("{author} · {}", full(m.sent_ms)), dt::font::CAPTION, 16., l.p.muted_foreground)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .truncate(),
+                                text(
+                                    format!("{author} · {}", full(m.sent_ms)),
+                                    dt::font::CAPTION,
+                                    16.,
+                                    l.p.muted_foreground,
+                                )
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate(),
                             )
-                            .child(text(words, dt::font::BODY_DESKTOP, 20., l.p.foreground).line_clamp(2)),
+                            .child(
+                                text(words, dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                                    .line_clamp(2),
+                            ),
                     )
                     .into_any_element()
             })

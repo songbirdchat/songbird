@@ -72,7 +72,13 @@ fn chat_rows(
 }
 
 /// An empty page's state, with room around it.
-fn empty(glyph: Icon, heading: &'static str, sentence: &'static str, action: Option<AnyElement>, l: Look) -> AnyElement {
+fn empty(
+    glyph: Icon,
+    heading: &'static str,
+    sentence: &'static str,
+    action: Option<AnyElement>,
+    l: Look,
+) -> AnyElement {
     div()
         .min_h(px(360.))
         .flex()
@@ -115,8 +121,12 @@ impl Render for Archived {
         let open = self.nav.read(cx).chat;
         let (chats, keep) = {
             let app = self.model.read(cx);
-            let chats: Vec<ChatItem> =
-                app.chats.iter().filter(|c| model::in_archive(c)).cloned().collect();
+            let chats: Vec<ChatItem> = app
+                .chats
+                .iter()
+                .filter(|c| model::in_archive(c))
+                .cloned()
+                .collect();
             (chats, app.settings.keep_archived)
         };
         let actions = vec![
@@ -245,7 +255,9 @@ impl Requests {
         let head = div()
             .id(("request-open", k))
             .role(Role::Button)
-            .aria_label(SharedString::from(format!("{who}, {handle}, {when}. Opens the chat")))
+            .aria_label(SharedString::from(format!(
+                "{who}, {handle}, {when}. Opens the chat"
+            )))
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
@@ -370,8 +382,14 @@ fn confirm_report(id: [u8; 16], who: &str, reason: u8, window: &mut Window, cx: 
 impl Render for Requests {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
-        let chats: Vec<ChatItem> =
-            self.model.read(cx).chats.iter().filter(|c| c.request).cloned().collect();
+        let chats: Vec<ChatItem> = self
+            .model
+            .read(cx)
+            .chats
+            .iter()
+            .filter(|c| c.request)
+            .cloned()
+            .collect();
         let mut body = div().flex().flex_col();
         if chats.is_empty() {
             body = body.child(empty(
@@ -462,8 +480,14 @@ impl Render for Locked {
         let l = look(window, cx);
         let wide = crate::shell::root::is_wide(window);
         let open = self.nav.read(cx).chat;
-        let chats: Vec<ChatItem> =
-            self.model.read(cx).chats.iter().filter(|c| c.locked).cloned().collect();
+        let chats: Vec<ChatItem> = self
+            .model
+            .read(cx)
+            .chats
+            .iter()
+            .filter(|c| c.locked)
+            .cloned()
+            .collect();
         let body = if !self.open {
             div().child(empty(
                 Icon::Lock,
@@ -594,7 +618,8 @@ impl Lists {
             format!("List {name} created. Add chats to it from a chat's menu."),
             cx,
         );
-        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     /// One list: its name and how many chats it holds, then its tools.
@@ -649,45 +674,60 @@ impl Lists {
                         show(Filter::List(show_name.clone()), cx);
                         nav::pop_to_root(cx);
                     })
-                    .child(text(name.to_owned(), dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
+                    .child(
+                        text(name.to_owned(), dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                            .truncate(),
+                    )
                     .child(text(label, dt::font::SMALL, 18., l.p.muted_foreground)),
             )
             .child(
-                icon_btn(("list-up", index), Icon::ChevronUp, format!("Move {name} up"))
-                    .disabled(index == 0)
-                    .on_click(step(up, -1)),
+                icon_btn(
+                    ("list-up", index),
+                    Icon::ChevronUp,
+                    format!("Move {name} up"),
+                )
+                .disabled(index == 0)
+                .on_click(step(up, -1)),
             )
             .child(
-                icon_btn(("list-down", index), Icon::ChevronDown, format!("Move {name} down"))
-                    .disabled(index + 1 == count)
-                    .on_click(step(down, 1)),
+                icon_btn(
+                    ("list-down", index),
+                    Icon::ChevronDown,
+                    format!("Move {name} down"),
+                )
+                .disabled(index + 1 == count)
+                .on_click(step(down, 1)),
             )
             .child(
                 icon_btn(("list-rename", index), Icon::Edit, format!("Rename {name}"))
                     .on_click(move |_, window, cx| rename(&rename_from, window, cx)),
             )
             .child(
-                icon_btn(("list-delete", index), Icon::Trash, format!("Delete {name}"))
-                    .ink(l.p.destructive)
-                    .on_click(move |_, window, cx| {
-                        let gone = delete_name.clone();
-                        overlay::confirm(
-                            &format!("Delete the list \u{201C}{delete_name}\u{201D}?"),
-                            "The chats stay in Chats. Only the list goes.",
-                            "Delete list",
-                            window,
-                            cx,
-                            move |_, cx| {
-                                let name = gone.clone();
-                                change_settings(cx, "Couldn't delete the list", move |s| {
-                                    s.lists.retain(|l| *l != name);
-                                });
-                                relabel(&gone, None, cx);
-                                // The list's view has nothing to show any more.
-                                show(Filter::All, cx);
-                            },
-                        );
-                    }),
+                icon_btn(
+                    ("list-delete", index),
+                    Icon::Trash,
+                    format!("Delete {name}"),
+                )
+                .ink(l.p.destructive)
+                .on_click(move |_, window, cx| {
+                    let gone = delete_name.clone();
+                    overlay::confirm(
+                        &format!("Delete the list \u{201C}{delete_name}\u{201D}?"),
+                        "The chats stay in Chats. Only the list goes.",
+                        "Delete list",
+                        window,
+                        cx,
+                        move |_, cx| {
+                            let name = gone.clone();
+                            change_settings(cx, "Couldn't delete the list", move |s| {
+                                s.lists.retain(|l| *l != name);
+                            });
+                            relabel(&gone, None, cx);
+                            // The list's view has nothing to show any more.
+                            show(Filter::All, cx);
+                        },
+                    );
+                }),
             )
             .into_any_element()
     }
@@ -711,7 +751,10 @@ impl Render for Lists {
             (lists, counts)
         };
         let empty_name = self.input.read(cx).value().trim().is_empty();
-        let mut body = div().flex().flex_col().child(section_title("Your lists", l));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .child(section_title("Your lists", l));
         if lists.is_empty() {
             body = body.child(empty(
                 Icon::Filter,
@@ -833,12 +876,13 @@ impl Rename {
 impl Render for Rename {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
-        let mut body = div()
-            .px_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(field(&self.input, "List name", l));
+        let mut body =
+            div()
+                .px_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(field(&self.input, "List name", l));
         if let Some(problem) = &self.problem {
             body = body.child(small(problem.clone(), l).text_color(c(l.p.destructive)));
         }
@@ -867,8 +911,14 @@ mod tests {
     #[test]
     fn a_lists_name_is_short_and_one_of_a_kind() {
         let lists = vec!["Family".to_owned(), "Work".to_owned()];
-        assert_eq!(name_problem("", &lists, None), Some("Give the list a name."));
-        assert_eq!(name_problem("family", &lists, None), Some("That list already exists."));
+        assert_eq!(
+            name_problem("", &lists, None),
+            Some("Give the list a name.")
+        );
+        assert_eq!(
+            name_problem("family", &lists, None),
+            Some("That list already exists.")
+        );
         assert_eq!(name_problem("Family", &lists, Some("Family")), None);
         assert_eq!(name_problem("Club", &lists, None), None);
         assert!(name_problem(&"x".repeat(25), &lists, None).is_some());

@@ -2,7 +2,9 @@
 
 use gpui_kit::{AnyView, App, Window};
 
-use super::{appearance, broadcasts, chats, contacts, notifications, privacy, starred, storage, whatsapp};
+use super::{
+    appearance, broadcasts, chats, contacts, notifications, privacy, starred, storage, whatsapp,
+};
 use crate::you::Setting;
 
 pub fn page(setting: Setting, window: &mut Window, cx: &mut App) -> Option<AnyView> {

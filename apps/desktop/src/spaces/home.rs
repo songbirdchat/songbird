@@ -3,19 +3,21 @@
 //! Members; Leave space. And the pages it opens: Add group, Members, Invite members.
 
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Role, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Role, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{ChatItem, ChatKind, CoreError, GroupInfo, Member, Role as GroupRole};
 
-use super::list::{At, chat_line, home_key, list_box, list_row, read_spaces, space_mark, square_tile};
+use super::list::{
+    At, chat_line, home_key, list_box, list_row, read_spaces, space_mark, square_tile,
+};
 use crate::chats::{counted, key, sentence, shown_title};
 use crate::core::model::{AppModel, model as app_model, run};
 use crate::design::overlay;
 use crate::design::{
-    INSET_AVATAR, INSET_TILE, Icon, Look, avatar, button, c, footnote, group, icon_btn, look, muted,
-    row, said, section_title, spinner, toast,
+    INSET_AVATAR, INSET_TILE, Icon, Look, avatar, button, c, footnote, group, icon_btn, look,
+    muted, row, said, section_title, spinner, toast,
 };
 use crate::shell::nav;
 use crate::shell::page::page;
@@ -90,7 +92,10 @@ impl Home {
     }
 
     fn admin(&self) -> bool {
-        self.known.info.as_ref().is_some_and(|i| is_admin(i.my_role))
+        self.known
+            .info
+            .as_ref()
+            .is_some_and(|i| is_admin(i.my_role))
     }
 
     /// Leaves each of the space's groups the person is in, then the space.
@@ -103,7 +108,12 @@ impl Home {
         let space = self.space;
         let mine: Vec<[u8; 16]> = {
             let app = self.model.read(cx);
-            self.known.groups.iter().copied().filter(|g| app.chat(*g).is_some()).collect()
+            self.known
+                .groups
+                .iter()
+                .copied()
+                .filter(|g| app.chat(*g).is_some())
+                .collect()
         };
         run(
             cx,
@@ -147,7 +157,11 @@ impl Home {
         let admin = self.admin();
         let chats: Vec<([u8; 16], Option<ChatItem>)> = {
             let app = self.model.read(cx);
-            self.known.groups.iter().map(|g| (*g, app.chat(*g).cloned())).collect()
+            self.known
+                .groups
+                .iter()
+                .map(|g| (*g, app.chat(*g).cloned()))
+                .collect()
         };
         if chats.is_empty() && !admin {
             return footnote("No other groups yet.", l).into_any_element();
@@ -158,7 +172,16 @@ impl Home {
             .into_iter()
             .enumerate()
             .map(|(i, (id, chat))| match chat {
-                Some(chat) => chat_line(&chat, At { index: i, count, chosen: open == Some(id) }, l, cx),
+                Some(chat) => chat_line(
+                    &chat,
+                    At {
+                        index: i,
+                        count,
+                        chosen: open == Some(id),
+                    },
+                    l,
+                    cx,
+                ),
                 None => div()
                     .id(("space-stranger", key(&id)))
                     .role(Role::ListBoxOption)
@@ -178,7 +201,12 @@ impl Home {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(crate::design::text("A group you're not in", dt::font::BODY_DESKTOP, 20., l.p.foreground))
+                            .child(crate::design::text(
+                                "A group you're not in",
+                                dt::font::BODY_DESKTOP,
+                                20.,
+                                l.p.foreground,
+                            ))
                             .child(crate::design::text(
                                 "Ask one of its admins to add you",
                                 dt::font::SMALL,
@@ -200,7 +228,11 @@ impl Home {
                 Some("Create a new group or add one you admin".into()),
                 None,
                 "Add group, create a new group or add one you admin".into(),
-                At { index: count - 1, count, chosen: false },
+                At {
+                    index: count - 1,
+                    count,
+                    chosen: false,
+                },
                 l,
                 move |_, window, cx| add_group(space, inside.clone(), me.clone(), window, cx),
             ));
@@ -224,10 +256,18 @@ impl Render for Home {
         let reduced = !self.model.read(cx).settings.animations;
         let groups = counted(self.known.groups.len(), "group", "groups");
         let summary = match &self.known.info {
-            Some(info) => format!("Space · {} · {groups}", counted(info.members.len(), "member", "members")),
+            Some(info) => format!(
+                "Space · {} · {groups}",
+                counted(info.members.len(), "member", "members")
+            ),
             None => format!("Space · {groups}"),
         };
-        let about = self.known.info.as_ref().map(|i| i.about.clone()).unwrap_or_default();
+        let about = self
+            .known
+            .info
+            .as_ref()
+            .map(|i| i.about.clone())
+            .unwrap_or_default();
         let mut head = div()
             .px_4()
             .pt_6()
@@ -260,7 +300,13 @@ impl Render for Home {
         }
         let mut body = div().flex().flex_col().child(head);
         if !self.known.loaded {
-            body = body.child(div().p_6().flex().justify_center().child(spinner(20., l, reduced)));
+            body = body.child(
+                div()
+                    .p_6()
+                    .flex()
+                    .justify_center()
+                    .child(spinner(20., l, reduced)),
+            );
             return page(home_key(&space), title, Vec::new(), body, window, cx);
         }
         // Announcements: the space's own group.
@@ -270,16 +316,22 @@ impl Render for Home {
             } else {
                 chat.preview.clone()
             };
-            let mut r = row("space-announcements", "Announcements").subtitle(line).tile(Icon::Megaphone);
+            let mut r = row("space-announcements", "Announcements")
+                .subtitle(line)
+                .tile(Icon::Megaphone);
             if chat.unread > 0 {
                 r = r.value(counted(chat.unread as usize, "unread", "unread"));
             }
-            r.on_click(move |_, _, cx| nav::open_chat(space, cx)).into_any_element()
+            r.on_click(move |_, _, cx| nav::open_chat(space, cx))
+                .into_any_element()
         });
         body = body
             .child(section_title("Announcements", l))
             .children(announce.map(|a| group(vec![a], INSET_TILE, l)))
-            .child(footnote("Everyone in the space gets announcements. Only admins post.", l))
+            .child(footnote(
+                "Everyone in the space gets announcements. Only admins post.",
+                l,
+            ))
             .child(section_title("Groups in this space", l))
             .child(self.groups(l, cx));
         // Invite members and Members.
@@ -295,7 +347,9 @@ impl Render for Home {
                         .subtitle("Share a link to the space")
                         .tile(Icon::Link)
                         .chevron()
-                        .on_click(move |_, _, cx| invite(space, name.clone(), made.clone(), may, approval, cx))
+                        .on_click(move |_, _, cx| {
+                            invite(space, name.clone(), made.clone(), may, approval, cx)
+                        })
                         .into_any_element(),
                 );
             }
@@ -305,7 +359,9 @@ impl Render for Home {
                 row("space-members", "Members")
                     .tile(Icon::Users)
                     .value(info.members.len().to_string())
-                    .on_click(move |_, _, cx| members_page(space, name.clone(), members.clone(), cx))
+                    .on_click(move |_, _, cx| {
+                        members_page(space, name.clone(), members.clone(), cx)
+                    })
                     .into_any_element(),
             );
         }
@@ -364,9 +420,15 @@ fn add_group(
 ) {
     let view = cx.new(|cx| {
         let chats = app_model(cx).read(cx).chats.clone();
-        let announcements: Vec<[u8; 16]> =
-            chats.iter().filter(|c| c.kind == ChatKind::Announcement).map(|c| c.id).collect();
-        let groups: Vec<ChatItem> = chats.into_iter().filter(|c| c.kind == ChatKind::Group).collect();
+        let announcements: Vec<[u8; 16]> = chats
+            .iter()
+            .filter(|c| c.kind == ChatKind::Announcement)
+            .map(|c| c.id)
+            .collect();
+        let groups: Vec<ChatItem> = chats
+            .into_iter()
+            .filter(|c| c.kind == ChatKind::Group)
+            .collect();
         run(
             cx,
             move |core| async move {
@@ -422,7 +484,8 @@ impl AddGroup {
                         toast::show("Group added", cx);
                         super::list::changed(cx);
                         let _gone = home.update(cx, |home, cx| home.load(cx));
-                        let _closed = handle.update(cx, |_, window, cx| overlay::close_sheet(window, cx));
+                        let _closed =
+                            handle.update(cx, |_, window, cx| overlay::close_sheet(window, cx));
                     }
                     Err(e) => toast::show(sentence(&e.to_string()), cx),
                 }
@@ -451,10 +514,19 @@ impl Render for AddGroup {
             .child(section_title("Groups you admin", l));
         match &self.candidates {
             None => {
-                body = body.child(div().p_6().flex().justify_center().child(spinner(20., l, reduced)));
+                body = body.child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .justify_center()
+                        .child(spinner(20., l, reduced)),
+                );
             }
             Some(found) if found.is_empty() => {
-                body = body.child(footnote("Groups you admin that aren't in a space show here.", l));
+                body = body.child(footnote(
+                    "Groups you admin that aren't in a space show here.",
+                    l,
+                ));
             }
             Some(found) => {
                 let rows: Vec<AnyElement> = found
@@ -465,7 +537,9 @@ impl Render for AddGroup {
                         row(("add-group", key(&id)), title.clone())
                             .lead(avatar(id, &title, 36., l, cx))
                             .disabled(self.adding)
-                            .on_click(cx.listener(move |this, _, window, cx| this.add(id, window, cx)))
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.add(id, window, cx)),
+                            )
                             .into_any_element()
                     })
                     .collect();
@@ -494,7 +568,11 @@ fn members_page(space: [u8; 16], title: String, mut members: Vec<Member>, cx: &m
             .then(b.role.cmp(&a.role))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    let view = cx.new(|_| Members { space, title, members });
+    let view = cx.new(|_| Members {
+        space,
+        title,
+        members,
+    });
     nav::push(format!("{}-members", home_key(&space)), view, cx);
 }
 
@@ -517,8 +595,16 @@ impl Render for Members {
             .iter()
             .map(|m| {
                 let account = m.account;
-                let shown = if m.me && !mine.trim().is_empty() { mine.clone() } else { m.name.clone() };
-                let name = if m.me { format!("{shown} (you)") } else { shown.clone() };
+                let shown = if m.me && !mine.trim().is_empty() {
+                    mine.clone()
+                } else {
+                    m.name.clone()
+                };
+                let name = if m.me {
+                    format!("{shown} (you)")
+                } else {
+                    shown.clone()
+                };
                 let mut r = row(("space-member", key(&account)), name)
                     .lead(avatar(account, &shown, 36., l, cx));
                 if let Some(word) = role_word(m.role) {
@@ -533,9 +619,15 @@ impl Render for Members {
         let body = div()
             .flex()
             .flex_col()
-            .child(section_title(counted(self.members.len(), "member", "members"), l))
+            .child(section_title(
+                counted(self.members.len(), "member", "members"),
+                l,
+            ))
             .child(group(rows, INSET_AVATAR, l))
-            .child(footnote(format!("Everyone in {} gets its announcements.", self.title), l));
+            .child(footnote(
+                format!("Everyone in {} gets its announcements.", self.title),
+                l,
+            ));
         page(
             format!("{}-members", home_key(&self.space)),
             "Members",
@@ -559,7 +651,14 @@ struct Invite {
     making: bool,
 }
 
-fn invite(space: [u8; 16], title: String, link: Option<String>, may_make: bool, approval: bool, cx: &mut App) {
+fn invite(
+    space: [u8; 16],
+    title: String,
+    link: Option<String>,
+    may_make: bool,
+    approval: bool,
+    cx: &mut App,
+) {
     let view = cx.new(|_| Invite {
         space,
         title,
@@ -601,16 +700,38 @@ impl Render for Invite {
         match self.link.clone() {
             Some(link) => {
                 let words = if self.approval {
-                    format!("Anyone with this link can ask to join \u{201C}{}\u{201D}. An admin approves who gets in.", self.title)
+                    format!(
+                        "Anyone with this link can ask to join \u{201C}{}\u{201D}. An admin approves who gets in.",
+                        self.title
+                    )
                 } else {
-                    format!("Anyone with this link can join \u{201C}{}\u{201D}.", self.title)
+                    format!(
+                        "Anyone with this link can join \u{201C}{}\u{201D}.",
+                        self.title
+                    )
                 };
                 let copied = link.clone();
                 body = body
-                    .child(said(words, dt::font::BODY_DESKTOP, 20., l.p.muted_foreground).text_center().max_w(px(420.)))
-                    .children(crate::design::qr::qr_code(&link, 200., "QR code of the space's invite link", l).map(
-                        |code| div().p_3().rounded(px(l.r.card)).bg(gpui_kit::white()).child(code),
-                    ))
+                    .child(
+                        said(words, dt::font::BODY_DESKTOP, 20., l.p.muted_foreground)
+                            .text_center()
+                            .max_w(px(420.)),
+                    )
+                    .children(
+                        crate::design::qr::qr_code(
+                            &link,
+                            200.,
+                            "QR code of the space's invite link",
+                            l,
+                        )
+                        .map(|code| {
+                            div()
+                                .p_3()
+                                .rounded(px(l.r.card))
+                                .bg(gpui_kit::white())
+                                .child(code)
+                        }),
+                    )
                     .child(
                         div()
                             .w_full()
@@ -619,12 +740,20 @@ impl Render for Invite {
                             .py_2()
                             .rounded(px(l.r.control))
                             .bg(c(l.p.muted))
-                            .child(said(link, dt::font::SMALL, 18., l.p.foreground).text_center().truncate()),
+                            .child(
+                                said(link, dt::font::SMALL, 18., l.p.foreground)
+                                    .text_center()
+                                    .truncate(),
+                            ),
                     )
-                    .child(button("space-copy-link", "Copy link").icon(Icon::Copy).on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                        toast::show("Link copied", cx);
-                    }));
+                    .child(
+                        button("space-copy-link", "Copy link")
+                            .icon(Icon::Copy)
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                                toast::show("Link copied", cx);
+                            }),
+                    );
             }
             None if self.may_make => {
                 body = body
@@ -654,6 +783,13 @@ impl Render for Invite {
                 ));
             }
         }
-        page(format!("{}-invite", home_key(&self.space)), "Invite members", Vec::new(), body, window, cx)
+        page(
+            format!("{}-invite", home_key(&self.space)),
+            "Invite members",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }

@@ -73,8 +73,14 @@ impl Core {
         let v: Value = answers::json(&s.net, "GET", "/v1/account/factors", None).await?;
         Ok(Factors {
             pin: v.get("pin").and_then(Value::as_bool).unwrap_or(false),
-            pin_locked_secs: v.get("pin_locked_secs").and_then(Value::as_u64).unwrap_or(0),
-            pin_unusable: v.get("pin_unusable").and_then(Value::as_bool).unwrap_or(false),
+            pin_locked_secs: v
+                .get("pin_locked_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            pin_unusable: v
+                .get("pin_unusable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             passkeys: v
                 .get("passkeys")
                 .and_then(Value::as_array)

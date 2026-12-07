@@ -30,14 +30,39 @@ const MAX_DOCUMENTS: usize = 10;
 /// Opens the attach menu for `chat` at `at`.
 pub fn menu(chat: [u8; 16], at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let items = vec![
-        overlay::item("Photos and videos", move |window, cx| pick(chat, Kind::Media, window, cx)).icon(Icon::Image),
-        overlay::item("Document", move |window, cx| pick(chat, Kind::Documents, window, cx)).icon(Icon::File),
-        overlay::item("View once", move |window, cx| pick(chat, Kind::Once, window, cx)).icon(Icon::Eye),
-        overlay::item("Location", move |window, cx| super::map::open_picker(chat, window, cx)).icon(Icon::MapPin).rule(),
-        overlay::item("Contact", move |window, cx| super::compose::contact(chat, window, cx)).icon(Icon::Contact),
-        overlay::item("Poll", move |window, cx| super::compose::poll(chat, window, cx)).icon(Icon::Poll),
-        overlay::item("Event", move |window, cx| super::compose::event(chat, window, cx)).icon(Icon::Calendar),
-        overlay::item("Sticker", move |window, cx| super::picker::open(chat, Point::default(), window, cx)).icon(Icon::Sticker),
+        overlay::item("Photos and videos", move |window, cx| {
+            pick(chat, Kind::Media, window, cx)
+        })
+        .icon(Icon::Image),
+        overlay::item("Document", move |window, cx| {
+            pick(chat, Kind::Documents, window, cx)
+        })
+        .icon(Icon::File),
+        overlay::item("View once", move |window, cx| {
+            pick(chat, Kind::Once, window, cx)
+        })
+        .icon(Icon::Eye),
+        overlay::item("Location", move |window, cx| {
+            super::map::open_picker(chat, window, cx)
+        })
+        .icon(Icon::MapPin)
+        .rule(),
+        overlay::item("Contact", move |window, cx| {
+            super::compose::contact(chat, window, cx)
+        })
+        .icon(Icon::Contact),
+        overlay::item("Poll", move |window, cx| {
+            super::compose::poll(chat, window, cx)
+        })
+        .icon(Icon::Poll),
+        overlay::item("Event", move |window, cx| {
+            super::compose::event(chat, window, cx)
+        })
+        .icon(Icon::Calendar),
+        overlay::item("Sticker", move |window, cx| {
+            super::picker::open(chat, Point::default(), window, cx)
+        })
+        .icon(Icon::Sticker),
     ];
     // Above the button, clear of it: the composer sits at the window's foot. `at` is the
     // button's middle; the menu is about 290 points tall.
@@ -99,21 +124,32 @@ fn stage(chat: [u8; 16], paths: Vec<PathBuf>, kind: Kind, window: &mut Window, c
     let left_out = paths.len().saturating_sub(most);
     let picked: Vec<Picked> = paths.into_iter().take(most).map(Picked::of).collect();
     let hd = model(cx).read(cx).settings.hd_uploads;
-    let title = model(cx).read(cx).chat(chat).map(|c| c.title.clone()).unwrap_or_default();
+    let title = model(cx)
+        .read(cx)
+        .chat(chat)
+        .map(|c| c.title.clone())
+        .unwrap_or_default();
     let view = cx.new(|cx| {
         let caption = cx.new(|cx| InputState::new(window, cx).placeholder("Add a caption"));
-        cx.subscribe_in(&caption, window, |this: &mut Stage, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.send(window, cx);
-            }
-        })
+        cx.subscribe_in(
+            &caption,
+            window,
+            |this: &mut Stage, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.send(window, cx);
+                }
+            },
+        )
         .detach();
         // Small previews of the pictures, made off the main thread.
         for (i, p) in picked.iter().enumerate() {
             if p.is_picture() && p.refused.is_none() {
                 let path = p.path.clone();
                 cx.spawn(async move |this, cx| {
-                    let preview = cx.background_executor().spawn(async move { thumbnail(&path) }).await;
+                    let preview = cx
+                        .background_executor()
+                        .spawn(async move { thumbnail(&path) })
+                        .await;
                     if let Some(preview) = preview {
                         let _gone = this.update(cx, |this: &mut Stage, cx| {
                             this.previews.insert(i, preview);
@@ -125,10 +161,24 @@ fn stage(chat: [u8; 16], paths: Vec<PathBuf>, kind: Kind, window: &mut Window, c
             }
         }
         let once = kind == Kind::Once;
-        Stage { chat, picked, previews: HashMap::new(), caption, hd, once, documents, left_out, sending: false }
+        Stage {
+            chat,
+            picked,
+            previews: HashMap::new(),
+            caption,
+            hd,
+            once,
+            documents,
+            left_out,
+            sending: false,
+        }
     });
     let focus = view.read(cx).caption.clone();
-    let heading = if title.is_empty() { "Send".to_owned() } else { format!("Send to {title}") };
+    let heading = if title.is_empty() {
+        "Send".to_owned()
+    } else {
+        format!("Send to {title}")
+    };
     overlay::sheet_wide(heading, view.into(), 480., window, cx);
     focus.update(cx, |state, cx| state.focus(window, cx));
 }
@@ -159,7 +209,9 @@ impl Stage {
 
     /// One photo or video, the only thing that can be sent to be seen once.
     fn can_be_once(&self) -> bool {
-        !self.documents && self.picked.len() == 1 && self.sendable().all(|p| p.is_picture() || p.is_video())
+        !self.documents
+            && self.picked.len() == 1
+            && self.sendable().all(|p| p.is_picture() || p.is_video())
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -176,7 +228,12 @@ impl Stage {
         cx.spawn(async move |_, cx| {
             let prepared: Vec<OutgoingFile> = cx
                 .background_executor()
-                .spawn(async move { chosen.iter().filter_map(|p| files::outgoing(p, hd, documents)).collect() })
+                .spawn(async move {
+                    chosen
+                        .iter()
+                        .filter_map(|p| files::outgoing(p, hd, documents))
+                        .collect()
+                })
                 .await;
             cx.update(|cx| {
                 if prepared.is_empty() {
@@ -224,7 +281,11 @@ impl Render for Stage {
                     .flex_none()
                     .rounded(px(l.r.small))
                     .overflow_hidden()
-                    .child(img(Arc::clone(preview)).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        img(Arc::clone(preview))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
                     .into_any_element(),
                 None => div()
                     .size(px(44.))
@@ -253,7 +314,11 @@ impl Render for Stage {
                     let as_what = if self.documents {
                         "Document".to_owned()
                     } else if p.is_picture() {
-                        if self.hd { "Photo, HD".to_owned() } else { "Photo".to_owned() }
+                        if self.hd {
+                            "Photo, HD".to_owned()
+                        } else {
+                            "Photo".to_owned()
+                        }
                     } else {
                         files::kind(p.mime, &p.name)
                     };
@@ -277,8 +342,20 @@ impl Render for Stage {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(text(p.name.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
-                        .child(text(under, dt::font::SMALL, 18., if bad { l.p.destructive } else { l.p.muted_foreground })),
+                        .child(
+                            text(p.name.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                                .truncate(),
+                        )
+                        .child(text(
+                            under,
+                            dt::font::SMALL,
+                            18.,
+                            if bad {
+                                l.p.destructive
+                            } else {
+                                l.p.muted_foreground
+                            },
+                        )),
                 )
                 .into_any_element()
         });
@@ -329,23 +406,37 @@ impl Render for Stage {
                     .child(div().flex().flex_col().children(rows)),
             )
             .when(self.left_out > 0, |el| {
-                let most = if self.documents { MAX_DOCUMENTS } else { MAX_ALBUM };
+                let most = if self.documents {
+                    MAX_DOCUMENTS
+                } else {
+                    MAX_ALBUM
+                };
                 el.child(crate::design::said(
-                    format!("Only {most} go at once: {} more were left out.", self.left_out),
+                    format!(
+                        "Only {most} go at once: {} more were left out.",
+                        self.left_out
+                    ),
                     dt::font::SMALL,
                     18.,
                     l.p.destructive,
                 ))
             })
-            .when(!self.once, |el| el.child(field(&self.caption, "Caption", l)))
-            .when(!options.is_empty(), |el| el.child(crate::design::group(options, crate::design::INSET_PLAIN, l).mx_0()))
+            .when(!self.once, |el| {
+                el.child(field(&self.caption, "Caption", l))
+            })
+            .when(!options.is_empty(), |el| {
+                el.child(crate::design::group(options, crate::design::INSET_PLAIN, l).mx_0())
+            })
             .child(footnote("Files and photos are end-to-end encrypted too.", l).mx_0())
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(button("stage-cancel", "Cancel").on_click(|_, window, cx| overlay::close_sheet(window, cx)))
+                    .child(
+                        button("stage-cancel", "Cancel")
+                            .on_click(|_, window, cx| overlay::close_sheet(window, cx)),
+                    )
                     .child(
                         button("stage-send", send_label)
                             .primary()

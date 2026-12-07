@@ -37,7 +37,10 @@ pub fn data_dir() -> PathBuf {
 pub fn endpoint() -> Endpoint {
     #[cfg(feature = "dev-tls")]
     if let Some(path) = std::env::var_os("SONGBIRD_DEV_ENDPOINT") {
-        match std::fs::read(&path).ok().and_then(|json| Endpoint::from_json(&json)) {
+        match std::fs::read(&path)
+            .ok()
+            .and_then(|json| Endpoint::from_json(&json))
+        {
             Some(endpoint) => return endpoint,
             None => log::error!("SONGBIRD_DEV_ENDPOINT doesn't name a readable endpoint.json"),
         }

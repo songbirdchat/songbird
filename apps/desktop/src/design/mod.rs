@@ -42,7 +42,9 @@ pub use controls::{chip, field, labelled_field, search_field, segmented, toggle,
 pub use icon::Icon;
 pub use look::{Look, c, h, look};
 pub use parts::*;
-pub use rows::{INSET_AVATAR, INSET_PLAIN, INSET_TILE, Row, footnote, group, icon_tile, row, section_title};
+pub use rows::{
+    INSET_AVATAR, INSET_PLAIN, INSET_TILE, Row, footnote, group, icon_tile, row, section_title,
+};
 
 use gpui_kit::Toggled;
 

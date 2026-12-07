@@ -52,7 +52,8 @@ pub fn install(window: AnyWindowHandle, cx: &mut App) {
         log::warn!("the driver's directory: {e}");
         return;
     }
-    cx.spawn(async move |cx| follow(dir, window, cx).await).detach();
+    cx.spawn(async move |cx| follow(dir, window, cx).await)
+        .detach();
 }
 
 fn report(dir: &Path, line: &str) {
@@ -71,19 +72,27 @@ async fn follow(dir: PathBuf, window: AnyWindowHandle, cx: &mut AsyncApp) {
     let mut done = std::fs::read_to_string(&commands).map_or(0, |all| all.lines().count());
     // The platform's tree is built once something reads it, as a screen reader would: read
     // it now, so the first command already finds the controls.
-    cx.background_executor().timer(Duration::from_millis(300)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(300))
+        .await;
     cx.update(|cx| {
         drop(platform::tree());
         frame(window, cx);
     });
     loop {
-        cx.background_executor().timer(Duration::from_millis(120)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(120))
+            .await;
         let Ok(all) = std::fs::read_to_string(&commands) else {
             continue;
         };
         let lines: Vec<&str> = all.lines().collect();
         // Only whole lines: a command still being written waits for its newline.
-        let whole = if all.ends_with('\n') { lines.len() } else { lines.len().saturating_sub(1) };
+        let whole = if all.ends_with('\n') {
+            lines.len()
+        } else {
+            lines.len().saturating_sub(1)
+        };
         while done < whole {
             let line = lines[done].trim().to_owned();
             done += 1;
@@ -92,16 +101,22 @@ async fn follow(dir: PathBuf, window: AnyWindowHandle, cx: &mut AsyncApp) {
             }
             let (verb, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
             // A chat's own window, once `desk window chat` chose it.
-            let window = cx.update(|cx| crate::desktop::driven_window(cx)).unwrap_or(window);
+            let window = cx
+                .update(|cx| crate::desktop::driven_window(cx))
+                .unwrap_or(window);
             let outcome = match verb {
                 "sleep" => {
                     let ms = rest.trim().parse().unwrap_or(300);
-                    cx.background_executor().timer(Duration::from_millis(ms)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(ms))
+                        .await;
                     "ok".to_owned()
                 }
                 "shot" => {
                     // Let what the last command changed arrive, then draw it.
-                    cx.background_executor().timer(Duration::from_millis(350)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(350))
+                        .await;
                     cx.update(|cx| frame(window, cx));
                     let path = dir.join(format!("{}.png", rest.trim()));
                     cx.update(|cx| shot(&path, window, cx))
@@ -109,7 +124,9 @@ async fn follow(dir: PathBuf, window: AnyWindowHandle, cx: &mut AsyncApp) {
                 _ => {
                     cx.update(|cx| frame(window, cx));
                     let outcome = cx.update(|cx| run(verb, rest, &dir, window, cx));
-                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
                     cx.update(|cx| frame(window, cx));
                     outcome
                 }
@@ -142,7 +159,9 @@ fn frame(window: AnyWindowHandle, cx: &mut App) {
 fn shot(path: &Path, window: AnyWindowHandle, cx: &mut App) -> String {
     let image = window.update(cx, |_, window, _| window.render_to_image());
     match image {
-        Ok(Ok(image)) => image.save(path).map_or_else(|e| e.to_string(), |()| "ok".to_owned()),
+        Ok(Ok(image)) => image
+            .save(path)
+            .map_or_else(|e| e.to_string(), |()| "ok".to_owned()),
         Ok(Err(e)) => e.to_string(),
         Err(e) => e.to_string(),
     }
@@ -157,7 +176,11 @@ fn shot(path: &Path, _window: AnyWindowHandle, _cx: &mut App) -> String {
 
 /// The mouse at `at`: moved there, and pressed and let go for a click.
 fn mouse(verb: &str, at: Point<Pixels>, window: AnyWindowHandle, cx: &mut App) -> String {
-    let button = if verb == "rclick" { MouseButton::Right } else { MouseButton::Left };
+    let button = if verb == "rclick" {
+        MouseButton::Right
+    } else {
+        MouseButton::Left
+    };
     let clicks = if verb == "dclick" { 2 } else { 1 };
     let done = window.update(cx, |_, window, cx| {
         window.dispatch_event(
@@ -193,7 +216,10 @@ fn mouse(verb: &str, at: Point<Pixels>, window: AnyWindowHandle, cx: &mut App) -
             );
         }
     });
-    done.map_or_else(|e| e.to_string(), |()| format!("at {:.0},{:.0}", f32::from(at.x), f32::from(at.y)))
+    done.map_or_else(
+        |e| e.to_string(),
+        |()| format!("at {:.0},{:.0}", f32::from(at.x), f32::from(at.y)),
+    )
 }
 
 /// The system this build runs on, for the keys a command names.
@@ -216,7 +242,9 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
             None => format!("nothing is named {}", rest.trim()),
         },
         "clickat" | "rclickat" => {
-            let mut parts = rest.split_whitespace().filter_map(|p| p.parse::<f32>().ok());
+            let mut parts = rest
+                .split_whitespace()
+                .filter_map(|p| p.parse::<f32>().ok());
             match (parts.next(), parts.next()) {
                 (Some(x), Some(y)) => mouse(
                     if verb == "clickat" { "click" } else { "rclick" },
@@ -228,7 +256,9 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
             }
         }
         "scroll" => {
-            let mut parts = rest.split_whitespace().filter_map(|p| p.parse::<f32>().ok());
+            let mut parts = rest
+                .split_whitespace()
+                .filter_map(|p| p.parse::<f32>().ok());
             match (parts.next(), parts.next(), parts.next()) {
                 (Some(x), Some(y), Some(down)) => {
                     let at = point(px(x), px(y));
@@ -250,7 +280,10 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
                             cx,
                         );
                     });
-                    done.map_or_else(|e| e.to_string(), |()| format!("scrolled {down:.0} at {x:.0},{y:.0}"))
+                    done.map_or_else(
+                        |e| e.to_string(),
+                        |()| format!("scrolled {down:.0} at {x:.0},{y:.0}"),
+                    )
                 }
                 _ => "scroll <x> <y> <points down>".to_owned(),
             }
@@ -261,7 +294,9 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
             };
             let paths: Vec<PathBuf> = rest.split_whitespace().map(PathBuf::from).collect();
             window
-                .update(cx, |_, window, cx| crate::rich::send_files(chat, paths, window, cx))
+                .update(cx, |_, window, cx| {
+                    crate::rich::send_files(chat, paths, window, cx)
+                })
                 .map_or_else(|e| e.to_string(), |()| "ok".to_owned())
         }
         "a11y" => {
@@ -314,9 +349,16 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
         "type" => {
             let typed = window.update(cx, |_, window, cx| {
                 for ch in rest.chars() {
-                    let key = if ch == ' ' { "space".to_owned() } else { ch.to_lowercase().to_string() };
+                    let key = if ch == ' ' {
+                        "space".to_owned()
+                    } else {
+                        ch.to_lowercase().to_string()
+                    };
                     let keystroke = Keystroke {
-                        modifiers: Modifiers { shift: ch.is_uppercase(), ..Modifiers::default() },
+                        modifiers: Modifiers {
+                            shift: ch.is_uppercase(),
+                            ..Modifiers::default()
+                        },
                         key,
                         key_char: Some(ch.to_string()),
                     };
@@ -375,7 +417,12 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
         }
         "chat" => {
             let wanted = rest.trim();
-            let found = model(cx).read(cx).chats.iter().find(|c| c.title == wanted).map(|c| c.id);
+            let found = model(cx)
+                .read(cx)
+                .chats
+                .iter()
+                .find(|c| c.title == wanted)
+                .map(|c| c.id);
             match found {
                 Some(chat) => {
                     nav::open_chat(chat, cx);
@@ -385,7 +432,9 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
             }
         }
         "size" => {
-            let mut parts = rest.split_whitespace().filter_map(|p| p.parse::<f32>().ok());
+            let mut parts = rest
+                .split_whitespace()
+                .filter_map(|p| p.parse::<f32>().ok());
             match (parts.next(), parts.next()) {
                 (Some(w), Some(h)) => window
                     .update(cx, |_, window, _| window.resize(size(px(w), px(h))))
@@ -467,7 +516,18 @@ mod platform {
                 children,
             )
         };
-        out.push(Node { frame, window, depth, role, label, title, value, selected, can_press, object });
+        out.push(Node {
+            frame,
+            window,
+            depth,
+            role,
+            label,
+            title,
+            value,
+            selected,
+            can_press,
+            object,
+        });
         if let Some(children) = children {
             for child in children.iter() {
                 walk(child, window, depth + 1, out);
@@ -484,7 +544,12 @@ mod platform {
         for window in app.windows().iter() {
             if let Some(view) = window.contentView() {
                 let frame = window.frame();
-                walk(Retained::into_super(Retained::into_super(view)).into(), frame, 0, &mut out);
+                walk(
+                    Retained::into_super(Retained::into_super(view)).into(),
+                    frame,
+                    0,
+                    &mut out,
+                );
             }
         }
         out
@@ -496,7 +561,11 @@ mod platform {
         for node in nodes() {
             out.push_str(&"  ".repeat(node.depth));
             out.push_str(&node.role);
-            for (key, value) in [("label", &node.label), ("title", &node.title), ("value", &node.value)] {
+            for (key, value) in [
+                ("label", &node.label),
+                ("title", &node.title),
+                ("value", &node.value),
+            ] {
                 if !value.is_empty() {
                     out.push_str(&format!(" {key}={value:?}"));
                 }

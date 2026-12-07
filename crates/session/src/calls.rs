@@ -133,7 +133,10 @@ pub trait CallMedia: Send + Sync + 'static {
     /// encrypted with the media too (a call link's is not: what it carries is sealed already).
     /// `low_data`: "Use less data for calls" (see [`Room::set_low_data`]), from the start.
     #[allow(clippy::type_complexity, reason = "a future of a room and its events")]
-    #[allow(clippy::too_many_arguments, reason = "the room, its keys and how to send")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the room, its keys and how to send"
+    )]
     fn join(
         &self,
         url: String,

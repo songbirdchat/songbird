@@ -69,8 +69,11 @@ pub fn note(d: BackupDestination) -> &'static str {
     }
 }
 
-pub const FREQUENCIES: [BackupFrequency; 3] =
-    [BackupFrequency::Daily, BackupFrequency::Weekly, BackupFrequency::Monthly];
+pub const FREQUENCIES: [BackupFrequency; 3] = [
+    BackupFrequency::Daily,
+    BackupFrequency::Weekly,
+    BackupFrequency::Monthly,
+];
 
 pub fn frequency(f: BackupFrequency) -> &'static str {
     match f {
@@ -115,7 +118,12 @@ pub fn thousands(n: u64) -> String {
 
 /// A bar filling as work is done; `fraction` from 0 to 1. A screen reader hears `label` and
 /// the percentage.
-pub fn progress_bar(id: impl Into<ElementId>, label: &str, fraction: f32, l: Look) -> Stateful<Div> {
+pub fn progress_bar(
+    id: impl Into<ElementId>,
+    label: &str,
+    fraction: f32,
+    l: Look,
+) -> Stateful<Div> {
     let fraction = fraction.clamp(0., 1.);
     let percent = (fraction * 100.).round();
     div()
@@ -178,7 +186,10 @@ pub fn format_key(typed: &str) -> String {
 /// The key's groups of four.
 pub fn key_groups(key: &str) -> Vec<String> {
     let symbols: Vec<char> = key_symbols(key).chars().collect();
-    symbols.chunks(4).map(|group| group.iter().collect()).collect()
+    symbols
+        .chunks(4)
+        .map(|group| group.iter().collect())
+        .collect()
 }
 
 /// How long a copied recovery key stays on the clipboard.

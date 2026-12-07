@@ -117,7 +117,11 @@ pub struct Shortcut {
 }
 
 /// Mark as read's key: Ctrl+Shift+U is the Unicode entry of Linux's input methods.
-const MARK_READ: &str = if cfg!(target_os = "linux") { "mod+shift+r" } else { "mod+shift+u" };
+const MARK_READ: &str = if cfg!(target_os = "linux") {
+    "mod+shift+r"
+} else {
+    "mod+shift+u"
+};
 
 const fn bound(
     label: &'static str,
@@ -125,30 +129,74 @@ const fn bound(
     group: Group,
     command: Command,
 ) -> Shortcut {
-    Shortcut { label, keys, group, command: Some(command) }
+    Shortcut {
+        label,
+        keys,
+        group,
+        command: Some(command),
+    }
 }
 
 const fn shown(label: &'static str, keys: &'static [&'static str], group: Group) -> Shortcut {
-    Shortcut { label, keys, group, command: None }
+    Shortcut {
+        label,
+        keys,
+        group,
+        command: None,
+    }
 }
 
 /// Every shortcut, in the cheat sheet's order.
 pub const SHORTCUTS: [Shortcut; 15] = [
-    bound("Jump to a chat, person or setting", &["mod+k"], Group::Chats, Command::JumpTo),
-    bound("Search chats", &["mod+f"], Group::Chats, Command::SearchChats),
+    bound(
+        "Jump to a chat, person or setting",
+        &["mod+k"],
+        Group::Chats,
+        Command::JumpTo,
+    ),
+    bound(
+        "Search chats",
+        &["mod+f"],
+        Group::Chats,
+        Command::SearchChats,
+    ),
     bound("New chat", &["mod+n"], Group::Chats, Command::NewChat),
-    bound("Mark as read", &[MARK_READ], Group::Chats, Command::MarkRead),
+    bound(
+        "Mark as read",
+        &[MARK_READ],
+        Group::Chats,
+        Command::MarkRead,
+    ),
     shown("Send a message", &["enter"], Group::Chats),
     shown("New line in a message", &["shift+enter"], Group::Chats),
-    bound("Next chat", &["mod+]", "ctrl+tab"], Group::Navigation, Command::NextChat),
-    bound("Previous chat", &["mod+[", "ctrl+shift+tab"], Group::Navigation, Command::PreviousChat),
+    bound(
+        "Next chat",
+        &["mod+]", "ctrl+tab"],
+        Group::Navigation,
+        Command::NextChat,
+    ),
+    bound(
+        "Previous chat",
+        &["mod+[", "ctrl+shift+tab"],
+        Group::Navigation,
+        Command::PreviousChat,
+    ),
     bound("Chats", &["mod+1"], Group::Navigation, Command::Chats),
     bound("Calls", &["mod+2"], Group::Navigation, Command::Calls),
     bound("Spaces", &["mod+3"], Group::Navigation, Command::Spaces),
     bound("You", &["mod+4"], Group::Navigation, Command::You),
     bound("Settings", &["mod+,"], Group::Navigation, Command::Settings),
-    bound("Keyboard shortcuts", &["mod+/"], Group::Help, Command::Shortcuts),
-    shown("Close this list, a sheet or a menu", &["escape"], Group::Help),
+    bound(
+        "Keyboard shortcuts",
+        &["mod+/"],
+        Group::Help,
+        Command::Shortcuts,
+    ),
+    shown(
+        "Close this list, a sheet or a menu",
+        &["escape"],
+        Group::Help,
+    ),
 ];
 
 /// The first key of `command`, NSH's way: what a menu and the palette print beside it.
@@ -164,7 +212,11 @@ pub fn key_of(command: Command) -> Option<&'static str> {
 /// "ctrl-shift-u" elsewhere.
 #[must_use]
 pub fn keystroke(keys: &str) -> String {
-    let modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
     keys.split('+')
         .map(|part| if part == "mod" { modifier } else { part })
         .collect::<Vec<_>>()
@@ -247,7 +299,11 @@ mod tests {
 
     #[test]
     fn keys_are_written_as_gpui_reads_them() {
-        let modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
         assert_eq!(keystroke("mod+k"), format!("{modifier}-k"));
         assert_eq!(keystroke("mod+shift+u"), format!("{modifier}-shift-u"));
         assert_eq!(keystroke("ctrl+shift+tab"), "ctrl-shift-tab");
@@ -274,7 +330,16 @@ mod tests {
     #[test]
     fn no_key_is_one_the_system_keeps() {
         let kept: &[&str] = if cfg!(target_os = "macos") {
-            &["cmd-q", "cmd-h", "alt-cmd-h", "cmd-w", "cmd-m", "ctrl-cmd-f", "cmd-space", "cmd-tab"]
+            &[
+                "cmd-q",
+                "cmd-h",
+                "alt-cmd-h",
+                "cmd-w",
+                "cmd-m",
+                "ctrl-cmd-f",
+                "cmd-space",
+                "cmd-tab",
+            ]
         } else if cfg!(target_os = "linux") {
             &["ctrl-q", "alt-f4", "f11", "ctrl-shift-u", "alt-tab"]
         } else {

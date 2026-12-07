@@ -13,18 +13,20 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Image, ImageSource, ObjectFit, Pixels, Point, Role, SharedString, Window,
-    div, img, prelude::*, px,
+    App, AppContext as _, Context, Entity, Image, ImageSource, ObjectFit, Pixels, Point, Role,
+    SharedString, Window, div, img, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{BUILTIN_PACK_NAME, BUILTIN_STICKERS, Gif, MAX_GIF_QUERY, PackInfo, PackKind};
+use songbird_session::{
+    BUILTIN_PACK_NAME, BUILTIN_STICKERS, Gif, MAX_GIF_QUERY, PackInfo, PackKind,
+};
 
 use super::bubbles::{pressable, reduced};
 use super::store::store;
 use crate::core::model::{attempt, core, image_of, run};
 use crate::design::{
-    Icon, Look, button, c, empty_state, look, overlay, search_field, section_title, segmented, spinner, text,
-    toast,
+    Icon, Look, button, c, empty_state, look, overlay, search_field, section_title, segmented,
+    spinner, text, toast,
 };
 
 /// The sheet's width.
@@ -77,18 +79,26 @@ struct Picker {
 pub fn open(chat: [u8; 16], _at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search GIFs"));
-        cx.subscribe_in(&query, window, |this: &mut Picker, _, event: &InputEvent, _, cx| {
-            if let InputEvent::Change = event {
-                this.typed(cx);
-            }
-        })
+        cx.subscribe_in(
+            &query,
+            window,
+            |this: &mut Picker, _, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    this.typed(cx);
+                }
+            },
+        )
         .detach();
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search emoji"));
-        cx.subscribe_in(&find, window, |_: &mut Picker, _, event: &InputEvent, _, cx| {
-            if let InputEvent::Change = event {
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &find,
+            window,
+            |_: &mut Picker, _, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         let mut this = Picker {
             chat,
@@ -150,7 +160,9 @@ fn found(query: &str) -> Vec<&'static emojis::Emoji> {
     emojis::iter()
         .filter(|e| {
             let name = e.name().to_lowercase();
-            words.iter().all(|w| name.contains(w.as_str()) || e.shortcodes().any(|s| s.contains(w.as_str())))
+            words.iter().all(|w| {
+                name.contains(w.as_str()) || e.shortcodes().any(|s| s.contains(w.as_str()))
+            })
         })
         .take(MAX_FOUND)
         .collect()
@@ -204,7 +216,14 @@ impl Picker {
     fn search(&mut self, cx: &mut Context<Self>) {
         self.asked += 1;
         let asked = self.asked;
-        let query: String = self.query.read(cx).value().trim().chars().take(MAX_GIF_QUERY).collect();
+        let query: String = self
+            .query
+            .read(cx)
+            .value()
+            .trim()
+            .chars()
+            .take(MAX_GIF_QUERY)
+            .collect();
         self.gifs = Gifs::Loading;
         cx.notify();
         run(
@@ -215,7 +234,10 @@ impl Picker {
                     return;
                 }
                 this.gifs = match page {
-                    Ok(page) => Gifs::Shown { gifs: page.gifs, next: page.next },
+                    Ok(page) => Gifs::Shown {
+                        gifs: page.gifs,
+                        next: page.next,
+                    },
                     Err(e) => {
                         log::warn!("gifs: {e}");
                         Gifs::Failed
@@ -227,13 +249,25 @@ impl Picker {
     }
 
     fn more(&mut self, cx: &mut Context<Self>) {
-        let Gifs::Shown { next: Some(offset), .. } = self.gifs else { return };
+        let Gifs::Shown {
+            next: Some(offset), ..
+        } = self.gifs
+        else {
+            return;
+        };
         if self.more {
             return;
         }
         self.more = true;
         let asked = self.asked;
-        let query: String = self.query.read(cx).value().trim().chars().take(MAX_GIF_QUERY).collect();
+        let query: String = self
+            .query
+            .read(cx)
+            .value()
+            .trim()
+            .chars()
+            .take(MAX_GIF_QUERY)
+            .collect();
         cx.notify();
         run(
             cx,
@@ -244,7 +278,8 @@ impl Picker {
                     && let Ok(page) = page
                     && let Gifs::Shown { gifs, next } = &mut this.gifs
                 {
-                    let seen: std::collections::HashSet<String> = gifs.iter().map(|g| g.id.clone()).collect();
+                    let seen: std::collections::HashSet<String> =
+                        gifs.iter().map(|g| g.id.clone()).collect();
                     gifs.extend(page.gifs.into_iter().filter(|g| !seen.contains(&g.id)));
                     *next = page.next;
                 }
@@ -272,7 +307,13 @@ impl Picker {
         None
     }
 
-    fn sticker(&self, pack: Option<[u8; 16]>, object: u32, window: &mut Window, cx: &mut Context<Self>) {
+    fn sticker(
+        &self,
+        pack: Option<[u8; 16]>,
+        object: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let chat = self.chat;
         overlay::close_sheet(window, cx);
         attempt(cx, "Couldn't send the sticker.", move |core| async move {
@@ -288,12 +329,18 @@ impl Picker {
         let core = core(cx);
         let work = Arc::clone(&core);
         let task = core.spawn(async move {
-            let bytes = work.gif_file(path).await.map_err(|_| "The GIF couldn't be fetched.")?;
-            let file = super::files::photo(&bytes, "GIF.gif", true).ok_or("The GIF couldn't be fetched.")?;
-            work.send_files(chat, vec![file], String::new()).await.map_err(|e| {
-                log::warn!("send gif: {e}");
-                "Couldn't send the GIF."
-            })
+            let bytes = work
+                .gif_file(path)
+                .await
+                .map_err(|_| "The GIF couldn't be fetched.")?;
+            let file = super::files::photo(&bytes, "GIF.gif", true)
+                .ok_or("The GIF couldn't be fetched.")?;
+            work.send_files(chat, vec![file], String::new())
+                .await
+                .map_err(|e| {
+                    log::warn!("send gif: {e}");
+                    "Couldn't send the GIF."
+                })
         });
         cx.spawn(async move |_, cx| {
             if let Ok(Err(problem)) = task.await {
@@ -313,7 +360,12 @@ impl Picker {
 }
 
 /// A cell of a grid: pressable, its label read, the glyph or picture inside drawn only.
-fn cell(id: impl Into<SharedString>, label: impl Into<SharedString>, side: f32, l: Look) -> gpui_kit::Stateful<gpui_kit::Div> {
+fn cell(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    side: f32,
+    l: Look,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     pressable(id, Role::Button, label, l)
         .size(px(side))
         .flex()
@@ -329,25 +381,45 @@ impl Picker {
         let mut body = div().flex().flex_col().gap_1();
         let builtin = BUILTIN_STICKERS.iter().enumerate().map(|(i, emoji)| {
             let object = u32::try_from(i).unwrap_or_default();
-            cell(SharedString::from(format!("sticker-{i}")), format!("Sticker {emoji}"), STICKER, l)
-                .on_click(cx.listener(move |this, _, window, cx| this.sticker(None, object, window, cx)))
-                .child(text(*emoji, 56., 64., l.p.foreground))
-                .into_any_element()
+            cell(
+                SharedString::from(format!("sticker-{i}")),
+                format!("Sticker {emoji}"),
+                STICKER,
+                l,
+            )
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.sticker(None, object, window, cx)),
+            )
+            .child(text(*emoji, 56., 64., l.p.foreground))
+            .into_any_element()
         });
         body = body
             .child(section_title(BUILTIN_PACK_NAME, l))
             .child(div().px_4().flex().flex_wrap().gap_1().children(builtin));
         match &self.packs {
-            None => body = body.child(div().py_4().flex().justify_center().child(spinner(20., l, reduced(cx)))),
+            None => {
+                body = body.child(div().py_4().flex().justify_center().child(spinner(
+                    20.,
+                    l,
+                    reduced(cx),
+                )))
+            }
             Some(packs) => {
                 let packs: Vec<PackInfo> = packs
                     .iter()
-                    .filter(|p| matches!(p.kind, PackKind::Stickers | PackKind::Sounds) && !p.items.is_empty())
+                    .filter(|p| {
+                        matches!(p.kind, PackKind::Stickers | PackKind::Sounds)
+                            && !p.items.is_empty()
+                    })
                     .cloned()
                     .collect();
                 for pack in packs {
                     let sounds = pack.kind == PackKind::Sounds;
-                    let title = if sounds { format!("{} · sound stickers", pack.title) } else { pack.title.clone() };
+                    let title = if sounds {
+                        format!("{} · sound stickers", pack.title)
+                    } else {
+                        pack.title.clone()
+                    };
                     let id = pack.id;
                     let items = pack.items.iter().map(|item| {
                         let object = item.object;
@@ -356,22 +428,42 @@ impl Picker {
                         } else {
                             format!("Sticker {} from {}", item.emoji, pack.title)
                         };
-                        let art = if sounds { None } else { store(cx).update(cx, |s, cx| s.art(id, object, cx)) };
+                        let art = if sounds {
+                            None
+                        } else {
+                            store(cx).update(cx, |s, cx| s.art(id, object, cx))
+                        };
                         let inside = match art {
                             Some(art) => img(ImageSource::Image(art))
                                 .size(px(STICKER - 16.))
                                 .object_fit(ObjectFit::Contain)
                                 .into_any_element(),
-                            None => text(item.emoji.clone(), 44., 52., l.p.foreground).into_any_element(),
+                            None => text(item.emoji.clone(), 44., 52., l.p.foreground)
+                                .into_any_element(),
                         };
-                        cell(SharedString::from(format!("pack-{}-{object}", crate::shell::nav::hex(&id))), label, STICKER, l)
-                            .on_click(cx.listener(move |this, _, window, cx| this.sticker(Some(id), object, window, cx)))
-                            .child(inside)
-                            .into_any_element()
+                        cell(
+                            SharedString::from(format!(
+                                "pack-{}-{object}",
+                                crate::shell::nav::hex(&id)
+                            )),
+                            label,
+                            STICKER,
+                            l,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.sticker(Some(id), object, window, cx)
+                        }))
+                        .child(inside)
+                        .into_any_element()
                     });
-                    body = body
-                        .child(section_title(title, l))
-                        .child(div().px_4().flex().flex_wrap().gap_1().children(items.collect::<Vec<_>>()));
+                    body = body.child(section_title(title, l)).child(
+                        div()
+                            .px_4()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(items.collect::<Vec<_>>()),
+                    );
                 }
             }
         }
@@ -402,12 +494,18 @@ impl Picker {
                 Icon::WifiOff,
                 "GIFs couldn't be loaded",
                 "Try again in a moment.",
-                Some(button("gifs-retry", "Try again").small().on_click(cx.listener(|this, _, _, cx| this.search(cx))).into_any_element()),
+                Some(
+                    button("gifs-retry", "Try again")
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.search(cx)))
+                        .into_any_element(),
+                ),
                 l,
             )
             .into_any_element(),
             Gifs::Shown { gifs, .. } if gifs.is_empty() => {
-                empty_state(Icon::Search, "No GIFs found", "Try another word.", None, l).into_any_element()
+                empty_state(Icon::Search, "No GIFs found", "Try another word.", None, l)
+                    .into_any_element()
             }
             Gifs::Shown { gifs, next } => {
                 let gifs = gifs.clone();
@@ -415,36 +513,55 @@ impl Picker {
                 let count = gifs.len();
                 let tiles = gifs.into_iter().enumerate().map(|(i, gif)| {
                     #[allow(clippy::cast_precision_loss, reason = "a tile's shape")]
-                    let ratio = (gif.width.max(1) as f32 / gif.height.max(1) as f32).clamp(0.6, 1.8);
+                    let ratio =
+                        (gif.width.max(1) as f32 / gif.height.max(1) as f32).clamp(0.6, 1.8);
                     let still = self.still(&gif.still, cx);
                     let picture = match still {
-                        Some(still) => img(ImageSource::Image(still)).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+                        Some(still) => img(ImageSource::Image(still))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element(),
                         None => div().into_any_element(),
                     };
-                    pressable(SharedString::from(format!("gif-{}", gif.id)), Role::Button, "GIF", l)
-                        .aria_position_in_set(i + 1)
-                        .aria_size_of_set(count)
-                        .w(px(GIF_W))
-                        .h(px(GIF_W / ratio))
-                        .rounded(px(l.r.small))
-                        .overflow_hidden()
-                        .bg(c(l.p.secondary))
-                        .on_click(cx.listener(move |this, _, window, cx| this.gif(&gif, window, cx)))
-                        .child(picture)
-                        .into_any_element()
+                    pressable(
+                        SharedString::from(format!("gif-{}", gif.id)),
+                        Role::Button,
+                        "GIF",
+                        l,
+                    )
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(count)
+                    .w(px(GIF_W))
+                    .h(px(GIF_W / ratio))
+                    .rounded(px(l.r.small))
+                    .overflow_hidden()
+                    .bg(c(l.p.secondary))
+                    .on_click(cx.listener(move |this, _, window, cx| this.gif(&gif, window, cx)))
+                    .child(picture)
+                    .into_any_element()
                 });
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().px_4().flex().flex_wrap().gap_1().children(tiles.collect::<Vec<_>>()))
+                    .child(
+                        div()
+                            .px_4()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(tiles.collect::<Vec<_>>()),
+                    )
                     .when(has_next, |el| {
                         el.child(
                             div().flex().justify_center().child(
-                                button("gifs-more", if self.more { "Loading…" } else { "More GIFs" })
-                                    .small()
-                                    .disabled(self.more)
-                                    .on_click(cx.listener(|this, _, _, cx| this.more(cx))),
+                                button(
+                                    "gifs-more",
+                                    if self.more { "Loading…" } else { "More GIFs" },
+                                )
+                                .small()
+                                .disabled(self.more)
+                                .on_click(cx.listener(|this, _, _, cx| this.more(cx))),
                             ),
                         )
                     })
@@ -467,8 +584,11 @@ impl Picker {
     fn emoji_tab(&mut self, l: Look, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let query = self.find.read(cx).value().to_string();
         let searching = !query.trim().is_empty();
-        let shown: Vec<&'static emojis::Emoji> =
-            if searching { found(&query) } else { self.group.emojis().collect() };
+        let shown: Vec<&'static emojis::Emoji> = if searching {
+            found(&query)
+        } else {
+            self.group.emojis().collect()
+        };
         let count = shown.len();
         let cells = shown.into_iter().enumerate().map(|(i, e)| {
             let glyph = e.as_str();
@@ -484,35 +604,50 @@ impl Picker {
         let group_tabs = groups.into_iter().enumerate().map(|(i, group)| {
             let on = !searching && group == self.group;
             let first = group.emojis().next().map_or("", emojis::Emoji::as_str);
-            pressable(SharedString::from(format!("emoji-group-{i}")), Role::Tab, group_name(group), l)
-                .aria_selected(on)
-                .aria_position_in_set(i + 1)
-                .aria_size_of_set(size)
-                .size(px(36.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(l.r.small))
-                .when(on, |el| el.bg(c(l.p.accent)))
-                .hover(move |s| s.bg(c(l.p.accent)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.group = group;
-                    this.find.update(cx, |s, cx| s.set_value("", window, cx));
-                    cx.notify();
-                }))
-                .child(text(first, 20., 24., l.p.foreground))
-                .into_any_element()
+            pressable(
+                SharedString::from(format!("emoji-group-{i}")),
+                Role::Tab,
+                group_name(group),
+                l,
+            )
+            .aria_selected(on)
+            .aria_position_in_set(i + 1)
+            .aria_size_of_set(size)
+            .size(px(36.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(l.r.small))
+            .when(on, |el| el.bg(c(l.p.accent)))
+            .hover(move |s| s.bg(c(l.p.accent)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.group = group;
+                this.find.update(cx, |s, cx| s.set_value("", window, cx));
+                cx.notify();
+            }))
+            .child(text(first, 20., 24., l.p.foreground))
+            .into_any_element()
         });
         let grid = if count == 0 {
-            empty_state(Icon::Search, "No emoji found", "Try another word.", None, l).into_any_element()
+            empty_state(Icon::Search, "No emoji found", "Try another word.", None, l)
+                .into_any_element()
         } else {
-            div().px_4().flex().flex_wrap().children(cells.collect::<Vec<_>>()).into_any_element()
+            div()
+                .px_4()
+                .flex()
+                .flex_wrap()
+                .children(cells.collect::<Vec<_>>())
+                .into_any_element()
         };
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().px_4().child(search_field(&self.find, "Search emoji", l)))
+            .child(
+                div()
+                    .px_4()
+                    .child(search_field(&self.find, "Search emoji", l)),
+            )
             .child(
                 div()
                     .id("emoji-groups")
@@ -523,7 +658,14 @@ impl Picker {
                     .gap_1()
                     .children(group_tabs.collect::<Vec<_>>()),
             )
-            .child(section_title(if searching { "Found" } else { group_name(self.group) }, l))
+            .child(section_title(
+                if searching {
+                    "Found"
+                } else {
+                    group_name(self.group)
+                },
+                l,
+            ))
             .child(grid)
             .into_any_element()
     }
@@ -553,7 +695,14 @@ impl Render for Picker {
             .flex_col()
             .gap_2()
             .text_size(px(dt::font::BODY_DESKTOP))
-            .child(div().px_4().child(segmented("picker-tabs", "Stickers, GIFs and emoji", &labels, chosen, l, choose)))
+            .child(div().px_4().child(segmented(
+                "picker-tabs",
+                "Stickers, GIFs and emoji",
+                &labels,
+                chosen,
+                l,
+                choose,
+            )))
             .child(
                 div()
                     .id("picker-body")
@@ -571,7 +720,11 @@ mod tests {
     #[test]
     fn emoji_are_found_by_every_word() {
         let hearts = found("red heart");
-        assert!(hearts.iter().any(|e| e.as_str() == "❤️"), "{:?}", hearts.iter().map(|e| e.name()).collect::<Vec<_>>());
+        assert!(
+            hearts.iter().any(|e| e.as_str() == "❤️"),
+            "{:?}",
+            hearts.iter().map(|e| e.name()).collect::<Vec<_>>()
+        );
         assert!(found("owl").iter().any(|e| e.as_str() == "🦉"));
         assert!(found("   ").is_empty());
         assert!(found("zzqqxx").is_empty());

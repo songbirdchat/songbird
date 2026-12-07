@@ -40,7 +40,12 @@ impl Clip {
 pub fn decode(bytes: Vec<u8>) -> Option<Clip> {
     let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut format = symphonia::default::get_probe()
-        .probe(&Hint::new(), stream, FormatOptions::default(), MetadataOptions::default())
+        .probe(
+            &Hint::new(),
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
         .ok()?;
     let track = format.default_track(TrackType::Audio)?;
     let id = track.id;
@@ -71,7 +76,11 @@ pub fn decode(bytes: Vec<u8>) -> Option<Clip> {
         frame.clear();
         decoded.copy_to_vec_interleaved(&mut frame);
         #[allow(clippy::cast_precision_loss, reason = "a handful of channels")]
-        samples.extend(frame.chunks_exact(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
+        samples.extend(
+            frame
+                .chunks_exact(channels)
+                .map(|f| f.iter().sum::<f32>() / channels as f32),
+        );
         if samples.len() > MAX_SECONDS * rate.max(1) as usize {
             break;
         }
@@ -79,7 +88,10 @@ pub fn decode(bytes: Vec<u8>) -> Option<Clip> {
     if samples.is_empty() || rate == 0 {
         return None;
     }
-    Some(Clip { samples: Arc::new(samples), rate })
+    Some(Clip {
+        samples: Arc::new(samples),
+        rate,
+    })
 }
 
 /// The clip `speed` times faster at the same pitch (speed above 1).
@@ -139,7 +151,10 @@ pub fn stretch(clip: &Clip, speed: f32) -> Clip {
         }
         natural = (best + hop_out).min(source.len() - window);
     }
-    Clip { samples: Arc::new(out), rate: clip.rate }
+    Clip {
+        samples: Arc::new(out),
+        rate: clip.rate,
+    }
 }
 
 struct Shared {
@@ -223,7 +238,10 @@ impl Player {
                 move |out: &mut [i16], _| {
                     let mut g = lock(&s);
                     for frame in out.chunks_mut(channels) {
-                        #[allow(clippy::cast_possible_truncation, reason = "clamped to the sample's range")]
+                        #[allow(
+                            clippy::cast_possible_truncation,
+                            reason = "clamped to the sample's range"
+                        )]
                         frame.fill((g.next().clamp(-1., 1.) * 32_767.) as i16);
                     }
                 },
@@ -253,7 +271,10 @@ impl Player {
         }
         .map_err(|e| log::warn!("sound output: {e}"))
         .ok()?;
-        stream.play().map_err(|e| log::warn!("sound output: {e}")).ok()?;
+        stream
+            .play()
+            .map_err(|e| log::warn!("sound output: {e}"))
+            .ok()?;
         Some(Self { stream, shared })
     }
 
@@ -305,11 +326,19 @@ mod tests {
     use super::*;
 
     fn tone(rate: u32, secs: f32, hz: f32) -> Clip {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "a test tone")]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a test tone"
+        )]
         let samples = (0..(rate as f32 * secs) as usize)
             .map(|i| (std::f32::consts::TAU * hz * i as f32 / rate as f32).sin() * 0.5)
             .collect();
-        Clip { samples: Arc::new(samples), rate }
+        Clip {
+            samples: Arc::new(samples),
+            rate,
+        }
     }
 
     #[test]
@@ -330,7 +359,11 @@ mod tests {
         let ratio = fast.secs() / clip.secs();
         assert!((0.45..0.55).contains(&ratio), "half as long, got {ratio}");
         // The pitch holds: the tone still crosses zero 440 times a second.
-        let crossings = fast.samples.windows(2).filter(|w| w[0] <= 0. && w[1] > 0.).count();
+        let crossings = fast
+            .samples
+            .windows(2)
+            .filter(|w| w[0] <= 0. && w[1] > 0.)
+            .count();
         #[allow(clippy::cast_precision_loss, reason = "a count")]
         let hz = crossings as f32 / fast.secs();
         assert!((200.0..240.0).contains(&hz), "220 Hz, got {hz}");

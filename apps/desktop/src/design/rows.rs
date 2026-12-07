@@ -183,9 +183,11 @@ pub fn icon_tile(glyph: Icon, l: Look) -> Div {
         .items_center()
         .justify_center();
     if l.m.icon_tile {
-        tile.rounded(px(l.r.small))
-            .bg(c(l.p.accent))
-            .child(icon(glyph, l.m.tile_glyph, l.p.primary))
+        tile.rounded(px(l.r.small)).bg(c(l.p.accent)).child(icon(
+            glyph,
+            l.m.tile_glyph,
+            l.p.primary,
+        ))
     } else {
         tile.child(icon(glyph, l.m.tile_glyph, l.p.foreground))
     }
@@ -241,7 +243,9 @@ impl RenderOnce for Row {
             ),
             Trailing::Switch(on) => Some(toggle_mark(on, self.disabled, l).into_any_element()),
             Trailing::Radio(on) => Some(radio_mark(on, l).into_any_element()),
-            Trailing::Check(on) => on.then(|| icon(Icon::Check, 18., l.p.primary).into_any_element()),
+            Trailing::Check(on) => {
+                on.then(|| icon(Icon::Check, 18., l.p.primary).into_any_element())
+            }
             Trailing::Custom(el) => Some(el),
         };
         let spoken = SharedString::from(spoken);
@@ -284,7 +288,10 @@ impl RenderOnce for Row {
                     text(self.title, dt::font::BODY_DESKTOP, 20., title_ink)
                         .when(self.disabled, |t| t.opacity(0.45)),
                 )
-                .children(self.subtitle.map(|s| text(s, dt::font::SMALL, 18., l.p.muted_foreground))),
+                .children(
+                    self.subtitle
+                        .map(|s| text(s, dt::font::SMALL, 18., l.p.muted_foreground)),
+                ),
         );
         el = el.children(trailing);
         if !pressable {
@@ -386,5 +393,7 @@ pub fn section_title(title: impl Into<SharedString>, l: Look) -> Stateful<Div> {
 /// The note under a group.
 #[must_use]
 pub fn footnote(note: impl Into<SharedString>, l: Look) -> Stateful<Div> {
-    said(note, dt::font::SMALL, 18., l.p.muted_foreground).mx_4().mt_2()
+    said(note, dt::font::SMALL, 18., l.p.muted_foreground)
+        .mx_4()
+        .mt_2()
 }

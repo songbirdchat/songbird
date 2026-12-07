@@ -50,16 +50,26 @@ fn members(list: &Broadcast, cx: &App) -> Vec<([u8; 16], String)> {
 
 /// The members' names, as a row's subtitle.
 fn names(list: &Broadcast, cx: &App) -> String {
-    let mut parts: Vec<String> = members(list, cx).into_iter().map(|(_, name)| name).collect();
+    let mut parts: Vec<String> = members(list, cx)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
     let missing = list.members.len().saturating_sub(parts.len());
     if missing > 0 {
-        parts.push(if missing == 1 { "1 other".to_owned() } else { format!("{missing} others") });
+        parts.push(if missing == 1 {
+            "1 other".to_owned()
+        } else {
+            format!("{missing} others")
+        });
     }
     parts.join(", ")
 }
 
 pub(super) fn page(cx: &mut App) -> AnyView {
-    cx.new(|cx| BroadcastLists { _model: cx.observe(&model(cx), |_, _, cx| cx.notify()) }).into()
+    cx.new(|cx| BroadcastLists {
+        _model: cx.observe(&model(cx), |_, _, cx| cx.notify()),
+    })
+    .into()
 }
 
 struct BroadcastLists {
@@ -115,9 +125,13 @@ impl Render for BroadcastLists {
                         .subtitle(sub)
                         .tile(Icon::Megaphone)
                         .trailing(
-                            icon_btn(SharedString::from(format!("{id}-delete")), Icon::Trash, format!("Delete {}", list.name))
-                                .ink(l.p.destructive)
-                                .on_click(move |_, window, cx| delete(gone.clone(), window, cx)),
+                            icon_btn(
+                                SharedString::from(format!("{id}-delete")),
+                                Icon::Trash,
+                                format!("Delete {}", list.name),
+                            )
+                            .ink(l.p.destructive)
+                            .on_click(move |_, window, cx| delete(gone.clone(), window, cx)),
                         )
                         .on_click(move |_, window, cx| send_sheet(send.clone(), window, cx))
                         .into_any_element()
@@ -139,7 +153,14 @@ impl Render for BroadcastLists {
                     l,
                 ));
         }
-        frame("broadcasts", "Broadcast lists", Vec::new(), body, window, cx)
+        frame(
+            "broadcasts",
+            "Broadcast lists",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -157,13 +178,25 @@ struct Send {
 fn send_sheet(list: Broadcast, window: &mut Window, cx: &mut App) {
     let title = list.name.clone();
     let view = cx.new(|cx| {
-        let draft = cx.new(|cx| TextareaState::new(window, cx).placeholder("Message").auto_grow(3, 10));
-        let subscriptions = vec![cx.subscribe(&draft, |_: &mut Send, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })];
-        Send { list, draft, busy: false, _subscriptions: subscriptions }
+        let draft = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Message")
+                .auto_grow(3, 10)
+        });
+        let subscriptions =
+            vec![
+                cx.subscribe(&draft, |_: &mut Send, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+            ];
+        Send {
+            list,
+            draft,
+            busy: false,
+            _subscriptions: subscriptions,
+        }
     });
     overlay::sheet(title, view.clone().into(), window, cx);
     // The sheet takes the keyboard as it opens; the message field takes it from there.
@@ -189,13 +222,17 @@ impl Send {
                 match answer {
                     Ok((sent, skipped)) => {
                         let said = match (sent, skipped) {
-                            (0, _) => "No one got it: no one on the list has saved you as a contact yet".to_owned(),
+                            (0, _) => {
+                                "No one got it: no one on the list has saved you as a contact yet"
+                                    .to_owned()
+                            }
                             (1, 0) => "Sent to 1 person".to_owned(),
                             (n, 0) => format!("Sent to {n} people"),
                             (n, k) => format!("Sent to {n}; {k} haven't saved you as a contact"),
                         };
                         toast::show(said, cx);
-                        let _closed = handle.update(cx, |_, window, cx| overlay::close_sheet(window, cx));
+                        let _closed =
+                            handle.update(cx, |_, window, cx| overlay::close_sheet(window, cx));
                     }
                     Err(e) => toast::show(e.to_string(), cx),
                 }
@@ -226,18 +263,32 @@ impl Render for Send {
                     .border_1()
                     .border_color(c(l.p.input))
                     .text_size(px(dt::font::BODY_DESKTOP))
-                    .child(Textarea::new(&self.draft).appearance(false).aria_label("Message")),
+                    .child(
+                        Textarea::new(&self.draft)
+                            .appearance(false)
+                            .aria_label("Message"),
+                    ),
             )
             .child(
                 div().px_4().flex().child(
-                    button("send-broadcast", if self.busy { "Sending…" } else { "Send to each person" })
-                        .primary()
-                        .full()
-                        .disabled(empty || self.busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    button(
+                        "send-broadcast",
+                        if self.busy {
+                            "Sending…"
+                        } else {
+                            "Send to each person"
+                        },
+                    )
+                    .primary()
+                    .full()
+                    .disabled(empty || self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 ),
             )
-            .child(footnote("Each person gets it in your chat with them, as if you wrote to them alone.", l))
+            .child(footnote(
+                "Each person gets it in your chat with them, as if you wrote to them alone.",
+                l,
+            ))
     }
 }
 
@@ -277,7 +328,12 @@ impl NewList {
             cx.observe(&model(cx), |_, _, cx| cx.notify()),
         ];
         name.update(cx, |input, cx| input.focus(window, cx));
-        Self { name, query, picked: Vec::new(), _subscriptions: subscriptions }
+        Self {
+            name,
+            query,
+            picked: Vec::new(),
+            _subscriptions: subscriptions,
+        }
     }
 
     fn ready(&self, cx: &App) -> bool {
@@ -298,7 +354,9 @@ impl NewList {
             return;
         }
         let mut id = [0u8; 8];
-        if aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut id).is_err() {
+        if aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut id)
+            .is_err()
+        {
             toast::show("Couldn't make the list. Try again.", cx);
             return;
         }
@@ -357,8 +415,12 @@ impl Render for NewList {
                         .into_any_element()
                 })
                 .collect();
-            body = body
-                .child(div().px_4().pb_2().flex().child(search_field(&self.query, "Search", l)))
+            body =
+                body.child(div().px_4().pb_2().flex().child(search_field(
+                    &self.query,
+                    "Search",
+                    l,
+                )))
                 .child(if rows.is_empty() {
                     empty_state(Icon::Users, "No one found", "Try another name.", None, l)
                 } else {
@@ -368,7 +430,11 @@ impl Render for NewList {
                     div().px_4().pt_6().flex().child(
                         button(
                             "create-broadcast",
-                            if n < 2 { "Choose at least 2 people".to_owned() } else { format!("Create with {n} people") },
+                            if n < 2 {
+                                "Choose at least 2 people".to_owned()
+                            } else {
+                                format!("Create with {n} people")
+                            },
                         )
                         .primary()
                         .full()
@@ -377,7 +443,14 @@ impl Render for NewList {
                     ),
                 );
         }
-        frame("new-broadcast", "New broadcast list", Vec::new(), body, window, cx)
+        frame(
+            "new-broadcast",
+            "New broadcast list",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 

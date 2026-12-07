@@ -558,7 +558,10 @@ mod tests {
         assert!(!needs_reply(&mine));
         let chats = vec![theirs, muted, mention, mine];
         let wide = inbox(&chats, &Filter::All, false, true, false);
-        assert_eq!(wide.needs.iter().map(|c| c.id[0]).collect::<Vec<_>>(), vec![3, 1]);
+        assert_eq!(
+            wide.needs.iter().map(|c| c.id[0]).collect::<Vec<_>>(),
+            vec![3, 1]
+        );
         let narrow = inbox(&chats, &Filter::All, false, false, false);
         assert!(narrow.needs.is_empty());
         assert_eq!(narrow.recent.len(), 4);
@@ -595,18 +598,30 @@ mod tests {
         group.last_author = "Ana".into();
         assert_eq!(
             preview(&group, false, false),
-            Preview::Message { prefix: "Ana: ".into(), text: "Hello".into() }
+            Preview::Message {
+                prefix: "Ana: ".into(),
+                text: "Hello".into()
+            }
         );
         group.draft = "On my".into();
-        assert_eq!(preview(&group, false, false), Preview::Draft("On my".into()));
+        assert_eq!(
+            preview(&group, false, false),
+            Preview::Draft("On my".into())
+        );
         // The open chat's draft is in its composer.
-        assert!(matches!(preview(&group, false, true), Preview::Message { .. }));
+        assert!(matches!(
+            preview(&group, false, true),
+            Preview::Message { .. }
+        ));
         assert_eq!(preview(&group, true, false), Preview::Typing);
         group.last_mine = true;
         group.draft.clear();
         assert_eq!(
             preview(&group, false, false),
-            Preview::Message { prefix: "You: ".into(), text: "Hello".into() }
+            Preview::Message {
+                prefix: "You: ".into(),
+                text: "Hello".into()
+            }
         );
     }
 

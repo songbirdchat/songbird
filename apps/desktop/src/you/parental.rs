@@ -99,9 +99,11 @@ impl Render for Parental {
                             l,
                         ));
                 } else {
-                    body = body
-                        .child(section_title("This account", l))
-                        .child(group(lines, INSET_PLAIN, l));
+                    body = body.child(section_title("This account", l)).child(group(
+                        lines,
+                        INSET_PLAIN,
+                        l,
+                    ));
                 }
             }
         }
@@ -137,6 +139,13 @@ impl Render for Parental {
                 "Set it up, change the rules or approve a contact on your phones: open Songbird there, then You, then Parental controls. The two phones scan each other's codes, and the link stays on them.",
                 l,
             )));
-        page("Parental controls", "Parental controls", Vec::new(), body, window, cx)
+        page(
+            "Parental controls",
+            "Parental controls",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }

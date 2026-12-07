@@ -945,7 +945,10 @@ impl SongbirdCore {
     /// the web form on songbird.chat; PROTOCOL §1.1), or `None` when it isn't one. Set it as
     /// `CoreConfig.proxy` to send every connection through that proxy.
     #[must_use]
-    #[allow(clippy::needless_pass_by_value, reason = "BoltFFI hands strings over owned")]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "BoltFFI hands strings over owned"
+    )]
     pub fn proxy_address(link: String) -> Option<String> {
         songbird_session::proxy_address(&link)
     }

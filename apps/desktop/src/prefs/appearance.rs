@@ -23,17 +23,39 @@ use crate::shell::page::page as frame;
 
 /// The icons, in the setting's order; the first is the main one.
 const ICONS: [(&str, &[u8]); 4] = [
-    ("Songbird", include_bytes!("../../assets/icon/songbird-512.png")),
+    (
+        "Songbird",
+        include_bytes!("../../assets/icon/songbird-512.png"),
+    ),
     ("Night", include_bytes!("../../assets/icon/night-512.png")),
     ("Paper", include_bytes!("../../assets/icon/paper-512.png")),
-    ("Lavender", include_bytes!("../../assets/icon/lavender-512.png")),
+    (
+        "Lavender",
+        include_bytes!("../../assets/icon/lavender-512.png"),
+    ),
 ];
 
 const THEMES: [(ThemeChoice, &str, &str); 4] = [
-    (ThemeChoice::System, "System", "Follows your computer's light or dark setting."),
-    (ThemeChoice::Light, "Light", "Always light, whatever your computer uses."),
-    (ThemeChoice::Dark, "Dark", "Always dark, easier on the eyes at night."),
-    (ThemeChoice::HighContrast, "High contrast", "Stronger text, borders and colours, in light or dark."),
+    (
+        ThemeChoice::System,
+        "System",
+        "Follows your computer's light or dark setting.",
+    ),
+    (
+        ThemeChoice::Light,
+        "Light",
+        "Always light, whatever your computer uses.",
+    ),
+    (
+        ThemeChoice::Dark,
+        "Dark",
+        "Always dark, easier on the eyes at night.",
+    ),
+    (
+        ThemeChoice::HighContrast,
+        "High contrast",
+        "Stronger text, borders and colours, in light or dark.",
+    ),
 ];
 
 /// The icon the system shows now. A desktop starts with its bundle's icon, so the chosen one
@@ -56,7 +78,10 @@ pub(super) fn install(cx: &mut App) {
     let state = cx.new(|cx| {
         let model = model(cx);
         let subscription = cx.observe(&model, |this: &mut AppIcon, _, cx| this.follow(cx));
-        let mut this = AppIcon { shown: 0, _model: subscription };
+        let mut this = AppIcon {
+            shown: 0,
+            _model: subscription,
+        };
         this.follow(cx);
         this
     });
@@ -145,7 +170,10 @@ impl Appearance {
                 if ok {
                     change(cx, move |s| s.app_icon = i);
                 } else {
-                    toast::show("Your computer didn't change Songbird's icon. Try again.", cx);
+                    toast::show(
+                        "Your computer didn't change Songbird's icon. Try again.",
+                        cx,
+                    );
                 }
                 cx.notify();
             });
@@ -159,22 +187,16 @@ impl Render for Appearance {
         let l = look(window, cx);
         let s = settings(cx);
         let plus = model(cx).read(cx).plan.level == PlanLevel::Plus;
-        let mut body = column()
-            .child(section_title("Theme", l))
-            .child(group(
-                THEMES.iter().enumerate().map(|(i, (choice, title, line))| {
-                    let choice = *choice;
-                    radio_row(
-                        ("theme", i),
-                        *title,
-                        line,
-                        s.theme == choice,
-                        move |s| s.theme = choice,
-                    )
-                }),
-                INSET_PLAIN,
-                l,
-            ));
+        let mut body = column().child(section_title("Theme", l)).child(group(
+            THEMES.iter().enumerate().map(|(i, (choice, title, line))| {
+                let choice = *choice;
+                radio_row(("theme", i), *title, line, s.theme == choice, move |s| {
+                    s.theme = choice
+                })
+            }),
+            INSET_PLAIN,
+            l,
+        ));
 
         if songbird_device::icon::supported() {
             let current = if plus { s.app_icon.min(3) } else { 0 };
@@ -247,7 +269,11 @@ impl Render for Appearance {
                         *name,
                         dt::font::CAPTION,
                         16.,
-                        if chosen { l.p.foreground } else { l.p.muted_foreground },
+                        if chosen {
+                            l.p.foreground
+                        } else {
+                            l.p.muted_foreground
+                        },
                     ))
             });
             let note = if !plus {
@@ -281,20 +307,18 @@ impl Render for Appearance {
                 .child(footnote(note, l));
         }
 
-        body = body
-            .child(section_title("Display", l))
-            .child(group(
-                [switch_row(
-                    "appearance-motion",
-                    "Reduce motion",
-                    "Songbird keeps movement to fades: nothing slides, shakes or spins.",
-                    Some(Icon::Zap),
-                    !s.animations,
-                    |s, on| s.animations = !on,
-                )],
-                INSET_TILE,
-                l,
-            ));
+        body = body.child(section_title("Display", l)).child(group(
+            [switch_row(
+                "appearance-motion",
+                "Reduce motion",
+                "Songbird keeps movement to fades: nothing slides, shakes or spins.",
+                Some(Icon::Zap),
+                !s.animations,
+                |s, on| s.animations = !on,
+            )],
+            INSET_TILE,
+            l,
+        ));
         frame("appearance", "Appearance", Vec::new(), body, window, cx)
     }
 }

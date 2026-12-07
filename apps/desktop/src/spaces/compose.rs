@@ -43,14 +43,17 @@ pub fn new_space(window: &mut Window, cx: &mut App) {
         });
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe(&name, |this: &mut NewSpace, _, event: &InputEvent, cx| match event {
-                InputEvent::PressEnter { .. } => this.create(cx),
-                InputEvent::Change => {
-                    this.problem = None;
-                    cx.notify();
-                }
-                _ => {}
-            }),
+            cx.subscribe(
+                &name,
+                |this: &mut NewSpace, _, event: &InputEvent, cx| match event {
+                    InputEvent::PressEnter { .. } => this.create(cx),
+                    InputEvent::Change => {
+                        this.problem = None;
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ),
         ];
         name.update(cx, |input, cx| input.focus(window, cx));
         NewSpace {
@@ -92,7 +95,8 @@ impl NewSpace {
             cx,
             move |core| async move {
                 let id = core.create_community(name, members).await?;
-                let described = about.is_empty() || core.set_group_info(id, None, Some(about)).await.is_ok();
+                let described =
+                    about.is_empty() || core.set_group_info(id, None, Some(about)).await.is_ok();
                 Ok::<_, CoreError>((id, described))
             },
             move |this: &mut NewSpace, made, cx| {
@@ -104,7 +108,9 @@ impl NewSpace {
                             if described {
                                 format!("\u{201C}{title}\u{201D} is ready")
                             } else {
-                                format!("\u{201C}{title}\u{201D} is ready, but its description couldn't be saved")
+                                format!(
+                                    "\u{201C}{title}\u{201D} is ready, but its description couldn't be saved"
+                                )
                             },
                             cx,
                         );
@@ -131,7 +137,11 @@ impl Render for NewSpace {
             .border_1()
             .border_color(c(l.p.input))
             .text_size(px(dt::font::BODY_DESKTOP))
-            .child(Textarea::new(&self.about).appearance(false).aria_label("Description"));
+            .child(
+                Textarea::new(&self.about)
+                    .appearance(false)
+                    .aria_label("Description"),
+            );
         let mut body = div()
             .flex()
             .flex_col()
@@ -186,10 +196,17 @@ impl Render for NewSpace {
         }
         body = body.child(
             div().px_4().pt_6().flex().child(
-                button("new-space-create", if self.creating { "Creating…" } else { "Create space" })
-                    .primary()
-                    .disabled(self.creating || empty)
-                    .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                button(
+                    "new-space-create",
+                    if self.creating {
+                        "Creating…"
+                    } else {
+                        "Create space"
+                    },
+                )
+                .primary()
+                .disabled(self.creating || empty)
+                .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
             ),
         );
         page("new-space", "New space", Vec::new(), body, window, cx)
@@ -214,14 +231,16 @@ fn is_channel_link(link: &str) -> bool {
 /// Opens Find channels.
 pub fn find_channels(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
-        let link = cx.new(|cx| InputState::new(window, cx).placeholder("https://songbird.chat/g#…"));
-        let subscriptions = vec![cx.subscribe(&link, |this: &mut FindChannels, _, event: &InputEvent, cx| {
-            match event {
+        let link =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://songbird.chat/g#…"));
+        let subscriptions = vec![cx.subscribe(
+            &link,
+            |this: &mut FindChannels, _, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { .. } => this.follow(cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}
-            }
-        })];
+            },
+        )];
         link.update(cx, |input, cx| input.focus(window, cx));
         FindChannels {
             link,
@@ -266,7 +285,9 @@ impl FindChannels {
             toast::show("There's no text to paste.", cx);
             return;
         };
-        self.link.update(cx, |input, cx| input.set_value(text.trim().to_owned(), window, cx));
+        self.link.update(cx, |input, cx| {
+            input.set_value(text.trim().to_owned(), window, cx)
+        });
         cx.notify();
     }
 }
@@ -320,7 +341,14 @@ impl Render for FindChannels {
                             .on_click(cx.listener(|this, _, window, cx| this.paste(window, cx))),
                     ),
             );
-        page("find-channels", "Find channels", Vec::new(), body, window, cx)
+        page(
+            "find-channels",
+            "Find channels",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 

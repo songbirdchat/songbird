@@ -704,7 +704,11 @@ impl Core {
     /// # Errors
     /// [`CoreError`]; [`CoreError::Invalid`] for a locked chat (it opens only after the
     /// device's check, so it isn't exported from here).
-    pub async fn export_chat(&self, chat: [u8; 16], utc_offset_min: i32) -> Result<String, CoreError> {
+    pub async fn export_chat(
+        &self,
+        chat: [u8; 16],
+        utc_offset_min: i32,
+    ) -> Result<String, CoreError> {
         let s = self.session()?;
         let now_ms = wire::now_ms();
         s.actor
@@ -725,10 +729,13 @@ impl Core {
                 let mut rows: Vec<MessageRow> = Vec::new();
                 let mut before = None;
                 loop {
-                    let page = m.store.messages(&chat, before, crate::conversation::MAX_PAGE)?;
+                    let page = m
+                        .store
+                        .messages(&chat, before, crate::conversation::MAX_PAGE)?;
                     let Some(first) = page.first() else { break };
                     before = Some(first.sent_ms);
-                    let full = u32::try_from(page.len()).unwrap_or(u32::MAX) >= crate::conversation::MAX_PAGE;
+                    let full = u32::try_from(page.len()).unwrap_or(u32::MAX)
+                        >= crate::conversation::MAX_PAGE;
                     rows.splice(0..0, page);
                     if !full {
                         break;

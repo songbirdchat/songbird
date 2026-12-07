@@ -107,9 +107,11 @@ impl Wizard {
                         this.chosen = chosen;
                         this.go(Step::Done, true, cx);
                         // The page shows how the first backup goes; a toast says it failed.
-                        attempt(cx, "The first backup didn't finish. Backups shows why.", |core| async move {
-                            core.back_up_now().await
-                        });
+                        attempt(
+                            cx,
+                            "The first backup didn't finish. Backups shows why.",
+                            |core| async move { core.back_up_now().await },
+                        );
                     }
                     Err(e) => {
                         this.problem = Some(sentence(&e.to_string()).into());
@@ -120,7 +122,12 @@ impl Wizard {
         );
     }
 
-    fn step_view(&mut self, l: Look, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
+    fn step_view(
+        &mut self,
+        l: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, AnyElement) {
         let back = self.step.previous().map(|to| {
             button("wizard-back", "Back")
                 .ghost()
@@ -276,7 +283,10 @@ impl Wizard {
 /// A capital first letter and a full stop: the core's words read as a sentence.
 pub fn sentence(words: &str) -> String {
     let mut chars = words.trim().chars();
-    let mut out: String = chars.next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    let mut out: String = chars
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default();
     out.push_str(chars.as_str());
     if !out.ends_with(['.', '!', '?']) {
         out.push('.');
@@ -302,7 +312,11 @@ fn intro(glyph: Icon, title: &str, lead: impl Into<SharedString>, l: Look) -> im
         .gap_4()
         .pt_6()
         .child(hero_icon(glyph, l))
-        .child(heading(SharedString::from(title.to_owned()), l).text_size(px(dt::font::TITLE)).text_center())
+        .child(
+            heading(SharedString::from(title.to_owned()), l)
+                .text_size(px(dt::font::TITLE))
+                .text_center(),
+        )
         .child(div().max_w(px(420.)).text_center().child(muted(lead, l)))
 }
 
@@ -311,7 +325,12 @@ impl Render for Wizard {
         let l = look(window, cx);
         let reduced = !model(cx).read(cx).settings.animations;
         let (content, actions) = self.step_view(l, window, cx);
-        let step = div().flex().flex_col().gap_6().child(content).child(actions);
+        let step = div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(content)
+            .child(actions);
         let step = if reduced {
             step.into_any_element()
         } else {
@@ -323,7 +342,20 @@ impl Render for Wizard {
             )
             .into_any_element()
         };
-        let body = div().px_2().py_4().max_w(px(560.)).w_full().mx_auto().child(step);
-        page("backup-wizard", "Set up backups", Vec::new(), body, window, cx)
+        let body = div()
+            .px_2()
+            .py_4()
+            .max_w(px(560.))
+            .w_full()
+            .mx_auto()
+            .child(step);
+        page(
+            "backup-wizard",
+            "Set up backups",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }

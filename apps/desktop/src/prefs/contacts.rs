@@ -27,11 +27,10 @@ const MAX_GROUP_CHARS: usize = 24;
 fn contact_key(c: &SavedContact) -> [u8; 16] {
     let mut key = [0u8; 16];
     for (i, byte) in key.iter_mut().enumerate() {
-        *byte = c
-            .id
-            .get(i * 2..i * 2 + 2)
-            .and_then(|h| u8::from_str_radix(h, 16).ok())
-            .unwrap_or(0);
+        *byte =
+            c.id.get(i * 2..i * 2 + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .unwrap_or(0);
     }
     key
 }
@@ -95,7 +94,12 @@ fn sections(contacts: Vec<SavedContact>) -> Vec<(String, Vec<SavedContact>)> {
 
 /// The buddy-list groups in use: the defaults, then the custom ones.
 fn groups(cx: &App) -> Vec<String> {
-    core(cx).buddy_groups().unwrap_or_else(|_| songbird_session::DEFAULT_GROUPS.iter().map(|g| (*g).to_owned()).collect())
+    core(cx).buddy_groups().unwrap_or_else(|_| {
+        songbird_session::DEFAULT_GROUPS
+            .iter()
+            .map(|g| (*g).to_owned())
+            .collect()
+    })
 }
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
@@ -117,7 +121,11 @@ pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
                 cx.notify();
             }),
         ];
-        Contacts { query, group: None, _subscriptions: subscriptions }
+        Contacts {
+            query,
+            group: None,
+            _subscriptions: subscriptions,
+        }
     })
     .into()
 }
@@ -138,32 +146,49 @@ impl Render for Contacts {
         let add = icon_btn("add-contact", Icon::Plus, "Add contact")
             .on_click(|_, window, cx| edit(None, window, cx))
             .into_any_element();
-        let mut chips: Vec<AnyElement> = vec![chip("group-all", "All", self.group.is_none(), l, cx.listener(|this, _, _, cx| {
-            this.group = None;
-            cx.notify();
-        }))
-        .into_any_element()];
+        let mut chips: Vec<AnyElement> = vec![
+            chip(
+                "group-all",
+                "All",
+                self.group.is_none(),
+                l,
+                cx.listener(|this, _, _, cx| {
+                    this.group = None;
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        ];
         for (i, g) in groups(cx).into_iter().enumerate() {
             let on = self.group.as_deref() == Some(g.as_str());
             chips.push(
-                chip(("group", i), g.clone(), on, l, cx.listener(move |this, _, _, cx| {
-                    this.group = if on { None } else { Some(g.clone()) };
-                    cx.notify();
-                }))
+                chip(
+                    ("group", i),
+                    g.clone(),
+                    on,
+                    l,
+                    cx.listener(move |this, _, _, cx| {
+                        this.group = if on { None } else { Some(g.clone()) };
+                        cx.notify();
+                    }),
+                )
                 .into_any_element(),
             );
         }
-        let mut body = column()
-            .child(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().flex().child(search_field(&self.query, "Search contacts", l)))
-                    .child(div().flex().flex_wrap().gap_2().children(chips)),
-            );
+        let mut body = column().child(
+            div()
+                .px_4()
+                .pt_3()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .child(search_field(&self.query, "Search contacts", l)),
+                )
+                .child(div().flex().flex_wrap().gap_2().children(chips)),
+        );
         if shown.is_empty() {
             body = if all.is_empty() {
                 body.child(empty_state(
@@ -180,7 +205,10 @@ impl Render for Contacts {
                 ))
             } else {
                 let why = if query.trim().is_empty() {
-                    format!("No one is in {} yet.", self.group.as_deref().unwrap_or("this group"))
+                    format!(
+                        "No one is in {} yet.",
+                        self.group.as_deref().unwrap_or("this group")
+                    )
                 } else {
                     format!("No one matches \u{201C}{}\u{201D}.", query.trim())
                 };
@@ -194,18 +222,31 @@ impl Render for Contacts {
                     .map(|c| {
                         let key = contact_key(&c);
                         let sub = subtitle(&c);
-                        let mut r = row(ElementId::Name(format!("contact-{}", c.id).into()), c.name.clone())
-                            .lead(avatar(key, &c.name, 40., l, cx))
-                            .chevron();
+                        let mut r = row(
+                            ElementId::Name(format!("contact-{}", c.id).into()),
+                            c.name.clone(),
+                        )
+                        .lead(avatar(key, &c.name, 40., l, cx))
+                        .chevron();
                         if !sub.is_empty() {
                             r = r.subtitle(sub);
                         }
-                        r.on_click(move |_, window, cx| edit(Some(c.clone()), window, cx)).into_any_element()
+                        r.on_click(move |_, window, cx| edit(Some(c.clone()), window, cx))
+                            .into_any_element()
                     })
                     .collect();
-                body = body.child(section_title(letter, l)).child(group(rows, INSET_AVATAR, l));
+                body = body
+                    .child(section_title(letter, l))
+                    .child(group(rows, INSET_AVATAR, l));
             }
-            body = body.child(footnote(if count == 1 { "1 contact".to_owned() } else { format!("{count} contacts") }, l));
+            body = body.child(footnote(
+                if count == 1 {
+                    "1 contact".to_owned()
+                } else {
+                    format!("{count} contacts")
+                },
+                l,
+            ));
         }
         frame("contacts", "Contacts", vec![add], body, window, cx)
     }
@@ -263,11 +304,15 @@ impl Edit {
         let subscriptions = vec![
             cx.subscribe(&name, changed),
             cx.subscribe(&username, changed),
-            cx.subscribe_in(&new_group, window, |this: &mut Edit, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.add_group(window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &new_group,
+                window,
+                |this: &mut Edit, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.add_group(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
         ];
         let mut groups = groups(cx);
         for g in &c.groups {
@@ -278,7 +323,16 @@ impl Edit {
         if c.id.is_empty() {
             name.update(cx, |input, cx| input.focus(window, cx));
         }
-        Self { id: c.id, name, username, notes, new_group, groups, chosen: c.groups, _subscriptions: subscriptions }
+        Self {
+            id: c.id,
+            name,
+            username,
+            notes,
+            new_group,
+            groups,
+            chosen: c.groups,
+            _subscriptions: subscriptions,
+        }
     }
 
     fn name_missing(&self, cx: &App) -> bool {
@@ -288,7 +342,11 @@ impl Edit {
     fn username_problem(&self, cx: &App) -> Option<&'static str> {
         let u = self.username.read(cx).value();
         let u = u.trim().trim_start_matches('@');
-        if u.is_empty() { None } else { check_username(u).err() }
+        if u.is_empty() {
+            None
+        } else {
+            check_username(u).err()
+        }
     }
 
     fn flip(&mut self, g: String, cx: &mut Context<Self>) {
@@ -305,7 +363,12 @@ impl Edit {
         if g.is_empty() {
             return;
         }
-        match self.groups.iter().find(|x| x.eq_ignore_ascii_case(&g)).cloned() {
+        match self
+            .groups
+            .iter()
+            .find(|x| x.eq_ignore_ascii_case(&g))
+            .cloned()
+        {
             Some(same) => {
                 if !self.chosen.contains(&same) {
                     self.chosen.push(same);
@@ -316,7 +379,8 @@ impl Edit {
                 self.chosen.push(g);
             }
         }
-        self.new_group.update(cx, |input, cx| input.set_value("", window, cx));
+        self.new_group
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
@@ -330,13 +394,22 @@ impl Edit {
             return;
         }
         if self.notes.read(cx).value().trim().chars().count() > MAX_NOTES_CHARS {
-            toast::show(format!("Notes are at most {MAX_NOTES_CHARS} characters."), cx);
+            toast::show(
+                format!("Notes are at most {MAX_NOTES_CHARS} characters."),
+                cx,
+            );
             return;
         }
         let contact = SavedContact {
             id: self.id.clone(),
             name: self.name.read(cx).value().trim().to_owned(),
-            username: self.username.read(cx).value().trim().trim_start_matches('@').to_lowercase(),
+            username: self
+                .username
+                .read(cx)
+                .value()
+                .trim()
+                .trim_start_matches('@')
+                .to_lowercase(),
             notes: self.notes.read(cx).value().trim().to_owned(),
             groups: self.chosen.clone(),
         };
@@ -381,8 +454,14 @@ impl Render for Edit {
             .map(|(i, g)| {
                 let on = self.chosen.contains(g);
                 let g = g.clone();
-                chip(("contact-group", i), g.clone(), on, l, cx.listener(move |this, _, _, cx| this.flip(g.clone(), cx)))
-                    .into_any_element()
+                chip(
+                    ("contact-group", i),
+                    g.clone(),
+                    on,
+                    l,
+                    cx.listener(move |this, _, _, cx| this.flip(g.clone(), cx)),
+                )
+                .into_any_element()
             })
             .collect();
         let group_empty = self.new_group.read(cx).value().trim().is_empty();
@@ -397,7 +476,14 @@ impl Render for Edit {
                     .child(labelled_field(
                         &self.name,
                         "Name",
-                        Some(if missing { "Needed, so you can find them." } else { "Only you see this name." }.into()),
+                        Some(
+                            if missing {
+                                "Needed, so you can find them."
+                            } else {
+                                "Only you see this name."
+                            }
+                            .into(),
+                        ),
                         None,
                         l,
                     ))
@@ -419,12 +505,18 @@ impl Render for Edit {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(crate::design::field(&self.new_group, "New group", l)))
+                    .child(div().flex_1().child(crate::design::field(
+                        &self.new_group,
+                        "New group",
+                        l,
+                    )))
                     .child(
                         button("add-group", "Add group")
                             .outline()
                             .disabled(group_empty)
-                            .on_click(cx.listener(|this, _, window, cx| this.add_group(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_group(window, cx)),
+                            ),
                     ),
             )
             .child(
@@ -447,7 +539,14 @@ impl Render for Edit {
                 ),
             );
         }
-        frame("contact-edit", if new { "New contact" } else { "Edit contact" }, Vec::new(), body, window, cx)
+        frame(
+            "contact-edit",
+            if new { "New contact" } else { "Edit contact" },
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -500,12 +599,18 @@ mod tests {
     #[test]
     fn a_row_says_groups_then_notes_else_the_username() {
         assert_eq!(subtitle(&contact("Ana", "ana", "", &[])), "@ana");
-        assert_eq!(subtitle(&contact("Ana", "ana", "met at work\nsecond", &["Work"])), "Work · met at work");
+        assert_eq!(
+            subtitle(&contact("Ana", "ana", "met at work\nsecond", &["Work"])),
+            "Work · met at work"
+        );
     }
 
     #[test]
     fn search_and_group_filter_together() {
-        let all = vec![contact("Ana", "ana", "", &["Work"]), contact("Mara", "mara", "cake", &[])];
+        let all = vec![
+            contact("Ana", "ana", "", &["Work"]),
+            contact("Mara", "mara", "cake", &[]),
+        ];
         assert_eq!(filtered(&all, "@mar", None).len(), 1);
         assert_eq!(filtered(&all, "cake", None).len(), 1);
         assert_eq!(filtered(&all, "", Some("Work")).len(), 1);
@@ -513,7 +618,11 @@ mod tests {
 
     #[test]
     fn names_without_a_letter_go_last() {
-        let s = sections(vec![contact("1st", "", "", &[]), contact("bob", "", "", &[]), contact("Ana", "", "", &[])]);
+        let s = sections(vec![
+            contact("1st", "", "", &[]),
+            contact("bob", "", "", &[]),
+            contact("Ana", "", "", &[]),
+        ]);
         let letters: Vec<&str> = s.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(letters, ["A", "B", "#"]);
     }

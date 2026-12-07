@@ -39,7 +39,11 @@ pub struct FileRef {
 impl FileRef {
     /// File 0 of `message`.
     pub const fn of(message: &MessageItem) -> Self {
-        Self { author: message.author, id: message.id, idx: 0 }
+        Self {
+            author: message.author,
+            id: message.id,
+            idx: 0,
+        }
     }
 }
 
@@ -130,18 +134,32 @@ pub fn redraw(cx: &mut App) {
 impl Store {
     fn new(cx: &mut Context<Self>) -> Self {
         let core = core(cx);
-        follow(cx, core.uploads().changes(), |this: &mut Self, uploads, cx| {
-            if this.uploads != uploads {
-                this.uploads = uploads;
-                redraw(cx);
-            }
-        });
-        follow(cx, core.conversation().changes(), |this: &mut Self, open, _| {
-            this.open = open;
-        });
+        follow(
+            cx,
+            core.uploads().changes(),
+            |this: &mut Self, uploads, cx| {
+                if this.uploads != uploads {
+                    this.uploads = uploads;
+                    redraw(cx);
+                }
+            },
+        );
+        follow(
+            cx,
+            core.conversation().changes(),
+            |this: &mut Self, open, _| {
+                this.open = open;
+            },
+        );
         let model = model(cx);
         cx.subscribe(&model, |_, _, event: &CoreEvent, cx| {
-            if let CoreEvent::SaveToPhotos { author, id, idx, video } = *event {
+            if let CoreEvent::SaveToPhotos {
+                author,
+                id,
+                idx,
+                video,
+            } = *event
+            {
                 super::files::keep_received(FileRef { author, id, idx }, video, cx);
             }
         })
@@ -170,16 +188,33 @@ impl Store {
     pub fn upload(&self, id: &[u8; 16]) -> Option<Progress> {
         let u = self.uploads.iter().find(|u| &u.message == id)?;
         #[allow(clippy::cast_precision_loss, reason = "a share of a file, for a ring")]
-        let part = if u.size > 0 { u.sent as f32 / u.size as f32 } else { 0. };
+        let part = if u.size > 0 {
+            u.sent as f32 / u.size as f32
+        } else {
+            0.
+        };
         #[allow(clippy::cast_precision_loss, reason = "a handful of files")]
         let fraction = ((u.file as f32 + part) / u.files.max(1) as f32).clamp(0., 1.);
-        Some(Progress { fraction, paused: u.paused })
+        Some(Progress {
+            fraction,
+            paused: u.paused,
+        })
     }
 
     /// The picture in file `idx` of `message`, for a bubble or (`big`) for the viewer. One on
     /// this device loads by itself; one that isn't waits for [`Store::fetch`].
-    pub fn picture(&mut self, message: &MessageItem, idx: u32, big: bool, cx: &mut Context<Self>) -> Shown {
-        let file = FileRef { author: message.author, id: message.id, idx };
+    pub fn picture(
+        &mut self,
+        message: &MessageItem,
+        idx: u32,
+        big: bool,
+        cx: &mut Context<Self>,
+    ) -> Shown {
+        let file = FileRef {
+            author: message.author,
+            id: message.id,
+            idx,
+        };
         match self.pics.get(&(file, big)) {
             Some(Slot::Ready(pic)) => return Shown::Ready(pic.clone()),
             Some(Slot::Loading) => return Shown::Loading,
@@ -200,7 +235,10 @@ impl Store {
 
     /// Fetches (downloading if it must) and decodes a picture: Download and Retry press this.
     pub fn fetch(&mut self, file: FileRef, big: bool, cx: &mut Context<Self>) {
-        if matches!(self.pics.get(&(file, big)), Some(Slot::Loading | Slot::Ready(_))) {
+        if matches!(
+            self.pics.get(&(file, big)),
+            Some(Slot::Loading | Slot::Ready(_))
+        ) {
             return;
         }
         self.trim(cx);
@@ -211,11 +249,16 @@ impl Store {
         let side = if big { VIEWER_SIDE } else { BUBBLE_SIDE };
         cx.spawn(async move |this, cx| {
             let pic = match task.await {
-                Ok(Ok(bytes)) => cx.background_executor().spawn(async move { decode(bytes, side) }).await,
+                Ok(Ok(bytes)) => {
+                    cx.background_executor()
+                        .spawn(async move { decode(bytes, side) })
+                        .await
+                }
                 _ => None,
             };
             let _gone = this.update(cx, |this, cx| {
-                this.pics.insert((file, big), pic.map_or(Slot::Failed, Slot::Ready));
+                this.pics
+                    .insert((file, big), pic.map_or(Slot::Failed, Slot::Ready));
                 redraw(cx);
             });
         })
@@ -254,7 +297,11 @@ impl Store {
         if hash.is_empty() {
             return None;
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "4 to 32 pixels")]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "4 to 32 pixels"
+        )]
         let (w, h) = if aspect >= 1. {
             (32, (32. / aspect).max(4.) as u32)
         } else {
@@ -278,7 +325,12 @@ impl Store {
 
     /// The artwork of object `object` of installed pack `pack`, for the picker; the first ask
     /// fetches it.
-    pub fn art(&mut self, pack: [u8; 16], object: u32, cx: &mut Context<Self>) -> Option<Arc<Image>> {
+    pub fn art(
+        &mut self,
+        pack: [u8; 16],
+        object: u32,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<Image>> {
         if let Some(art) = self.art.get(&(pack, object)) {
             return art.clone();
         }
@@ -289,7 +341,8 @@ impl Store {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(bytes)) = task.await {
                 let _gone = this.update(cx, |this, cx| {
-                    this.art.insert((pack, object), crate::core::model::image_of(bytes));
+                    this.art
+                        .insert((pack, object), crate::core::model::image_of(bytes));
                     redraw(cx);
                 });
             }
@@ -313,7 +366,11 @@ impl Store {
                 Err(_) => return,
             };
             if let Ok(known) = known {
-                let name = if known.name.is_empty() { known.username } else { known.name };
+                let name = if known.name.is_empty() {
+                    known.username
+                } else {
+                    known.name
+                };
                 let _gone = this.update(cx, |this, cx| {
                     this.names.insert(id, name);
                     redraw(cx);
@@ -336,7 +393,11 @@ pub struct Progress {
 
 impl Progress {
     /// Whole percent, rounded down.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0 to 100")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "0 to 100"
+    )]
     pub fn percent(self) -> u32 {
         (self.fraction * 100.).floor() as u32
     }
@@ -360,7 +421,10 @@ pub fn decode_for_viewer(bytes: Vec<u8>) -> Option<Pic> {
 /// is (GPUI plays it), anything else decoded, turned the way its camera held it, scaled.
 fn decode(bytes: Vec<u8>, side: u32) -> Option<Pic> {
     if bytes.starts_with(b"GIF") {
-        return Some(Pic::Moving(Arc::new(Image::from_bytes(ImageFormat::Gif, bytes))));
+        return Some(Pic::Moving(Arc::new(Image::from_bytes(
+            ImageFormat::Gif,
+            bytes,
+        ))));
     }
     let picture = super::files::upright(&bytes)?;
     let small = if picture.width().max(picture.height()) > side {
@@ -373,5 +437,7 @@ fn decode(bytes: Vec<u8>, side: u32) -> Option<Pic> {
     for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
-    Some(Pic::Still(Arc::new(RenderImage::new(vec![Frame::new(pixels)]))))
+    Some(Pic::Still(Arc::new(RenderImage::new(vec![Frame::new(
+        pixels,
+    )]))))
 }

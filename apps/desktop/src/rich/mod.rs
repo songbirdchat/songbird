@@ -9,12 +9,22 @@ use songbird_session::MessageItem;
 
 /// The body of a message that isn't plain text, as its bubble shows it; `None` for a text
 /// message (the conversation draws those itself).
-pub fn body(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub fn body(
+    chat: [u8; 16],
+    message: &MessageItem,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     bubbles::body(chat, message, window, cx)
 }
 
 /// Opens the attach menu for `chat` at the composer's attach button.
-pub fn attach_menu(chat: [u8; 16], at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut App) {
+pub fn attach_menu(
+    chat: [u8; 16],
+    at: gpui_kit::Point<gpui_kit::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     attach::menu(chat, at, window, cx);
 }
 
@@ -24,7 +34,12 @@ pub fn send_files(chat: [u8; 16], paths: Vec<PathBuf>, window: &mut Window, cx: 
 }
 
 /// Opens the sticker, GIF and emoji picker for `chat` at the composer's button.
-pub fn picker(chat: [u8; 16], at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut App) {
+pub fn picker(
+    chat: [u8; 16],
+    at: gpui_kit::Point<gpui_kit::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     picker::open(chat, at, window, cx);
 }
 
@@ -41,7 +56,13 @@ pub fn record(chat: [u8; 16], window: &mut Window, cx: &mut App) {
 
 /// A message's picture, video or file as a square tile `side` points wide, for grids of
 /// shared media. It is drawn only: whoever holds it makes it pressable (with [`open_media`]).
-pub fn tile(chat: [u8; 16], message: &MessageItem, side: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn tile(
+    chat: [u8; 16],
+    message: &MessageItem,
+    side: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     bubbles::tile(chat, message, side, window, cx)
 }
 

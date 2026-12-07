@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gpui_kit::{
     Action, AnyView, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FontWeight,
-    Global, Role, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    point, prelude::*, px, size,
+    Global, Role, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
+    prelude::*, px, size,
 };
 use songbird_design_tokens as dt;
 use songbird_session::Lifecycle;
@@ -45,7 +45,11 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { window: None, maximized: false, tray: true }
+        Self {
+            window: None,
+            maximized: false,
+            tray: true,
+        }
     }
 }
 
@@ -94,7 +98,8 @@ impl Prefs {
     }
 
     fn load() -> Self {
-        std::fs::read_to_string(Self::path()).map_or_else(|_| Self::default(), |text| Self::parse(&text))
+        std::fs::read_to_string(Self::path())
+            .map_or_else(|_| Self::default(), |text| Self::parse(&text))
     }
 
     fn save(&self) {
@@ -198,7 +203,9 @@ fn commands(cx: &mut App) {
     on::<keys::PopOutChat>(Command::PopOut, cx);
     on::<keys::OpenHelp>(Command::Help, cx);
 
-    cx.on_action(|_: &keys::ServiceStatus, cx: &mut App| cx.open_url("https://status.songbird.chat"));
+    cx.on_action(|_: &keys::ServiceStatus, cx: &mut App| {
+        cx.open_url("https://status.songbird.chat")
+    });
     cx.on_action(|_: &keys::AboutSongbird, cx: &mut App| about(cx));
     cx.on_action(|_: &keys::HideSongbird, cx: &mut App| cx.hide());
     cx.on_action(|_: &keys::HideOthers, cx: &mut App| cx.hide_other_apps());
@@ -310,9 +317,11 @@ fn perform(command: Command, window: &mut Window, cx: &mut App) {
         Command::NewGroup => crate::chats::new_group(window, cx),
         Command::MarkRead => match nav::current_chat(cx) {
             Some(chat) => {
-                attempt(cx, "Couldn't mark the chat as read", move |core| async move {
-                    core.mark_read(chat).await
-                });
+                attempt(
+                    cx,
+                    "Couldn't mark the chat as read",
+                    move |core| async move { core.mark_read(chat).await },
+                );
                 toast::show("Marked as read", cx);
             }
             None => crate::chats::mark_all_read(cx),
@@ -456,7 +465,9 @@ fn first_bounds(prefs: &Prefs, cx: &App) -> WindowBounds {
     match remembered {
         Some(bounds) if prefs.maximized => WindowBounds::Maximized(bounds),
         Some(bounds) => WindowBounds::Windowed(bounds),
-        None => WindowBounds::Windowed(Bounds::centered(None, size(px(WINDOW.0), px(WINDOW.1)), cx)),
+        None => {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(WINDOW.0), px(WINDOW.1)), cx))
+        }
     }
 }
 
@@ -568,7 +579,9 @@ fn should_close_main(window: &mut Window, cx: &mut App) -> bool {
             window.toggle_fullscreen();
             let handle = window.window_handle();
             cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_millis(800)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(800))
+                    .await;
                 cx.update(|cx| {
                     let hidden = handle.update(cx, |_, window, _| super::mac::order_out(window));
                     desk(cx).hidden = hidden.unwrap_or(false);
@@ -674,7 +687,9 @@ pub fn describe_menus(cx: &App) -> String {
                 .iter()
                 .map(|item| match item {
                     OwnedMenuItem::Separator => "—".to_owned(),
-                    OwnedMenuItem::Action { name, action, .. } => format!("{name} ({})", action.name()),
+                    OwnedMenuItem::Action { name, action, .. } => {
+                        format!("{name} ({})", action.name())
+                    }
                     OwnedMenuItem::Submenu(sub) => format!("{} ›", sub.name),
                     OwnedMenuItem::SystemMenu(_) => "(system menu)".to_owned(),
                 })
@@ -695,9 +710,16 @@ pub fn chat_window(cx: &App) -> Option<AnyWindowHandle> {
 /// chat that has one already gets it brought to the front.
 pub fn pop_out(chat: [u8; 16], cx: &mut App) {
     cx.defer(move |cx| {
-        let open = desk(cx).chat_windows.iter().find(|(id, _)| *id == chat).map(|(_, w)| *w);
+        let open = desk(cx)
+            .chat_windows
+            .iter()
+            .find(|(id, _)| *id == chat)
+            .map(|(_, w)| *w);
         if let Some(window) = open {
-            if window.update(cx, |_, window, _| window.activate_window()).is_ok() {
+            if window
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+            {
                 return;
             }
             desk(cx).chat_windows.retain(|(id, _)| *id != chat);
@@ -865,7 +887,12 @@ impl Render for ChatWindow {
 pub fn describe(cx: &mut App) -> String {
     let (hidden, chats, prefs, main) = {
         let desk = cx.global::<Desk>();
-        (desk.hidden, desk.chat_windows.len(), desk.prefs.clone(), desk.main)
+        (
+            desk.hidden,
+            desk.chat_windows.len(),
+            desk.prefs.clone(),
+            desk.main,
+        )
     };
     let place = |b: Bounds<gpui_kit::Pixels>| {
         format!(
@@ -881,7 +908,9 @@ pub fn describe(cx: &mut App) -> String {
         .unwrap_or_else(|| "closed".to_owned());
     format!(
         "window={window} hidden={hidden} remembered={:?} chat-windows={chats} palette={} {} {} {}",
-        prefs.window.map(|(x, y, w, h)| format!("{x:.0},{y:.0},{w:.0}x{h:.0}")),
+        prefs
+            .window
+            .map(|(x, y, w, h)| format!("{x:.0},{y:.0},{w:.0}x{h:.0}")),
         palette::is_open(cx),
         tray::describe(cx),
         notify::describe(cx),
@@ -895,9 +924,16 @@ mod tests {
 
     #[test]
     fn the_preferences_survive_the_file() {
-        let prefs = Prefs { window: Some((12., -40., 900., 700.)), maximized: true, tray: false };
+        let prefs = Prefs {
+            window: Some((12., -40., 900., 700.)),
+            maximized: true,
+            tray: false,
+        };
         assert_eq!(Prefs::parse(&prefs.encode()), prefs);
         assert_eq!(Prefs::parse(""), Prefs::default());
-        assert_eq!(Prefs::parse("window=1,2,3\nother=9\ntray=1\n"), Prefs::default());
+        assert_eq!(
+            Prefs::parse("window=1,2,3\nother=9\ntray=1\n"),
+            Prefs::default()
+        );
     }
 }

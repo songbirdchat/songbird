@@ -26,8 +26,8 @@ use crate::core::model::{AppModel, attempt, core, follow, model as app_model, ru
 use crate::design::overlay::{self, item};
 use crate::design::time::when_label;
 use crate::design::{
-    Icon, Look, Tone, avatar, banner, button, c, caption, empty_state, icon, icon_btn, look,
-    ring, search_field, shadow, spinner, text, toast,
+    Icon, Look, Tone, avatar, banner, button, c, caption, empty_state, icon, icon_btn, look, ring,
+    search_field, shadow, spinner, text, toast,
 };
 use crate::shell::nav::{self, Nav};
 use crate::shell::page::list_header;
@@ -133,9 +133,13 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
                 .placeholder("Search chats and messages")
                 .clean_on_escape()
         });
-        follow(cx, core(cx).sync_problem().changes(), |this: &mut List, problem, _| {
-            this.sync_problem = problem;
-        });
+        follow(
+            cx,
+            core(cx).sync_problem().changes(),
+            |this: &mut List, problem, _| {
+                this.sync_problem = problem;
+            },
+        );
         let search_asks = nav.read(cx).search_focus;
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -248,12 +252,19 @@ impl List {
             Received::Typing { account, started } => {
                 self.set_typing(*account, *account, *started, cx);
             }
-            Received::GroupTyping { account, started, group } => {
+            Received::GroupTyping {
+                account,
+                started,
+                group,
+            } => {
                 self.set_typing(*group, *account, *started, cx);
             }
             // Their message ends their typing.
             Received::Message(row)
-                if self.typing.get(&row.chat).is_some_and(|(who, _)| *who == row.author) =>
+                if self
+                    .typing
+                    .get(&row.chat)
+                    .is_some_and(|(who, _)| *who == row.author) =>
             {
                 self.typing.remove(&row.chat);
                 cx.notify();
@@ -269,7 +280,11 @@ impl List {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(TYPING_FOR).await;
                 let _gone = this.update(cx, |this, cx| {
-                    if this.typing.get(&chat).is_some_and(|(_, since)| *since == at) {
+                    if this
+                        .typing
+                        .get(&chat)
+                        .is_some_and(|(_, since)| *since == at)
+                    {
                         this.typing.remove(&chat);
                         cx.notify();
                     }
@@ -349,7 +364,8 @@ impl List {
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |input, cx| input.set_value("", window, cx));
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.query_changed(cx);
     }
 
@@ -504,7 +520,11 @@ impl List {
                     .flex()
                     .overflow_x_scroll()
                     .bg(c(l.p.secondary))
-                    .rounded(px(if round { dt::RADIUS_FULL } else { l.r.control + 2. }))
+                    .rounded(px(if round {
+                        dt::RADIUS_FULL
+                    } else {
+                        l.r.control + 2.
+                    }))
                     .child(track),
             )
             .child(
@@ -558,7 +578,13 @@ impl List {
                     .font_weight(FontWeight::MEDIUM),
             )
             .when(dot, |el| {
-                el.child(div().size(px(8.)).flex_none().rounded_full().bg(c(l.p.primary)))
+                el.child(
+                    div()
+                        .size(px(8.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(c(l.p.primary)),
+                )
             })
             .child(div().w(px(2.)))
             .into_any_element()
@@ -670,7 +696,11 @@ impl List {
             body.push(list_box("needs-a-reply", "Needs a reply", rows));
             if total > model::MAX_NEEDS {
                 let (label, spoken, glyph) = if show_all {
-                    ("Show less".to_owned(), "Show less".to_owned(), Icon::ChevronUp)
+                    (
+                        "Show less".to_owned(),
+                        "Show less".to_owned(),
+                        Icon::ChevronUp,
+                    )
                 } else {
                     (
                         format!("Show all · {total}"),
@@ -679,12 +709,20 @@ impl List {
                     )
                 };
                 let shown = self.shown.clone();
-                body.push(Self::quiet_row("needs-more", glyph, label, spoken, false, l, move |_, _, cx| {
-                    shown.update(cx, |shown, cx| {
-                        shown.show_all = !shown.show_all;
-                        cx.notify();
-                    });
-                }));
+                body.push(Self::quiet_row(
+                    "needs-more",
+                    glyph,
+                    label,
+                    spoken,
+                    false,
+                    l,
+                    move |_, _, cx| {
+                        shown.update(cx, |shown, cx| {
+                            shown.show_all = !shown.show_all;
+                            cx.notify();
+                        });
+                    },
+                ));
             }
         }
         if !inbox.recent.is_empty() {
@@ -760,7 +798,10 @@ impl List {
         }
         if plain && archived > 0 {
             let spoken = if archived_unread {
-                format!("Archived, {}, some unread", model::counted(archived, "chat", "chats"))
+                format!(
+                    "Archived, {}, some unread",
+                    model::counted(archived, "chat", "chats")
+                )
             } else {
                 format!("Archived, {}", model::counted(archived, "chat", "chats"))
             };
@@ -921,7 +962,10 @@ impl List {
         div()
             .id(("hit", index))
             .role(Role::ListBoxOption)
-            .aria_label(SharedString::from(format!("{title}, {when}: {who}{}", hit.text)))
+            .aria_label(SharedString::from(format!(
+                "{title}, {when}: {who}{}",
+                hit.text
+            )))
             .aria_selected(false)
             .aria_position_in_set(index + 1)
             .aria_size_of_set(count)
@@ -1038,8 +1082,13 @@ pub fn contact_row(person: &SavedContact, index: usize, count: usize, l: Look) -
                 .flex_col()
                 .gap(px(2.))
                 .child(
-                    text(person.name.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground)
-                        .truncate(),
+                    text(
+                        person.name.clone(),
+                        dt::font::BODY_DESKTOP,
+                        20.,
+                        l.p.foreground,
+                    )
+                    .truncate(),
                 )
                 .child(text(handle, dt::font::SMALL, 18., l.p.muted_foreground).truncate()),
         );
@@ -1141,5 +1190,7 @@ pub fn change_settings(
 ) {
     let mut next = app_model(cx).read(cx).settings.clone();
     edit(&mut next);
-    attempt(cx, failed, move |core| async move { core.set_settings(next).await });
+    attempt(cx, failed, move |core| async move {
+        core.set_settings(next).await
+    });
 }

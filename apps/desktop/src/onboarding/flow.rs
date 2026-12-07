@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, Entity, FocusHandle, FontWeight, Global, KeyDownEvent,
-    Role, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, FontWeight, Global, KeyDownEvent, Role,
+    SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_device::passkeys::{self, Failure as PasskeyFailure};
@@ -203,7 +203,13 @@ impl Flow {
                 };
             }
             Ok(LinkStep::WrongFactor) => {
-                let by_passkey = matches!(self.step, Step::Factor { by_passkey: true, .. });
+                let by_passkey = matches!(
+                    self.step,
+                    Step::Factor {
+                        by_passkey: true,
+                        ..
+                    }
+                );
                 self.step = Step::Factor {
                     wrong: true,
                     busy: false,
@@ -368,7 +374,11 @@ impl Flow {
                 div()
                     .id(("welcome-page", i))
                     .role(Role::Tab)
-                    .aria_label(SharedString::from(format!("Page {} of {}", i + 1, PAGES.len())))
+                    .aria_label(SharedString::from(format!(
+                        "Page {} of {}",
+                        i + 1,
+                        PAGES.len()
+                    )))
                     .aria_selected(on)
                     .focusable()
                     .tab_stop(true)
@@ -501,7 +511,12 @@ impl Flow {
     /// Continue: the window leaves the flow for the app.
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         set_linking(false, cx);
-        let name = crate::core::model::model(cx).read(cx).profile.name.trim().to_owned();
+        let name = crate::core::model::model(cx)
+            .read(cx)
+            .profile
+            .name
+            .trim()
+            .to_owned();
         if !name.is_empty() {
             crate::design::toast::show(format!("Welcome back, {name}"), cx);
         }
@@ -738,7 +753,8 @@ impl Render for Flow {
                 by_passkey,
                 problem,
             } => {
-                let (wrong, busy, by_passkey, problem) = (*wrong, *busy, *by_passkey, problem.clone());
+                let (wrong, busy, by_passkey, problem) =
+                    (*wrong, *busy, *by_passkey, problem.clone());
                 self.factor(wrong, busy, by_passkey, problem, l, cx)
             }
             Step::Linked => Self::linked(l, cx),
@@ -752,7 +768,11 @@ impl Render for Flow {
             .children(can_go_back.then(|| {
                 icon_btn(
                     "onboarding-back",
-                    if l.m.back_arrow { Icon::ArrowLeft } else { Icon::Back },
+                    if l.m.back_arrow {
+                        Icon::ArrowLeft
+                    } else {
+                        Icon::Back
+                    },
                     "Back",
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.back(cx)))

@@ -54,7 +54,9 @@ fn is_edge(ch: Option<char>) -> bool {
 fn link_end(text: &str, from: usize) -> usize {
     let rest = &text[from..];
     let stop = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    let link = rest[..stop].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"', '*', '_']);
+    let link = rest[..stop].trim_end_matches([
+        '.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"', '*', '_',
+    ]);
     from + link.len()
 }
 
@@ -82,12 +84,19 @@ pub fn read(text: &str) -> Words {
             // An opening mark has a letter after it; its closing one has a letter before it
             // and an edge after it, on the same line.
             let inner = &rest[1..];
-            if inner.chars().next().is_some_and(|next| !next.is_whitespace() && next != ch) {
+            if inner
+                .chars()
+                .next()
+                .is_some_and(|next| !next.is_whitespace() && next != ch)
+            {
                 let line = inner.find('\n').unwrap_or(inner.len());
                 let close = inner[..line].char_indices().find(|(at, m)| {
                     *m == ch
                         && *at > 0
-                        && inner[..*at].chars().next_back().is_some_and(|p| !p.is_whitespace())
+                        && inner[..*at]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|p| !p.is_whitespace())
                         && is_edge(inner[at + 1..].chars().next())
                 });
                 if let Some((at, _)) = close {
@@ -138,21 +147,39 @@ pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
 pub fn words(text: &str, size: f32, line: f32, ink: dt::Rgba, l: Look) -> AnyElement {
     let words = read(text);
     let links = words.links();
-    let link_ink = if ink == l.p.bubble_out_foreground { ink } else { l.p.link };
+    let link_ink = if ink == l.p.bubble_out_foreground {
+        ink
+    } else {
+        l.p.link
+    };
     let highlights: Vec<(Range<usize>, HighlightStyle)> = words
         .marks
         .iter()
         .map(|(range, mark)| {
             let style = match mark {
-                Mark::Bold => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..HighlightStyle::default() },
-                Mark::Italic => HighlightStyle { font_style: Some(FontStyle::Italic), ..HighlightStyle::default() },
+                Mark::Bold => HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    ..HighlightStyle::default()
+                },
+                Mark::Italic => HighlightStyle {
+                    font_style: Some(FontStyle::Italic),
+                    ..HighlightStyle::default()
+                },
                 Mark::Link => HighlightStyle {
                     color: Some(h(link_ink)),
-                    underline: Some(UnderlineStyle { thickness: px(1.), color: Some(h(link_ink)), wavy: false }),
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(h(link_ink)),
+                        wavy: false,
+                    }),
                     ..HighlightStyle::default()
                 },
                 Mark::Mention => HighlightStyle {
-                    color: Some(h(if ink == l.p.bubble_out_foreground { ink } else { l.p.mention })),
+                    color: Some(h(if ink == l.p.bubble_out_foreground {
+                        ink
+                    } else {
+                        l.p.mention
+                    })),
                     font_weight: Some(FontWeight::SEMIBOLD),
                     ..HighlightStyle::default()
                 },
@@ -167,16 +194,20 @@ pub fn words(text: &str, size: f32, line: f32, ink: dt::Rgba, l: Look) -> AnyEle
         .map(|(range, _)| range.clone())
         .collect();
     let styled = StyledText::new(SharedString::from(words.shown)).with_highlights(highlights);
-    let block = div().text_size(px(size)).line_height(px(line)).text_color(c(ink));
+    let block = div()
+        .text_size(px(size))
+        .line_height(px(line))
+        .text_color(c(ink));
     if links.is_empty() {
         return block.child(styled).into_any_element();
     }
     let pressed = links.clone();
-    let pressable = InteractiveText::new("words", styled).on_click(ranges, move |index, window, cx| {
-        if let Some(url) = pressed.get(index) {
-            open_link(url, window, cx);
-        }
-    });
+    let pressable =
+        InteractiveText::new("words", styled).on_click(ranges, move |index, window, cx| {
+            if let Some(url) = pressed.get(index) {
+                open_link(url, window, cx);
+            }
+        });
     let spoken = if links.len() == 1 {
         format!("Open link {}", links[0])
     } else {
@@ -218,12 +249,25 @@ mod tests {
 
     fn marks(text: &str) -> Vec<(String, Mark)> {
         let words = read(text);
-        words.marks.iter().map(|(r, m)| (words.shown[r.clone()].to_owned(), m.clone())).collect()
+        words
+            .marks
+            .iter()
+            .map(|(r, m)| (words.shown[r.clone()].to_owned(), m.clone()))
+            .collect()
     }
 
     #[test]
     fn plain_words_stay_as_typed() {
-        for text in ["hello there", "2 * 3 * 4", "snake_case_name", "a*b*c", "* not bold *", "email me at a@b.co", "_", "**"] {
+        for text in [
+            "hello there",
+            "2 * 3 * 4",
+            "snake_case_name",
+            "a*b*c",
+            "* not bold *",
+            "email me at a@b.co",
+            "_",
+            "**",
+        ] {
             let words = read(text);
             assert!(words.plain(), "{text}: {:?}", words.marks);
             assert_eq!(words.shown, text);
@@ -234,24 +278,48 @@ mod tests {
     fn bold_and_italic_lose_their_marks() {
         let words = read("this is *really* _very_ good");
         assert_eq!(words.shown, "this is really very good");
-        assert_eq!(marks("this is *really* _very_ good"), vec![("really".to_owned(), Mark::Bold), ("very".to_owned(), Mark::Italic)]);
-        assert_eq!(marks("*two words*, then"), vec![("two words".to_owned(), Mark::Bold)]);
+        assert_eq!(
+            marks("this is *really* _very_ good"),
+            vec![
+                ("really".to_owned(), Mark::Bold),
+                ("very".to_owned(), Mark::Italic)
+            ]
+        );
+        assert_eq!(
+            marks("*two words*, then"),
+            vec![("two words".to_owned(), Mark::Bold)]
+        );
         // Not across lines.
         assert!(read("*one\ntwo*").plain());
     }
 
     #[test]
     fn links_are_found_whole() {
-        assert_eq!(marks("see https://songbird.chat/a_b_c?x=1."), vec![("https://songbird.chat/a_b_c?x=1".to_owned(), Mark::Link)]);
-        assert_eq!(marks("(http://example.org)"), vec![("http://example.org".to_owned(), Mark::Link)]);
+        assert_eq!(
+            marks("see https://songbird.chat/a_b_c?x=1."),
+            vec![("https://songbird.chat/a_b_c?x=1".to_owned(), Mark::Link)]
+        );
+        assert_eq!(
+            marks("(http://example.org)"),
+            vec![("http://example.org".to_owned(), Mark::Link)]
+        );
         assert!(read("https://").plain());
         assert!(read("xhttps://example.org").plain());
-        assert_eq!(read("a https://a.example b https://b.example").links(), vec!["https://a.example", "https://b.example"]);
+        assert_eq!(
+            read("a https://a.example b https://b.example").links(),
+            vec!["https://a.example", "https://b.example"]
+        );
     }
 
     #[test]
     fn mentions_are_marked() {
-        assert_eq!(marks("hi @mara.rich, and @ion"), vec![("@mara.rich".to_owned(), Mark::Mention), ("@ion".to_owned(), Mark::Mention)]);
+        assert_eq!(
+            marks("hi @mara.rich, and @ion"),
+            vec![
+                ("@mara.rich".to_owned(), Mark::Mention),
+                ("@ion".to_owned(), Mark::Mention)
+            ]
+        );
         assert!(read("@ alone, @a").plain());
     }
 

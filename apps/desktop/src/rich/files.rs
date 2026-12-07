@@ -26,7 +26,9 @@ const STANDARD_SIDE: u32 = 1600;
 /// Encoded picture bytes decoded and turned the way the camera was held (EXIF orientation);
 /// `None` when they aren't a picture.
 pub fn upright(bytes: &[u8]) -> Option<DynamicImage> {
-    let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
     let mut decoder = reader.into_decoder().ok()?;
     let orientation = decoder.orientation().ok()?;
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
@@ -130,14 +132,73 @@ pub fn size_label(bytes: u64) -> String {
 pub fn runs(name: &str) -> bool {
     matches!(
         ending(name).as_str(),
-        "app" | "command" | "tool" | "sh" | "bash" | "zsh" | "fish" | "csh" | "scpt" | "scptd"
-            | "applescript" | "workflow" | "action" | "terminal" | "pkg" | "mpkg" | "dmg"
-            | "exe" | "msi" | "msix" | "appx" | "bat" | "cmd" | "com" | "scr" | "pif" | "ps1"
-            | "psm1" | "vbs" | "vbe" | "js" | "jse" | "wsf" | "wsh" | "hta" | "cpl" | "lnk"
-            | "reg" | "url" | "jar" | "jnlp" | "py" | "pyc" | "pyw" | "rb" | "pl" | "php"
-            | "desktop" | "appimage" | "run" | "bin" | "deb" | "rpm" | "flatpakref" | "snap"
-            | "webloc" | "inetloc" | "fileloc" | "dylib" | "so" | "dll" | "html" | "htm"
-            | "xhtml" | "svg" | "mht" | "mhtml"
+        "app"
+            | "command"
+            | "tool"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "csh"
+            | "scpt"
+            | "scptd"
+            | "applescript"
+            | "workflow"
+            | "action"
+            | "terminal"
+            | "pkg"
+            | "mpkg"
+            | "dmg"
+            | "exe"
+            | "msi"
+            | "msix"
+            | "appx"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "scr"
+            | "pif"
+            | "ps1"
+            | "psm1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "hta"
+            | "cpl"
+            | "lnk"
+            | "reg"
+            | "url"
+            | "jar"
+            | "jnlp"
+            | "py"
+            | "pyc"
+            | "pyw"
+            | "rb"
+            | "pl"
+            | "php"
+            | "desktop"
+            | "appimage"
+            | "run"
+            | "bin"
+            | "deb"
+            | "rpm"
+            | "flatpakref"
+            | "snap"
+            | "webloc"
+            | "inetloc"
+            | "fileloc"
+            | "dylib"
+            | "so"
+            | "dll"
+            | "html"
+            | "htm"
+            | "xhtml"
+            | "svg"
+            | "mht"
+            | "mhtml"
     ) || ending(name).is_empty()
 }
 
@@ -244,14 +305,20 @@ pub fn open_with_system(message: &MessageItem, idx: u32, cx: &mut App) {
         );
         return;
     }
-    let file = FileRef { author: message.author, id: message.id, idx };
+    let file = FileRef {
+        author: message.author,
+        id: message.id,
+        idx,
+    };
     let failed = match message.body {
         MessageBody::Video { .. } => "Couldn't download the video. Try again.",
         _ => "Couldn't download the file. Try again.",
     };
     fetch(file, failed, cx, move |bytes, cx| {
         // One folder per message, so two files of one name don't meet.
-        let folder = opened_dir().join(crate::shell::nav::hex(&file.id)).join(file.idx.to_string());
+        let folder = opened_dir()
+            .join(crate::shell::nav::hex(&file.id))
+            .join(file.idx.to_string());
         let path = folder.join(&name);
         let written = std::fs::create_dir_all(&folder).and_then(|()| write_private(&path, &bytes));
         match written {
@@ -290,7 +357,11 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Asks where to save file `idx` of a message, in the system's own dialog, and saves it.
 pub fn save_as(message: &MessageItem, idx: u32, _window: &mut Window, cx: &mut App) {
     let name = name_of(message, idx);
-    let file = FileRef { author: message.author, id: message.id, idx };
+    let file = FileRef {
+        author: message.author,
+        id: message.id,
+        idx,
+    };
     let start = downloads_dir();
     let asked = cx.prompt_for_new_path(&start, Some(&name));
     cx.spawn(async move |cx| {
@@ -298,18 +369,24 @@ pub fn save_as(message: &MessageItem, idx: u32, _window: &mut Window, cx: &mut A
             return;
         };
         cx.update(|cx| {
-            fetch(file, "Couldn't download the file. Try again.", cx, move |bytes, cx| {
-                match std::fs::write(&path, bytes) {
+            fetch(
+                file,
+                "Couldn't download the file. Try again.",
+                cx,
+                move |bytes, cx| match std::fs::write(&path, bytes) {
                     Ok(()) => {
-                        let shown = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let shown = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
                         toast::show(format!("Saved {shown}"), cx);
                     }
                     Err(e) => {
                         log::warn!("couldn't save a file: {e}");
                         toast::show("Couldn't save the file there.", cx);
                     }
-                }
-            });
+                },
+            );
         });
     })
     .detach();
@@ -317,7 +394,8 @@ pub fn save_as(message: &MessageItem, idx: u32, _window: &mut Window, cx: &mut A
 
 /// The person's Downloads folder, or their home.
 fn downloads_dir() -> PathBuf {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let home =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     match home {
         Some(home) => {
             let downloads = home.join("Downloads");
@@ -350,13 +428,41 @@ fn keep(file: FileRef, video: bool, say: bool, cx: &mut App) {
             return;
         };
         let (kind, name, mime) = if video {
-            (songbird_device::photos::Kind::Video, format!("songbird-{}.mp4", crate::shell::nav::hex(&file.id)), "video/mp4")
+            (
+                songbird_device::photos::Kind::Video,
+                format!("songbird-{}.mp4", crate::shell::nav::hex(&file.id)),
+                "video/mp4",
+            )
         } else if bytes.starts_with(b"GIF") {
-            (songbird_device::photos::Kind::Photo, format!("songbird-{}-{}.gif", crate::shell::nav::hex(&file.id), file.idx), "image/gif")
+            (
+                songbird_device::photos::Kind::Photo,
+                format!(
+                    "songbird-{}-{}.gif",
+                    crate::shell::nav::hex(&file.id),
+                    file.idx
+                ),
+                "image/gif",
+            )
         } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-            (songbird_device::photos::Kind::Photo, format!("songbird-{}-{}.png", crate::shell::nav::hex(&file.id), file.idx), "image/png")
+            (
+                songbird_device::photos::Kind::Photo,
+                format!(
+                    "songbird-{}-{}.png",
+                    crate::shell::nav::hex(&file.id),
+                    file.idx
+                ),
+                "image/png",
+            )
         } else {
-            (songbird_device::photos::Kind::Photo, format!("songbird-{}-{}.jpg", crate::shell::nav::hex(&file.id), file.idx), "image/jpeg")
+            (
+                songbird_device::photos::Kind::Photo,
+                format!(
+                    "songbird-{}-{}.jpg",
+                    crate::shell::nav::hex(&file.id),
+                    file.idx
+                ),
+                "image/jpeg",
+            )
         };
         let (tell, told) = tokio::sync::oneshot::channel();
         songbird_device::photos::save(
@@ -396,7 +502,10 @@ impl Refused {
         match self {
             Self::Unreadable => "It couldn't be read.".to_owned(),
             Self::Empty => "It is empty.".to_owned(),
-            Self::TooLarge => format!("It is larger than {} MB, the most Songbird sends.", MAX_FILE / (1024 * 1024)),
+            Self::TooLarge => format!(
+                "It is larger than {} MB, the most Songbird sends.",
+                MAX_FILE / (1024 * 1024)
+            ),
         }
     }
 }
@@ -414,17 +523,30 @@ pub struct Picked {
 impl Picked {
     /// Looks at `path` without reading it.
     pub fn of(path: PathBuf) -> Self {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let mime = mime_of(&name);
-        let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file);
+        let meta = std::fs::metadata(&path)
+            .ok()
+            .filter(std::fs::Metadata::is_file);
         let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
         let refused = match meta {
             None => Some(Refused::Unreadable),
             Some(_) if size == 0 => Some(Refused::Empty),
-            Some(_) if usize::try_from(size).map_or(true, |s| s > MAX_FILE) => Some(Refused::TooLarge),
+            Some(_) if usize::try_from(size).map_or(true, |s| s > MAX_FILE) => {
+                Some(Refused::TooLarge)
+            }
             Some(_) => None,
         };
-        Self { path, name, size, mime, refused }
+        Self {
+            path,
+            name,
+            size,
+            mime,
+            refused,
+        }
     }
 
     /// A picture (it goes as a photo, or with others as an album).
@@ -447,7 +569,8 @@ pub fn outgoing(picked: &Picked, hd: bool, as_document: bool) -> Option<Outgoing
     if bytes.is_empty() || bytes.len() > MAX_FILE {
         return None;
     }
-    if picked.is_picture() && !as_document
+    if picked.is_picture()
+        && !as_document
         && let Some(photo) = photo(&bytes, &picked.name, hd)
     {
         return Some(photo);
@@ -484,14 +607,18 @@ fn boxes(bytes: &[u8], from: usize, to: usize) -> Vec<([u8; 4], usize, usize)> {
     let mut out = Vec::new();
     let mut at = from;
     while at + 8 <= to {
-        let small = u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
+        let small =
+            u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
         let kind = [bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]];
         let (size, head) = match small {
             0 => (to - at, 8),
             1 if at + 16 <= to => {
                 let mut big = [0_u8; 8];
                 big.copy_from_slice(&bytes[at + 8..at + 16]);
-                (usize::try_from(u64::from_be_bytes(big)).unwrap_or(usize::MAX), 16)
+                (
+                    usize::try_from(u64::from_be_bytes(big)).unwrap_or(usize::MAX),
+                    16,
+                )
             }
             n => (n, 8),
         };
@@ -516,7 +643,9 @@ fn be64(bytes: &[u8], at: usize) -> Option<u64> {
 /// (`mvhd` for the length, the first video track's `tkhd` for the size); `None` when it
 /// isn't one. Nothing of the video itself is decoded.
 pub fn video_facts(bytes: &[u8]) -> Option<(u32, u32, u32)> {
-    let moov = boxes(bytes, 0, bytes.len()).into_iter().find(|b| &b.0 == b"moov")?;
+    let moov = boxes(bytes, 0, bytes.len())
+        .into_iter()
+        .find(|b| &b.0 == b"moov")?;
     let mut duration_ms = 0_u32;
     let (mut width, mut height) = (0_u32, 0_u32);
     for (kind, start, end) in boxes(bytes, moov.1, moov.2) {
@@ -525,10 +654,14 @@ pub fn video_facts(bytes: &[u8]) -> Option<(u32, u32, u32)> {
             let (scale, length) = if version == 1 {
                 (be32(bytes, start + 20)?, be64(bytes, start + 24)?)
             } else {
-                (be32(bytes, start + 12)?, u64::from(be32(bytes, start + 16)?))
+                (
+                    be32(bytes, start + 12)?,
+                    u64::from(be32(bytes, start + 16)?),
+                )
             };
             if scale > 0 {
-                duration_ms = u32::try_from(length.saturating_mul(1000) / u64::from(scale)).unwrap_or(u32::MAX);
+                duration_ms = u32::try_from(length.saturating_mul(1000) / u64::from(scale))
+                    .unwrap_or(u32::MAX);
             }
         }
         if &kind == b"trak" && width == 0 {
@@ -565,12 +698,16 @@ pub fn photo(bytes: &[u8], name: &str, hd: bool) -> Option<OutgoingFile> {
     }
     let picture = upright(bytes)?;
     let picture = if !hd && picture.width().max(picture.height()) > STANDARD_SIDE {
-        picture.resize(STANDARD_SIDE, STANDARD_SIDE, image::imageops::FilterType::Lanczos3)
+        picture.resize(
+            STANDARD_SIDE,
+            STANDARD_SIDE,
+            image::imageops::FilterType::Lanczos3,
+        )
     } else {
         picture
     };
-    let transparent = picture.color().has_alpha()
-        && picture.to_rgba8().pixels().any(|p| p.0[3] < 255);
+    let transparent =
+        picture.color().has_alpha() && picture.to_rgba8().pixels().any(|p| p.0[3] < 255);
     let mut out = Cursor::new(Vec::new());
     let (mime, end) = if transparent {
         picture.write_to(&mut out, ImageFormat::Png).ok()?;
@@ -583,7 +720,10 @@ pub fn photo(bytes: &[u8], name: &str, hd: bool) -> Option<OutgoingFile> {
             .ok()?;
         ("image/jpeg", "jpg")
     };
-    let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("photo");
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("photo");
     Some(OutgoingFile {
         bytes: out.into_inner(),
         mime: mime.to_owned(),
@@ -602,7 +742,10 @@ mod tests {
     #[test]
     fn a_video_tells_its_size_and_length() {
         fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-            let mut out = u32::try_from(body.len() + 8).unwrap().to_be_bytes().to_vec();
+            let mut out = u32::try_from(body.len() + 8)
+                .unwrap()
+                .to_be_bytes()
+                .to_vec();
             out.extend_from_slice(kind);
             out.extend_from_slice(body);
             out
@@ -636,10 +779,25 @@ mod tests {
 
     #[test]
     fn files_that_run_are_told_apart() {
-        for name in ["setup.exe", "Run.command", "a.SH", "page.html", "noending", "x.app", "macro.vbs"] {
+        for name in [
+            "setup.exe",
+            "Run.command",
+            "a.SH",
+            "page.html",
+            "noending",
+            "x.app",
+            "macro.vbs",
+        ] {
             assert!(runs(name), "{name}");
         }
-        for name in ["report.pdf", "photo.JPG", "notes.txt", "song.m4a", "clip.mp4", "book.docx"] {
+        for name in [
+            "report.pdf",
+            "photo.JPG",
+            "notes.txt",
+            "song.m4a",
+            "clip.mp4",
+            "book.docx",
+        ] {
             assert!(!runs(name), "{name}");
         }
     }
@@ -657,7 +815,11 @@ mod tests {
 
     #[test]
     fn a_photo_is_scaled_and_keeps_no_metadata() {
-        let big = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(3200, 1600, image::Rgb([200, 80, 40])));
+        let big = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            3200,
+            1600,
+            image::Rgb([200, 80, 40]),
+        ));
         let mut png = Cursor::new(Vec::new());
         big.write_to(&mut png, ImageFormat::Png).unwrap();
         let standard = photo(png.get_ref(), "IMG_1.png", false).unwrap();

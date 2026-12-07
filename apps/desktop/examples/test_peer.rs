@@ -121,7 +121,10 @@ async fn run() {
     let dir = PathBuf::from(std::env::var("PEER_DIR").expect("PEER_DIR"));
     std::fs::create_dir_all(&dir).unwrap();
     let name = std::env::var("PEER_NAME").expect("PEER_NAME");
-    let media = Arc::new(LiveKitMedia::new(AudioInput::Pcm { sample_rate: RATE, channels: 1 }));
+    let media = Arc::new(LiveKitMedia::new(AudioInput::Pcm {
+        sample_rate: RATE,
+        channels: 1,
+    }));
     let core = Core::start(
         Arc::new(FileKey(dir.join("vault-key"))),
         Config {
@@ -144,7 +147,9 @@ async fn run() {
     }
     if core.account().get().is_none() {
         let invite = std::env::var("PEER_INVITE").ok();
-        core.register_with_username(invite, name.clone()).await.unwrap();
+        core.register_with_username(invite, name.clone())
+            .await
+            .unwrap();
         loop {
             if matches!(events.recv().await, Ok(CoreEvent::Published)) {
                 break;
@@ -491,7 +496,9 @@ async fn run() {
 
 /// The complete lines appended to `path` since byte `at`.
 fn new_lines(path: &Path, at: &mut u64) -> Vec<String> {
-    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
     if file.seek(std::io::SeekFrom::Start(*at)).is_err() {
         return Vec::new();
     }
@@ -548,10 +555,17 @@ fn test_pattern(media: Arc<LiveKitMedia>) -> tokio::task::JoinHandle<()> {
             tick.tick().await;
             let luma: Vec<u8> = (0..h)
                 .flat_map(|y| {
-                    (0..w).map(move |x| if ((x + n * 4) / 40 + y / 40) % 2 == 0 { 220 } else { 40 })
+                    (0..w).map(move |x| {
+                        if ((x + n * 4) / 40 + y / 40) % 2 == 0 {
+                            220
+                        } else {
+                            40
+                        }
+                    })
                 })
                 .collect();
-            let _sent = media.send_camera((w, h), (&luma, w), (&chroma, w), 0, i64::from(n) * 66_000);
+            let _sent =
+                media.send_camera((w, h), (&luma, w), (&chroma, w), 0, i64::from(n) * 66_000);
             n += 1;
         }
     })
@@ -591,7 +605,8 @@ fn picture(seed: u32, width: u32, height: u32) -> OutgoingFile {
 /// A short text document.
 fn document() -> OutgoingFile {
     OutgoingFile {
-        bytes: b"Trip plan\n\nSaturday: leave at 9, Sinaia by noon.\nSunday: back by six.\n".to_vec(),
+        bytes: b"Trip plan\n\nSaturday: leave at 9, Sinaia by noon.\nSunday: back by six.\n"
+            .to_vec(),
         mime: "text/plain".to_owned(),
         name: "Trip plan.txt".to_owned(),
         ..OutgoingFile::default()

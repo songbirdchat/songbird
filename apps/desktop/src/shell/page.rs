@@ -7,7 +7,9 @@ use gpui_kit::{
 use songbird_design_tokens as dt;
 
 use super::nav;
-use crate::design::{CAPSULE_INSET, CONTENT_MAX_W, Icon, Look, c, capsule, hairline, icon_btn, look};
+use crate::design::{
+    CAPSULE_INSET, CONTENT_MAX_W, Icon, Look, c, capsule, hairline, icon_btn, look,
+};
 
 /// The header of a pushed page: Back (or, for the page in the info pane, Close), the title as
 /// a level-1 heading, then the page's actions.
@@ -28,12 +30,15 @@ pub fn header(
         .is_some_and(|p| p.key == key)
         && crate::design::info_fits(f32::from(window.viewport_size().width));
     let leave = if in_info {
-        icon_btn("page-close", Icon::Close, "Close info")
-            .on_click(|_, _, cx| nav::close_info(cx))
+        icon_btn("page-close", Icon::Close, "Close info").on_click(|_, _, cx| nav::close_info(cx))
     } else {
         icon_btn(
             "page-back",
-            if l.m.back_arrow { Icon::ArrowLeft } else { Icon::Back },
+            if l.m.back_arrow {
+                Icon::ArrowLeft
+            } else {
+                Icon::Back
+            },
             "Back",
         )
         .on_click(move |_, _, cx| leave_page(&key, cx))
@@ -64,7 +69,12 @@ pub fn header(
         )
         .children(actions);
     if l.skin == dt::Skin::Fluent {
-        div().flex().flex_col().flex_none().child(bar).child(hairline(l))
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(bar)
+            .child(hairline(l))
     } else {
         bar
     }

@@ -76,7 +76,13 @@ pub(super) fn column(gutter: f32) -> (Div, Div) {
 /// The receipt circle of a message of this account's (NSH's, D-0248): a faint ring while
 /// sending, a ring with a check sent, two rings delivered, a filled disc read or played.
 pub(super) fn receipt_mark(status: Status, quiet: dt::Rgba, l: Look) -> AnyElement {
-    let mark = |path: &'static str, color: dt::Rgba| svg().path(path).size(px(14.)).flex_none().text_color(c(color));
+    let mark = |path: &'static str, color: dt::Rgba| {
+        svg()
+            .path(path)
+            .size(px(14.))
+            .flex_none()
+            .text_color(c(color))
+    };
     let filled = |disc: &'static str, marks: &'static str| {
         div()
             .relative()
@@ -134,8 +140,16 @@ pub(super) struct Choice {
 }
 
 /// A choice `label`led that does `run` and closes the sheet.
-pub(super) fn choice(label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Choice {
-    Choice { label: label.into(), danger: false, chosen: None, run: Rc::new(run) }
+pub(super) fn choice(
+    label: impl Into<SharedString>,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) -> Choice {
+    Choice {
+        label: label.into(),
+        danger: false,
+        chosen: None,
+        run: Rc::new(run),
+    }
 }
 
 impl Choice {
@@ -150,7 +164,6 @@ impl Choice {
         self.chosen = Some(chosen);
         self
     }
-
 }
 
 /// A sheet's content: a sentence and a few choices under it.
@@ -195,17 +208,23 @@ impl Render for Choices {
                     .children(self.choices.iter().enumerate().map(|(i, choice)| {
                         let run = Rc::clone(&choice.run);
                         let chosen = choice.chosen == Some(true);
-                        row(("choice", i), choice.label.clone()).radio(chosen).on_click(move |_, window, cx| {
-                            overlay::close_sheet(window, cx);
-                            run(window, cx);
-                        })
+                        row(("choice", i), choice.label.clone())
+                            .radio(chosen)
+                            .on_click(move |_, window, cx| {
+                                overlay::close_sheet(window, cx);
+                                run(window, cx);
+                            })
                     })),
             )
         } else {
             body.children(self.choices.iter().enumerate().map(|(i, choice)| {
                 let run = Rc::clone(&choice.run);
                 let base = button(("choice", i), choice.label.clone()).large().full();
-                let base = if choice.danger { base.danger() } else { base.primary() };
+                let base = if choice.danger {
+                    base.danger()
+                } else {
+                    base.primary()
+                };
                 base.on_click(move |_, window, cx| {
                     overlay::close_sheet(window, cx);
                     run(window, cx);

@@ -198,9 +198,21 @@ impl Render for TonePage {
         let l = look(window, cx);
         let s = settings(cx);
         let (key, title, heading, tones, chosen): (_, _, _, &[&'static str], _) = if self.ring {
-            ("ringtone", "Ringtone", "Songbird ringtones", &RINGTONES, s.ringtone)
+            (
+                "ringtone",
+                "Ringtone",
+                "Songbird ringtones",
+                &RINGTONES,
+                s.ringtone,
+            )
         } else {
-            ("message-tone", "Message tone", "Message tones", &MESSAGE_TONES, s.message_tone)
+            (
+                "message-tone",
+                "Message tone",
+                "Message tones",
+                &MESSAGE_TONES,
+                s.message_tone,
+            )
         };
         let body = column()
             .child(section_title(heading, l))

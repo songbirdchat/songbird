@@ -56,7 +56,11 @@ struct Simple {
 }
 
 impl Render for Simple {
-    fn render(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl IntoElement {
         let l = look(window, cx);
         let body = (self.body)(l, window, cx);
         page(self.key, self.title, Vec::new(), body, window, cx)
@@ -131,7 +135,8 @@ pub(super) fn value_row(
     if let Some(glyph) = glyph {
         r = r.tile(glyph);
     }
-    r.on_click(move |_, window, cx| open(window, cx)).into_any_element()
+    r.on_click(move |_, window, cx| open(window, cx))
+        .into_any_element()
 }
 
 /// A row that opens a page.
@@ -146,7 +151,8 @@ pub(super) fn open_row(
     if let Some(glyph) = glyph {
         r = r.tile(glyph);
     }
-    r.on_click(move |_, window, cx| open(window, cx)).into_any_element()
+    r.on_click(move |_, window, cx| open(window, cx))
+        .into_any_element()
 }
 
 /// The name this device shows for `account`: its chat's title.
@@ -230,7 +236,13 @@ impl Render for Picker {
             .filter(|(id, _)| !self.exclude.contains(id))
             .collect();
         if everyone.is_empty() {
-            return div().child(empty_state(Icon::Users, self.empty.0, self.empty.1, None, l));
+            return div().child(empty_state(
+                Icon::Users,
+                self.empty.0,
+                self.empty.1,
+                None,
+                l,
+            ));
         }
         let shown: Vec<AnyElement> = everyone
             .iter()
@@ -253,7 +265,12 @@ impl Render for Picker {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().px_4().flex().child(search_field(&self.query, "Search", l)))
+            .child(
+                div()
+                    .px_4()
+                    .flex()
+                    .child(search_field(&self.query, "Search", l)),
+            )
             .child(list)
     }
 }
@@ -271,7 +288,11 @@ pub(super) fn size(bytes: u64) -> String {
         v /= 1000.0;
         unit += 1;
     }
-    if v >= 100.0 { format!("{v:.0} {}", UNITS[unit]) } else { format!("{v:.1} {}", UNITS[unit]) }
+    if v >= 100.0 {
+        format!("{v:.0} {}", UNITS[unit])
+    } else {
+        format!("{v:.1} {}", UNITS[unit])
+    }
 }
 
 /// Whether `name` has `query` in it, whatever the case.

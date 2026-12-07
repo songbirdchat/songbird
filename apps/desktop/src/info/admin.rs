@@ -5,9 +5,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{
-    AnyElement, App, Context, Role, SharedString, Window, div, prelude::*, px,
-};
+use gpui_kit::{AnyElement, App, Context, Role, SharedString, Window, div, prelude::*, px};
 use songbird_design_tokens as dt;
 use songbird_session::{Change, CoreError, GroupInfo, GroupPolicy};
 
@@ -117,7 +115,14 @@ impl Render for Permissions {
         let l = look(window, cx);
         let Some(info) = self.info.clone() else {
             let body = loading(window, cx);
-            return page(self.key.clone(), "Group permissions", Vec::new(), body, window, cx);
+            return page(
+                self.key.clone(),
+                "Group permissions",
+                Vec::new(),
+                body,
+                window,
+                cx,
+            );
         };
         let admin = is_admin(info.my_role);
         let p = info.policy;
@@ -238,7 +243,14 @@ impl Render for Permissions {
                 "Roles and these settings are part of the group's encrypted state. Every member's app checks them; Songbird's servers can't change them.",
                 l,
             ));
-        page(self.key.clone(), "Group permissions", Vec::new(), body.into_any_element(), window, cx)
+        page(
+            self.key.clone(),
+            "Group permissions",
+            Vec::new(),
+            body.into_any_element(),
+            window,
+            cx,
+        )
     }
 }
 
@@ -388,7 +400,8 @@ impl Link {
                     core.set_group_policy(chat, policy).await?;
                 }
                 core.revoke_group_link(chat).await?;
-                core.create_group_link(chat, policy.approval, ttl, uses).await?;
+                core.create_group_link(chat, policy.approval, ttl, uses)
+                    .await?;
                 Ok::<(), CoreError>(())
             },
             |this: &mut Self, done, cx| {
@@ -469,7 +482,14 @@ impl Render for Link {
         let l = look(window, cx);
         let Some(info) = self.info.clone() else {
             let body = loading(window, cx);
-            return page(self.key.clone(), "Invite via link", Vec::new(), body, window, cx);
+            return page(
+                self.key.clone(),
+                "Invite via link",
+                Vec::new(),
+                body,
+                window,
+                cx,
+            );
         };
         let working = self.working;
         let live = info.link.is_some();
@@ -540,11 +560,14 @@ impl Render for Link {
                     "No invite link",
                     "Make a link anyone can use to join. Share it only with people you trust.",
                     Some(
-                        button("link-create", if working { "Making…" } else { "Create link" })
-                            .primary()
-                            .disabled(working)
-                            .on_click(cx.listener(|this, _, _, cx| this.make(None, cx)))
-                            .into_any_element(),
+                        button(
+                            "link-create",
+                            if working { "Making…" } else { "Create link" },
+                        )
+                        .primary()
+                        .disabled(working)
+                        .on_click(cx.listener(|this, _, _, cx| this.make(None, cx)))
+                        .into_any_element(),
                     ),
                     l,
                 )),
@@ -552,50 +575,86 @@ impl Render for Link {
         }
 
         let ttl_labels: [SharedString; 3] = ["Never".into(), "1 day".into(), "7 days".into()];
-        let uses_labels: [SharedString; 4] = ["No limit".into(), "1".into(), "10".into(), "100".into()];
+        let uses_labels: [SharedString; 4] =
+            ["No limit".into(), "1".into(), "10".into(), "100".into()];
         let ttl_at = TTLS.iter().position(|t| *t == self.ttl).unwrap_or(2);
         let uses_at = USES.iter().position(|u| *u == self.uses).unwrap_or(0);
         let (for_ttl, for_uses) = (cx.weak_entity(), cx.weak_entity());
         body = body
             .child(section_title("Link expires", l))
-            .child(div().px_4().flex().child(
-                segmented("link-ttl", "Link expires", &ttl_labels, ttl_at, l, move |i, window, cx| {
-                    let _gone = for_ttl.update(cx, |this, cx| {
-                        let ttl = TTLS[i];
-                        if ttl == this.ttl || this.working {
-                            return;
-                        }
-                        if this.info.as_ref().is_some_and(|i| i.link.is_some()) {
-                            this.ask_reset(Pending { ttl: Some(ttl), ..Pending::default() }, window, cx);
-                        } else {
-                            this.ttl = ttl;
-                            cx.notify();
-                        }
-                    });
-                })
-                .flex_1(),
-            ))
+            .child(
+                div().px_4().flex().child(
+                    segmented(
+                        "link-ttl",
+                        "Link expires",
+                        &ttl_labels,
+                        ttl_at,
+                        l,
+                        move |i, window, cx| {
+                            let _gone = for_ttl.update(cx, |this, cx| {
+                                let ttl = TTLS[i];
+                                if ttl == this.ttl || this.working {
+                                    return;
+                                }
+                                if this.info.as_ref().is_some_and(|i| i.link.is_some()) {
+                                    this.ask_reset(
+                                        Pending {
+                                            ttl: Some(ttl),
+                                            ..Pending::default()
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    this.ttl = ttl;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    )
+                    .flex_1(),
+                ),
+            )
             .child(section_title("People who can join", l))
-            .child(div().px_4().flex().child(
-                segmented("link-uses", "People who can join", &uses_labels, uses_at, l, move |i, window, cx| {
-                    let _gone = for_uses.update(cx, |this, cx| {
-                        let uses = USES[i];
-                        if uses == this.uses || this.working {
-                            return;
-                        }
-                        if this.info.as_ref().is_some_and(|i| i.link.is_some()) {
-                            this.ask_reset(Pending { uses: Some(uses), ..Pending::default() }, window, cx);
-                        } else {
-                            this.uses = uses;
-                            cx.notify();
-                        }
-                    });
-                })
-                .flex_1(),
-            ));
+            .child(
+                div().px_4().flex().child(
+                    segmented(
+                        "link-uses",
+                        "People who can join",
+                        &uses_labels,
+                        uses_at,
+                        l,
+                        move |i, window, cx| {
+                            let _gone = for_uses.update(cx, |this, cx| {
+                                let uses = USES[i];
+                                if uses == this.uses || this.working {
+                                    return;
+                                }
+                                if this.info.as_ref().is_some_and(|i| i.link.is_some()) {
+                                    this.ask_reset(
+                                        Pending {
+                                            uses: Some(uses),
+                                            ..Pending::default()
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    this.uses = uses;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    )
+                    .flex_1(),
+                ),
+            );
         if live {
             if let Some(terms) = &info.link_terms {
-                body = body.child(footnote(terms_words(terms.expires_ms, terms.max_uses, now_ms()), l));
+                body = body.child(footnote(
+                    terms_words(terms.expires_ms, terms.max_uses, now_ms()),
+                    l,
+                ));
             }
             body = body.child(footnote(
                 "Changing these makes a new link. The current one stops working.",
@@ -625,7 +684,14 @@ impl Render for Link {
                 "Anyone with the link sees the group's name and photo and can ask to join. The link itself never shows the group's messages.",
                 l,
             ));
-        page(self.key.clone(), "Invite via link", Vec::new(), body.into_any_element(), window, cx)
+        page(
+            self.key.clone(),
+            "Invite via link",
+            Vec::new(),
+            body.into_any_element(),
+            window,
+            cx,
+        )
     }
 }
 
@@ -720,9 +786,10 @@ impl Render for Requests {
         let l = look(window, cx);
         let body: AnyElement = match &self.waiting {
             None => loading(window, cx),
-            Some(waiting) if waiting.is_empty() => {
-                div().pt_4().child(footnote("No one is waiting.", l)).into_any_element()
-            }
+            Some(waiting) if waiting.is_empty() => div()
+                .pt_4()
+                .child(footnote("No one is waiting.", l))
+                .into_any_element(),
             Some(waiting) => {
                 let rows: Vec<AnyElement> = waiting
                     .iter()
@@ -773,7 +840,14 @@ impl Render for Requests {
                     .into_any_element()
             }
         };
-        page(self.key.clone(), "Join requests", Vec::new(), body, window, cx)
+        page(
+            self.key.clone(),
+            "Join requests",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -792,11 +866,13 @@ pub fn open_changes(chat: [u8; 16], _window: &mut Window, cx: &mut App) {
             move |core| async move { core.change_log(chat).await },
             |this: &mut Changes, log, cx| {
                 // The newest first.
-                this.changes = Some(log.map(|mut log| {
-                    log.reverse();
-                    log
-                })
-                .unwrap_or_default());
+                this.changes = Some(
+                    log.map(|mut log| {
+                        log.reverse();
+                        log
+                    })
+                    .unwrap_or_default(),
+                );
                 cx.notify();
             },
         );
@@ -838,7 +914,12 @@ impl Render for Changes {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(text(change.text.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground))
+                            .child(text(
+                                change.text.clone(),
+                                dt::font::BODY_DESKTOP,
+                                20.,
+                                l.p.foreground,
+                            ))
                             .child(text(when, dt::font::CAPTION, 16., l.p.muted_foreground))
                             .into_any_element()
                     })
@@ -855,7 +936,14 @@ impl Render for Changes {
                     .into_any_element()
             }
         };
-        page(self.key.clone(), "Member changes", Vec::new(), body, window, cx)
+        page(
+            self.key.clone(),
+            "Member changes",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -869,7 +957,10 @@ mod tests {
             terms_words(0, 0, 1000),
             "This link never expires, and anyone who has it can use it."
         );
-        assert_eq!(terms_words(500, 1, 1000), "This link has expired, and one person can use it.");
+        assert_eq!(
+            terms_words(500, 1, 1000),
+            "This link has expired, and one person can use it."
+        );
         assert!(terms_words(0, 10, 0).ends_with("up to 10 people can use it."));
     }
 

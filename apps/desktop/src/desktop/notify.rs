@@ -12,7 +12,10 @@
 //! macOS delivers notifications only to an app that runs from its bundle (Songbird.app), and
 //! asks the person once, the first time one is shown; GPUI does both.
 
-use gpui_kit::{App, Global, Subscription, SystemNotification, SystemNotificationAction, SystemNotificationResponse};
+use gpui_kit::{
+    App, Global, Subscription, SystemNotification, SystemNotificationAction,
+    SystemNotificationResponse,
+};
 use songbird_session::{CoreEvent, Notice, NoticeKind};
 
 use crate::core::model::{attempt, core, model};
@@ -78,7 +81,10 @@ fn chat_of(tag: &str) -> Option<[u8; 16]> {
 /// Shows `notice` with the system.
 fn show(notice: &Notice, cx: &mut App) {
     let actions = if notice.kind == NoticeKind::Message {
-        vec![SystemNotificationAction { id: MARK_READ.into(), label: "Mark as read".into() }]
+        vec![SystemNotificationAction {
+            id: MARK_READ.into(),
+            label: "Mark as read".into(),
+        }]
     } else {
         Vec::new()
     };
@@ -112,10 +118,16 @@ pub fn pressed(response: SystemNotificationResponse, cx: &mut App) {
         super::shell::show_main_window(cx);
         return;
     };
-    if response.action_id.as_ref().is_some_and(|id| id == MARK_READ) {
-        attempt(cx, "Couldn't mark the chat as read", move |core| async move {
-            core.mark_read(chat).await
-        });
+    if response
+        .action_id
+        .as_ref()
+        .is_some_and(|id| id == MARK_READ)
+    {
+        attempt(
+            cx,
+            "Couldn't mark the chat as read",
+            move |core| async move { core.mark_read(chat).await },
+        );
         return;
     }
     super::shell::in_main_window(cx, move |window, cx| {
@@ -182,7 +194,12 @@ pub fn describe(cx: &App) -> String {
     let shown: Vec<String> = notices
         .shown
         .iter()
-        .map(|n| format!("[{:?} {:?}: {:?} silent={} tone={}]", n.kind, n.title, n.body, n.silent, n.tone))
+        .map(|n| {
+            format!(
+                "[{:?} {:?}: {:?} silent={} tone={}]",
+                n.kind, n.title, n.body, n.silent, n.tone
+            )
+        })
         .collect();
     format!(
         "badge={:?} bundled={} notices={} {}",
@@ -199,7 +216,9 @@ pub fn describe(cx: &App) -> String {
 pub fn bundled() -> bool {
     #[cfg(target_os = "macos")]
     {
-        objc2_foundation::NSBundle::mainBundle().bundleIdentifier().is_some()
+        objc2_foundation::NSBundle::mainBundle()
+            .bundleIdentifier()
+            .is_some()
     }
     #[cfg(not(target_os = "macos"))]
     {

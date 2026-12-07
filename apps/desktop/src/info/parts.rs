@@ -103,7 +103,10 @@ fn when_until(ms: u64) -> String {
 /// A chat theme's name.
 #[must_use]
 pub fn theme_label(theme: u8) -> &'static str {
-    CHAT_THEMES.get(usize::from(theme)).copied().unwrap_or("Dusk")
+    CHAT_THEMES
+        .get(usize::from(theme))
+        .copied()
+        .unwrap_or("Dusk")
 }
 
 /// A role as the member list writes it.
@@ -131,7 +134,11 @@ pub fn ask_line(info: &GroupInfo, what: &str) -> String {
         .members
         .iter()
         .find(|m| m.role == GroupRole::Owner && !m.me)
-        .or_else(|| info.members.iter().find(|m| m.role == GroupRole::Admin && !m.me));
+        .or_else(|| {
+            info.members
+                .iter()
+                .find(|m| m.role == GroupRole::Admin && !m.me)
+        });
     match pick {
         Some(p) => format!(
             "Only admins can {what}. Ask {} ({}).",
@@ -316,7 +323,10 @@ pub fn settings_rows(chat: &ChatItem, scene: Option<SharedString>) -> Vec<AnyEle
 /// Whether a message carries a photo or a video.
 #[must_use]
 pub fn is_media(m: &MessageItem) -> bool {
-    matches!(m.body, MessageBody::Image { .. } | MessageBody::Video { .. })
+    matches!(
+        m.body,
+        MessageBody::Image { .. } | MessageBody::Video { .. }
+    )
 }
 
 /// Whether a message carries a document.

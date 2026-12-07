@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, FocusHandle, KeyDownEvent,
-    Role, SharedString, Task, Window, div, prelude::*, pulsating_between, px,
+    Animation, AnimationExt as _, AnyElement, App, FocusHandle, KeyDownEvent, Role, SharedString,
+    Task, Window, div, prelude::*, pulsating_between, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{MessageBody, MessageItem, OutgoingFile};
@@ -32,7 +32,10 @@ pub struct Playing {
 
 impl Default for Playing {
     fn default() -> Self {
-        Self { now: None, speed: 1. }
+        Self {
+            now: None,
+            speed: 1.,
+        }
     }
 }
 
@@ -72,9 +75,10 @@ impl Playing {
         match &self.now {
             Some(now) if now.file == file => match &now.state {
                 State::Loading => Place::Loading,
-                State::Ready { player, speed, .. } => {
-                    Place::At { secs: player.at() * speed, sounding: player.playing() }
-                }
+                State::Ready { player, speed, .. } => Place::At {
+                    secs: player.at() * speed,
+                    sounding: player.playing(),
+                },
             },
             _ => Place::Idle,
         }
@@ -95,7 +99,11 @@ pub fn toggle(message: &MessageItem, cx: &mut App) {
     let file = FileRef::of(message);
     let store = store(cx);
     let chosen = store.update(cx, |s, _| match &s.voice.now {
-        Some(Now { file: f, state: State::Ready { player, .. }, .. }) if *f == file => {
+        Some(Now {
+            file: f,
+            state: State::Ready { player, .. },
+            ..
+        }) if *f == file => {
             if player.playing() {
                 player.pause();
             } else {
@@ -125,9 +133,11 @@ fn play(message: &MessageItem, cx: &mut App) {
         && !message.mine
     {
         let (author, id) = (message.author, message.id);
-        attempt(cx, "Couldn't mark the voice message as played", move |core| async move {
-            core.mark_played(author, id).await
-        });
+        attempt(
+            cx,
+            "Couldn't mark the voice message as played",
+            move |core| async move { core.mark_played(author, id).await },
+        );
     }
     let store = store(cx);
     let speed = store.read(cx).voice.speed;
@@ -150,14 +160,20 @@ fn play(message: &MessageItem, cx: &mut App) {
         cx.update(|cx| ready(file, clips, speed, cx));
         // The place moves while it sounds; at the end the next note plays on.
         loop {
-            cx.background_executor().timer(Duration::from_millis(66)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(66))
+                .await;
             if !cx.update(|cx| step(file, cx)) {
                 break;
             }
         }
     });
     store.update(cx, |s, _| {
-        s.voice.now = Some(Now { file, state: State::Loading, _work: work });
+        s.voice.now = Some(Now {
+            file,
+            state: State::Loading,
+            _work: work,
+        });
     });
     redraw(cx);
 }
@@ -173,7 +189,11 @@ fn ready(file: FileRef, clips: Option<(Clip, Clip)>, speed: f32, cx: &mut App) {
         };
         match Player::start(fast, 0.) {
             Some(player) => {
-                now.state = State::Ready { clip, player, speed };
+                now.state = State::Ready {
+                    clip,
+                    player,
+                    speed,
+                };
                 true
             }
             None => false,
@@ -201,7 +221,11 @@ fn step(file: FileRef, cx: &mut App) -> bool {
     }
     if ended {
         let next = store.read_with(cx, |s, _| {
-            let at = s.open.messages.iter().position(|m| m.author == file.author && m.id == file.id)?;
+            let at = s
+                .open
+                .messages
+                .iter()
+                .position(|m| m.author == file.author && m.id == file.id)?;
             s.open
                 .messages
                 .get(at + 1)
@@ -226,11 +250,18 @@ fn step(file: FileRef, cx: &mut App) -> bool {
 pub fn next_speed(cx: &mut App) {
     let store = store(cx);
     let change = store.update(cx, |s, _| {
-        let at = SPEEDS.iter().position(|v| (v - s.voice.speed).abs() < 0.01).unwrap_or(0);
+        let at = SPEEDS
+            .iter()
+            .position(|v| (v - s.voice.speed).abs() < 0.01)
+            .unwrap_or(0);
         let speed = SPEEDS[(at + 1) % SPEEDS.len()];
         s.voice.speed = speed;
         match &s.voice.now {
-            Some(Now { file, state: State::Ready { clip, .. }, .. }) => Some((*file, clip.clone(), speed)),
+            Some(Now {
+                file,
+                state: State::Ready { clip, .. },
+                ..
+            }) => Some((*file, clip.clone(), speed)),
             _ => None,
         }
     });
@@ -239,12 +270,17 @@ pub fn next_speed(cx: &mut App) {
         return;
     };
     cx.spawn(async move |cx| {
-        let fast = cx.background_executor().spawn(async move { sound::stretch(&clip, speed) }).await;
+        let fast = cx
+            .background_executor()
+            .spawn(async move { sound::stretch(&clip, speed) })
+            .await;
         cx.update(|cx| {
             store.update(cx, |s, _| {
                 if let Some(now) = s.voice.now.as_mut()
                     && now.file == file
-                    && let State::Ready { player, speed: was, .. } = &mut now.state
+                    && let State::Ready {
+                        player, speed: was, ..
+                    } = &mut now.state
                 {
                     let secs = player.at() * *was;
                     player.swap(fast, secs / speed);
@@ -265,29 +301,54 @@ fn bars(waveform: &[u8]) -> [f32; BARS] {
     }
     for (i, bar) in out.iter_mut().enumerate() {
         let from = i * waveform.len() / BARS;
-        let to = ((i + 1) * waveform.len() / BARS).max(from + 1).min(waveform.len());
-        let loudest = waveform[from.min(waveform.len() - 1)..to].iter().copied().max().unwrap_or(0);
+        let to = ((i + 1) * waveform.len() / BARS)
+            .max(from + 1)
+            .min(waveform.len());
+        let loudest = waveform[from.min(waveform.len() - 1)..to]
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0);
         *bar = (f32::from(loudest) / 255.).max(0.12);
     }
     out
 }
 
 /// A voice message's body: Play or Pause, the waveform, the time left.
-pub fn body(message: &MessageItem, secs: u32, played: bool, waveform: &[u8], l: Look, cx: &mut App) -> AnyElement {
+pub fn body(
+    message: &MessageItem,
+    secs: u32,
+    played: bool,
+    waveform: &[u8],
+    l: Look,
+    cx: &mut App,
+) -> AnyElement {
     let ink = super::bubbles::ink(message, l);
     if message.removed {
-        return super::bubbles::gone("This voice message was deleted from this device to free space.", ink);
+        return super::bubbles::gone(
+            "This voice message was deleted from this device to free space.",
+            ink,
+        );
     }
     let file = FileRef::of(message);
     let store = store(cx);
     let (place, speed, upload) = {
         let s = store.read(cx);
-        (s.voice.place(file), s.voice.speed_label(), s.upload(&message.id))
+        (
+            s.voice.place(file),
+            s.voice.speed_label(),
+            s.upload(&message.id),
+        )
     };
     #[allow(clippy::cast_precision_loss, reason = "a voice message's seconds")]
     let total = secs.max(1) as f32;
     let (fraction, left, sounding, chosen) = match place {
-        Place::At { secs: at, sounding } => ((at / total).clamp(0., 1.), (total - at).max(0.), sounding, true),
+        Place::At { secs: at, sounding } => (
+            (at / total).clamp(0., 1.),
+            (total - at).max(0.),
+            sounding,
+            true,
+        ),
         Place::Idle | Place::Loading => (0., total, false, false),
     };
     let reduced = !model(cx).read(cx).settings.animations;
@@ -305,14 +366,23 @@ pub fn body(message: &MessageItem, secs: u32, played: bool, waveform: &[u8], l: 
         icon_btn(
             "voice-play",
             if sounding { Icon::Pause } else { Icon::Play },
-            if sounding { "Pause voice message" } else { "Play voice message" },
+            if sounding {
+                "Pause voice message"
+            } else {
+                "Play voice message"
+            },
         )
         .sized(36., 18.)
         .ink(ink)
         .on_click(move |_, _, cx| toggle(&play, cx))
         .into_any_element()
     };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "bars")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "bars"
+    )]
     let filled = (fraction * BARS as f32).round() as usize;
     let wave = div().h(px(28.)).flex().items_center().gap(px(2.)).children(
         bars(waveform).into_iter().enumerate().map(|(i, height)| {
@@ -323,18 +393,23 @@ pub fn body(message: &MessageItem, secs: u32, played: bool, waveform: &[u8], l: 
                 .bg(c(if i < filled { ink } else { ink.opacity(0.35) }))
         }),
     );
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "whole seconds")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "whole seconds"
+    )]
     let clock = length(left.round() as u64);
     let under = match upload {
         Some(progress) if progress.paused => "Paused".to_owned(),
         Some(progress) => format!("Sending, {}%", progress.percent()),
         None => clock,
     };
-    let mut foot = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(text(under, dt::font::CAPTION, 16., ink.opacity(0.7)));
+    let mut foot = div().flex().items_center().gap_2().child(text(
+        under,
+        dt::font::CAPTION,
+        16.,
+        ink.opacity(0.7),
+    ));
     if !played && !message.mine {
         foot = foot.child(
             div()
@@ -359,7 +434,10 @@ pub fn body(message: &MessageItem, secs: u32, played: bool, waveform: &[u8], l: 
                 .bg(c(ink.opacity(0.14)))
                 .focus_visible(move |s| s.shadow(crate::design::ring(l)))
                 .on_click(|_, _, cx| next_speed(cx))
-                .child(text(speed, dt::font::CAPTION, 18., ink).font_weight(gpui_kit::FontWeight::SEMIBOLD)),
+                .child(
+                    text(speed, dt::font::CAPTION, 18., ink)
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+                ),
         );
     }
     div()
@@ -394,7 +472,10 @@ pub fn start_recording(chat: [u8; 16], window: &mut Window, cx: &mut App) {
     let recorder = match songbird_recorder::Recorder::start() {
         Ok(recorder) => recorder,
         Err(songbird_recorder::RecordError::NoMicrophone) => {
-            toast::show("Allow Songbird to use the microphone, then record again.", cx);
+            toast::show(
+                "Allow Songbird to use the microphone, then record again.",
+                cx,
+            );
             return;
         }
         Err(e) => {
@@ -403,31 +484,41 @@ pub fn start_recording(chat: [u8; 16], window: &mut Window, cx: &mut App) {
             return;
         }
     };
-    let tick = cx.spawn(async move |cx| loop {
-        cx.background_executor().timer(Duration::from_millis(100)).await;
-        let going = cx.update(|cx| {
-            let store = super::store::store(cx);
-            let going = store.update(cx, |s, _| match s.recording.as_mut() {
-                Some(r) if !r.recorder.is_full() => {
-                    r.levels.push(r.recorder.level());
-                    if r.levels.len() > LEVELS {
-                        r.levels.remove(0);
+    let tick = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let going = cx.update(|cx| {
+                let store = super::store::store(cx);
+                let going = store.update(cx, |s, _| match s.recording.as_mut() {
+                    Some(r) if !r.recorder.is_full() => {
+                        r.levels.push(r.recorder.level());
+                        if r.levels.len() > LEVELS {
+                            r.levels.remove(0);
+                        }
+                        true
                     }
-                    true
-                }
-                _ => false,
+                    _ => false,
+                });
+                redraw(cx);
+                going
             });
-            redraw(cx);
-            going
-        });
-        if !going {
-            break;
+            if !going {
+                break;
+            }
         }
     });
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
     store.update(cx, |s, _| {
-        s.recording = Some(Recording { chat, recorder, levels: Vec::new(), focus, _tick: tick });
+        s.recording = Some(Recording {
+            chat,
+            recorder,
+            levels: Vec::new(),
+            focus,
+            _tick: tick,
+        });
     });
     redraw(cx);
 }
@@ -480,27 +571,40 @@ pub fn bar(chat: [u8; 16], window: &mut Window, cx: &mut App) -> Option<AnyEleme
     let secs = u64::from(recording.recorder.elapsed_ms() / 1000);
     let full = recording.recorder.is_full();
     let clock = length(secs);
-    let dot = div().size(px(10.)).flex_none().rounded_full().bg(c(l.p.destructive));
+    let dot = div()
+        .size(px(10.))
+        .flex_none()
+        .rounded_full()
+        .bg(c(l.p.destructive));
     let dot: AnyElement = if reduced || full {
         dot.into_any_element()
     } else {
         dot.with_animation(
             "breath",
-            Animation::new(Duration::from_millis(1200)).repeat().with_easing(pulsating_between(0.35, 1.)),
+            Animation::new(Duration::from_millis(1200))
+                .repeat()
+                .with_easing(pulsating_between(0.35, 1.)),
             |dot, t| dot.opacity(t),
         )
         .into_any_element()
     };
-    let levels = div().flex_1().min_w_0().h(px(28.)).flex().items_center().justify_end().gap(px(2.)).overflow_hidden().children(
-        recording.levels.iter().map(|level| {
+    let levels = div()
+        .flex_1()
+        .min_w_0()
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(2.))
+        .overflow_hidden()
+        .children(recording.levels.iter().map(|level| {
             div()
                 .w(px(3.))
                 .flex_none()
                 .h(px((level.sqrt() * 26.).clamp(3., 26.)))
                 .rounded_full()
                 .bg(c(l.p.muted_foreground))
-        }),
-    );
+        }));
     let spoken = if full {
         format!("Recording stopped at {clock}, the longest a voice message can be")
     } else {
@@ -518,18 +622,20 @@ pub fn bar(chat: [u8; 16], window: &mut Window, cx: &mut App) -> Option<AnyEleme
                     .role(Role::Group)
                     .aria_label(SharedString::from(spoken))
                     .track_focus(&recording.focus)
-                    .on_key_down(|event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
-                        "escape" => {
-                            cancel(cx);
-                            toast::show("Voice message cancelled", cx);
-                            cx.stop_propagation();
-                        }
-                        "enter" => {
-                            finish(cx);
-                            cx.stop_propagation();
-                        }
-                        _ => {}
-                    })
+                    .on_key_down(
+                        |event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
+                            "escape" => {
+                                cancel(cx);
+                                toast::show("Voice message cancelled", cx);
+                                cx.stop_propagation();
+                            }
+                            "enter" => {
+                                finish(cx);
+                                cx.stop_propagation();
+                            }
+                            _ => {}
+                        },
+                    )
                     .h_auto()
                     .min_h(px(l.m.capsule_h))
                     .rounded(px(l.r.sheet))
@@ -554,7 +660,12 @@ pub fn bar(chat: [u8; 16], window: &mut Window, cx: &mut App) -> Option<AnyEleme
                             .child(text(clock, dt::font::BODY_DESKTOP, 20., l.p.foreground)),
                     )
                     .when(full, |el| {
-                        el.child(text("Longest voice message", dt::font::SMALL, 18., l.p.muted_foreground))
+                        el.child(text(
+                            "Longest voice message",
+                            dt::font::SMALL,
+                            18.,
+                            l.p.muted_foreground,
+                        ))
                     })
                     .child(levels)
                     .child(

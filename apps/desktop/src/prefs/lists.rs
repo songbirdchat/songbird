@@ -5,7 +5,10 @@
 //! moves with it.
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{AnyElement, AnyView, App, Context, Entity, Role, SharedString, Subscription, Window, div, prelude::*, px};
+use gpui_kit::{
+    AnyElement, AnyView, App, Context, Entity, Role, SharedString, Subscription, Window, div,
+    prelude::*, px,
+};
 use songbird_design_tokens as dt;
 use songbird_session::MAX_LIST_CHARS;
 
@@ -32,21 +35,30 @@ fn page(window: &mut Window, cx: &mut App) -> AnyView {
                 .validate(|s, _| s.chars().count() <= MAX_LIST_CHARS)
         });
         let subscriptions = vec![
-            cx.subscribe_in(&draft, window, |this: &mut Lists, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.create(window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &draft,
+                window,
+                |this: &mut Lists, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.create(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
             cx.observe(&model(cx), |_, _, cx| cx.notify()),
         ];
-        Lists { draft, _subscriptions: subscriptions }
+        Lists {
+            draft,
+            _subscriptions: subscriptions,
+        }
     })
     .into()
 }
 
 /// Whether `name` is taken by a list other than `except`, whatever the case.
 fn taken(lists: &[String], name: &str, except: Option<&str>) -> bool {
-    lists.iter().any(|l| Some(l.as_str()) != except && l.to_lowercase() == name.to_lowercase())
+    lists
+        .iter()
+        .any(|l| Some(l.as_str()) != except && l.to_lowercase() == name.to_lowercase())
 }
 
 /// Each chat in `from` is in `to` instead (or in neither): a renamed list keeps its chats.
@@ -89,8 +101,12 @@ impl Lists {
         }
         let added = name.clone();
         change(cx, move |s| s.lists.push(added));
-        self.draft.update(cx, |input, cx| input.set_value("", window, cx));
-        toast::show(format!("List {name} created. Add chats to it from a chat's menu."), cx);
+        self.draft
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        toast::show(
+            format!("List {name} created. Add chats to it from a chat's menu."),
+            cx,
+        );
     }
 
     fn delete(name: String, window: &mut Window, cx: &mut App) {
@@ -129,16 +145,34 @@ impl Render for Lists {
         let count = lists.len();
         let mut body = column().child(section_title("Your lists", l));
         if lists.is_empty() {
-            body = body.child(empty_state(Icon::Filter, "No lists yet", "Make one for Family, Work or anything you like.", None, l));
+            body = body.child(empty_state(
+                Icon::Filter,
+                "No lists yet",
+                "Make one for Family, Work or anything you like.",
+                None,
+                l,
+            ));
         } else {
             let rows: Vec<AnyElement> = lists
                 .iter()
                 .enumerate()
                 .map(|(i, name)| {
-                    let n = chats.iter().filter(|c| c.state.lists.iter().any(|x| x == name)).count();
-                    let size = if n == 1 { "1 chat".to_owned() } else { format!("{n} chats") };
-                    let (up, down, rename, gone, shown) =
-                        (name.clone(), name.clone(), name.clone(), name.clone(), name.clone());
+                    let n = chats
+                        .iter()
+                        .filter(|c| c.state.lists.iter().any(|x| x == name))
+                        .count();
+                    let size = if n == 1 {
+                        "1 chat".to_owned()
+                    } else {
+                        format!("{n} chats")
+                    };
+                    let (up, down, rename, gone, shown) = (
+                        name.clone(),
+                        name.clone(),
+                        name.clone(),
+                        name.clone(),
+                        name.clone(),
+                    );
                     div()
                         .id(("list", i))
                         .role(Role::ListItem)
@@ -163,7 +197,9 @@ impl Render for Lists {
                                 .tab_stop(true)
                                 .focus_visible(move |s| s.shadow(ring(l)))
                                 .cursor_pointer()
-                                .on_click(move |_, _, cx| crate::chats::show_list(shown.clone(), cx))
+                                .on_click(move |_, _, cx| {
+                                    crate::chats::show_list(shown.clone(), cx)
+                                })
                                 .flex_1()
                                 .min_w_0()
                                 .ml(px(-8.))
@@ -182,8 +218,21 @@ impl Render for Lists {
                                         .flex()
                                         .flex_col()
                                         .gap(px(2.))
-                                        .child(text(name.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
-                                        .child(text(size, dt::font::SMALL, 18., l.p.muted_foreground)),
+                                        .child(
+                                            text(
+                                                name.clone(),
+                                                dt::font::BODY_DESKTOP,
+                                                20.,
+                                                l.p.foreground,
+                                            )
+                                            .truncate(),
+                                        )
+                                        .child(text(
+                                            size,
+                                            dt::font::SMALL,
+                                            18.,
+                                            l.p.muted_foreground,
+                                        )),
                                 ),
                         )
                         .child(
@@ -192,18 +241,26 @@ impl Render for Lists {
                                 .on_click(move |_, _, cx| shift(up.clone(), -1, cx)),
                         )
                         .child(
-                            icon_btn(("list-down", i), Icon::ChevronDown, format!("Move {name} down"))
-                                .disabled(i + 1 == count)
-                                .on_click(move |_, _, cx| shift(down.clone(), 1, cx)),
+                            icon_btn(
+                                ("list-down", i),
+                                Icon::ChevronDown,
+                                format!("Move {name} down"),
+                            )
+                            .disabled(i + 1 == count)
+                            .on_click(move |_, _, cx| shift(down.clone(), 1, cx)),
                         )
                         .child(
                             icon_btn(("list-rename", i), Icon::Edit, format!("Rename {name}"))
-                                .on_click(move |_, window, cx| rename_sheet(rename.clone(), window, cx)),
+                                .on_click(move |_, window, cx| {
+                                    rename_sheet(rename.clone(), window, cx)
+                                }),
                         )
                         .child(
                             icon_btn(("list-delete", i), Icon::Trash, format!("Delete {name}"))
                                 .ink(l.p.destructive)
-                                .on_click(move |_, window, cx| Lists::delete(gone.clone(), window, cx)),
+                                .on_click(move |_, window, cx| {
+                                    Lists::delete(gone.clone(), window, cx)
+                                }),
                         )
                         .into_any_element()
                 })
@@ -259,12 +316,20 @@ fn rename_sheet(from: String, window: &mut Window, cx: &mut App) {
                 .default_value(from.clone())
                 .validate(|s, _| s.chars().count() <= MAX_LIST_CHARS)
         });
-        let subscriptions = vec![cx.subscribe_in(&input, window, |this: &mut Rename, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.save(window, cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
-        })];
-        Rename { from, input, _subscriptions: subscriptions }
+        let subscriptions = vec![cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Rename, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.save(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )];
+        Rename {
+            from,
+            input,
+            _subscriptions: subscriptions,
+        }
     });
     overlay::sheet("Rename list", view.clone().into(), window, cx);
     // The sheet takes the keyboard as it opens; the name field takes it from there.

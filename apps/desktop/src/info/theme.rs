@@ -15,8 +15,8 @@ use super::parts::{ask_line, count, timer_label};
 use crate::core::model::{AppModel, core, image_of, model, run, send};
 use crate::design::overlay;
 use crate::design::{
-    INSET_AVATAR, INSET_PLAIN, Icon, Tone, banner, c, footnote, group, icon, icon_tile, look,
-    ring, row, text, toast, toggled, wash,
+    INSET_AVATAR, INSET_PLAIN, Icon, Tone, banner, c, footnote, group, icon, icon_tile, look, ring,
+    row, text, toast, toggled, wash,
 };
 use crate::shell::nav;
 use crate::shell::page::page;
@@ -61,7 +61,9 @@ impl Render for Themes {
         let (current, plus) = {
             let model = self.model.read(cx);
             (
-                model.chat(self.chat).map_or(0, |c| usize::from(c.state.theme)),
+                model
+                    .chat(self.chat)
+                    .map_or(0, |c| usize::from(c.state.theme)),
                 model.plan.level == PlanLevel::Plus,
             )
         };
@@ -155,12 +157,16 @@ impl Render for Themes {
                                 .justify_center()
                                 .gap(px(6.))
                                 .p(px(8.))
-                                .child(div().h(px(12.)).w(px(34.)).rounded_full().bg(c(l.p.bubble_in)))
                                 .child(
-                                    div().flex().justify_end().child(
-                                        div().h(px(12.)).w(px(42.)).rounded_full().bg(c(bubble)),
-                                    ),
+                                    div()
+                                        .h(px(12.))
+                                        .w(px(34.))
+                                        .rounded_full()
+                                        .bg(c(l.p.bubble_in)),
                                 )
+                                .child(div().flex().justify_end().child(
+                                    div().h(px(12.)).w(px(42.)).rounded_full().bg(c(bubble)),
+                                ))
                                 .children(mark),
                         ),
                 )
@@ -231,7 +237,8 @@ pub fn open_timer(chat: [u8; 16], window: &mut Window, cx: &mut App) {
                 move |core| async move { core.group_info(chat).await },
                 |this: &mut Timer, info: Result<GroupInfo, CoreError>, cx| {
                     if let Ok(info) = info {
-                        this.refused = (!info.may_edit).then(|| ask_line(&info, "change this").into());
+                        this.refused =
+                            (!info.may_edit).then(|| ask_line(&info, "change this").into());
                         this.ready = true;
                         cx.notify();
                     }
@@ -253,7 +260,11 @@ pub fn open_timer(chat: [u8; 16], window: &mut Window, cx: &mut App) {
 impl Render for Timer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
-        let current = self.model.read(cx).chat(self.chat).map_or(0, |c| c.timer_secs);
+        let current = self
+            .model
+            .read(cx)
+            .chat(self.chat)
+            .map_or(0, |c| c.timer_secs);
         let allowed = self.ready && self.refused.is_none();
         let chat = self.chat;
         let rows: Vec<AnyElement> = [0u32, 86_400, 604_800, 2_419_200]
@@ -364,7 +375,11 @@ pub fn open_scene(chat: [u8; 16], _window: &mut Window, cx: &mut App) {
 impl Render for Scenes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
-        let current = self.model.read(cx).chat(self.chat).and_then(|c| c.state.scene);
+        let current = self
+            .model
+            .read(cx)
+            .chat(self.chat)
+            .and_then(|c| c.state.scene);
         let chat = self.chat;
         let set = move |pack: Option<[u8; 16]>, cx: &mut App| {
             send(

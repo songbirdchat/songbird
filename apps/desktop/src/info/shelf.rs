@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, MouseButton, Role, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, Entity, MouseButton, Role, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 use songbird_session::{MessageBody, MessageItem, SearchHit};
 
@@ -83,7 +83,11 @@ pub fn card(chat: [u8; 16], shelf: &Shelf, window: &mut Window, cx: &mut App) ->
             .iter()
             .map(|m| match link_of(m) {
                 Some((link, title)) if !is_media(m) && !is_doc(m) => {
-                    let shown = if title.is_empty() { site(&link).to_owned() } else { title };
+                    let shown = if title.is_empty() {
+                        site(&link).to_owned()
+                    } else {
+                        title
+                    };
                     link_tile(el("shelf-link", &m.id), &shown, 72., l, move |_, _, cx| {
                         open_link(&link, cx);
                     })
@@ -155,12 +159,19 @@ impl Render for Media {
         let this = cx.weak_entity();
         let labels: [SharedString; 3] = ["Media".into(), "Docs".into(), "Links".into()];
         let tabs = div().px_4().pt_3().pb_3().flex().child(
-            segmented("media-tabs", "Shared", &labels, self.tab, l, move |i, _, cx| {
-                let _gone = this.update(cx, |this, cx| {
-                    this.tab = i;
-                    cx.notify();
-                });
-            })
+            segmented(
+                "media-tabs",
+                "Shared",
+                &labels,
+                self.tab,
+                l,
+                move |i, _, cx| {
+                    let _gone = this.update(cx, |this, cx| {
+                        this.tab = i;
+                        cx.notify();
+                    });
+                },
+            )
             .flex_1(),
         );
         let content: AnyElement = match &self.all {
@@ -207,7 +218,11 @@ impl Render for Media {
                             let message = m.clone();
                             row(el("media-doc", &m.id), line_of(m))
                                 .tile(Icon::File)
-                                .subtitle(format!("{} · {}", size_label(*size), when_label(m.sent_ms)))
+                                .subtitle(format!(
+                                    "{} · {}",
+                                    size_label(*size),
+                                    when_label(m.sent_ms)
+                                ))
                                 .on_click(move |_, window, cx| {
                                     crate::rich::open_media(chat, &message, window, cx);
                                 })
@@ -233,7 +248,11 @@ impl Render for Media {
                         .filter(|m| !is_media(m) && !is_doc(m))
                         .filter_map(|m| Some((m, link_of(m)?)))
                         .map(|(m, (link, title))| {
-                            let shown = if title.is_empty() { site(&link).to_owned() } else { title };
+                            let shown = if title.is_empty() {
+                                site(&link).to_owned()
+                            } else {
+                                title
+                            };
                             let subtitle = format!("{link} · {}", when_label(m.sent_ms));
                             row(el("media-link", &m.id), shown)
                                 .tile(Icon::Link)
@@ -258,7 +277,14 @@ impl Render for Media {
             },
         };
         let body = div().flex().flex_col().child(tabs).child(content);
-        page(self.key.clone(), "Media, links and docs", Vec::new(), body, window, cx)
+        page(
+            self.key.clone(),
+            "Media, links and docs",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -384,14 +410,13 @@ impl Render for Starred {
                             )
                             .subtitle(format!("{who} · {}", when_label(m.sent_ms)))
                             .trailing(
-                                icon_btn(el("starred-unstar", &id), Icon::Close, "Unstar").on_click(
-                                    move |_, _, cx| {
+                                icon_btn(el("starred-unstar", &id), Icon::Close, "Unstar")
+                                    .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         let _gone = this.update(cx, |this, cx| {
                                             this.unstar(author, id, cx);
                                         });
-                                    },
-                                ),
+                                    }),
                             )
                             .on_click(move |_, window, cx| reveal((chat, author, id), window, cx));
                         // The platform's way too: a right click offers the same two things.
@@ -438,7 +463,14 @@ impl Render for Starred {
                     .into_any_element()
             }
         };
-        page(self.key.clone(), "Starred messages", Vec::new(), body, window, cx)
+        page(
+            self.key.clone(),
+            "Starred messages",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -586,7 +618,13 @@ impl Render for Search {
             .flex()
             .flex_col()
             .bg(c(l.p.pane))
-            .child(header(self.key.clone(), "Search messages", Vec::new(), window, cx))
+            .child(header(
+                self.key.clone(),
+                "Search messages",
+                Vec::new(),
+                window,
+                cx,
+            ))
             .child(
                 div()
                     .w_full()

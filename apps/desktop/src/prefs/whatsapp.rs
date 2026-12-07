@@ -67,6 +67,13 @@ impl Render for WhatsApp {
                         l,
                     )),
             );
-        frame("whatsapp", "WhatsApp chats", Vec::new(), column().child(content), window, cx)
+        frame(
+            "whatsapp",
+            "WhatsApp chats",
+            Vec::new(),
+            column().child(content),
+            window,
+            cx,
+        )
     }
 }

@@ -134,7 +134,10 @@ mod imp {
     const VALUE: &str = "Songbird";
 
     pub fn status() -> Status {
-        match Command::new("reg").args(["query", KEY, "/v", VALUE]).output() {
+        match Command::new("reg")
+            .args(["query", KEY, "/v", VALUE])
+            .output()
+        {
             Ok(out) if out.status.success() => Status::On,
             Ok(_) => Status::Off,
             Err(e) => Status::Unavailable(e.to_string()),
@@ -149,7 +152,9 @@ mod imp {
                 .args(["add", KEY, "/v", VALUE, "/t", "REG_SZ", "/d", &data, "/f"])
                 .output()
         } else {
-            Command::new("reg").args(["delete", KEY, "/v", VALUE, "/f"]).output()
+            Command::new("reg")
+                .args(["delete", KEY, "/v", VALUE, "/f"])
+                .output()
         }
         .map_err(|e| e.to_string())?;
         if out.status.success() {
@@ -160,7 +165,9 @@ mod imp {
     }
 
     pub fn open_system_settings() {
-        let _opened = Command::new("cmd").args(["/C", "start", "ms-settings:startupapps"]).spawn();
+        let _opened = Command::new("cmd")
+            .args(["/C", "start", "ms-settings:startupapps"])
+            .spawn();
     }
 }
 
@@ -174,7 +181,11 @@ mod imp {
         let config = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(config.join("autostart").join(format!("{}.desktop", crate::core::config::APP_ID)))
+        Some(
+            config
+                .join("autostart")
+                .join(format!("{}.desktop", crate::core::config::APP_ID)),
+        )
     }
 
     pub fn status() -> Status {

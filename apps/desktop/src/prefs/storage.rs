@@ -54,7 +54,10 @@ impl Storage {
         run(
             cx,
             |core| async move {
-                let used = core.stored_files().await.map(|files| files.iter().map(|f| f.bytes).sum::<u64>());
+                let used = core
+                    .stored_files()
+                    .await
+                    .map(|files| files.iter().map(|f| f.bytes).sum::<u64>());
                 let traffic = core.network_usage().await.map(|u| total(&u));
                 (used, traffic)
             },
@@ -69,7 +72,12 @@ impl Storage {
 
 /// Everything sent and received.
 const fn total(u: &NetworkUsage) -> u64 {
-    u.messages_sent + u.messages_received + u.media_sent + u.media_received + u.calls_sent + u.calls_received
+    u.messages_sent
+        + u.messages_received
+        + u.media_sent
+        + u.media_received
+        + u.calls_sent
+        + u.calls_received
 }
 
 impl Render for Storage {
@@ -81,13 +89,14 @@ impl Render for Storage {
             Some(bytes) => format!("{} used by Songbird", size(bytes)),
             None => "Counting…".to_owned(),
         };
-        let traffic = self
-            .traffic
-            .map_or_else(|| "Counting…".to_owned(), |t| format!("{} sent and received", size(t)));
-        let proxy = s
-            .proxy
-            .as_deref()
-            .map_or_else(|| "Connecting directly".to_owned(), |p| format!("Going through {}", proxy_host(p)));
+        let traffic = self.traffic.map_or_else(
+            || "Counting…".to_owned(),
+            |t| format!("{} sent and received", size(t)),
+        );
+        let proxy = s.proxy.as_deref().map_or_else(
+            || "Connecting directly".to_owned(),
+            |p| format!("Going through {}", proxy_host(p)),
+        );
         let me = cx.entity().downgrade();
         let quality: [SharedString; 2] = ["Standard".into(), "HD".into()];
         let body = column()
@@ -166,7 +175,9 @@ impl Render for Storage {
 fn proxy_host(link: &str) -> String {
     let rest = link.split_once("://").map_or(link, |(_, rest)| rest);
     let rest = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    rest.rsplit_once('@').map_or(rest, |(_, host)| host).to_owned()
+    rest.rsplit_once('@')
+        .map_or(rest, |(_, host)| host)
+        .to_owned()
 }
 
 /// One kind of media's two switches: on Wi-Fi, on mobile data.
@@ -178,10 +189,30 @@ struct Kind {
 }
 
 const KINDS: [Kind; 4] = [
-    Kind { title: "Photos", glyph: Icon::Image, get: |s| s.auto_photos, set: |s, v| s.auto_photos = v },
-    Kind { title: "Audio", glyph: Icon::Mic, get: |s| s.auto_audio, set: |s, v| s.auto_audio = v },
-    Kind { title: "Videos", glyph: Icon::Video, get: |s| s.auto_video, set: |s, v| s.auto_video = v },
-    Kind { title: "Documents", glyph: Icon::File, get: |s| s.auto_docs, set: |s, v| s.auto_docs = v },
+    Kind {
+        title: "Photos",
+        glyph: Icon::Image,
+        get: |s| s.auto_photos,
+        set: |s, v| s.auto_photos = v,
+    },
+    Kind {
+        title: "Audio",
+        glyph: Icon::Mic,
+        get: |s| s.auto_audio,
+        set: |s, v| s.auto_audio = v,
+    },
+    Kind {
+        title: "Videos",
+        glyph: Icon::Video,
+        get: |s| s.auto_video,
+        set: |s, v| s.auto_video = v,
+    },
+    Kind {
+        title: "Documents",
+        glyph: Icon::File,
+        get: |s| s.auto_docs,
+        set: |s, v| s.auto_docs = v,
+    },
 ];
 
 /// The width of a column of switches.
@@ -190,20 +221,25 @@ const LANE: f32 = 96.;
 /// A small table: one row per kind, a Wi-Fi and a mobile data column of switches.
 fn auto_download(s: &Settings, l: Look) -> impl IntoElement {
     let lane = move |label: &'static str| {
-        div()
-            .w(px(LANE))
-            .flex()
-            .justify_center()
-            .child(text(label, dt::font::CAPTION, 16., l.p.muted_foreground).font_weight(FontWeight::SEMIBOLD))
+        div().w(px(LANE)).flex().justify_center().child(
+            text(label, dt::font::CAPTION, 16., l.p.muted_foreground)
+                .font_weight(FontWeight::SEMIBOLD),
+        )
     };
     let rows = KINDS.iter().enumerate().map(|(i, k)| {
         let (wifi, mobile) = (k.get)(s);
         let cell = |mobile_lane: bool, on: bool| {
             let (get, set) = (k.get, k.set);
             let (label, id) = if mobile_lane {
-                (format!("{} on mobile data", k.title), format!("auto-{}-mobile", k.title.to_lowercase()))
+                (
+                    format!("{} on mobile data", k.title),
+                    format!("auto-{}-mobile", k.title.to_lowercase()),
+                )
             } else {
-                (format!("{} on Wi-Fi", k.title), format!("auto-{}-wifi", k.title.to_lowercase()))
+                (
+                    format!("{} on Wi-Fi", k.title),
+                    format!("auto-{}-wifi", k.title.to_lowercase()),
+                )
             };
             div().w(px(LANE)).flex().justify_center().child(toggle(
                 SharedString::from(id),
@@ -232,7 +268,11 @@ fn auto_download(s: &Settings, l: Look) -> impl IntoElement {
             .items_center()
             .gap_3()
             .child(icon_tile(k.glyph, l))
-            .child(div().flex_1().child(text(k.title, dt::font::BODY_DESKTOP, 20., l.p.foreground)))
+            .child(
+                div()
+                    .flex_1()
+                    .child(text(k.title, dt::font::BODY_DESKTOP, 20., l.p.foreground)),
+            )
             .child(cell(false, wifi))
             .child(cell(true, mobile))
     });
@@ -261,7 +301,12 @@ fn auto_download(s: &Settings, l: Look) -> impl IntoElement {
 
 /// The kinds in the bar, each with its hue: the brand violet, then avatar hues far from it
 /// and from each other. A legend names each, so colour is never the only cue.
-const BAR: [StoredKind; 4] = [StoredKind::Video, StoredKind::Photo, StoredKind::Document, StoredKind::Voice];
+const BAR: [StoredKind; 4] = [
+    StoredKind::Video,
+    StoredKind::Photo,
+    StoredKind::Document,
+    StoredKind::Voice,
+];
 
 fn hue(kind: StoredKind, l: Look) -> dt::Rgba {
     let avatar = |n: u8| l.p.get(&format!("avatar-{n}")).unwrap_or(l.p.primary);
@@ -318,7 +363,13 @@ type Changed = Rc<dyn Fn(&mut App)>;
 
 /// A spinner while the core answers.
 fn waiting(l: Look, reduced: bool) -> gpui_kit::Div {
-    column().child(div().pt_6().flex().justify_center().child(spinner(24., l, reduced)))
+    column().child(
+        div()
+            .pt_6()
+            .flex()
+            .justify_center()
+            .child(spinner(24., l, reduced)),
+    )
 }
 
 /// Manage storage: the total, what it's made of, and chats by size.
@@ -363,11 +414,20 @@ impl Manage {
         let total: u64 = files.iter().map(|f| f.bytes).sum();
         let by_kind: Vec<(StoredKind, u64)> = BAR
             .iter()
-            .map(|&k| (k, files.iter().filter(|f| f.kind == k).map(|f| f.bytes).sum()))
+            .map(|&k| {
+                (
+                    k,
+                    files.iter().filter(|f| f.kind == k).map(|f| f.bytes).sum(),
+                )
+            })
             .collect();
         let locked: u64 = files.iter().filter(|f| f.locked).map(|f| f.bytes).sum();
         let spoken = std::iter::once(format!("{} used by Songbird", size(total)))
-            .chain(by_kind.iter().map(|(k, b)| format!("{} {}", plural(*k), size(*b))))
+            .chain(
+                by_kind
+                    .iter()
+                    .map(|(k, b)| format!("{} {}", plural(*k), size(*b))),
+            )
             .collect::<Vec<_>>()
             .join(", ");
         let summary = card(l)
@@ -486,7 +546,14 @@ impl Render for Manage {
             )),
             Some(files) => self.overview(&files, l, cx),
         };
-        frame("manage-storage", "Manage storage", Vec::new(), body, window, cx)
+        frame(
+            "manage-storage",
+            "Manage storage",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -506,9 +573,20 @@ struct ChatFiles {
     changed: Changed,
 }
 
-fn chat_files(chat: [u8; 16], title: String, changed: impl Fn(&mut App) + 'static, cx: &mut App) -> AnyView {
+fn chat_files(
+    chat: [u8; 16],
+    title: String,
+    changed: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> AnyView {
     cx.new(|cx| {
-        let mut this = ChatFiles { chat, title, files: None, chosen: HashSet::new(), changed: Rc::new(changed) };
+        let mut this = ChatFiles {
+            chat,
+            title,
+            files: None,
+            chosen: HashSet::new(),
+            changed: Rc::new(changed),
+        };
         this.load(cx);
         this
     })
@@ -545,7 +623,9 @@ impl ChatFiles {
     }
 
     fn all(&self) -> bool {
-        self.files.as_ref().is_some_and(|f| !f.is_empty() && self.chosen.len() == f.len())
+        self.files
+            .as_ref()
+            .is_some_and(|f| !f.is_empty() && self.chosen.len() == f.len())
     }
 
     fn flip(&mut self, k: FileKey, cx: &mut Context<Self>) {
@@ -572,7 +652,11 @@ impl ChatFiles {
         }
         let bytes: u64 = chosen.iter().map(|f| f.bytes).sum();
         let doomed: Vec<FileKey> = chosen.iter().map(key).collect();
-        let title = if n == 1 { "Delete 1 file?".to_owned() } else { format!("Delete {n} files?") };
+        let title = if n == 1 {
+            "Delete 1 file?".to_owned()
+        } else {
+            format!("Delete {n} files?")
+        };
         let detail = format!(
             "This frees {} on this computer. The messages stay in the chat, but these files can't be downloaded again.",
             size(bytes)
@@ -610,9 +694,19 @@ impl ChatFiles {
                 let on = self.chosen.contains(&k);
                 let when = crate::design::time::day_label(f.stored_ms);
                 div()
-                    .id(SharedString::from(format!("file-{}-{}-{}", nav::hex(&f.author), nav::hex(&f.id), f.idx)))
+                    .id(SharedString::from(format!(
+                        "file-{}-{}-{}",
+                        nav::hex(&f.author),
+                        nav::hex(&f.id),
+                        f.idx
+                    )))
                     .role(Role::ListBoxOption)
-                    .aria_label(SharedString::from(format!("{}, {}, {}", f.name, one(f.kind), size(f.bytes))))
+                    .aria_label(SharedString::from(format!(
+                        "{}, {}, {}",
+                        f.name,
+                        one(f.kind),
+                        size(f.bytes)
+                    )))
                     .aria_selected(on)
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(count)
@@ -649,10 +743,21 @@ impl ChatFiles {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(text(f.name.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
-                            .child(text(format!("{} · {when}", one(f.kind)), dt::font::SMALL, 18., l.p.muted_foreground)),
+                            .child(
+                                text(f.name.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                                    .truncate(),
+                            )
+                            .child(text(
+                                format!("{} · {when}", one(f.kind)),
+                                dt::font::SMALL,
+                                18.,
+                                l.p.muted_foreground,
+                            )),
                     )
-                    .child(text(size(f.bytes), dt::font::SMALL, 18., l.p.muted_foreground).whitespace_nowrap())
+                    .child(
+                        text(size(f.bytes), dt::font::SMALL, 18., l.p.muted_foreground)
+                            .whitespace_nowrap(),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -691,11 +796,18 @@ impl Render for ChatFiles {
         let mut actions: Vec<AnyElement> = Vec::new();
         if self.files.as_ref().is_some_and(|f| !f.is_empty()) {
             actions.push(
-                button("select-all", if self.all() { "Deselect all" } else { "Select all" })
-                    .ghost()
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| this.flip_all(cx)))
-                    .into_any_element(),
+                button(
+                    "select-all",
+                    if self.all() {
+                        "Deselect all"
+                    } else {
+                        "Select all"
+                    },
+                )
+                .ghost()
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| this.flip_all(cx)))
+                .into_any_element(),
             );
         }
         let body = match self.files.clone() {
@@ -732,7 +844,9 @@ fn check_circle(on: bool, l: Look) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .when(on, |el| el.child(icon(Icon::Check, 13., l.p.primary_foreground)))
+        .when(on, |el| {
+            el.child(icon(Icon::Check, 13., l.p.primary_foreground))
+        })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -793,8 +907,14 @@ impl Network {
 
 /// The date counting began, as a person says it: "7 December 2026".
 fn since(ms: u64) -> String {
-    let at = i64::try_from(ms).ok().and_then(chrono::DateTime::from_timestamp_millis);
-    at.map_or_else(String::new, |at| at.with_timezone(&chrono::Local).format("%-d %B %Y").to_string())
+    let at = i64::try_from(ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis);
+    at.map_or_else(String::new, |at| {
+        at.with_timezone(&chrono::Local)
+            .format("%-d %B %Y")
+            .to_string()
+    })
 }
 
 impl Render for Network {
@@ -804,13 +924,18 @@ impl Render for Network {
         let body = match self.usage {
             None => waiting(l, reduced),
             Some(u) => {
-                let line = |id: &'static str, title: &'static str, glyph: Icon, sent: u64, got: u64| {
-                    row(id, title)
-                        .tile(glyph)
-                        .subtitle(format!("Sent {} · Received {}", size(sent), size(got)))
-                        .into_any_element()
-                };
-                let headline = format!("{} sent and received since {}", size(total(&u)), since(u.since_ms));
+                let line =
+                    |id: &'static str, title: &'static str, glyph: Icon, sent: u64, got: u64| {
+                        row(id, title)
+                            .tile(glyph)
+                            .subtitle(format!("Sent {} · Received {}", size(sent), size(got)))
+                            .into_any_element()
+                    };
+                let headline = format!(
+                    "{} sent and received since {}",
+                    size(total(&u)),
+                    since(u.since_ms)
+                );
                 column()
                     .child(
                         div().px_4().pt_4().child(
@@ -821,7 +946,10 @@ impl Render for Network {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(text(size(total(&u)), dt::font::DISPLAY, 34., l.p.foreground).font_weight(FontWeight::BOLD))
+                                .child(
+                                    text(size(total(&u)), dt::font::DISPLAY, 34., l.p.foreground)
+                                        .font_weight(FontWeight::BOLD),
+                                )
                                 .child(text(
                                     format!("Sent and received since {}", since(u.since_ms)),
                                     dt::font::SMALL,
@@ -832,9 +960,27 @@ impl Render for Network {
                     )
                     .child(div().pt_4().child(group(
                         [
-                            line("usage-messages", "Messages", Icon::Chats, u.messages_sent, u.messages_received),
-                            line("usage-media", "Media", Icon::Image, u.media_sent, u.media_received),
-                            line("usage-calls", "Calls", Icon::Phone, u.calls_sent, u.calls_received),
+                            line(
+                                "usage-messages",
+                                "Messages",
+                                Icon::Chats,
+                                u.messages_sent,
+                                u.messages_received,
+                            ),
+                            line(
+                                "usage-media",
+                                "Media",
+                                Icon::Image,
+                                u.media_sent,
+                                u.media_received,
+                            ),
+                            line(
+                                "usage-calls",
+                                "Calls",
+                                Icon::Phone,
+                                u.calls_sent,
+                                u.calls_received,
+                            ),
                         ],
                         INSET_TILE,
                         l,
@@ -843,13 +989,25 @@ impl Render for Network {
                         div().px_4().pt_4().flex().child(
                             button("reset-usage", "Reset statistics")
                                 .outline()
-                                .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.reset(window, cx)),
+                                ),
                         ),
                     )
-                    .child(footnote("Counted on this computer only. Songbird doesn't collect usage statistics.", l))
+                    .child(footnote(
+                        "Counted on this computer only. Songbird doesn't collect usage statistics.",
+                        l,
+                    ))
             }
         };
-        frame("network-usage", "Network usage", Vec::new(), body, window, cx)
+        frame(
+            "network-usage",
+            "Network usage",
+            Vec::new(),
+            body,
+            window,
+            cx,
+        )
     }
 }
 
@@ -859,7 +1017,10 @@ mod tests {
 
     #[test]
     fn a_proxy_shows_its_host_and_not_its_secret() {
-        assert_eq!(proxy_host("https://user:secret@proxy.example.org:443/path?x=1"), "proxy.example.org:443");
+        assert_eq!(
+            proxy_host("https://user:secret@proxy.example.org:443/path?x=1"),
+            "proxy.example.org:443"
+        );
         assert_eq!(proxy_host("socks5://10.0.0.1:1080"), "10.0.0.1:1080");
     }
 }

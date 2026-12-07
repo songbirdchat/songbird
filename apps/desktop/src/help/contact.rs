@@ -89,7 +89,11 @@ impl ContactPage {
         }
         self.sending = true;
         cx.notify();
-        let kind = if topic == "Billing" { TicketKind::Billing } else { TicketKind::Help };
+        let kind = if topic == "Billing" {
+            TicketKind::Billing
+        } else {
+            TicketKind::Help
+        };
         let written = format!("[{topic}] {}", self.message.read(cx).value().trim());
         // Exactly the scrubbed text the preview shows, and only with consent.
         let log = self.logs.then(support_log).filter(|log| !log.is_empty());
@@ -102,7 +106,11 @@ impl ContactPage {
                 match sent {
                     Ok(_) => {
                         super::home::reload(cx);
-                        if nav::state(cx).read(cx).top().is_some_and(|key| key.as_ref() == KEY) {
+                        if nav::state(cx)
+                            .read(cx)
+                            .top()
+                            .is_some_and(|key| key.as_ref() == KEY)
+                        {
                             nav::pop(cx);
                         }
                         toast::show("Sent. We'll get back to you soon.", cx);

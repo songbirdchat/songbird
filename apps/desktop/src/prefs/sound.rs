@@ -12,12 +12,21 @@ const TONES: [(&str, &[u8]); 10] = [
     ("Tweet", include_bytes!("../../assets/sounds/tweet.wav")),
     ("Flutter", include_bytes!("../../assets/sounds/flutter.wav")),
     ("Pip", include_bytes!("../../assets/sounds/pip.wav")),
-    ("Songbird", include_bytes!("../../assets/sounds/songbird.wav")),
-    ("Dawn chorus", include_bytes!("../../assets/sounds/dawn_chorus.wav")),
+    (
+        "Songbird",
+        include_bytes!("../../assets/sounds/songbird.wav"),
+    ),
+    (
+        "Dawn chorus",
+        include_bytes!("../../assets/sounds/dawn_chorus.wav"),
+    ),
     ("Robin", include_bytes!("../../assets/sounds/robin.wav")),
     ("Wren", include_bytes!("../../assets/sounds/wren.wav")),
     ("Skylark", include_bytes!("../../assets/sounds/skylark.wav")),
-    ("Nightingale", include_bytes!("../../assets/sounds/nightingale.wav")),
+    (
+        "Nightingale",
+        include_bytes!("../../assets/sounds/nightingale.wav"),
+    ),
 ];
 
 thread_local! {
@@ -58,7 +67,9 @@ fn decode(wav: &[u8]) -> Option<Pcm> {
     }
     let samples = data
         .chunks_exact(2 * channels)
-        .filter_map(|frame| Some(f32::from(i16::from_le_bytes(frame.get(..2)?.try_into().ok()?)) / 32_768.))
+        .filter_map(|frame| {
+            Some(f32::from(i16::from_le_bytes(frame.get(..2)?.try_into().ok()?)) / 32_768.)
+        })
         .collect();
     Some(Pcm { rate, samples })
 }
@@ -116,7 +127,11 @@ pub fn has(name: &str) -> bool {
 )]
 pub fn play(name: &str) -> bool {
     stop();
-    let Some(pcm) = TONES.iter().find(|(n, _)| *n == name).and_then(|(_, wav)| decode(wav)) else {
+    let Some(pcm) = TONES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .and_then(|(_, wav)| decode(wav))
+    else {
         return false;
     };
     let Some(device) = cpal::default_host().default_output_device() else {
@@ -152,7 +167,9 @@ pub fn play(name: &str) -> bool {
         cpal::SampleFormat::U16 => device.build_output_stream(
             &config,
             move |out: &mut [u16], _: &cpal::OutputCallbackInfo| {
-                voice.fill(out, channels, |s| ((s.clamp(-1., 1.) + 1.) * 32_767.5) as u16);
+                voice.fill(out, channels, |s| {
+                    ((s.clamp(-1., 1.) + 1.) * 32_767.5) as u16
+                });
             },
             failed,
             None,
@@ -193,13 +210,20 @@ mod tests {
             let pcm = decode(wav).unwrap();
             assert_eq!(pcm.rate, 22_050, "{tone}");
             assert!(pcm.samples.len() > 2_000, "{tone}");
-            assert!(pcm.samples.iter().any(|s| s.abs() > 0.05), "{tone} is silent");
+            assert!(
+                pcm.samples.iter().any(|s| s.abs() > 0.05),
+                "{tone} is silent"
+            );
         }
     }
 
     #[test]
     fn a_voice_plays_through_and_then_is_silent() {
-        let mut voice = Voice { samples: vec![0., 1.], at: 0., step: 0.5 };
+        let mut voice = Voice {
+            samples: vec![0., 1.],
+            at: 0.,
+            step: 0.5,
+        };
         let mut out = [9f32; 10];
         voice.fill(&mut out, 2, |s| s);
         assert_eq!(out, [0., 0., 0.5, 0.5, 1., 1., 1., 1., 0., 0.]);

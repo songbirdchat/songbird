@@ -4,9 +4,8 @@
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
-    Global, MouseButton, MouseDownEvent, Role, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Global,
+    MouseButton, MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{
@@ -70,7 +69,14 @@ fn title_of(record: &CallRecord, cx: &mut App) -> String {
     let chat = record.chat;
     center(cx)
         .update(cx, |c, cx| c.name(chat, cx))
-        .unwrap_or_else(|| if record.group { "Group call" } else { "Call link" }.to_owned())
+        .unwrap_or_else(|| {
+            if record.group {
+                "Group call"
+            } else {
+                "Call link"
+            }
+            .to_owned()
+        })
 }
 
 /// What kind of call a record was, in a word, with its glyph and whether it is a problem.
@@ -108,7 +114,9 @@ pub fn build(_window: &mut Window, cx: &mut App) -> AnyView {
         let core = crate::core::model::core(cx);
         let history = core.call_history();
         let now = history.get();
-        follow(cx, history.changes(), |this: &mut List, v, _| this.history = v);
+        follow(cx, history.changes(), |this: &mut List, v, _| {
+            this.history = v
+        });
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe(&nav, |_, _, cx| cx.notify()),
@@ -175,8 +183,18 @@ fn record_menu(record: &CallRecord, title: &str) -> Vec<overlay::MenuItem> {
     let known = title != "Call link";
     let mut items = Vec::new();
     if known {
-        items.push(item("Voice call", move |window, cx| super::start(chat, false, window, cx)).icon(Icon::Phone));
-        items.push(item("Video call", move |window, cx| super::start(chat, true, window, cx)).icon(Icon::Video));
+        items.push(
+            item("Voice call", move |window, cx| {
+                super::start(chat, false, window, cx)
+            })
+            .icon(Icon::Phone),
+        );
+        items.push(
+            item("Video call", move |window, cx| {
+                super::start(chat, true, window, cx)
+            })
+            .icon(Icon::Video),
+        );
         items.push(item("Message", move |_, cx| nav::open_chat(chat, cx)).icon(Icon::Chats));
     }
     items.push(
@@ -208,15 +226,23 @@ fn record_row(
     if record.secs > 0 {
         rest.push_str(&format!(" · {}", length(record.secs)));
     }
-    let mut spoken = format!("{title}, {word} {} call, {when}", if record.video { "video" } else { "voice" });
+    let mut spoken = format!(
+        "{title}, {word} {} call, {when}",
+        if record.video { "video" } else { "voice" }
+    );
     if record.secs > 0 {
         spoken.push_str(&format!(", {}", length(record.secs)));
     }
     if record.group {
         spoken.push_str(", group call");
     }
-    let ink = if problem { l.p.destructive } else { l.p.muted_foreground };
-    let (chat, video, group_call, record) = (record.chat, record.video, record.group, record.clone());
+    let ink = if problem {
+        l.p.destructive
+    } else {
+        l.p.muted_foreground
+    };
+    let (chat, video, group_call, record) =
+        (record.chat, record.video, record.group, record.clone());
     let menu = record_menu(&record, &title);
     let known = title != "Call link";
     let main = div()
@@ -289,10 +315,19 @@ fn record_row(
         .gap_1()
         .rounded(px(l.r.control))
         .when(open, |el| el.bg(c(l.p.sidebar_accent)))
-        .hover(move |s| if open { s } else { s.bg(wash(l.p.foreground, 0.04)) })
-        .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, window, cx| {
-            overlay::menu(event.position, menu.clone(), window, cx);
+        .hover(move |s| {
+            if open {
+                s
+            } else {
+                s.bg(wash(l.p.foreground, 0.04))
+            }
         })
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                overlay::menu(event.position, menu.clone(), window, cx);
+            },
+        )
         .child(main)
         .children(known.then(|| {
             icon_btn(
@@ -304,8 +339,6 @@ fn record_row(
         }))
         .into_any_element()
 }
-
-
 
 impl Render for List {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -344,12 +377,19 @@ impl Render for List {
         }
         let this = cx.entity();
         let labels: [SharedString; 2] = ["All".into(), "Missed".into()];
-        let filter = segmented("calls-filter", "Call history", &labels, usize::from(self.missed_only), l, move |i, _, cx| {
-            this.update(cx, |this, cx| {
-                this.missed_only = i == 1;
-                cx.notify();
-            });
-        });
+        let filter = segmented(
+            "calls-filter",
+            "Call history",
+            &labels,
+            usize::from(self.missed_only),
+            l,
+            move |i, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.missed_only = i == 1;
+                    cx.notify();
+                });
+            },
+        );
         let create = row("create-call-link", "Create call link")
             .subtitle("Anyone with the link can join")
             .lead(
@@ -368,7 +408,11 @@ impl Render for List {
             .flex()
             .flex_col()
             .child(div().px_4().pt_3().pb_1().flex().child(filter.flex_1()))
-            .child(div().mt_2().child(group([create.into_any_element()], INSET_AVATAR, l)));
+            .child(
+                div()
+                    .mt_2()
+                    .child(group([create.into_any_element()], INSET_AVATAR, l)),
+            );
         if !made.is_empty() && !self.missed_only {
             let rows: Vec<AnyElement> = made
                 .iter()
@@ -384,33 +428,57 @@ impl Render for List {
                         .child(
                             div().flex_1().min_w_0().child(
                                 row(("call-link", i), link.name.clone())
-                                    .subtitle(if link.lobby { "Admins admit people" } else { "Anyone with the link joins" })
+                                    .subtitle(if link.lobby {
+                                        "Admins admit people"
+                                    } else {
+                                        "Anyone with the link joins"
+                                    })
                                     .tile(Icon::Link)
-                                    .on_click(move |_, window, cx| super::open_link(&url, window, cx)),
+                                    .on_click(move |_, window, cx| {
+                                        super::open_link(&url, window, cx)
+                                    }),
                             ),
                         )
                         .child(
-                            icon_btn(("copy-link", i), Icon::Copy, format!("Copy link to {}", link.name))
-                                .on_click(move |_, _, cx| copy_link(&copy, cx)),
+                            icon_btn(
+                                ("copy-link", i),
+                                Icon::Copy,
+                                format!("Copy link to {}", link.name),
+                            )
+                            .on_click(move |_, _, cx| copy_link(&copy, cx)),
                         )
                         .child(
-                            icon_btn(("revoke-link", i), Icon::Trash, format!("Revoke {}", link.name))
-                                .on_click(move |_, window, cx| revoke(&gone, window, cx)),
+                            icon_btn(
+                                ("revoke-link", i),
+                                Icon::Trash,
+                                format!("Revoke {}", link.name),
+                            )
+                            .on_click(move |_, window, cx| revoke(&gone, window, cx)),
                         )
                         .into_any_element()
                 })
                 .collect();
-            content = content
-                .child(section_title("Call links", l))
-                .child(group(rows, INSET_PLAIN, l));
+            content =
+                content
+                    .child(section_title("Call links", l))
+                    .child(group(rows, INSET_PLAIN, l));
         }
         if shown.is_empty() {
             let (heading, sentence) = if self.missed_only {
                 ("No missed calls", "Calls you didn't answer show here.")
             } else {
-                ("No calls yet", "Start a call from a chat, or with New call.")
+                (
+                    "No calls yet",
+                    "Start a call from a chat, or with New call.",
+                )
             };
-            content = content.child(div().h(px(280.)).child(empty_state(Icon::Calls, heading, sentence, None, l)));
+            content = content.child(div().h(px(280.)).child(empty_state(
+                Icon::Calls,
+                heading,
+                sentence,
+                None,
+                l,
+            )));
         } else {
             let count = shown.len();
             let rows: Vec<AnyElement> = shown
@@ -474,12 +542,18 @@ fn open_info(record: &CallRecord, _window: &mut Window, cx: &mut App) {
         let core = crate::core::model::core(cx);
         let history = core.call_history();
         let now = history.get();
-        follow(cx, history.changes(), |this: &mut Info, v, _| this.history = v);
+        follow(cx, history.changes(), |this: &mut Info, v, _| {
+            this.history = v
+        });
         let subscriptions = vec![
             cx.observe(&model(cx), |_, _, cx| cx.notify()),
             cx.observe(&center(cx), |_, _, cx| cx.notify()),
         ];
-        Info { id, history: now, _subscriptions: subscriptions }
+        Info {
+            id,
+            history: now,
+            _subscriptions: subscriptions,
+        }
     });
     nav::show(info_key(record), view, cx);
 }
@@ -531,12 +605,20 @@ impl Render for Info {
             .enumerate()
             .map(|(i, r)| {
                 let (_, word, _) = direction(r);
-                let kind = format!("{} call · {}", if r.video { "Video" } else { "Voice" }, clock(r.at_ms));
+                let kind = format!(
+                    "{} call · {}",
+                    if r.video { "Video" } else { "Voice" },
+                    clock(r.at_ms)
+                );
                 let mut line = row(("call-info-row", i), word).subtitle(kind).lead(
                     div().w(px(30.)).flex().justify_center().child(icon(
                         direction(r).0,
                         18.,
-                        if direction(r).2 { l.p.destructive } else { l.p.muted_foreground },
+                        if direction(r).2 {
+                            l.p.destructive
+                        } else {
+                            l.p.muted_foreground
+                        },
                     )),
                 );
                 if r.secs > 0 {
@@ -584,12 +666,16 @@ impl Render for Info {
                             .child(
                                 button("call-info-voice", "Voice call")
                                     .icon(Icon::Phone)
-                                    .on_click(move |_, window, cx| super::start(chat, false, window, cx)),
+                                    .on_click(move |_, window, cx| {
+                                        super::start(chat, false, window, cx)
+                                    }),
                             )
                             .child(
                                 button("call-info-video", "Video call")
                                     .icon(Icon::Video)
-                                    .on_click(move |_, window, cx| super::start(chat, true, window, cx)),
+                                    .on_click(move |_, window, cx| {
+                                        super::start(chat, true, window, cx)
+                                    }),
                             )
                             .child(
                                 button("call-info-message", "Message")
@@ -599,7 +685,12 @@ impl Render for Info {
                     })),
             )
             .child(section_title(day_label(record.at_ms), l))
-            .child(group(rows, 58., l).id("call-info-day").role(Role::List).aria_label("That day's calls"))
+            .child(
+                group(rows, 58., l)
+                    .id("call-info-day")
+                    .role(Role::List)
+                    .aria_label("That day's calls"),
+            )
             .child(footnote(note, l));
         page(key, "Call info", actions, content, window, cx)
     }
@@ -620,7 +711,8 @@ struct NewCall {
 pub fn new_call(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let model = model(cx);
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search name or paste a call link"));
+        let query = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Search name or paste a call link"));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&query, |this: &mut NewCall, _, event: &InputEvent, cx| {
@@ -632,7 +724,14 @@ pub fn new_call(window: &mut Window, cx: &mut App) {
             }),
         ];
         query.update(cx, |input, cx| input.focus(window, cx));
-        NewCall { model, query, found: None, searching: false, nobody: false, _subscriptions: subscriptions }
+        NewCall {
+            model,
+            query,
+            found: None,
+            searching: false,
+            nobody: false,
+            _subscriptions: subscriptions,
+        }
     });
     nav::set_tab(nav::Tab::Calls, cx);
     nav::show("new-call", view, cx);
@@ -673,20 +772,28 @@ fn person_row(id: [u8; 16], name: &str, index: usize, l: Look, cx: &mut App) -> 
                 .items_center()
                 .gap_1()
                 .child(
-                    icon_btn(("new-call-voice", index), Icon::Phone, format!("Voice call {name}"))
-                        .on_click(move |_, window, cx| {
-                            // New call has done its work once the call starts.
-                            nav::pop(cx);
-                            super::start(id, false, window, cx);
-                        }),
+                    icon_btn(
+                        ("new-call-voice", index),
+                        Icon::Phone,
+                        format!("Voice call {name}"),
+                    )
+                    .on_click(move |_, window, cx| {
+                        // New call has done its work once the call starts.
+                        nav::pop(cx);
+                        super::start(id, false, window, cx);
+                    }),
                 )
                 .child(
-                    icon_btn(("new-call-video", index), Icon::Video, format!("Video call {name}"))
-                        .on_click(move |_, window, cx| {
-                            // New call has done its work once the call starts.
-                            nav::pop(cx);
-                            super::start(id, true, window, cx);
-                        }),
+                    icon_btn(
+                        ("new-call-video", index),
+                        Icon::Video,
+                        format!("Video call {name}"),
+                    )
+                    .on_click(move |_, window, cx| {
+                        // New call has done its work once the call starts.
+                        nav::pop(cx);
+                        super::start(id, true, window, cx);
+                    }),
                 ),
         )
         .into_any_element()
@@ -710,7 +817,11 @@ impl Render for NewCall {
         let mut content = div()
             .flex()
             .flex_col()
-            .child(div().px_4().pt_2().flex().child(search_field(&self.query, "Search name or paste a call link", l)));
+            .child(div().px_4().pt_2().flex().child(search_field(
+                &self.query,
+                "Search name or paste a call link",
+                l,
+            )));
         let mut ways = Vec::new();
         if is_link {
             let url = query.clone();
@@ -745,7 +856,10 @@ impl Render for NewCall {
             }
             if !rows.is_empty() {
                 content = content.child(section_title("People", l)).child(
-                    group(rows, INSET_AVATAR, l).id("new-call-people").role(Role::List).aria_label("People"),
+                    group(rows, INSET_AVATAR, l)
+                        .id("new-call-people")
+                        .role(Role::List)
+                        .aria_label("People"),
                 );
             }
             if people.is_empty() && self.found.is_none() && !needle.is_empty() {
@@ -761,7 +875,13 @@ impl Render for NewCall {
                     let this = cx.entity();
                     let username = needle.clone();
                     content = content.child(
-                        div().px_4().pt_4().flex().flex_col().items_start().gap_2()
+                        div()
+                            .px_4()
+                            .pt_4()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_2()
                             .child(muted("Nobody you chat with has that name.", l))
                             .child(
                                 button("new-call-find", format!("Search for @{needle}"))
@@ -794,13 +914,23 @@ struct LinkSheet {
 pub fn create_link(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Call name"));
-        let subscriptions = vec![cx.subscribe(&name, |this: &mut LinkSheet, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.problem = None;
-                cx.notify();
-            }
-        })];
-        LinkSheet { name, lobby: true, busy: false, problem: None, made: None, _subscriptions: subscriptions }
+        let subscriptions =
+            vec![
+                cx.subscribe(&name, |this: &mut LinkSheet, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.problem = None;
+                        cx.notify();
+                    }
+                }),
+            ];
+        LinkSheet {
+            name,
+            lobby: true,
+            busy: false,
+            problem: None,
+            made: None,
+            _subscriptions: subscriptions,
+        }
     });
     let name = view.read(cx).name.clone();
     overlay::sheet("Create call link", view.into(), window, cx);
@@ -813,7 +943,11 @@ impl LinkSheet {
             return;
         }
         let typed = self.name.read(cx).value().trim().to_owned();
-        let name = if typed.is_empty() { "Songbird call".to_owned() } else { typed };
+        let name = if typed.is_empty() {
+            "Songbird call".to_owned()
+        } else {
+            typed
+        };
         if name.len() > MAX_LINK_NAME {
             self.problem = Some("That name is too long.".into());
             cx.notify();
@@ -875,10 +1009,12 @@ impl Render for LinkSheet {
                                 .icon(Icon::Copy)
                                 .on_click(move |_, _, cx| copy_link(&copy, cx)),
                         )
-                        .child(button("link-join", "Join call").primary().on_click(move |_, window, cx| {
-                            overlay::close_sheet(window, cx);
-                            state::join(join.clone(), cx);
-                        })),
+                        .child(button("link-join", "Join call").primary().on_click(
+                            move |_, window, cx| {
+                                overlay::close_sheet(window, cx);
+                                state::join(join.clone(), cx);
+                            },
+                        )),
                 );
         }
         let lobby = self.lobby;
@@ -949,7 +1085,10 @@ impl Render for JoinSheet {
         let still = !model(cx).read(cx).settings.animations;
         let frame = div().px_4().flex().flex_col().gap_4();
         match &self.link {
-            None => frame.items_center().py_6().child(crate::design::spinner(24., l, still)),
+            None => frame
+                .items_center()
+                .py_6()
+                .child(crate::design::spinner(24., l, still)),
             Some(None) => frame.child(banner(
                 Tone::Warning,
                 Icon::Alert,
@@ -958,7 +1097,11 @@ impl Render for JoinSheet {
             )),
             Some(Some(link)) => {
                 let url = self.url.clone();
-                let name = if link.name.is_empty() { "Songbird call".to_owned() } else { link.name.clone() };
+                let name = if link.name.is_empty() {
+                    "Songbird call".to_owned()
+                } else {
+                    link.name.clone()
+                };
                 frame
                     .child(
                         div()
@@ -990,14 +1133,14 @@ impl Render for JoinSheet {
                         "Anyone with this link can ask to join. Calls are end-to-end encrypted.",
                         l,
                     ))
-                    .child(
-                        div().flex().justify_end().child(
-                            button("join-call", "Join call").primary().on_click(move |_, window, cx| {
+                    .child(div().flex().justify_end().child(
+                        button("join-call", "Join call").primary().on_click(
+                            move |_, window, cx| {
                                 overlay::close_sheet(window, cx);
                                 state::join(url.clone(), cx);
-                            }),
+                            },
                         ),
-                    )
+                    ))
             }
         }
     }
