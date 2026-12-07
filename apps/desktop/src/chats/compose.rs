@@ -711,6 +711,9 @@ impl Details {
                 cx.notify();
                 match made {
                     Ok((id, link, missed)) => {
+                        if space.is_some() {
+                            crate::spaces::changed(cx);
+                        }
                         if !missed.is_empty() {
                             toast::show(
                                 format!(

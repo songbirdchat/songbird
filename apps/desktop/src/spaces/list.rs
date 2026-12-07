@@ -8,11 +8,11 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, Context, Entity, FontWeight, Role, SharedString,
+    AnyElement, AnyView, App, ClickEvent, Context, Entity, FontWeight, Global, Role, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{ChatItem, ChatKind, CoreError};
+use songbird_session::{ChatItem, ChatKind, CoreError, CoreEvent, Received};
 
 use crate::chats::{counted, key, shown_title};
 use crate::core::model::{AppModel, model as app_model, run};
@@ -22,6 +22,18 @@ use crate::design::{
 };
 use crate::shell::nav::{self, Nav};
 use crate::shell::page::list_header;
+
+/// Bumped when this app changed which groups a space holds, so the list reads them again.
+#[derive(Default)]
+struct Changed(u64);
+
+impl Global for Changed {}
+
+/// Tells the Spaces list that a space's groups changed here.
+pub fn changed(cx: &mut App) {
+    let next = cx.try_global::<Changed>().map_or(1, |c| c.0 + 1);
+    cx.set_global(Changed(next));
+}
 
 /// Groups a space's block lists before "View all".
 const BLOCK_GROUPS: usize = 4;
@@ -247,6 +259,15 @@ pub fn build(_window: &mut Window, cx: &mut App) -> AnyView {
                 cx.notify();
             }),
             cx.observe(&nav, |_, _, cx| cx.notify()),
+            cx.subscribe(&model, |this: &mut List, _, event: &CoreEvent, cx| {
+                if let CoreEvent::Received(
+                    Received::GroupUpdated { .. } | Received::Joined { .. } | Received::RemovedFromGroup { .. },
+                ) = event
+                {
+                    this.reread(true, cx);
+                }
+            }),
+            cx.observe_global::<Changed>(|this: &mut List, cx| this.reread(true, cx)),
         ];
         let mut list = List {
             model,
@@ -307,9 +328,14 @@ impl List {
             groups.iter().filter_map(|g| app.chat(*g).cloned()).collect()
         };
         let shown: Vec<&ChatItem> = mine.iter().take(BLOCK_GROUPS).collect();
-        let count = shown.len() + 2;
+        let more = groups.len() > shown.len();
+        let count = shown.len() + 1 + usize::from(more);
         let here = open.is_some_and(|k| k.as_ref() == home_key(&id));
-        let summary = counted(groups.len(), "group", "groups");
+        let summary = if groups.is_empty() {
+            "No groups yet".to_owned()
+        } else {
+            counted(groups.len(), "group", "groups")
+        };
         let mut rows = vec![list_row(
             ("space", key(&id)),
             space_mark(id, &title, 40., l),
@@ -329,7 +355,18 @@ impl List {
                 cx,
             ));
         }
-        rows.push(
+        if more {
+            rows.push(view_all(id, &title, count, l));
+        }
+        div()
+            .pt_3()
+            .child(list_box(("space-block", key(&id)), title, rows))
+            .into_any_element()
+    }
+}
+
+/// A block's last row: View all, to the space's home.
+fn view_all(id: [u8; 16], title: &str, count: usize, l: Look) -> AnyElement {
             div()
                 .id(("space-all", key(&id)))
                 .role(Role::ListBoxOption)
@@ -358,13 +395,7 @@ impl List {
                         .font_weight(FontWeight::MEDIUM),
                 )
                 .child(icon(Icon::ChevronRight, 18., l.p.primary))
-                .into_any_element(),
-        );
-        div()
-            .pt_3()
-            .child(list_box(("space-block", key(&id)), title, rows))
-            .into_any_element()
-    }
+                .into_any_element()
 }
 
 impl Render for List {

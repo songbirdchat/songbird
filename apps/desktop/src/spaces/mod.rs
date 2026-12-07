@@ -22,6 +22,11 @@ pub fn find_channels(window: &mut Window, cx: &mut App) {
     compose::find_channels(window, cx);
 }
 
+/// Tells the Spaces list that this app changed which groups a space holds.
+pub fn changed(cx: &mut App) {
+    list::changed(cx);
+}
+
 mod compose;
 mod home;
 mod list;

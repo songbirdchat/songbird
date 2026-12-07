@@ -119,6 +119,7 @@ impl Home {
                 match left {
                     Ok(()) => {
                         toast::show("You left the space", cx);
+                        super::list::changed(cx);
                         nav::pop_to_root(cx);
                     }
                     Err(e) => toast::show(sentence(&e.to_string()), cx),
@@ -419,6 +420,7 @@ impl AddGroup {
                 match added {
                     Ok(()) => {
                         toast::show("Group added", cx);
+                        super::list::changed(cx);
                         let _gone = home.update(cx, |home, cx| home.load(cx));
                         let _closed = handle.update(cx, |_, window, cx| overlay::close_sheet(window, cx));
                     }
@@ -509,14 +511,16 @@ fn role_word(role: GroupRole) -> Option<&'static str> {
 impl Render for Members {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
+        let mine = app_model(cx).read(cx).profile.name.clone();
         let rows: Vec<AnyElement> = self
             .members
             .iter()
             .map(|m| {
                 let account = m.account;
-                let name = if m.me { "You".to_owned() } else { m.name.clone() };
+                let shown = if m.me && !mine.trim().is_empty() { mine.clone() } else { m.name.clone() };
+                let name = if m.me { format!("{shown} (you)") } else { shown.clone() };
                 let mut r = row(("space-member", key(&account)), name)
-                    .lead(avatar(account, &m.name, 36., l, cx));
+                    .lead(avatar(account, &shown, 36., l, cx));
                 if let Some(word) = role_word(m.role) {
                     r = r.value(word);
                 }
