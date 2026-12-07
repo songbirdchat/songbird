@@ -183,9 +183,10 @@ fun SBRow(
     end: RowEnd = RowEnd.None,
     danger: Boolean = false,
     enabled: Boolean = true,
-    onClick: (() -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
+    // Last, so a trailing lambda is the tap: as a content slot it would run while the row draws.
+    onClick: (() -> Unit)? = null,
 ) {
     val t = sb
     Row(
