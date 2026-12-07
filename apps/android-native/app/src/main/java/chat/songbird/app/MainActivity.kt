@@ -65,7 +65,7 @@ fun RootView() {
                 // Until the core said whether the app lock is on, nothing of the account shows.
                 (AppModel.state is CoreState.Starting && !AppModel.restarting) || (AppModel.onboarded && Shield.checking) -> {}
                 // The same branch while the core starts again, so the screens keep their state.
-                AppModel.onboarded || AppModel.restarting -> MainShell()
+                AppModel.onboarded -> MainShell()
                 else -> OnboardingView()
             }
         }
