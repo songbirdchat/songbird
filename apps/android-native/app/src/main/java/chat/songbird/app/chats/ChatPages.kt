@@ -410,6 +410,8 @@ fun LockedChatsPage() {
  * The device's strong biometrics (Android's own prompt, no library): offered only when the app may
  * use them (the manifest's USE_BIOMETRIC) and some are enrolled, from Android 11.
  */
+// Each call checks USE_BIOMETRIC at run time first (`available`).
+@SuppressLint("MissingPermission")
 internal object Biometrics {
     fun available(c: Context): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
@@ -419,7 +421,6 @@ internal object Biometrics {
     }
 
     /** Asks for a biometric match; true when the person matched. `available` checked the permission. */
-    @SuppressLint("MissingPermission")
     suspend fun ask(c: Context, title: String): Boolean {
         if (!available(c) || Build.VERSION.SDK_INT < 30) return false
         return suspendCancellableCoroutine { cont ->
