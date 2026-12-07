@@ -36,11 +36,11 @@ pub fn recorder(chat: [u8; 16], window: &mut Window, cx: &mut App) -> Option<Any
 
 /// Starts recording a voice message for `chat`.
 pub fn record(chat: [u8; 16], window: &mut Window, cx: &mut App) {
-    voice::start(chat, window, cx);
+    voice::start_recording(chat, window, cx);
 }
 
 /// A message's picture, video or file as a square tile `side` points wide, for grids of
-/// shared media; pressing it opens it.
+/// shared media. It is drawn only: whoever holds it makes it pressable (with [`open_media`]).
 pub fn tile(chat: [u8; 16], message: &MessageItem, side: f32, window: &mut Window, cx: &mut App) -> AnyElement {
     bubbles::tile(chat, message, side, window, cx)
 }
@@ -50,7 +50,34 @@ pub fn open_media(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx
     bubbles::open_media(chat, message, window, cx);
 }
 
+/// Whether `message` is drawn inside another message's bubble (an album of four or more is one
+/// grid at its first item), so the conversation leaves its row out. (Added for the albums.)
+pub fn hidden(message: &MessageItem) -> bool {
+    bubbles::hidden(message)
+}
+
+/// What Reply in the media viewer does: the conversation puts `message` in its reply bar.
+/// The viewer offers Reply only once the conversation has given this. (Added for MSG-92.)
+pub fn on_reply(reply: impl Fn(&MessageItem, &mut Window, &mut App) + 'static, cx: &mut App) {
+    store::store(cx).update(cx, |s, _| s.reply = Some(std::rc::Rc::new(reply)));
+}
+
+/// What picking an emoji in the picker does: the conversation puts `emoji` in its composer.
+/// The picker offers its Emoji tab only once the conversation has given this. (Added for GAP-26.)
+pub fn on_insert(insert: impl Fn(&str, &mut Window, &mut App) + 'static, cx: &mut App) {
+    store::store(cx).update(cx, |s, _| s.insert = Some(std::rc::Rc::new(insert)));
+}
+
 mod attach;
 mod bubbles;
+mod cards;
+mod compose;
+mod files;
+mod map;
+mod packs;
 mod picker;
+mod sound;
+mod store;
+mod text;
+mod viewer;
 mod voice;

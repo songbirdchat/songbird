@@ -1,14 +1,801 @@
-//! The bodies of messages that aren't plain text.
+//! The bodies of messages that aren't plain text (MSG-29..39): photos and GIFs, albums,
+//! videos, voice messages, files, stickers and view-once media; the cards (polls, events,
+//! contacts, places) are in `cards.rs`. A body sits inside the conversation's bubble, which
+//! draws the chrome (the plate, the time, the receipt).
 
-use gpui_kit::{AnyElement, App, Window, div, prelude::*, px};
-use songbird_session::MessageItem;
+use std::sync::Arc;
 
-pub fn body(_chat: [u8; 16], _message: &MessageItem, _window: &mut Window, _cx: &mut App) -> Option<AnyElement> {
-    None
+use gpui_kit::{
+    AnyElement, App, Div, FontWeight, ImageSource, ObjectFit, PathBuilder, Role, SharedString,
+    Stateful, Window, canvas, div, img, point, prelude::*, px,
+};
+use songbird_design_tokens as dt;
+use songbird_session::{MessageBody, MessageItem};
+
+use super::store::{FileRef, Pic, Progress, Shown, redraw, store};
+use crate::core::model::{attempt, model};
+use crate::design::time::length;
+use crate::design::{Icon, Look, c, icon, icon_btn, look, ring, spinner, text};
+use crate::shell::nav::hex;
+
+/// A photo's or video's width in a bubble on a desktop (NSH: 280); a portrait one is 75% of it.
+pub const MEDIA_W: f32 = 280.;
+/// The corner of a surface inside a bubble (the bubble's 20 less its 4 inset).
+pub const INNER_R: f32 = 16.;
+/// An album of this many or more shows as one grid (WhatsApp's rule).
+const ALBUM_GRID: u32 = 4;
+
+/// The ink of `message`'s bubble: the words' colour on its plate.
+pub fn ink(message: &MessageItem, l: Look) -> dt::Rgba {
+    if message.mine { l.p.bubble_out_foreground } else { l.p.bubble_in_foreground }
 }
 
-pub fn tile(_chat: [u8; 16], _message: &MessageItem, side: f32, _window: &mut Window, _cx: &mut App) -> AnyElement {
-    div().size(px(side)).into_any_element()
+/// What a body says when its file was deleted from this device to free space.
+pub fn gone(words: &'static str, ink: dt::Rgba) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(icon(Icon::Trash, 14., ink.opacity(0.6)))
+        .child(text(words, dt::font::SMALL, 18., ink.opacity(0.7)).italic())
+        .into_any_element()
 }
 
-pub fn open_media(_chat: [u8; 16], _message: &MessageItem, _window: &mut Window, _cx: &mut App) {}
+/// A pressable element with an id, a role, a name and a focus ring: a bubble's controls.
+pub fn pressable(id: impl Into<SharedString>, role: Role, label: impl Into<SharedString>, l: Look) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(label.into())
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .focus_visible(move |s| s.shadow(ring(l)))
+}
+
+/// Whether the animations setting asks for less motion.
+pub fn reduced(cx: &App) -> bool {
+    !model(cx).read(cx).settings.animations
+}
+
+/// A message's body, `None` for text and deleted messages (the conversation draws those).
+pub fn body(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let l = look(window, cx);
+    let ink = ink(message, l);
+    Some(match &message.body {
+        MessageBody::Text { .. } | MessageBody::Deleted => return None,
+        MessageBody::Image { .. } | MessageBody::Video { .. } if message.album.is_some_and(|a| a.count >= ALBUM_GRID) => {
+            if hidden(message) {
+                // Drawn in the grid of the album's first item.
+                return Some(div().into_any_element());
+            }
+            album_grid(chat, message, l, cx)
+        }
+        MessageBody::Image { caption, width, height, gif, blurhash, .. } => {
+            let photo = photo(chat, message, (*width, *height), *gif, blurhash, l, cx);
+            with_caption(photo, caption, ink, l)
+        }
+        MessageBody::Video { caption, secs } => with_caption(video(message, *secs, l, cx), caption, ink, l),
+        MessageBody::Voice { secs, played, waveform } => super::voice::body(message, *secs, *played, waveform, l, cx),
+        MessageBody::File { name, size, mime } => file_card(message, name, *size, mime, ink, l, cx),
+        MessageBody::Sticker { emoji, art, .. } => sticker(message, emoji, art, l, cx),
+        MessageBody::ViewOnce { photo, opened } => view_once(message, *photo, *opened, ink, l, cx),
+        MessageBody::Poll { .. } | MessageBody::Event { .. } | MessageBody::Contact { .. } | MessageBody::Location { .. } => {
+            super::cards::card(chat, message, ink, l, cx)
+        }
+    })
+}
+
+/// Whether `message` is drawn inside another message's bubble (an album's later items are in
+/// the grid of its first), so the conversation should leave its row out.
+pub fn hidden(message: &MessageItem) -> bool {
+    matches!(message.body, MessageBody::Image { .. } | MessageBody::Video { .. })
+        && message.album.is_some_and(|a| a.count >= ALBUM_GRID && a.index != 0)
+}
+
+fn with_caption(media: AnyElement, caption: &str, ink: dt::Rgba, l: Look) -> AnyElement {
+    if caption.trim().is_empty() {
+        return media;
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(media)
+        .child(super::text::words(caption, dt::font::BODY_DESKTOP, 20., ink, l))
+        .into_any_element()
+}
+
+/// A photo's or GIF's size in a bubble: 280 wide (a portrait one 210), its height by its
+/// aspect, kept between 0.6 and 2.
+pub fn media_size(width: u32, height: u32) -> (f32, f32) {
+    #[allow(clippy::cast_precision_loss, reason = "a picture's aspect")]
+    let aspect = if width > 0 && height > 0 { (width as f32 / height as f32).clamp(0.6, 2.) } else { 4. / 3. };
+    let w = if aspect < 1. { MEDIA_W * 0.75 } else { MEDIA_W };
+    (w, (w / aspect).round())
+}
+
+/// A picture as GPUI draws it.
+pub fn source(pic: &Pic) -> ImageSource {
+    match pic {
+        Pic::Still(image) => ImageSource::Render(Arc::clone(image)),
+        Pic::Moving(image) => ImageSource::Image(Arc::clone(image)),
+    }
+}
+
+/// A pill over a picture: Download, Retry, Resume.
+pub fn pill(
+    id: String,
+    glyph: Icon,
+    label: &'static str,
+    spoken: &'static str,
+    l: Look,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    pressable(id, Role::Button, spoken, l)
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_3()
+        .py(px(6.))
+        .rounded_full()
+        .bg(c(l.p.overlay))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            run(window, cx);
+        })
+        .child(icon(glyph, 16., l.p.call_foreground))
+        .when(!label.is_empty(), |el| {
+            el.child(text(label, dt::font::SMALL, 18., l.p.call_foreground).font_weight(FontWeight::SEMIBOLD))
+        })
+        .into_any_element()
+}
+
+/// A ring that fills as a share of something is done, with the share in its middle when
+/// there is room (GAP-24).
+pub fn progress_ring(progress: Progress, size: f32, ink: dt::Rgba) -> AnyElement {
+    let fraction = progress.fraction;
+    let line = (size / 12.).max(2.5);
+    let track = ink.opacity(0.3);
+    let drawn = canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let r = f32::from(bounds.size.width.min(bounds.size.height)) / 2. - line / 2.;
+            let centre = bounds.center();
+            let at = |angle: f32| point(centre.x + px(r * angle.cos()), centre.y + px(r * angle.sin()));
+            let start = -std::f32::consts::FRAC_PI_2;
+            let mut whole = PathBuilder::stroke(px(line));
+            whole.move_to(at(start));
+            let mut arc = PathBuilder::stroke(px(line));
+            arc.move_to(at(start));
+            // Forty-eight steps a turn make a smooth enough circle at these sizes.
+            for i in 1..=48 {
+                #[allow(clippy::cast_precision_loss, reason = "a step of a turn")]
+                let t = i as f32 / 48.;
+                whole.line_to(at(start + t * std::f32::consts::TAU));
+                if t <= fraction {
+                    arc.line_to(at(start + t * std::f32::consts::TAU));
+                }
+            }
+            if let Ok(path) = whole.build() {
+                window.paint_path(path, c(track));
+            }
+            if fraction >= 1. / 48.
+                && let Ok(path) = arc.build()
+            {
+                window.paint_path(path, c(ink));
+            }
+        },
+    )
+    .absolute()
+    .size_full();
+    let label = if progress.paused { "Paused".to_owned() } else { format!("{}%", progress.percent()) };
+    div()
+        .id("upload-ring")
+        .role(Role::ProgressIndicator)
+        .aria_label(SharedString::from(progress.spoken()))
+        .relative()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(drawn)
+        .when(size >= 40., |el| el.child(text(label, 11., 14., ink).font_weight(FontWeight::SEMIBOLD)))
+        .into_any_element()
+}
+
+/// What covers a picture that isn't here: its blurred stand-in, or a quiet plate.
+fn stand_in(blurhash: &str, aspect: f32, l: Look, cx: &mut App) -> AnyElement {
+    let blur = store(cx).update(cx, |s, _| s.blur(blurhash, aspect));
+    match blur {
+        Some(image) => img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Fill).into_any_element(),
+        None => div().size_full().bg(c(l.p.muted)).into_any_element(),
+    }
+}
+
+fn centred() -> Div {
+    div().absolute().inset_0().flex().items_center().justify_center()
+}
+
+/// A photo or GIF (MSG-29): the picture at its aspect; its blurred stand-in with a spinner,
+/// Download or Retry until it is here; the upload ring while it goes up. Pressing it opens the
+/// viewer.
+fn photo(chat: [u8; 16], message: &MessageItem, size: (u32, u32), gif: bool, blurhash: &str, l: Look, cx: &mut App) -> AnyElement {
+    if message.removed {
+        return gone("This photo was deleted from this device to free space.", ink(message, l));
+    }
+    let (w, h) = media_size(size.0, size.1);
+    let file = FileRef::of(message);
+    let (shown, upload) = store(cx).update(cx, |s, cx| (s.picture(message, 0, false, cx), s.upload(&message.id)));
+    let hexed = hex(&message.id);
+    let reduced = reduced(cx);
+    let mut tile = div().relative().w(px(w)).h(px(h)).rounded(px(INNER_R)).overflow_hidden().flex_none();
+    tile = match &shown {
+        Shown::Ready(pic) => tile.child(img(source(pic)).size_full().object_fit(ObjectFit::Cover)),
+        _ => tile.child(stand_in(blurhash, w / h, l, cx)),
+    };
+    let over: Option<AnyElement> = if let Some(progress) = upload {
+        Some(
+            centred()
+                .bg(c(l.p.overlay.opacity(0.5)))
+                .flex_col()
+                .gap_2()
+                .child(progress_ring(progress, 48., l.p.call_foreground))
+                .when(progress.paused, |el| {
+                    el.child(pill(format!("photo-resume-{hexed}"), Icon::Upload, "Resume", "Resume sending", l, |_, cx| {
+                        resume(cx);
+                    }))
+                })
+                .into_any_element(),
+        )
+    } else {
+        match shown {
+            Shown::Ready(_) => None,
+            Shown::Loading => Some(centred().child(spinner(28., l, reduced)).into_any_element()),
+            Shown::Waiting => Some(
+                centred()
+                    .child(pill(format!("photo-download-{hexed}"), Icon::Download, "Download", "Download photo", l, move |_, cx| {
+                        fetch(file, cx);
+                    }))
+                    .into_any_element(),
+            ),
+            Shown::Failed => Some(
+                centred()
+                    .child(pill(
+                        format!("photo-retry-{hexed}"),
+                        Icon::Refresh,
+                        "Retry",
+                        "Couldn't download the photo. Retry",
+                        l,
+                        move |_, cx| retry(file, cx),
+                    ))
+                    .into_any_element(),
+            ),
+        }
+    };
+    let hd = size.0.max(size.1) > 1600;
+    let badge = if gif { Some("GIF") } else if hd { Some("HD") } else { None };
+    let spoken = match (gif, hd) {
+        (true, _) => "GIF, opens it",
+        (false, true) => "HD photo, opens it",
+        _ => "Photo, opens it",
+    };
+    let message = message.clone();
+    pressable(format!("photo-{hexed}"), Role::Button, spoken, l)
+        .rounded(px(INNER_R))
+        .on_click(move |_, window, cx| open_media(chat, &message, window, cx))
+        .child(tile.children(over).children(badge.map(|b| {
+            div()
+                .absolute()
+                .left(px(8.))
+                .bottom(px(8.))
+                .px(px(6.))
+                .py(px(1.))
+                .rounded_full()
+                .bg(c(l.p.overlay))
+                .child(text(b, 11., 14., l.p.call_foreground).font_weight(FontWeight::BOLD))
+        })))
+        .into_any_element()
+}
+
+/// Downloads a picture that isn't here (Download).
+fn fetch(file: FileRef, cx: &mut App) {
+    store(cx).update(cx, |s, cx| s.fetch(file, false, cx));
+}
+
+/// Forgets a failed download and tries again (Retry).
+fn retry(file: FileRef, cx: &mut App) {
+    store(cx).update(cx, |s, cx| {
+        s.forget(file, cx);
+        s.fetch(file, false, cx);
+    });
+}
+
+/// Starts every paused upload again.
+pub fn resume(cx: &mut App) {
+    attempt(cx, "Couldn't resume sending", |core| async move { core.resume_uploads().await });
+}
+
+/// An album (MSG-31): its first four photos and videos in a 2×2 grid, the fourth saying how
+/// many more; a place still on its way waits with a spinner. Each item stays its own message.
+fn album_grid(chat: [u8; 16], first: &MessageItem, l: Look, cx: &mut App) -> AnyElement {
+    let Some(album) = first.album else { return div().into_any_element() };
+    let store = store(cx);
+    let mut items: Vec<MessageItem> = store
+        .read(cx)
+        .open
+        .messages
+        .iter()
+        .filter(|m| m.album.is_some_and(|a| a.id == album.id) && m.author == first.author)
+        .cloned()
+        .collect();
+    if !items.iter().any(|m| m.id == first.id) {
+        items.push(first.clone());
+    }
+    items.sort_by_key(|m| m.album.map_or(0, |a| a.index));
+    let total = album.count.max(u32::try_from(items.len()).unwrap_or(u32::MAX));
+    let shown = total.min(4);
+    let more = total - shown;
+    let side = (MEDIA_W - 2.) / 2.;
+    let reduced = reduced(cx);
+    let mut cells: Vec<AnyElement> = Vec::new();
+    for place in 0..shown {
+        let item = items.iter().find(|m| m.album.is_some_and(|a| a.index == place)).cloned();
+        let covered = place == 3 && more > 0;
+        let cell = match item {
+            Some(item) => {
+                let video = matches!(item.body, MessageBody::Video { .. });
+                let picture = square(&item, side, l, cx);
+                let spoken = if covered {
+                    format!("{} more, opens them", more + 1)
+                } else if video {
+                    format!("Video {} of {total}", place + 1)
+                } else {
+                    format!("Photo {} of {total}", place + 1)
+                };
+                let upload = store.read(cx).upload(&item.id);
+                let open = item.clone();
+                pressable(format!("album-{}-{place}", hex(&album.id)), Role::Button, spoken, l)
+                    .relative()
+                    .size(px(side))
+                    .overflow_hidden()
+                    .on_click(move |_, window, cx| open_media(chat, &open, window, cx))
+                    .child(picture)
+                    .when(video && !covered, |el| el.child(centred().child(play_disc(36., l))))
+                    .when_some(upload.filter(|_| !covered), |el, progress| {
+                        el.child(
+                            centred()
+                                .bg(c(l.p.overlay.opacity(0.5)))
+                                .child(progress_ring(progress, 40., l.p.call_foreground)),
+                        )
+                    })
+                    .when(covered, |el| {
+                        el.child(
+                            centred().bg(c(l.p.overlay)).child(
+                                text(format!("+{more}"), dt::font::HEADING, 26., l.p.call_foreground)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                        )
+                    })
+                    .into_any_element()
+            }
+            None => div()
+                .id(("album-waiting", place as usize))
+                .role(Role::ProgressIndicator)
+                .aria_label("Still arriving")
+                .size(px(side))
+                .bg(c(l.p.muted))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(spinner(22., l, reduced))
+                .into_any_element(),
+        };
+        cells.push(cell);
+    }
+    let caption = items.iter().find_map(|m| match &m.body {
+        MessageBody::Image { caption, .. } | MessageBody::Video { caption, .. } if !caption.trim().is_empty() => {
+            Some(caption.clone())
+        }
+        _ => None,
+    });
+    let grid = div()
+        .id(SharedString::from(format!("album-{}", hex(&album.id))))
+        .role(Role::Group)
+        .aria_label(SharedString::from(format!("Album, {total} items")))
+        .w(px(MEDIA_W))
+        .flex()
+        .flex_wrap()
+        .gap(px(2.))
+        .rounded(px(INNER_R))
+        .overflow_hidden()
+        .children(cells)
+        .into_any_element();
+    match caption {
+        Some(caption) => with_caption(grid, &caption, ink(first, l), l),
+        None => grid,
+    }
+}
+
+/// A round dark disc with a play glyph, over a video.
+fn play_disc(size: f32, l: Look) -> AnyElement {
+    div()
+        .size(px(size))
+        .flex_none()
+        .rounded_full()
+        .bg(c(l.p.overlay))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(Icon::Play, size * 0.45, l.p.call_foreground))
+        .into_any_element()
+}
+
+/// A message's picture filling a square `side` points across (albums, tiles); a video is a
+/// dark square (no poster: see [`video`]).
+fn square(message: &MessageItem, side: f32, l: Look, cx: &mut App) -> AnyElement {
+    let MessageBody::Image { blurhash, .. } = &message.body else {
+        return div().size(px(side)).bg(c(l.p.call_bg)).into_any_element();
+    };
+    let shown = store(cx).update(cx, |s, cx| s.picture(message, 0, false, cx));
+    if let Shown::Ready(pic) = &shown {
+        return img(source(pic)).size(px(side)).object_fit(ObjectFit::Cover).into_any_element();
+    }
+    let file = FileRef::of(message);
+    let over: AnyElement = match shown {
+        Shown::Loading => spinner(20., l, reduced(cx)),
+        _ => pill(format!("square-download-{}", hex(&message.id)), Icon::Download, "", "Download photo", l, move |_, cx| {
+            retry(file, cx);
+        }),
+    };
+    div()
+        .relative()
+        .size(px(side))
+        .child(stand_in(blurhash, 1., l, cx))
+        .child(centred().child(over))
+        .into_any_element()
+}
+
+/// A video (MSG-30, GAP-11): a dark 16:10 tile with a play disc and its length; pressing it
+/// plays it in the system's player. No poster: GPUI has no video decoder, and the system's
+/// player is what decodes video from other people here.
+fn video(message: &MessageItem, secs: u32, l: Look, cx: &mut App) -> AnyElement {
+    if message.removed {
+        return gone("This video was deleted from this device to free space.", ink(message, l));
+    }
+    let w = MEDIA_W;
+    let h = (w * 10. / 16.).round();
+    let file = FileRef::of(message);
+    let (upload, fetching) = {
+        let s = store(cx);
+        let s = s.read(cx);
+        (s.upload(&message.id), s.fetching.contains(&file))
+    };
+    let reduced = reduced(cx);
+    let clock = length(u64::from(secs));
+    let hexed = hex(&message.id);
+    let middle: AnyElement = if let Some(progress) = upload {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(progress_ring(progress, 48., l.p.call_foreground))
+            .when(progress.paused, |el| {
+                el.child(pill(format!("video-resume-{hexed}"), Icon::Upload, "Resume", "Resume sending", l, |_, cx| {
+                    resume(cx);
+                }))
+            })
+            .into_any_element()
+    } else if fetching {
+        spinner(28., l, reduced)
+    } else {
+        play_disc(56., l)
+    };
+    let spoken = if message.downloaded {
+        format!("Video, {clock}, plays it")
+    } else {
+        format!("Video, {clock}, downloads and plays it")
+    };
+    let open = message.clone();
+    pressable(format!("video-{hexed}"), Role::Button, spoken, l)
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(INNER_R))
+        .overflow_hidden()
+        .bg(c(l.p.call_bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(move |_, _, cx| super::files::open_with_system(&open, 0, cx))
+        .child(middle)
+        .child(
+            div()
+                .absolute()
+                .left(px(8.))
+                .bottom(px(8.))
+                .px(px(6.))
+                .py(px(1.))
+                .rounded_full()
+                .bg(c(l.p.overlay))
+                .child(text(clock, 12., 16., l.p.call_foreground).font_weight(FontWeight::SEMIBOLD)),
+        )
+        .into_any_element()
+}
+
+/// A file (MSG-33): its glyph, name and "kind · size"; pressing it opens it with the system's
+/// app for it (never one that could run a program), Save keeps it where the person chooses.
+/// One being sent shows its upload instead.
+fn file_card(message: &MessageItem, name: &str, size: u64, mime: &str, ink: dt::Rgba, l: Look, cx: &mut App) -> AnyElement {
+    let file = FileRef::of(message);
+    let (upload, fetching) = {
+        let s = store(cx);
+        let s = s.read(cx);
+        (s.upload(&message.id), s.fetching.contains(&file))
+    };
+    let reduced = reduced(cx);
+    let kind = super::files::kind(mime, name);
+    let under = if message.removed {
+        "Deleted to free space".to_owned()
+    } else if let Some(progress) = upload {
+        if progress.paused {
+            format!("Paused · {}", super::files::size_label(size))
+        } else {
+            format!("Sending, {}%", progress.percent())
+        }
+    } else {
+        format!("{kind} · {}", super::files::size_label(size))
+    };
+    let glyph: AnyElement = match upload {
+        Some(progress) => progress_ring(progress, 30., ink),
+        None if fetching => spinner(20., l, reduced),
+        None => icon(Icon::File, 20., ink).into_any_element(),
+    };
+    let hexed = hex(&message.id);
+    let open = message.clone();
+    let main = pressable(format!("file-{hexed}"), Role::Button, format!("File {name}, {under}, opens it"), l)
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .rounded(px(10.))
+        .when(!message.removed, |el| el.on_click(move |_, _, cx| super::files::open_with_system(&open, 0, cx)))
+        .child(
+            div()
+                .size(px(44.))
+                .flex_none()
+                .rounded(px(10.))
+                .bg(c(ink.opacity(0.1)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(text(name.to_owned(), dt::font::SMALL, 18., ink).font_weight(FontWeight::SEMIBOLD).line_clamp(2))
+                .child(text(under, dt::font::CAPTION, 16., ink.opacity(0.7))),
+        );
+    let save = message.clone();
+    let trailing: Option<AnyElement> = match upload {
+        Some(p) if p.paused => Some(
+            icon_btn(SharedString::from(format!("file-resume-{hexed}")), Icon::Upload, "Resume sending")
+                .ink(ink)
+                .on_click(|_, _, cx| resume(cx))
+                .into_any_element(),
+        ),
+        None if !message.removed => Some(
+            icon_btn(SharedString::from(format!("file-save-{hexed}")), Icon::Download, format!("Save {name}"))
+                .ink(ink)
+                .on_click(move |_, window, cx| super::files::save_as(&save, 0, window, cx))
+                .into_any_element(),
+        ),
+        _ => None,
+    };
+    div()
+        .w(px(MEDIA_W - 24.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(main)
+        .children(trailing)
+        .into_any_element()
+}
+
+/// A sticker (MSG-38): its pack artwork, or its emoji drawn large. A sound sticker has a
+/// speaker button, and plays by itself once a session when "Play sound stickers" is on.
+fn sticker(message: &MessageItem, emoji: &str, art: &str, l: Look, cx: &mut App) -> AnyElement {
+    let file = FileRef::of(message);
+    let hexed = hex(&message.id);
+    let spoken = SharedString::from(format!("Sticker {emoji}"));
+    if art.starts_with("image/") {
+        let shown = store(cx).update(cx, |s, cx| {
+            if !message.downloaded {
+                s.fetch(file, false, cx);
+            }
+            s.picture(message, 0, false, cx)
+        });
+        let picture: AnyElement = match shown {
+            Shown::Ready(pic) => img(source(&pic)).size(px(140.)).object_fit(ObjectFit::Contain).into_any_element(),
+            _ => text(emoji.to_owned(), 96., 120., l.p.foreground).into_any_element(),
+        };
+        return div()
+            .id(SharedString::from(format!("sticker-{hexed}")))
+            .role(Role::Image)
+            .aria_label(spoken)
+            .size(px(140.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(picture)
+            .into_any_element();
+    }
+    let big = div()
+        .id(SharedString::from(format!("sticker-{hexed}")))
+        .role(Role::Image)
+        .aria_label(spoken)
+        .child(text(emoji.to_owned(), 96., 120., l.p.foreground));
+    if !art.starts_with("audio/") {
+        return big.into_any_element();
+    }
+    // A sound sticker: heard once a session by itself when the setting allows it.
+    let autoplay = model(cx).read(cx).settings.sound_stickers_autoplay;
+    let first = store(cx).update(cx, |s, _| s.heard.insert(message.id));
+    if autoplay && first && !message.mine {
+        play_sound(file, cx);
+    }
+    div()
+        .flex()
+        .items_end()
+        .gap_1()
+        .child(big)
+        .child(
+            icon_btn(SharedString::from(format!("sticker-sound-{hexed}")), Icon::Volume, "Play sound")
+                .ink(l.p.primary)
+                .on_click(move |_, _, cx| play_sound(file, cx)),
+        )
+        .into_any_element()
+}
+
+/// Plays a sound sticker's sound.
+fn play_sound(file: FileRef, cx: &mut App) {
+    super::files::fetch(file, "Couldn't play the sound.", cx, |bytes, cx| {
+        cx.spawn(async move |cx| {
+            let clip = cx.background_executor().spawn(async move { super::sound::decode(bytes) }).await;
+            cx.update(|cx| match clip.and_then(|clip| super::sound::Player::start(clip, 0.)) {
+                Some(player) => store(cx).update(cx, |s, _| s.sticker_sound = Some(player)),
+                None => crate::design::toast::show("Couldn't play the sound.", cx),
+            });
+        })
+        .detach();
+    });
+}
+
+/// A photo or video seen once (MSG-39): a "1" badge; "Open to view", "Sent" or "Opened".
+fn view_once(message: &MessageItem, photo: bool, opened: bool, ink: dt::Rgba, l: Look, cx: &mut App) -> AnyElement {
+    let what = if photo { "Photo" } else { "Video" };
+    let state = if message.mine {
+        "Sent"
+    } else if opened {
+        "Opened"
+    } else {
+        "Open to view"
+    };
+    let can_open = !message.mine && !opened;
+    let fetching = store(cx).read(cx).fetching.contains(&FileRef::of(message));
+    let mark = if can_open { l.p.primary } else { ink.opacity(0.5) };
+    let badge: AnyElement = if fetching {
+        spinner(22., l, reduced(cx))
+    } else {
+        div()
+            .size(px(28.))
+            .flex_none()
+            .rounded_full()
+            .border_2()
+            .border_color(c(mark))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(text("1", 13., 16., mark).font_weight(FontWeight::BOLD))
+            .into_any_element()
+    };
+    let content = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(badge)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(text(what, dt::font::BODY_DESKTOP, 20., ink).font_weight(FontWeight::SEMIBOLD))
+                .child(text(state, dt::font::CAPTION, 16., ink.opacity(0.7))),
+        );
+    let spoken = format!("View once {}, {}", what.to_lowercase(), state.to_lowercase());
+    let id = format!("view-once-{}", hex(&message.id));
+    if !can_open {
+        return div()
+            .id(SharedString::from(id))
+            .role(Role::Label)
+            .aria_label(SharedString::from(spoken))
+            .child(content)
+            .into_any_element();
+    }
+    let open = message.clone();
+    pressable(id, Role::Button, spoken, l)
+        .rounded(px(10.))
+        .on_click(move |_, window, cx| super::viewer::view_once(&open, window, cx))
+        .child(content)
+        .into_any_element()
+}
+
+/// A message's picture, video or file as a square tile `side` points across, for grids of
+/// shared media. It is drawn only: whoever holds it makes it pressable.
+pub fn tile(_chat: [u8; 16], message: &MessageItem, side: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+    let l = look(window, cx);
+    let plate = div().size(px(side)).rounded(px(l.r.small)).overflow_hidden().flex_none();
+    let glyph_size = (side / 3.).clamp(16., 32.);
+    match &message.body {
+        MessageBody::Image { .. } if !message.removed => plate.child(square(message, side, l, cx)).into_any_element(),
+        MessageBody::Video { secs, .. } if !message.removed => plate
+            .relative()
+            .bg(c(l.p.call_bg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(play_disc((side / 3.).clamp(20., 44.), l))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .bottom(px(4.))
+                    .child(text(length(u64::from(*secs)), 11., 14., l.p.call_foreground).font_weight(FontWeight::SEMIBOLD)),
+            )
+            .into_any_element(),
+        MessageBody::File { name, .. } => plate
+            .bg(c(l.p.muted))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .p_1()
+            .child(icon(Icon::File, glyph_size, l.p.muted_foreground))
+            .when(side >= 72., |el| {
+                el.child(text(name.clone(), 11., 14., l.p.muted_foreground).truncate().max_w(px(side - 8.)))
+            })
+            .into_any_element(),
+        _ => plate
+            .bg(c(l.p.muted))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(Icon::Image, glyph_size, l.p.muted_foreground))
+            .into_any_element(),
+    }
+}
+
+/// Opens a message's picture in the viewer, a video in the system's player, a file with the
+/// system's app for it, and a place on its map.
+pub fn open_media(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx: &mut App) {
+    match &message.body {
+        MessageBody::Image { .. } => super::viewer::open(chat, message, window, cx),
+        MessageBody::Video { .. } | MessageBody::File { .. } | MessageBody::Voice { .. } => {
+            super::files::open_with_system(message, 0, cx);
+        }
+        MessageBody::Location { label, lat, lon } => {
+            super::map::open_place(label, super::map::Geo { lat: *lat, lon: *lon }, window, cx);
+        }
+        MessageBody::ViewOnce { opened: false, .. } if !message.mine => super::viewer::view_once(message, window, cx),
+        _ => {}
+    }
+    redraw(cx);
+}
