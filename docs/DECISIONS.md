@@ -199,6 +199,95 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0305 — The desktop sends files of up to 100 MB, as the phones do
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: NSH's attach and drop say files of up to 256 MB can be sent.
+- Options considered: NSH's 256 MB; the core's own limit.
+- Evidence: the core refuses a file over `MAX_FILE` (`crates/session/src/media.rs`, 100 MB),
+  the server's object limit, and the iOS and Android apps say the same.
+- Decision: the desktop checks a picked, pasted or dropped file against `MAX_FILE` before it is
+  staged, and a larger one is refused in words: "It is larger than 100 MB, the most Songbird
+  sends."
+- Consequences: one limit on every device. A larger server limit changes `MAX_FILE`, and the
+  desktop follows it with no change of its own.
+
+## D-0304 — The desktop composer has no camera
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: NSH's attach menu has Camera, and records video (MSG-50, GAP-11, BE-26). A computer's
+  camera is used for calls (D-0299).
+- Options considered: a capture sheet on the call camera's path (macOS only); files only.
+- Evidence: the call camera (AVFoundation) exists on macOS alone; Windows and Linux have no
+  capture path here. A desktop's photos and videos are files already, reached by the file
+  dialog, paste and drop. The core reads a video's duration and size; there is no poster
+  frame without a decoder.
+- Decision: no Camera in the desktop's attach menu and no video recording. Photos and videos
+  come from files, paste and drop; a video's bubble shows its duration and size, without a
+  poster, and plays in the system's player.
+- Consequences: MSG-50, GAP-11 and BE-26 are decided on the desktop. A capture path on all
+  three systems reopens them.
+
+## D-0303 — A label on Linux is named by its value too
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0192)
+- Context: words the desktop draws as text (a time label, a notice, a count) are GPUI elements
+  with the Label role. VoiceOver and UI Automation read their accessible name; on Linux, Orca
+  read nothing for them.
+- Options considered: give each label a text interface in GPUI's AccessKit adapter; set both
+  the name and the value on every label in the app.
+- Evidence: AccessKit's AT-SPI adapter names a Label node from its value, not its label. The
+  Linux VM's tree (`docs/reports/PHX-M5/linux-atspi-run.log`) showed unnamed labels before and
+  named ones after.
+- Decision: one `Spoken` trait (`design/parts.rs`): `.spoken(words)` sets the Label role, the
+  name and the value together, and every area uses it instead of `.role(Role::Label)` alone.
+- Consequences: a label reads the same on the three systems. A label written without
+  `.spoken()` is silent on Linux, so new code uses it.
+
+## D-0302 — The desktop links GIO for libwebrtc on Linux
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0151)
+- Context: on Linux the app failed to link: libwebrtc's screen capture asks the desktop portal
+  over D-Bus through GIO, and webrtc-sys only reads GLib's headers.
+- Options considered: patch webrtc-sys; link the three GLib libraries from the app's own
+  `.cargo/config.toml`.
+- Evidence: the undefined symbols were all `g_*` from `screencast_portal`; adding
+  `-lgio-2.0 -lgobject-2.0 -lglib-2.0` after the static library resolves them, and the app runs
+  in GNOME.
+- Decision: `apps/desktop/.cargo/config.toml` links GIO, GObject and GLib for Linux targets.
+  Building also needs ALSA's headers (`libasound2-dev`) for cpal.
+- Consequences: GLib is a runtime dependency on Linux, as it already is for every GNOME and
+  KDE desktop. A webrtc-sys that links it itself lets this go.
+
+## D-0301 — The desktop's conversation: no Unblock, the unread divider, and system alerts
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0208)
+- Context: NSH's conversation offers Unblock on a blocked chat, puts the unread divider over the
+  first unread message, and asks before destructive actions with its own sheet.
+- Options considered: copy each as NSH has it; follow what the server allows a linked device
+  and what the platform does.
+- Evidence: `DELETE /v1/blocks` answers 403 to a linked device, and a desktop is always linked
+  (D-0208). Blocks are kept per device and nothing syncs them, so the phone's unblock never
+  reaches the desktop. The conversation loads a window of messages; more unread than it holds
+  leaves the first unread one unloaded. GPUI's prompt is the system's alert, which screen
+  readers and the development driver both reach.
+- Decision: a blocked chat says it can be unblocked on the phone, with no Unblock button that
+  would be refused. When more is unread than is loaded, the divider sits at the top of what is
+  loaded. Asking first (delete, block, clear) uses the system alert.
+- Consequences: unblocking from the desktop waits on blocks synced across devices in the core,
+  which also lets the phone's unblock reach the desktop. Recorded as a core gap in
+  `docs/reports/PHX-M5.md`.
+
 ## D-0300 — What the desktop's chat list leaves out, and how it reaches channels
 
 - Date: 2026-12-07
