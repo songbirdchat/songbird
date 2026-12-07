@@ -199,6 +199,173 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0289 — The macOS bundle is made by a script from NSH's manifest, unsigned
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: macOS lets only an app bundle send notifications, add itself as a login item or show
+  its own Dock icon (DT-8, DT-10). A development build is a bare binary. Signing and
+  notarisation are the owner's.
+- Options considered: `cargo-bundle` or a packager crate; a short script.
+- Decision: `apps/desktop/scripts/bundle-mac.sh` makes `Songbird.app` from a built binary: NSH's
+  macOS icon at every size (`sips`, `iconutil`), an `Info.plist` with NSH's id
+  (`chat.songbird.app`), name, version and the usage texts read from `apps/ui/nsh.json`, so the
+  two can't drift, and `Songbird.entitlements` beside the bundle for the owner's signing. It
+  signs nothing.
+- Consequences: no new tool in the build. Windows and Linux packages are still to be chosen when
+  the desktop ships.
+
+## D-0288 — The desktop's link flags and macOS crates
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: libwebrtc (D-0151) keeps Objective-C categories in a static library, which Apple's
+  linker drops unless told to load every Objective-C member; the device crate's Swift (passkeys,
+  D-0172) names the Swift runtime by `@rpath`. The app also needs AppKit where GPUI has no call
+  (the development driver's accessibility reads, the Dock, menus GPUI doesn't cover).
+- Decision: `apps/desktop/.cargo/config.toml` passes `-ObjC` and `-rpath /usr/lib/swift` on
+  Apple targets, as `apps/ui` does. `objc2`, `objc2-app-kit` and `objc2-foundation` (MIT, already
+  in the tree under GPUI, maintained, no `unsafe` beyond the calls themselves) are macOS
+  dependencies of the app.
+- Consequences: without the flags the app aborts at start (a missing Swift library, missing
+  libwebrtc categories). Any further Apple framework comes as one more `objc2-*` crate, recorded
+  here.
+
+## D-0287 — Development builds of the desktop carry no debug information for dependencies
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the tree under the app (GPUI, LiveKit, libwebrtc's bindings, the core) is large. With
+  full debug information the target directory was three times the size and linking took most
+  of a rebuild, on a Mac where several milestones build side by side.
+- Decision: `[profile.dev.package."*"] debug = false` in `apps/desktop/Cargo.toml`; the app's own
+  crate keeps its line numbers. `chrono` (local times for rows, day separators and "last seen")
+  and `qrcode` (the link code, a username's and a safety number's QR), both MIT or Apache-2.0
+  and already used by the NSH app (D-0110's sibling choice), are the app's only other direct
+  additions besides D-0286's.
+- Consequences: a backtrace into a dependency has no line numbers in a development build. Release
+  builds are unaffected.
+
+## D-0286 — The desktop decodes and scales pictures with the `image` crate
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: a profile or group photo is made small before it is set (at most 640 px square, as the
+  phones do), and a photo's size and blurhash go with it when it is sent.
+- Options considered: the system's image frameworks through objc2 (macOS only); `image`.
+- Decision: `image` 0.25 (MIT or Apache-2.0, maintained, already in the tree under GPUI) with
+  only the JPEG, PNG, GIF and WebP codecs, in `core/picture.rs`.
+- Consequences: one code path on the three systems. These codecs don't read HEIC; what the app
+  does with a HEIC file is decided with the rich messages (later in M5).
+
+## D-0285 — A development driver runs the desktop app from a script
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: M5 had to run every screen on the real core against the development backend, with
+  test peers, and prove it with screenshots and the accessibility tree. The Mac's screen was
+  locked: the window got no frames from the system, `screencapture` and screen recording failed,
+  and nobody could click.
+- Options considered: computer use or AppleScript (impossible while locked); GPUI's test
+  platform (not the real window or the real accessibility tree); a driver inside the app.
+- Decision: `src/dev.rs`, compiled only with `dev-tls` (development builds against the
+  development backend; a release build has none of it). It follows `<SONGBIRD_DEV_DRIVER>/commands`
+  and writes results: presses controls through the NSAccessibility tree VoiceOver reads (so
+  what a screen reader can't reach can't be pressed either), clicks with the mouse at an
+  element, types, sends keys, resizes, opens pages by name, writes the accessibility tree, and
+  draws a frame itself before and after each command. The `dev-shots` feature turns on
+  `gpui-kit/test-support` so `shot` renders the window's last frame into a PNG, which needs no
+  screen-recording permission and shows nothing but the app. Scripts in `apps/desktop/scripts`
+  start the app, headless test peers (a real core each) and the link step.
+- Consequences: every screenshot in `docs/reports/PHX-M5/` comes from the app's own frame. The
+  driver is macOS-only; Windows and Linux are checked with `uia_check` and `atspi_check.py`.
+  A person still has to listen to VoiceOver once.
+
+## D-0284 — How the best of both designs (D-0248) lands on the desktop
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (under D-0248)
+- Context: D-0248 keeps NSH's design where it is Songbird's own and the platform's where NSH only
+  imitated a control. On a desktop GPUI draws everything, so the platform's part is behaviour
+  more than controls.
+- Decision: the platform wins for menus (the menu bar, context menus on right click and the
+  keyboard), window chrome (macOS's hidden title bar with the traffic lights, the system's own
+  title bar on Windows and Linux), keyboard shortcuts with the platform's modifier, scrolling,
+  focus (Tab order, focus rings, Return, Space, Escape), text selection and editing, alerts and
+  file dialogs, hover and tooltips. NSH wins for receipt circles, quiet chat rows, the lists
+  capsule, bubble details, the floating composer, the call screen, the floating panes and the
+  destination bar, its copy, colours and icons. One code path draws three skins (Apple, Fluent,
+  Adwaita) from the generated tokens; quieter wins ties.
+- Consequences: the desktop app behaves like a Mac, Windows or GNOME app around Songbird's own
+  content, and looks the same on the three apart from the skin.
+
+## D-0283 — On Linux with no Secret Service, the vault key is the user's own file, and the app says so
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the vault key lives in the system's secure store (BE-7, D-0172): the Keychain, DPAPI,
+  the Secret Service. A Linux desktop with a bare window manager, or a container, has no Secret
+  Service.
+- Options considered: refuse to start; keep the key in a file readable by this user only.
+- Decision: the key is generated with AWS-LC's randomness into a 0600 file in the app's data
+  directory, and the app says on the Privacy page and in Server connection that the keys aren't
+  under a keyring. macOS and Windows never fall back: if their store fails, the core doesn't
+  start without it.
+- Consequences: on such a Linux machine, anyone who can read the user's files can read the
+  vault. That is said plainly, not hidden.
+
+## D-0282 — Development builds may keep the vault key in a file
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: an unsigned development binary, rebuilt every few minutes, is a new program to the
+  Keychain each time, which then asks for the login password, and nobody can answer under the
+  driver (D-0285).
+- Decision: with `dev-tls` only, `SONGBIRD_DEV_FILE_VAULT_KEY` keeps the key in a 0600 file in
+  the data directory; the development scripts set it. Release builds have no such switch.
+- Consequences: development data directories hold their key beside them; they are test accounts
+  on the development backend only.
+
+## D-0281 — The desktop keeps its own copy of the call media adapter, for now
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the core's `CallMedia` is implemented over LiveKit by the phones' adapter in the FFI
+  crate (`crates/songbird-ffi/src/media.rs`). The desktop calls the core directly and links no
+  bindings (D-0190), so it can't take the adapter from there.
+- Options considered: move the adapter into a shared crate now; copy it into the desktop.
+- Decision: `apps/desktop/src/core/media.rs` is the same adapter, kept in step by hand, with the
+  desktop's own audio input choice (the microphone, or PCM for the headless test peer) and
+  screen sharing through libwebrtc's capturer.
+- Consequences: a change to one adapter must be made to the other until they move to one crate,
+  which is the follow-up once M5 lands.
+
+## D-0280 — The desktop app's shape: one core on the main thread, areas behind small contracts
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: M5 builds the GPUI desktop app (D-0190) on the real core, at parity with NSH, in many
+  parts at once.
+- Decision: `apps/desktop` starts the core once and mirrors its observables into one GPUI entity
+  on the main thread (`core::model`); async core calls run on the core's runtime and answer on
+  the main thread. Each area of the app (onboarding, chats, chat, rich messages, info, spaces,
+  calls, You, settings, plans, backups, help, lock, desktop) lives in its own module behind the
+  few functions its `mod.rs` names, and areas call each other only through them. The design
+  system (`design/`) draws NSH's generated tokens and icons; the shell (`shell/`) owns
+  navigation, the floating panes, layers and the info pane.
+- Consequences: areas could be built side by side and merged without touching each other's
+  files. The shell and design system are the only shared code.
+
 ## D-0271 — On Android, each tone's sound and vibration live in its notification channel
 
 - Date: 2026-12-07
