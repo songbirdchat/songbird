@@ -199,6 +199,163 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0311 — New advisories: patched where a patch exists, two reasoned ignores
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review); the ignores await the owner's review with the report
+- Context: advisories published between 2026-11-29 and 2026-12-06 fail `cargo deny` and
+  `cargo audit` on lockfiles this branch did not otherwise change. serde_json 1.0.154: stack
+  overflow on deep input, and `RawValue` from a map skipping validation (RUSTSEC-2026-0650,
+  -0649). url 2.5.8 in `apps/calls-media`: a stack overflow in `Url::origin()`
+  (RUSTSEC-2026-0592). pin-project-lite 0.2.17 and 0.2.18 were yanked. curve25519-dalek 4.1.3
+  and 5.0.0: the AVX-512 backend's arithmetic bug (RUSTSEC-2026-0620). chrono: unmaintained
+  (RUSTSEC-2026-0543), now a direct dependency of the desktop.
+- Options considered: a patch update for each; replacing chrono in the desktop with `time` or
+  `jiff`; ignores with reasons and review dates.
+- Evidence: serde_json 1.0.157, url 2.5.9 and pin-project-lite 0.2.19 resolve in all six
+  workspaces with no other change. curve25519-dalek: as D-0200 found for the ffi workspace,
+  no build sets the cfg that turns the AVX-512 backend on, and 4.x has no fixed release (it
+  comes through akd_core and ed25519-dalek 2.x). chrono: no vulnerability is filed, and GPUI
+  (gpui-pre), LiveKit and pbjson-types depend on it, so dropping the desktop's ten uses
+  would not take it out of the build.
+- Decision: the three patch updates in every lockfile that had them. RUSTSEC-2026-0620 is
+  ignored in the root and desktop `deny.toml` and in `.cargo/audit.toml`, as the ffi workspace
+  already ignored it, with review by 2027-03-06. RUSTSEC-2026-0543 is ignored in the desktop's
+  `deny.toml`, with review by 2027-03-07, or sooner if a vulnerability is filed.
+- Consequences: `cargo deny check` passes in the root, ffi and desktop workspaces. `cargo
+  audit --deny warnings` with the root's config passes on the root, ffi, recorder and
+  calls-media lockfiles. The desktop's and `apps/device`'s lockfiles still show unmaintained
+  notices (instant, paste, rustls-pemfile, ttf-parser, zbus_names, zvariant), all transitive
+  through GPUI and the Secret Service crate: `cargo deny`'s `unmaintained = "workspace"`
+  tolerates them, and CI runs `cargo audit` only at the root.
+
+## D-0310 — The desktop's key stores never make a key after a refusal
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review)
+- Context: `apps/device` gives the desktop its vault key: the Keychain on macOS, DPAPI on
+  Windows, the Secret Service on Linux. Each path either answers Unavailable (no store here,
+  on Linux the only way to the 0600 file, D-0283) or Refused. Three faults were found in
+  review:
+  - On Linux, a failed search, unlock or create answered Unavailable. A locked or denied
+    keyring could then have sent the app to a new file key, leaving the real vault
+    unopenable.
+  - On Windows, a failed write of the wrapped key was ignored, so the next start made
+    another key.
+  - DPAPI's plaintext output was freed without being wiped.
+- Options considered: map every Secret Service error to Unavailable, as before; tell "no
+  service" from "the service said no".
+- Decision:
+  - On Linux, only a failed connection to the Secret Service is Unavailable. Every later
+    failure is Refused, and an item is created with `replace = false`.
+  - `Keep::save` reports failure, and Windows answers Unavailable when the wrapped key
+    couldn't be kept.
+  - DPAPI's output is zeroized before `LocalFree`.
+  - The desktop's key files (Windows' wrapped key, Linux's file) are written to a new file,
+    flushed and renamed.
+  - The key read from a file is held in `Zeroizing`.
+  - The phones' answer (`KeyAnswer`) prints no key in `Debug`, and is wiped once copied into
+    `VaultKey`.
+- Consequences: a refused key store shows the core's "secure store refused the key" error
+  rather than an empty new vault. Checking each store by hand stays BE-7's, on every system.
+
+## D-0309 — Backup sign-in secrets are write-only at the FFI
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review)
+- Context: `backup_settings()` returned the Nextcloud app password and the S3 secret key to
+  Swift and Kotlin, which only need to know where backups go. The brief's rule: no secret
+  crosses the FFI unless a screen must show it, and no screen shows these.
+- Options considered: a "saved" flag per secret in the record; empty secrets out, and an
+  empty secret in keeps the saved one.
+- Decision:
+  - The secrets cross out empty.
+  - When a screen sends settings or a restore source back, an empty password or secret key
+    is filled from the saved settings only while the place is the same: the same Nextcloud
+    address and user, or the same S3 endpoint, bucket and access key.
+  - A changed address never gets the old secret, so it can't be sent to another host.
+  - A device with no account has no saved settings, and restores with what was typed.
+- Consequences:
+  - The phones' scheduled-backup switches keep working without the secret.
+  - Changing a saved Nextcloud or S3 place in the phones' editors asks for the password
+    again (their Save needs it), which is right for a new host.
+  - The desktop holds the core in its own process, so this boundary isn't there. Its form
+    edits the core's config directly, with the fields masked.
+
+## D-0308 — "Share a window" only where the system lets the person pick one
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review)
+- Context: the desktop's call sheet offered "Share a window" on every system. On macOS,
+  ScreenCaptureKit's picker chooses the window. On Windows and Linux, `calls-media` had no
+  window picker and shared whichever window the system listed first, perhaps another app's.
+- Options considered: build a window picker for Windows (Graphics Capture) and Linux (the
+  portal's window type) now; offer the screen only there.
+- Decision: "Share a window" is offered on macOS only. `desktop_screen` refuses a window share
+  on other systems instead of taking the first window listed.
+- Consequences: CL-13 on Windows and Linux shares the whole screen, which the sheet says
+  includes notifications. A real window
+  picker on each reopens this.
+
+## D-0307 — With the app lock on, notifications say nothing, and a notice opens a locked chat to its lock
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review)
+- Context: a person who sets an app lock has put Songbird's content behind it. Notices
+  showed the sender and the text unless "Hide notification content" was also on.
+- Further faults found in review:
+  - A notice for a locked chat opened the chat itself on iOS and Android, around the chat's
+    check.
+  - Android's notice intent was exported by the activity, so another app could name a chat
+    to open.
+  - The iOS notification extension started from the push's own content, so any field the
+    server set would show.
+- Options considered: leave the lock and the notices independent, as NSH did; hide content
+  under the lock.
+- Decision:
+  - With the app lock on, a notice is "Songbird" with "New message" or "Incoming call", as
+    "Hide notification content" gives.
+  - A notice opening a locked chat goes to that chat's lock.
+  - Android's notice intents carry a per-install random token, checked in constant time.
+  - The iOS extension builds a fresh notice.
+- Consequences: people with an app lock see less in their notices, by design. Turning the lock
+  off brings content back unless "Hide notification content" is on.
+
+## D-0306 — NSH is removed; the design sources live in `design/`
+
+- Date: 2026-12-07
+- Status: proposed (M6 ends with the owner's approval)
+- Decided by: agent (M6), awaiting the owner
+- Context: D-0190's plan ends with removing the NSH app (`apps/ui`) once nothing in it is
+  the only implementation of something the native apps or the core need. The colours,
+  glyphs, icons and sounds of the native apps were generated from files inside `apps/ui`.
+- Options considered: keep `apps/ui` frozen in the tree; move only what is read, byte for
+  byte, and remove the rest.
+- Evidence: PHX-M3, M4 and M5 list each feature's state per platform. Where NSH had
+  something the native apps don't (the tablet's third column, SH-4), it is UI that each
+  platform builds its own way, not a capability. The core, the ffi and the native apps
+  build and test without `apps/ui` (PHX-M6's gate).
+- Decision:
+  - `design/` holds `theme.json`, the token and glyph sources, the app icons and the sounds,
+    byte for byte from `apps/ui` at `a8fd6c6`. `tools/gen-tokens`, the glyph scripts, the
+    icon renderer, the contrast check and the macOS bundle read them there.
+  - Removed: `apps/ui`, the Android Gradle host of NSH (`apps/android`), `apps/camera` (built
+    on NSH's platform crates; no native app uses it, and its fuzz targets with it), NSH's iOS
+    packaging and its copy of ScreenShare, and the phones' modules of `songbird-device`
+    (Android, iOS, CallKit, push, StoreKit, screen sharing, call audio), now Swift's and
+    Kotlin's.
+  - NSH stays in git history at `a8fd6c6` as the reference.
+- Consequences:
+  - One look, from one source, for three apps.
+  - The removal is a commit of its own, so it can be reverted alone.
+  - Windows and Linux parity is not re-checked after the last merges (PHX-M6 says what that
+    means), so this waits for the owner's approval with that known.
+
 ## D-0305 — The desktop sends files of up to 100 MB, as the phones do
 
 - Date: 2026-12-07
