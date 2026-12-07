@@ -142,6 +142,8 @@ impl Render for DesktopSettings {
         ));
         div()
             .id("desktop-settings")
+            .role(Role::Group)
+            .aria_label("Desktop settings")
             .track_focus(&self.focus)
             .size_full()
             .on_key_down(escape_pops)
@@ -240,6 +242,8 @@ impl Render for CheatSheet {
         }
         div()
             .id("shortcuts")
+            .role(Role::Group)
+            .aria_label("Keyboard shortcuts")
             .track_focus(&self.focus)
             .size_full()
             .on_key_down(escape_pops)
