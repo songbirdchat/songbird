@@ -74,8 +74,8 @@ enum Slot {
 /// What a reply from the viewer does (the conversation's own reply bar).
 pub type Reply = Rc<dyn Fn(&MessageItem, &mut Window, &mut App)>;
 
-/// What picking an emoji does (the conversation's composer takes it).
-pub type Insert = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+/// What picking an emoji does: the composer of the picker's chat takes it.
+pub type Insert = Rc<dyn Fn([u8; 16], &str, &mut Window, &mut App)>;
 
 /// The store.
 pub struct Store {

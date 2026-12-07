@@ -796,7 +796,7 @@ impl ChatWindow {
         Self {
             chat,
             model,
-            conversation: crate::chat::conversation(chat, window, cx),
+            conversation: crate::chat::standalone_conversation(chat, window, cx),
             title: chat_title(chat, cx),
             _subscriptions: subscriptions,
         }

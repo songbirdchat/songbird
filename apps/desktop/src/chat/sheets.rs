@@ -1,6 +1,7 @@
 //! The conversation's sheets: Forward to… (up to five chats), Message info (who it reached,
 //! read or played, and when) and the chat's pinned messages.
 
+use crate::design::parts::Spoken as _;
 use std::collections::HashMap;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -41,8 +42,7 @@ fn sent_at(ms: u64) -> String {
 fn fact(id: &'static str, title: &str, value: String, l: crate::design::Look) -> AnyElement {
     div()
         .id(id)
-        .role(Role::Label)
-        .aria_label(SharedString::from(format!("{title}, {value}")))
+        .spoken(SharedString::from(format!("{title}, {value}")))
         .min_h(px(l.m.row_h))
         .px_4()
         .flex()
@@ -265,8 +265,7 @@ impl Render for Info {
             .child(
                 div()
                     .id("info-message")
-                    .role(Role::Label)
-                    .aria_label(SharedString::from(format!("Your message: {}", words_of(m))))
+                    .spoken(SharedString::from(format!("Your message: {}", words_of(m))))
                     .text_size(px(dt::font::BODY_DESKTOP))
                     .line_height(px(20.))
                     .text_color(c(l.p.foreground))
@@ -313,8 +312,7 @@ impl Render for Info {
             };
             div()
                 .id(SharedString::from(format!("{id}-{}", nav::hex(&account))))
-                .role(Role::Label)
-                .aria_label(SharedString::from(said))
+                .spoken(SharedString::from(said))
                 .min_h(px(l.m.row_h))
                 .px_4()
                 .py_1()

@@ -54,6 +54,7 @@ fn main() {
         songbird_desktop::calls::install(cx);
         songbird_desktop::desktop::install(cx);
         songbird_desktop::prefs::install(cx);
+        songbird_desktop::chat::install(cx);
 
         // Where it was left, or 1200 by 832 in the middle of the screen (DT-1).
         let Some(window) = songbird_desktop::desktop::open_main_window(cx) else {

@@ -106,6 +106,8 @@ pub(super) fn build(parts: &Parts<'_>) -> (Vec<Key>, Vec<Row>) {
         .messages
         .iter()
         .enumerate()
+        // An album's later items are drawn inside its first item's grid.
+        .filter(|(_, m)| !crate::rich::hidden(m))
         .map(|(i, m)| (m.sent_ms, 0, Entry::Message(i, m)))
         .collect();
     entries.extend(

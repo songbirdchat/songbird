@@ -307,7 +307,7 @@ impl Picker {
         let insert = store(cx).read(cx).insert.clone();
         overlay::close_sheet(window, cx);
         if let Some(insert) = insert {
-            insert(emoji, window, cx);
+            insert(self.chat, emoji, window, cx);
         }
     }
 }

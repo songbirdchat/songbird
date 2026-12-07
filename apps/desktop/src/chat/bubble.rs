@@ -6,6 +6,7 @@
 //! To a screen reader each message is one list item that says its author, time and words, so
 //! the author is never told by the bubble's side alone (CO-10).
 
+use crate::design::parts::Spoken as _;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -53,8 +54,7 @@ impl Conversation {
                     .child(
                         div()
                             .id(("time", usize::try_from(at / 1000).unwrap_or(0)))
-                            .role(Role::Label)
-                            .aria_label(label.clone())
+                            .spoken(label.clone())
                             .text_size(px(dt::font::CAPTION))
                             .line_height(px(16.))
                             .font_weight(FontWeight::MEDIUM)
@@ -75,8 +75,7 @@ impl Conversation {
                 .child(
                     div()
                         .id("unread-divider")
-                        .role(Role::Label)
-                        .aria_label("Unread messages")
+                        .spoken("Unread messages")
                         .text_size(px(dt::font::CAPTION))
                         .line_height(px(16.))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -192,8 +191,7 @@ impl Conversation {
                             .child(
                                 div()
                                     .id(("notice", index))
-                                    .role(Role::Label)
-                                    .aria_label(SharedString::from(words.clone()))
+                                    .spoken(SharedString::from(words.clone()))
                                     .flex_1()
                                     .text_size(px(dt::font::CAPTION))
                                     .line_height(px(16.))
@@ -268,8 +266,7 @@ impl Conversation {
             .child(
                 div()
                     .id("typing")
-                    .role(Role::Label)
-                    .aria_label(label)
+                    .spoken(label)
                     .h(px(36.))
                     .px(px(14.))
                     .flex()
@@ -811,8 +808,7 @@ fn notice_line(id: (&'static str, usize), glyph: Icon, words: String, ink: Ink) 
                 .child(
                     div()
                         .id(id)
-                        .role(Role::Label)
-                        .aria_label(words.clone())
+                        .spoken(words.clone())
                         .text_size(px(dt::font::CAPTION))
                         .line_height(px(16.))
                         .text_color(c(ink.meta))

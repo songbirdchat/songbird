@@ -2,6 +2,7 @@
 //! search in this chat, the selection's bar, the pinned banner, the button back to the latest
 //! message, a locked chat's cover and the target a dragged file is dropped on.
 
+use crate::design::parts::Spoken as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, Context, ExternalPaths, FontWeight, Role, SharedString, WeakEntity, Window,
@@ -582,8 +583,7 @@ impl Conversation {
                         el.child(
                             div()
                                 .id("chat-search-count")
-                                .role(Role::Label)
-                                .aria_label(SharedString::from(said.clone()))
+                                .spoken(SharedString::from(said.clone()))
                                 .flex_none()
                                 .px_1()
                                 .text_size(px(dt::font::SMALL))
@@ -638,8 +638,7 @@ impl Conversation {
                     .child(
                         div()
                             .id("selection-count")
-                            .role(Role::Label)
-                            .aria_label(SharedString::from(said.clone()))
+                            .spoken(SharedString::from(said.clone()))
                             .flex_1()
                             .px_1()
                             .text_size(px(dt::font::BODY_DESKTOP))

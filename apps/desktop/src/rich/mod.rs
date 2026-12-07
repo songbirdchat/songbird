@@ -62,9 +62,10 @@ pub fn on_reply(reply: impl Fn(&MessageItem, &mut Window, &mut App) + 'static, c
     store::store(cx).update(cx, |s, _| s.reply = Some(std::rc::Rc::new(reply)));
 }
 
-/// What picking an emoji in the picker does: the conversation puts `emoji` in its composer.
-/// The picker offers its Emoji tab only once the conversation has given this. (Added for GAP-26.)
-pub fn on_insert(insert: impl Fn(&str, &mut Window, &mut App) + 'static, cx: &mut App) {
+/// What picking an emoji in the picker does: the conversation with the picker's chat puts
+/// `emoji` in its composer. The picker offers its Emoji tab only once the conversation has given
+/// this. (Added for GAP-26.)
+pub fn on_insert(insert: impl Fn([u8; 16], &str, &mut Window, &mut App) + 'static, cx: &mut App) {
     store::store(cx).update(cx, |s, _| s.insert = Some(std::rc::Rc::new(insert)));
 }
 

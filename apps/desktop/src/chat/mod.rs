@@ -14,6 +14,13 @@ pub fn standalone_conversation(chat: [u8; 16], window: &mut Window, cx: &mut App
     view::build(chat, true, window, cx)
 }
 
+/// Gives the media viewer its Reply and the emoji picker its Emoji tab: both act on the
+/// conversation they belong to.
+pub fn install(cx: &mut App) {
+    crate::rich::on_reply(|m, window, cx| view::reply_to(m.chat, m.author, m.id, window, cx), cx);
+    crate::rich::on_insert(|chat, emoji, window, cx| view::insert_text(chat, emoji, window, cx), cx);
+}
+
 /// `chat` became the open chat: the core's conversation follows it.
 pub fn opened(chat: [u8; 16], cx: &mut App) {
     view::opened(chat, cx);

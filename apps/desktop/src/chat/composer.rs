@@ -3,6 +3,7 @@
 //! can name, and the bars that take the composer's place (a message request, a blocked
 //! contact, a group only admins write in, a channel that is followed).
 
+use crate::design::parts::Spoken as _;
 use std::time::Duration;
 
 use gpui_kit::component::input::Textarea;
@@ -687,8 +688,7 @@ fn said_line(id: &'static str, words: &str, l: Look) -> gpui_kit::Stateful<gpui_
     let words = SharedString::from(words.to_owned());
     div()
         .id(id)
-        .role(Role::Label)
-        .aria_label(words.clone())
+        .spoken(words.clone())
         .flex_1()
         .min_w_0()
         .text_size(px(dt::font::SMALL))
