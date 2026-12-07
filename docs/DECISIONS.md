@@ -199,6 +199,43 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0313 — The test server runs the whole stack
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (the owner's request: deploy "the whole stack including surrealdb, redis,
+  iggy, livekit etc." on the Hetzner server, for an associate to test the native apps)
+- Context: `deploy/dev-vps` (D-0135) ran only api, delivery and calls, configured as they were on
+  2026-11-19: no Iggy mailbox, no profiles, storage, media or requests secrets, no send router.
+  The native apps need those (first messages are refused without `[api.profiles]`; every download
+  answers 503 without `[api.media]`), and derive `billing.` and `content.` from the server's domain
+  (D-0235), which had no service behind them.
+- Decision:
+  - **Everything that needs no third-party account runs.** Stores: SurrealDB, Iggy, valkey-hot,
+    valkey-jobs, RustFS, LiveKit. Services: api (profiles, storage, media, requests, reports,
+    send, calls, vault, key transparency, tokens, support), delivery (Iggy mailbox, Valkey router,
+    cluster link, the worker's internal link, jobs, requests), calls, worker, push (Web Push
+    always; APNs and FCM when `deploy.sh` is given their files), billing (sandbox, no store
+    credentials), and the content relay. Left out: GIPHY, the store credentials, passkeys (the
+    shipped apps' associated domains don't name a custom server), the deletion journal (it needs an
+    Object Lock bucket; optional in development).
+  - **Internal mTLS from the stack's own CA**, as `scripts/dev-app-backend.sh` does locally:
+    `api.`, `delivery.` and `worker.vps.songbird.internal`. Leaves last at most 90 days, so every
+    deploy re-issues them. Delivery has a fixed address (172.30.0.10 on a fixed subnet): its
+    cluster link is advertised by IP and its internal link must listen on a private address.
+  - **Two more names**, `billing.` (TLS at Traefik) and `content.` (SNI passthrough: the relay
+    terminates its own TLS with a certificate `certs.py` exports from Traefik, as for `ws.`).
+  - **Push credentials stay in the push container** (D-0097): `/opt/songbird/push-secrets` is
+    mounted there alone. The APNs key sent is the sandbox one (development builds); TestFlight
+    needs a production key.
+  - **Nothing running is touched until every configuration passes `--check-config`.** Then the
+    stores start, then api (a new database's schema), then delivery, then the rest. The images
+    are distroless, so readiness is read from each service's `/readyz` from the host.
+- Consequences: the server matches what the apps were built against. The KT log keys are this
+  server's, so release builds with built-in keys won't verify its log (development builds trust
+  the first keys they read). Throttles keyed on the client's range see Traefik's address for every
+  client (no forwarded-header handling): fine for a few testers.
+
 ## D-0312 — The review's lower findings, fixed where they could be
 
 - Date: 2026-12-07

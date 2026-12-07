@@ -1,25 +1,36 @@
 #!/usr/bin/env bash
-# Runs ON the server (deploy.sh copies and calls it). Idempotent: secrets are made once and kept;
-# configs and routes are rewritten every run.
+# Runs ON the server (deploy.sh copies and calls it, after building the images). Idempotent:
+# secrets and keys are made once and kept; the internal leaf certificates, the configs and the
+# routes are rewritten every run.
 #   setup.sh <domain> <public-ipv4>
 # Layout:
-#   /opt/songbird/secrets  root:65532 0750; hex keys 0640 (services run as 65532); env files 0600
-#   /opt/songbird/config   service configs (no secrets: they reference /run/songbird or env)
-#   /opt/songbird/tls      ws/ and turn/ certificates exported from Coolify's Traefik (certs.py)
+#   /opt/songbird/secrets       root:65532 0750; keys 0640 (services run as 65532); env files 0600
+#   /opt/songbird/secrets/link  the internal mTLS leaves (api, delivery, worker) and the CA root
+#   /opt/songbird/push-secrets  push providers' credentials, mounted into push alone (D-0097)
+#   /opt/songbird/ca            the stack's internal CA (root and intermediate), root only
+#   /opt/songbird/offline       private keys no service holds (moderation, support), root only
+#   /opt/songbird/config        service configs (no secrets: they reference /run/songbird or env)
+#   /opt/songbird/tls           ws/, turn/ and content/ certificates exported from Traefik (certs.py)
 set -euo pipefail
 domain=${1:?domain}; ip=${2:?public ipv4}
 base=/opt/songbird
-sec=$base/secrets; cfg=$base/config
+sec=$base/secrets; cfg=$base/config; push_sec=$base/push-secrets
 install -d -m 0755 "$base" "$cfg" "$base/tls"
-install -d -m 0750 -o root -g 65532 "$sec"
-install -d -m 0700 -o 65532 -g 65532 "$base/admin" # songbird-admin's audit log
+install -d -m 0750 -o root -g 65532 "$sec" "$sec/link" "$push_sec"
+install -d -m 0700 "$base/ca" "$base/offline"
+install -d -m 0700 -o 65532 -g 65532 "$base/admin" "$base/mailbox-keys"
 
+own() { chown root:65532 "$1"; chmod 0640 "$1"; }
 hexfile() { # a 32-byte hex key, made once
   local f="$sec/$1.hex"
   [ -s "$f" ] || { (umask 077; openssl rand -hex 32 > "$f"); }
-  chown root:65532 "$f"; chmod 0640 "$f"
+  own "$f"
 }
-for k in push-index jobs registration usernames keys calls livekit-secret; do hexfile "$k"; done
+for k in push-index jobs registration usernames keys calls livekit-secret profiles storage media \
+         requests idempotency cluster franking mailbox-master vault kt kt-log kt-vrf tokens \
+         system-key billing; do
+  hexfile "$k"
+done
 
 if [ ! -s "$sec/env" ]; then
   (umask 077; cat > "$sec/env" <<EOF
@@ -32,13 +43,61 @@ RUSTFS_SECRET_KEY=$(openssl rand -hex 24)
 EOF
   )
 fi
+grep -q '^IGGY_ROOT_PASSWORD=' "$sec/env" || echo "IGGY_ROOT_PASSWORD=$(openssl rand -hex 24)" >> "$sec/env"
+iggy_pass=$(sed -n 's/^IGGY_ROOT_PASSWORD=//p' "$sec/env")
+(umask 077; printf 'IGGY_ROOT_USERNAME=iggy\nIGGY_ROOT_PASSWORD=%s\n' "$iggy_pass" > "$sec/iggy.env")
 (umask 077; printf 'LIVEKIT_KEYS=songbird: %s\n' "$(cat "$sec/livekit-secret.hex")" > "$sec/livekit.env")
-[ -s "$sec/push-public.hex" ] || openssl rand -hex 32 > "$sec/push-public.hex" # push is off here
 
-surreal='addr = "surrealdb:8000"
+# Keys whose public half goes into a config: made once by songbird-admin, which prints it.
+admin() { docker run --rm --user 0:0 -v "$sec:/sec" -v "$base/offline:/offline" -v "$base/ca:/ca" songbird-admin:dev "$@"; }
+if [ ! -s "$sec/push-key.hex" ]; then # X25519: push opens what the api's public half seals
+  admin reports keygen --out /sec/push-key.hex | tr -d '\r\n' > "$sec/push-public.hex"
+fi
+own "$sec/push-key.hex"; chmod 0644 "$sec/push-public.hex"
+[ -s "$base/offline/moderation.public" ] \
+  || admin reports keygen --out /offline/moderation.key | tr -d '\r\n' > "$base/offline/moderation.public"
+[ -s "$base/offline/support.public" ] \
+  || admin support keygen --out /offline/support.key | tr -d '\r\n' > "$base/offline/support.public"
+# Web Push (UnifiedPush on Android): a VAPID key, no account behind it.
+[ -s "$push_sec/vapid.pem" ] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$push_sec/vapid.pem" 2>/dev/null
+own "$push_sec/vapid.pem"
+for f in apns.p8 fcm.json; do [ ! -e "$push_sec/$f" ] || own "$push_sec/$f"; done
+
+# The stack's internal CA, once; leaves (at most 90 days) re-issued every run, so a redeploy renews them.
+if [ ! -s "$base/ca/int/intermediate.key" ]; then
+  rm -rf "$base/ca/root" "$base/ca/int"
+  admin ca init-root --out /ca/root --env dev --days 3650 >/dev/null
+  admin ca init-intermediate --root /ca/root --out /ca/int --env dev --days 3650 >/dev/null
+fi
+for n in api delivery worker; do
+  rm -f "$sec/link/$n.vps.songbird.internal.crt" "$sec/link/$n.vps.songbird.internal.key"
+  admin ca issue --ca /ca/int --name "$n.vps.songbird.internal" --san "$n.vps.songbird.internal" \
+    --out /sec/link --days 90 >/dev/null
+done
+for f in "$sec"/link/*; do own "$f"; done
+
+surreal() { cat <<EOF
+addr = "surrealdb:8000"
 host = "surrealdb"
 user = "root"
-pass = { env = "SURREAL_PASS" }'
+pass = { env = "SURREAL_PASS" }
+timeout_ms = 30000
+EOF
+}
+hot='addr = "valkey-hot:6379"
+pass = { env = "VALKEY_HOT_PASSWORD" }'
+jobs_valkey='addr = "valkey-jobs:6379"
+pass = { env = "VALKEY_JOBS_PASSWORD" }'
+s3='addr = "rustfs:9000"
+bucket = "songbird-attachments"
+access_key = { env = "RUSTFS_ACCESS_KEY" }
+secret_key = { env = "RUSTFS_SECRET_KEY" }'
+link() { cat <<EOF
+cert_chain = "/run/songbird/link/$1.vps.songbird.internal.crt"
+key = { file = "/run/songbird/link/$1.vps.songbird.internal.key" }
+ca = "/run/songbird/link/ca.crt"
+EOF
+}
 common() { cat <<EOF
 [common]
 environment = "dev"
@@ -54,6 +113,11 @@ livekit_url = \"wss://livekit.$domain\"
 api_url = \"http://songbird-livekit:7880\"
 api_key = \"songbird\"
 api_secret = { file = \"/run/songbird/livekit-secret.hex\" }"
+# The mailbox's partitions are fixed when delivery first makes the topic.
+mailbox='stream = "songbird"
+topic = "mailbox"
+partitions = 4
+idempotency_secret = { file = "/run/songbird/idempotency.hex" }'
 
 { common 9102; cat <<EOF
 
@@ -63,20 +127,15 @@ server_name = "api.$domain"
 push_public_key = "$(cat "$sec/push-public.hex")"
 push_index_secret = { file = "/run/songbird/push-index.hex" }
 [api.surrealdb]
-$surreal
+$(surreal)
 [api.valkey_hot]
-addr = "valkey-hot:6379"
-pass = { env = "VALKEY_HOT_PASSWORD" }
+$hot
 [api.jobs]
 secret = { file = "/run/songbird/jobs.hex" }
 [api.jobs.valkey]
-addr = "valkey-jobs:6379"
-pass = { env = "VALKEY_JOBS_PASSWORD" }
+$jobs_valkey
 [api.s3]
-addr = "rustfs:9000"
-bucket = "songbird-attachments"
-access_key = { env = "RUSTFS_ACCESS_KEY" }
-secret_key = { env = "RUSTFS_SECRET_KEY" }
+$s3
 [api.registration]
 secret = { file = "/run/songbird/registration.hex" }
 invite_only = true
@@ -85,8 +144,38 @@ allowance = 5
 secret = { file = "/run/songbird/usernames.hex" }
 [api.keys]
 secret = { file = "/run/songbird/keys.hex" }
+system_key = { file = "/run/songbird/system-key.hex" }
+[api.profiles]
+secret = { file = "/run/songbird/profiles.hex" }
+[api.storage]
+secret = { file = "/run/songbird/storage.hex" }
+[api.media]
+secret = { file = "/run/songbird/media.hex" }
+[api.requests]
+secret = { file = "/run/songbird/requests.hex" }
+[api.reports]
+moderation_key = "$(cat "$base/offline/moderation.public")"
+[api.send]
+$mailbox
+cluster_secret = { file = "/run/songbird/cluster.hex" }
+franking_key = { file = "/run/songbird/franking.hex" }
+node_name = "api.vps.songbird.internal"
+$(link api)
+[api.send.valkey]
+$hot
 [api.calls]
 $livekit_settings
+[api.vault]
+secret = { file = "/run/songbird/vault.hex" }
+bucket = "songbird-vault"
+[api.kt]
+secret = { file = "/run/songbird/kt.hex" }
+log_key = { file = "/run/songbird/kt-log.hex" }
+vrf_key = { file = "/run/songbird/kt-vrf.hex" }
+[api.tokens]
+secret = { file = "/run/songbird/tokens.hex" }
+[api.support]
+key = "$(cat "$base/offline/support.public")"
 EOF
 } > "$cfg/api.toml"
 
@@ -95,13 +184,46 @@ EOF
 [delivery]
 listen = "0.0.0.0:9201"
 server_name = "ws.$domain"
+franking_key = { file = "/run/songbird/franking.hex" }
 [delivery.tls]
 cert_chain = "/etc/songbird/tls/tls.crt"
 key = { file = "/etc/songbird/tls/tls.key" }
+[delivery.mailbox]
+backend = "iggy"
+[delivery.mailbox.iggy]
+addr = "iggy:8090"
+user = "iggy"
+pass = { env = "IGGY_ROOT_PASSWORD" }
+$mailbox
+key_dir = "/var/lib/songbird/mailbox-keys"
+master_key = { file = "/run/songbird/mailbox-master.hex" }
+[delivery.router]
+backend = "valkey"
+[delivery.router.valkey]
+$hot
+cluster_secret = { file = "/run/songbird/cluster.hex" }
+[delivery.cluster]
+node_name = "delivery.vps.songbird.internal"
+link_listen = "0.0.0.0:9211"
+link_advertise = "172.30.0.10:9211"
+$(link delivery)
+senders = ["api."]
+[delivery.internal]
+listen = "172.30.0.10:9212"
+node_name = "delivery.vps.songbird.internal"
+$(link delivery)
+[delivery.jobs]
+secret = { file = "/run/songbird/jobs.hex" }
+[delivery.jobs.valkey]
+$jobs_valkey
+[delivery.requests]
+secret = { file = "/run/songbird/requests.hex" }
+[delivery.requests.valkey]
+$hot
 [delivery.registry]
 poll_ms = 1000
 [delivery.registry.surrealdb]
-$surreal
+$(surreal)
 EOF
 } > "$cfg/delivery.toml"
 
@@ -110,12 +232,89 @@ EOF
 [calls]
 webhook_listen = "0.0.0.0:9106"
 [calls.valkey_hot]
-addr = "valkey-hot:6379"
-pass = { env = "VALKEY_HOT_PASSWORD" }
+$hot
 [calls.livekit]
 $livekit_settings
 EOF
 } > "$cfg/calls.toml"
+
+{ common 9104; cat <<EOF
+
+[worker]
+push_index_secret = { file = "/run/songbird/push-index.hex" }
+requests_secret = { file = "/run/songbird/requests.hex" }
+kt_vrf_key = { file = "/run/songbird/kt-vrf.hex" }
+vault_bucket = "songbird-vault"
+[worker.surrealdb]
+$(surreal)
+[worker.jobs]
+secret = { file = "/run/songbird/jobs.hex" }
+[worker.jobs.valkey]
+$jobs_valkey
+[worker.s3]
+$s3
+[worker.delivery]
+node_name = "worker.vps.songbird.internal"
+$(link worker)
+nodes = [{ addr = "172.30.0.10:9212", name = "delivery.vps.songbird.internal" }]
+EOF
+} > "$cfg/worker.toml"
+
+# The api keeps push registrations beside the registry (database songbird_push): push reads them there.
+{ common 9103; cat <<EOF
+
+[push]
+push_key = { file = "/run/songbird/push-key.hex" }
+push_index_secret = { file = "/run/songbird/push-index.hex" }
+[push.push_tokens]
+$(surreal)
+database = "songbird_push"
+[push.jobs]
+secret = { file = "/run/songbird/jobs.hex" }
+[push.jobs.valkey]
+$jobs_valkey
+[push.webpush]
+vapid_subject = "mailto:push@$domain"
+vapid_key = { file = "/run/songbird-push/vapid.pem" }
+EOF
+  # Apple's sandbox (development builds) and Firebase, when deploy.sh was given their files.
+  if [ -s "$push_sec/apns.p8" ] && [ -s "$push_sec/apns.env" ]; then
+    . "$push_sec/apns.env"
+    cat <<EOF
+[push.apns]
+team_id = "$APNS_TEAM_ID"
+key_id = "$APNS_KEY_ID"
+bundle_id = "$APNS_BUNDLE_ID"
+key = { file = "/run/songbird-push/apns.p8" }
+sandbox = ${APNS_SANDBOX:-true}
+EOF
+  fi
+  if [ -s "$push_sec/fcm.json" ]; then
+    printf '[push.fcm]\nservice_account = { file = "/run/songbird-push/fcm.json" }\n'
+  fi
+} > "$cfg/push.toml"
+
+{ common 9107; cat <<EOF
+
+[billing]
+listen = "0.0.0.0:8445"
+environment = "sandbox"
+secret = { file = "/run/songbird/billing.hex" }
+[billing.surrealdb]
+$(surreal)
+database = "billing"
+[billing.tokens]
+secret = { file = "/run/songbird/tokens.hex" }
+EOF
+} > "$cfg/billing.toml"
+
+cat > "$cfg/content.toml" <<EOF
+mode = "content"
+listen = "0.0.0.0:8444"
+[tls]
+cert = "/etc/songbird/tls/tls.crt"
+key = { file = "/etc/songbird/tls/tls.key" }
+EOF
 
 cat > "$cfg/livekit.yaml" <<EOF
 # Single node, no Valkey (one SFU). As deploy/ansible/roles/calls/templates/livekit.yaml.j2
@@ -159,25 +358,32 @@ http:
       service: songbird-api
       tls: { certResolver: letsencrypt }
       observability: { accessLogs: false }
+    songbird-billing:
+      rule: Host(\`billing.$domain\`)
+      entryPoints: [https]
+      service: songbird-billing
+      tls: { certResolver: letsencrypt }
+      observability: { accessLogs: false }
     songbird-livekit:
       rule: Host(\`livekit.$domain\`)
       entryPoints: [https]
       service: songbird-livekit
       tls: { certResolver: letsencrypt }
       observability: { accessLogs: false }
-    # Only so Traefik obtains (and renews) certificates for ws. and turn. (its domains list);
-    # certs.py exports them. It must not match ws.: an HTTP router for ws. answers it itself
-    # instead of the TCP passthrough below (measured: 418 from noop). turn. is LiveKit's on 5349.
+    # Only so Traefik obtains (and renews) certificates for ws., content. and turn. (its domains
+    # list); certs.py exports them. It must not match ws. or content.: an HTTP router for either
+    # answers it itself instead of the TCP passthrough below (measured: 418 from noop). turn. is
+    # LiveKit's on 5349.
     songbird-certs:
       rule: Host(\`turn.$domain\`)
       entryPoints: [https]
       service: noop@internal
       tls:
         certResolver: letsencrypt
-        domains: [{ main: "ws.$domain" }, { main: "turn.$domain" }]
+        domains: [{ main: "ws.$domain" }, { main: "turn.$domain" }, { main: "content.$domain" }]
       observability: { accessLogs: false }
     songbird-http:
-      rule: Host(\`api.$domain\`) || Host(\`livekit.$domain\`)
+      rule: Host(\`api.$domain\`) || Host(\`billing.$domain\`) || Host(\`livekit.$domain\`)
       entryPoints: [http]
       middlewares: [songbird-https]
       service: noop@internal
@@ -188,6 +394,8 @@ http:
   services:
     songbird-api:
       loadBalancer: { servers: [{ url: "http://songbird-api:8443" }] }
+    songbird-billing:
+      loadBalancer: { servers: [{ url: "http://songbird-billing:8445" }] }
     songbird-livekit:
       loadBalancer: { servers: [{ url: "http://songbird-livekit:7880" }] }
 tcp:
@@ -198,15 +406,23 @@ tcp:
       entryPoints: [https]
       service: songbird-delivery
       tls: { passthrough: true }
+    # The content relay terminates its own TLS too: the app pins nothing but checks the name.
+    songbird-content:
+      rule: HostSNI(\`content.$domain\`)
+      entryPoints: [https]
+      service: songbird-content
+      tls: { passthrough: true }
   services:
     songbird-delivery:
       loadBalancer: { servers: [{ address: "songbird-delivery:9201" }] }
+    songbird-content:
+      loadBalancer: { servers: [{ address: "songbird-content:8444" }] }
 EOF
 
 install -m 0755 "$(dirname "$0")/certs.py" /usr/local/sbin/songbird-certs
 cat > /etc/systemd/system/songbird-certs.service <<EOF
 [Unit]
-Description=Export Songbird's ws./turn. certificates from Coolify's Traefik
+Description=Export Songbird's ws./turn./content. certificates from Coolify's Traefik
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/songbird-certs $domain
@@ -223,4 +439,4 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload
 systemctl enable --now songbird-certs.timer >/dev/null
-echo "setup: configs, routes and certificate timer in place for $domain"
+echo "setup: secrets, internal certificates, configs, routes and certificate timer in place for $domain"
