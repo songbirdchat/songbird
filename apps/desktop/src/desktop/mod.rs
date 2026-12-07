@@ -1,13 +1,25 @@
 //! What only a desktop has: the keyboard shortcuts and their cheat sheet, the menus, the tray
 //! icon, the ⌘K palette, notifications, a chat in a window of its own, the login item and
-//! the Desktop settings page (DT-1 to DT-10).
+//! the Desktop settings page (DT-1 to DT-10), and the screen reader's announcements (SH-12).
 
-use gpui_kit::{AnyElement, App, Window};
+use gpui_kit::{AnyElement, AnyWindowHandle, App, SharedString, Window};
 
 /// Binds the shortcuts, builds the menus and the tray icon, and starts the notifications.
 /// Call once, after the core is installed and before the window opens.
 pub fn install(cx: &mut App) {
     shell::install(cx);
+}
+
+/// Opens the main window where it was left (1200 by 832 the first time). Call once, after
+/// [`install`].
+pub fn open_main_window(cx: &mut App) -> Option<AnyWindowHandle> {
+    shell::open_main_window(cx)
+}
+
+/// Shows the main window and brings the app to the front, opening it again when it was
+/// closed: the Dock icon, the menu bar icon and a pressed notification call this.
+pub fn show_main_window(cx: &mut App) {
+    shell::show_main_window(cx);
 }
 
 /// The main window opened: its close button, its focus and its place on screen are followed.
@@ -18,6 +30,17 @@ pub fn window_opened(window: &mut Window, cx: &mut App) {
 /// The ⌘K palette over the window's content; `None` while it is closed.
 pub fn layer(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     palette::layer(window, cx)
+}
+
+/// Says `message` to a screen reader as it happens, without moving the keyboard (SH-12).
+pub fn announce(message: impl Into<SharedString>, cx: &mut App) {
+    announce::say(message, cx);
+}
+
+/// The window's unseen live region, which carries what [`announce`] says; every window's
+/// root puts it over its content.
+pub fn announcements(window: &Window, cx: &mut App) -> Option<AnyElement> {
+    announce::region(window, cx)
 }
 
 /// Opens the Desktop settings page.
@@ -35,6 +58,29 @@ pub fn pop_out(chat: [u8; 16], cx: &mut App) {
     shell::pop_out(chat, cx);
 }
 
+/// The development driver's `desk` commands: the menus, the tray, notifications and the
+/// windows, which the main window's accessibility tree doesn't reach.
+#[cfg(feature = "dev-tls")]
+pub fn drive(command: &str, rest: &str, cx: &mut App) -> String {
+    dev::run(command, rest, cx)
+}
+
+/// The window the development driver draws, shoots and types into: a chat's own window
+/// after `desk window chat`, else the main window.
+#[cfg(feature = "dev-tls")]
+pub fn driven_window(cx: &App) -> Option<AnyWindowHandle> {
+    dev::driven_window(cx)
+}
+
+mod announce;
+#[cfg(feature = "dev-tls")]
+mod dev;
+mod keys;
+mod login;
+#[cfg(target_os = "macos")]
+mod mac;
+mod notify;
 mod palette;
 mod settings;
 mod shell;
+mod tray;
