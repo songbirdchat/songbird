@@ -133,7 +133,7 @@ impl InvitesPage {
     }
 }
 
-/// "K7P2-QX9M-AB3D-" over "EH4J-NR5S-TV6W": a long code on two lines, split at a hyphen so
+/// "AAAA-BBBB-CCCC-" over "DDDD-EEEE-FFFF": a long code on two lines, split at a hyphen so
 /// it still reads as one code.
 fn two_lines(code: &str) -> (String, Option<String>) {
     let groups: Vec<&str> = code.split('-').collect();
