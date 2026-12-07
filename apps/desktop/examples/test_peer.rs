@@ -42,6 +42,17 @@
 //! joingroup <group link>      join a group by its invite link, or ask to
 //! grouphoto <group hex> <file> set that group's photo from a picture file
 //! star                        star the last message received (synced to linked devices)
+//! photo [caption]             a photo (a picture drawn here), with a caption
+//! album <n> [caption]         n photos as one album (2 to 30)
+//! document                    a text document
+//! voice                       a voice message: three seconds of a falling tone
+//! viewonce                    a photo to view once
+//! sticker <n>                 the built-in pack's sticker n (0 to 11)
+//! gif [search]                the first GIF the privacy proxy finds (trending without words)
+//! event <title>               an event tomorrow at six in the evening, for two hours
+//! contact <username>          that account's contact card
+//! vote <n>                    vote for option n of the last poll received
+//! rsvp going|maybe|declined   answer the last event received
 //! ```
 #![allow(
     clippy::unwrap_used,
@@ -62,8 +73,8 @@ use std::time::Duration;
 
 use songbird_desktop::core::media::{AudioInput, LiveKitMedia};
 use songbird_session::{
-    CallMedia, CallPhase, Config, Core, CoreEvent, Endpoint, Found, Lifecycle, Platform,
-    PlatformError, Received, VaultKey,
+    CallMedia, CallPhase, Config, Core, CoreEvent, Endpoint, Found, Lifecycle, OutgoingFile,
+    Platform, PlatformError, Received, Rsvp, VaultKey, blurhash_of_pixels,
 };
 
 /// The sample rate of the tone this peer speaks with.
@@ -412,6 +423,75 @@ async fn run() {
                         },
                         ("call", Some(c)) => core.start_call(c, rest == "video").await
                             .map(|_| "calling".to_owned()).map_err(|e| e.to_string()),
+                        ("photo", Some(c)) => core.send_files(c, vec![picture(1, 1200, 800)], rest.to_owned()).await
+                            .map(|_| "sent a photo".to_owned()).map_err(|e| e.to_string()),
+                        ("album", Some(c)) => {
+                            let (n, caption) = rest.split_once(' ').unwrap_or((rest, ""));
+                            let n: u32 = n.parse().unwrap_or(4).clamp(2, 30);
+                            let files = (0..n).map(|i| picture(i + 2, if i % 2 == 0 { 1200 } else { 800 }, 900)).collect();
+                            core.send_files(c, files, caption.to_owned()).await
+                                .map(|_| format!("sent an album of {n}")).map_err(|e| e.to_string())
+                        }
+                        ("document", Some(c)) => core.send_files(c, vec![document()], String::new()).await
+                            .map(|_| "sent a document".to_owned()).map_err(|e| e.to_string()),
+                        ("voice", Some(c)) => core.send_files(c, vec![voice_note()], String::new()).await
+                            .map(|_| "sent a voice message".to_owned()).map_err(|e| e.to_string()),
+                        ("viewonce", Some(c)) => core.send_view_once(c, picture(7, 900, 1200)).await
+                            .map(|_| "sent a photo to view once".to_owned()).map_err(|e| e.to_string()),
+                        ("sticker", Some(c)) => core.send_sticker(c, None, rest.parse().unwrap_or(0)).await
+                            .map(|_| "sent a sticker".to_owned()).map_err(|e| e.to_string()),
+                        ("gif", Some(c)) => match core.gifs(rest.to_owned(), 0).await {
+                            Ok(page) => match page.gifs.first() {
+                                Some(g) => match core.gif_file(g.gif.clone()).await {
+                                    Ok(bytes) => {
+                                        let file = OutgoingFile {
+                                            bytes,
+                                            mime: "image/gif".to_owned(),
+                                            name: "GIF.gif".to_owned(),
+                                            width: g.width,
+                                            height: g.height,
+                                            gif: true,
+                                            ..OutgoingFile::default()
+                                        };
+                                        core.send_files(c, vec![file], String::new()).await
+                                            .map(|_| "sent a GIF".to_owned()).map_err(|e| e.to_string())
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                },
+                                None => Err("the proxy found no GIF".to_owned()),
+                            },
+                            Err(e) => Err(e.to_string()),
+                        },
+                        ("event", Some(c)) => {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+                            let day = 86_400_000;
+                            // Tomorrow at 18:00 UTC: plain enough for a test.
+                            let start = (now / day + 1) * day + 18 * 3_600_000;
+                            core.send_event(c, rest.to_owned(), "Bring something to sit on.".to_owned(),
+                                start, start + 2 * 3_600_000, "Grădina Botanică, Bucharest".to_owned()).await
+                                .map(|_| "sent an event".to_owned()).map_err(|e| e.to_string())
+                        }
+                        ("contact", Some(c)) => match core.find(rest.to_owned()).await {
+                            Ok(Found::Account { account, username }) => core
+                                .send_contact(c, Some(account), username.clone(), username).await
+                                .map(|_| "sent a contact".to_owned()).map_err(|e| e.to_string()),
+                            Ok(other) => Err(format!("found {other:?}")),
+                            Err(e) => Err(e.to_string()),
+                        },
+                        ("vote", Some(_)) => match last {
+                            Some((c, author, id)) => core.vote(c, author, id, vec![rest.parse().unwrap_or(0)]).await
+                                .map(|()| "voted".to_owned()).map_err(|e| e.to_string()),
+                            None => Err("no poll to vote in".to_owned()),
+                        },
+                        ("rsvp", Some(_)) => match last {
+                            Some((c, author, id)) => {
+                                let answer = match rest { "maybe" => Rsvp::Maybe, "declined" => Rsvp::Declined, _ => Rsvp::Going };
+                                core.rsvp(c, author, id, answer).await
+                                    .map(|()| "answered".to_owned()).map_err(|e| e.to_string())
+                            }
+                            None => Err("no event to answer".to_owned()),
+                        },
                         _ => Err(format!("unknown command: {line}")),
                     };
                     match result {
@@ -490,6 +570,94 @@ fn test_pattern(media: Arc<LiveKitMedia>) -> tokio::task::JoinHandle<()> {
             n += 1;
         }
     })
+}
+
+/// A picture drawn here: soft bands of colour that differ by `seed`, as a JPEG photo with its
+/// blurred stand-in.
+fn picture(seed: u32, width: u32, height: u32) -> OutgoingFile {
+    let hue = (seed * 67 % 360) as f32;
+    let pixels = image::RgbImage::from_fn(width, height, |x, y| {
+        let t = x as f32 / width as f32;
+        let u = y as f32 / height as f32;
+        let wave = ((t * 6.0 + u * 3.0 + seed as f32).sin() + 1.0) / 2.0;
+        let shade = |shift: f32| {
+            let a = ((hue + shift) / 360.0 * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+            (60.0 + 150.0 * (a * 0.7 + wave * 0.3) * (1.0 - u * 0.4)) as u8
+        };
+        image::Rgb([shade(0.0), shade(120.0), shade(240.0)])
+    });
+    let small = image::imageops::thumbnail(&pixels, 32, 32 * height / width);
+    let blurhash = blurhash_of_pixels(small.as_raw(), small.width(), small.height());
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+        .encode_image(&pixels)
+        .unwrap();
+    OutgoingFile {
+        bytes,
+        mime: "image/jpeg".to_owned(),
+        name: format!("Photo {seed}.jpg"),
+        width,
+        height,
+        blurhash,
+        ..OutgoingFile::default()
+    }
+}
+
+/// A short text document.
+fn document() -> OutgoingFile {
+    OutgoingFile {
+        bytes: b"Trip plan\n\nSaturday: leave at 9, Sinaia by noon.\nSunday: back by six.\n".to_vec(),
+        mime: "text/plain".to_owned(),
+        name: "Trip plan.txt".to_owned(),
+        ..OutgoingFile::default()
+    }
+}
+
+/// A voice message: three seconds of a tone falling from 660 to 330 Hz, swelling and fading,
+/// as 16 kHz mono WAV with its waveform.
+fn voice_note() -> OutgoingFile {
+    let rate = 16_000u32;
+    let n = rate * 3;
+    let mut phase = 0.0f64;
+    let samples: Vec<i16> = (0..n)
+        .map(|i| {
+            let t = f64::from(i) / f64::from(n);
+            phase += 2.0 * std::f64::consts::PI * (660.0 - 330.0 * t) / f64::from(rate);
+            let swell = (t * std::f64::consts::PI * 3.0).sin().abs();
+            (9000.0 * swell * phase.sin()) as i16
+        })
+        .collect();
+    let waveform = samples
+        .chunks(samples.len() / 48)
+        .take(48)
+        .map(|c| (c.iter().map(|s| i32::from(*s).abs()).max().unwrap_or(0) * 255 / 9000) as u8)
+        .collect();
+    let data = (samples.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    for s in &samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    OutgoingFile {
+        bytes: wav,
+        mime: "audio/wav".to_owned(),
+        name: "voice.wav".to_owned(),
+        duration_ms: 3000,
+        voice: true,
+        waveform,
+        ..OutgoingFile::default()
+    }
 }
 
 fn hex(b: &[u8]) -> String {
