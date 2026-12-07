@@ -23,6 +23,8 @@ import com.android.billingclient.api.QueryPurchasesParams
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -70,6 +72,8 @@ object PlayStore {
 
     private var client: BillingClient? = null
     private var started = false
+    /** One connection attempt at a time (the start, a page's load and a buy can overlap). */
+    private val connecting = Mutex()
     /** The buy waiting for Play's answer. */
     private var waiting: CompletableDeferred<Pair<BillingResult, List<Purchase>?>>? = null
 
@@ -96,7 +100,9 @@ object PlayStore {
      * The client, connected; null (with `problem` said) when Play isn't on this device, isn't
      * signed in, or doesn't answer.
      */
-    private suspend fun connect(): BillingClient? {
+    private suspend fun connect(): BillingClient? = connecting.withLock { connectNow() }
+
+    private suspend fun connectNow(): BillingClient? {
         client?.let { if (it.isReady) return it }
         val c = client ?: BillingClient.newBuilder(AppModel.app)
             .setListener { result, list -> updated(result, list) }
