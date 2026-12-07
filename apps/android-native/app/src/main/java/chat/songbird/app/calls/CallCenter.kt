@@ -229,7 +229,8 @@ object CallCenter {
         bound = id
         val acct = account
         val tm = telecom()
-        if (acct != null && tm != null &&
+        val own = ContextCompat.checkSelfPermission(context, Manifest.permission.MANAGE_OWN_CALLS) == PackageManager.PERMISSION_GRANTED
+        if (own && acct != null && tm != null &&
             (Build.VERSION.SDK_INT < 28 || runCatching { tm.isOutgoingCallPermitted(acct) }.getOrDefault(false))
         ) {
             val extras = Bundle().apply {

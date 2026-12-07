@@ -57,8 +57,10 @@ class CallService : Service() {
         }
         val phone = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
         var types = phone
-        if (call.stage != CallStage.Incoming && granted(Manifest.permission.RECORD_AUDIO)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        if (CallVideo.cameraOn && granted(Manifest.permission.CAMERA)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        if (Build.VERSION.SDK_INT >= 30) {
+            if (call.stage != CallStage.Incoming && granted(Manifest.permission.RECORD_AUDIO)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (CallVideo.cameraOn && granted(Manifest.permission.CAMERA)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
         try {
             startForeground(CallNotices.ID, n, types)
         } catch (_: Exception) {
