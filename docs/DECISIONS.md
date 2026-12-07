@@ -199,6 +199,26 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0290 — libwebrtc for arm64 Linux and arm64 Windows is pinned beside the others
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (under D-0151)
+- Context: the desktop app links LiveKit's prebuilt libwebrtc for calls (D-0151). Only the x64
+  Linux and Windows archives were pinned, but the Linux and Windows VMs on the development Mac
+  are arm64 (Apple's virtualization runs no x64 Linux), and arm64 Windows PCs exist.
+- Options considered: build the desktop without calls in the VMs; pin the arm64 archives of the
+  same release.
+- Evidence: GitHub's recorded SHA-256 for release `webrtc-a545de4`
+  (`gh api repos/livekit/rust-sdks/releases/tags/webrtc-a545de4`, 2026-12-07) matches the two x64
+  pins exactly; the same listing gives `webrtc-linux-arm64-release.zip` (172 MB) and
+  `webrtc-win-arm64-release.zip` (113 MB).
+- Decision: both pinned in `supply-chain/libwebrtc.sha256`; `scripts/fetch-libwebrtc.sh` knows
+  their Rust targets (`aarch64_unknown_linux_gnu`, `aarch64_pc_windows_msvc`). The script still
+  refuses anything whose hash differs.
+- Consequences: the desktop builds with calls on arm64 Linux and Windows. Same release, same
+  licence and audit status as D-0151's archives.
+
 ## D-0289 — The macOS bundle is made by a script from NSH's manifest, unsigned
 
 - Date: 2026-12-07
