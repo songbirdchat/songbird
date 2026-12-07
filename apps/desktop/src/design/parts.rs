@@ -364,9 +364,10 @@ pub fn tag(label: impl Into<SharedString>, l: Look) -> Div {
 }
 
 /// The count of unread messages: the number itself on a capsule, never a dot alone. A muted
-/// chat's is grey.
+/// chat's is grey. It is drawn only: the control it sits on says the count in its own name, so
+/// a screen reader hears it once.
 #[must_use]
-pub fn unread_badge(count: u32, quiet: bool, l: Look) -> Stateful<Div> {
+pub fn unread_badge(count: u32, quiet: bool, l: Look) -> Div {
     let shown: SharedString = if count > 999 {
         "999+".into()
     } else {
@@ -378,8 +379,6 @@ pub fn unread_badge(count: u32, quiet: bool, l: Look) -> Stateful<Div> {
         (l.p.primary, l.p.primary_foreground)
     };
     div()
-        .id("unread")
-        .spoken(SharedString::from(format!("{count} unread")))
         .min_w(px(20.))
         .h(px(20.))
         .px(px(6.))
