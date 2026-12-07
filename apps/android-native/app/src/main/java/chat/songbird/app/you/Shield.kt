@@ -32,6 +32,9 @@ object Shield {
     private var activity: WeakReference<Activity>? = null
     private var started = false
 
+    /** The activity showing (the device's own checks, such as the biometric prompt, need it). */
+    val front: Activity? get() = activity?.get()
+
     /** Follows the app going away and coming back (the whole process, not one activity). */
     fun start() {
         if (started) return
