@@ -43,7 +43,10 @@ targets:
     sources:
       - path: Songbird
     dependencies:
+      # Static: linked into the app's binary, so no copy goes in Frameworks/ (App Store
+      # Connect refuses an embedded bundle without its own version keys).
       - target: SongbirdCore
+        embed: false
       - target: SongbirdScreen
       - target: SongbirdNotify
     # The app group: the screen-sharing extension's socket (D-0180), and the notification
