@@ -46,6 +46,9 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 pub use livekit::PlatformAudio;
+/// WebRTC's Android setup: the JVM, its class loader and the app's context (D-0253).
+#[cfg(target_os = "android")]
+pub use livekit::webrtc::android::initialize_android_context;
 
 /// Frames that fail to decrypt before a participant is reported as "can't decrypt".
 const FAILURE_TOLERANCE: i32 = 25;

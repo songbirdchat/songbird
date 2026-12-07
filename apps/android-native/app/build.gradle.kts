@@ -62,13 +62,16 @@ dependencies {
     implementation("androidx.camera:camera-view:$camerax")
     // Videos taken in the composer's camera (MSG-50, BE-26).
     implementation("androidx.camera:camera-video:$camerax")
-    // ZXing's core (Apache-2.0, plain Java): QR codes drawn and read on the device (D-0250).
+    // ZXing's core (Apache-2.0, plain Java): QR codes drawn and read on the device (D-0252).
     implementation("com.google.zxing:core:3.5.3")
     // UnifiedPush (Apache-2.0): pushes through the user's own distributor, no Google services
     // (D-0176).
     implementation("org.unifiedpush.android:connector:3.3.6")
     // Google Play Billing (D-0178): plans bought in Play, verified by Songbird's billing service.
     implementation("com.android.billingclient:billing:9.1.0")
+    // libwebrtc's Java half, built with the core's native half (D-0253): calls' audio, cameras
+    // and screen capture.
+    implementation(files(core.resolve("libs/libwebrtc.jar")))
     // BoltFFI's Kotlin bindings run streams and async calls on coroutines.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

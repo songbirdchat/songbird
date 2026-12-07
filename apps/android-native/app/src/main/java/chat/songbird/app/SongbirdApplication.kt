@@ -3,6 +3,7 @@ package chat.songbird.app
 import android.app.Application
 import chat.songbird.app.backups.BackgroundBackup
 import chat.songbird.app.calls.CallCenter
+import chat.songbird.app.calls.WebRtc
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Push
 import chat.songbird.app.you.Shield
@@ -16,6 +17,7 @@ class SongbirdApplication : Application() {
         CallCenter.start(this)
         Shield.start()
         AppModel.start(this)
+        WebRtc.start(this)
         Push.register(this)
         BackgroundBackup.start()
     }

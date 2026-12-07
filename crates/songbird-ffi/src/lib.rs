@@ -19,6 +19,8 @@
     reason = "BoltFFI's #[export] and #[data] expand to the extern \"C\" ABI; no hand-written unsafe code is here"
 )]
 
+#[cfg(target_os = "android")]
+mod android;
 mod backup;
 mod crash;
 mod maps;

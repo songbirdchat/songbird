@@ -32,6 +32,11 @@ log = "0.4"
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync", "time"] }
 zeroize = "1.9.1"
 
+# WebRTC's Android setup (D-0253): one JNI method the app calls with its context. The same
+# `jni` the livekit crates already link.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "=0.21.1", default-features = false }
+
 [dev-dependencies]
 # The two-core tests (tests/two_cores.rs) start the real api and delivery binaries.
 # Node-link identities (internal CA) for the delivery cluster and the API's send path.

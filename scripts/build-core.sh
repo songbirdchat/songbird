@@ -62,7 +62,8 @@ android)
   eval "$("$root/scripts/fetch-libwebrtc.sh" android-arm64-release)"
   # BoltFFI's JNI glue defines JNI_OnLoad, and so does libwebrtc's jni_onload.o: linked whole,
   # they clash. The core links a copy of the verified archive without that one object (D-0201);
-  # libwebrtc's JNI setup is then called when a call is first joined.
+  # the app hands libwebrtc the JavaVM and its context itself at start, through the core's
+  # WebRtc.init (D-0253).
   webrtc="$LK_CUSTOM_WEBRTC_aarch64_linux_android"
   core_webrtc="$root/target/libwebrtc/android-arm64-release-core"
   if [ ! -f "$core_webrtc/lib/libwebrtc.a" ] || [ "$webrtc/lib/libwebrtc.a" -nt "$core_webrtc/lib/libwebrtc.a" ]; then
@@ -78,6 +79,9 @@ android)
   dev_args=()
   [ ${#features[@]} -eq 0 ] || dev_args=(--cargo-arg --features --cargo-arg dev-tls)
   boltffi pack android --release --deny-skipped ${dev_args[@]+"${dev_args[@]}"}
+  # libwebrtc's own Java half (renamed livekit.org.webrtc), from the same verified build: the
+  # native half in the core calls into it for audio, cameras and screen capture (D-0253).
+  mkdir -p "$root/target/boltffi/android/libs" && cp "$webrtc/libwebrtc.jar" "$root/target/boltffi/android/libs/"
   ;;
 *)
   echo "usage: scripts/build-core.sh ios [release|dev] | android" >&2
