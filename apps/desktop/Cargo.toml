@@ -71,6 +71,9 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
+# The main window's NSWindow, for what GPUI has no call for (taking it off the screen while
+# the app stays in the menu bar). Already in the tree under GPUI.
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 # The test peer's own runtime and its `select!`.
