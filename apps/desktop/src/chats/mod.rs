@@ -18,6 +18,16 @@ pub fn new_group(window: &mut Window, cx: &mut App) {
     compose::new_group(window, cx);
 }
 
+/// Opens the New group flow for a group that joins `space` once it is made.
+pub fn new_group_in(space: [u8; 16], window: &mut Window, cx: &mut App) {
+    compose::new_group_in(space, window, cx);
+}
+
+/// Opens New channel.
+pub fn new_channel(window: &mut Window, cx: &mut App) {
+    compose::new_channel(window, cx);
+}
+
 /// Marks every inbox chat read (the menu's and the palette's "Mark all as read").
 pub fn mark_all_read(cx: &mut App) {
     list::mark_all_read(cx);
@@ -30,3 +40,6 @@ pub fn inbox(cx: &mut App) -> Vec<[u8; 16]> {
 
 mod compose;
 mod list;
+mod model;
+mod pages;
+mod row;
