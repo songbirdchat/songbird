@@ -507,5 +507,6 @@ impl Render for Root {
             .children(call)
             .child(layers)
             .children(toasts)
+            .children(crate::desktop::announcements(window, cx))
     }
 }

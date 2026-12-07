@@ -40,6 +40,8 @@ pub fn state(cx: &mut App) -> Entity<Toasts> {
 /// Shows `message` in every window, replacing the toast that is there.
 pub fn show(message: impl Into<SharedString>, cx: &mut App) {
     let message = message.into();
+    // A screen reader hears it as it appears (SH-12).
+    crate::desktop::announce(message.clone(), cx);
     state(cx).update(cx, |toasts, cx: &mut Context<Toasts>| {
         toasts.generation += 1;
         toasts.current = Some(message);
