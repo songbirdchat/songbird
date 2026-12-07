@@ -18,7 +18,7 @@ use gpui_kit::{
     WeakEntity, Window, div, list, prelude::*, px,
 };
 use songbird_session::{
-    Change, ChatItem, ChatKind, ChatNotice, Conversation as Open, CoreError, CoreEvent, GroupInfo,
+    CallRecord, Change, ChatItem, ChatKind, ChatNotice, Conversation as Open, CoreError, CoreEvent, GroupInfo,
     Known, MessageItem, Received, SearchHit, Status,
 };
 
@@ -34,6 +34,11 @@ pub(super) const WINDOW: u32 = 120;
 pub(super) const PAGE: u32 = 60;
 /// How many a read brings while looking for one message far back.
 const SEEK_PAGE: u32 = 300;
+
+/// The calls of `chat` in the call history.
+fn calls_of(chat: [u8; 16], history: Vec<CallRecord>) -> Vec<CallRecord> {
+    history.into_iter().filter(|c| c.chat == chat).collect()
+}
 
 /// What waits for a conversation's view: how many messages were unread when the chat was
 /// opened, a message to show, and the views that are open.
@@ -142,6 +147,8 @@ pub struct Conversation {
     pub(super) items: Vec<MessageItem>,
     pub(super) notices: Vec<ChatNotice>,
     pub(super) changes: Vec<Change>,
+    /// This chat's calls from the call history (MSG-40).
+    pub(super) calls: Vec<CallRecord>,
     pub(super) keys: Vec<Key>,
     pub(super) rows: Vec<Row>,
     pub(super) list: ListState,
@@ -258,6 +265,15 @@ impl Conversation {
         ];
         let core = core(cx);
         follow(cx, core.conversation().changes(), |this, open: Open, cx| this.took(open, cx));
+        let history = core.call_history();
+        let calls = calls_of(chat, history.get());
+        follow(cx, history.changes(), |this: &mut Self, all: Vec<CallRecord>, cx| {
+            let calls = calls_of(this.chat, all);
+            if calls != this.calls {
+                this.calls = calls;
+                this.lay(cx);
+            }
+        });
 
         let list = ListState::new(1, ListAlignment::Bottom, px(600.));
         list.set_follow_mode(FollowMode::Tail);
@@ -282,6 +298,7 @@ impl Conversation {
             items: Vec::new(),
             notices: Vec::new(),
             changes: Vec::new(),
+            calls,
             keys: vec![Key::Top],
             rows: vec![Row::Top],
             list,
@@ -578,6 +595,7 @@ impl Conversation {
             messages: &self.items,
             notices: &self.notices,
             changes: &self.changes,
+            calls: &self.calls,
             unread: self.unread,
             whole: self.whole(),
             typing: !self.typing.is_empty(),
@@ -965,6 +983,8 @@ impl Conversation {
             || !(lost || on_row || self.focus.contains_focused(window, cx))
             || overlay::is_open(window, cx)
             || !self.unlocked
+            // A page or the info page over it has the keys, Escape going back from it.
+            || (!self.standalone && nav::conversation_covered(f32::from(window.viewport_size().width), cx))
         {
             return;
         }

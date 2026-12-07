@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use songbird_design_tokens as dt;
 use songbird_session::{
-    ChatKind, ChatNotice, ChatNoticeKind, LinkCard, MessageBody, MessageItem, Status, preview,
+    CallDirection, CallRecord, ChatKind, ChatNotice, ChatNoticeKind, LinkCard, MessageBody, MessageItem, Status, preview,
 };
 
 use super::ink::Ink;
@@ -43,6 +43,7 @@ impl Conversation {
         };
         let inner: AnyElement = match row {
             Row::Message(line) => return self.message(&line, gutter, ink, l, window, cx),
+            Row::Call(call) => self.call_card(&call, ink, l, cx),
             Row::Top => self.top(ink, l, cx),
             Row::Time { at, day } => {
                 let label = SharedString::from(time_label(at, day));
@@ -237,6 +238,117 @@ impl Conversation {
                     .into_any_element()
             }
         }
+    }
+
+    /// A call of this chat (MSG-40), from the call history, as NSH draws it: voice or video,
+    /// which way it went, missed in red with its own glyph, the length or "Tap to call back",
+    /// and Call back, which starts a call with the same media. Outgoing calls sit on this
+    /// account's side, the others on theirs. The time labels say when.
+    fn call_card(&self, call: &CallRecord, ink: Ink, l: Look, cx: &mut Context<Self>) -> AnyElement {
+        let mine = call.direction == CallDirection::Outgoing;
+        let missed = matches!(call.direction, CallDirection::Missed | CallDirection::Failed);
+        let (plate, on) = (ink.plate(mine), ink.text(mine));
+        let callable = self
+            .chat_item(cx)
+            .is_some_and(|c| matches!(c.kind, ChatKind::Direct | ChatKind::Group) && !c.blocked && !c.request);
+        let (title, detail) = call_words(call);
+        let glyph = match (missed, call.video, mine) {
+            (true, _, _) => Icon::PhoneMissed,
+            (false, true, _) => Icon::Video,
+            (false, false, true) => Icon::PhoneOutgoing,
+            (false, false, false) => Icon::PhoneIncoming,
+        };
+        // The glyph in the app's colour, or the bubble's words on this account's own plate.
+        let mark = if missed {
+            l.p.destructive
+        } else if mine {
+            on
+        } else {
+            l.p.primary
+        };
+        let hex = nav::hex(&call.id);
+        let (chat, video) = (self.chat, call.video);
+        let spoken = SharedString::from(format!("{title}, {detail}, {}, {}", day_label(call.at_ms), clock(call.at_ms)));
+        let summary = div()
+            .id(SharedString::from(format!("call-{hex}")))
+            .when(missed && callable, |el| {
+                // A missed call says "Tap to call back", so the line calls back too.
+                el.role(Role::Button)
+                    .aria_label(spoken.clone())
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| crate::calls::start(chat, video, window, cx))
+            })
+            .when(!(missed && callable), |el| el.spoken(spoken.clone()))
+            .flex()
+            .items_center()
+            .gap_3()
+            .px(px(12.))
+            .pt(px(10.))
+            .when(!callable, |el| el.pb(px(10.)))
+            .child(
+                div()
+                    .size(px(38.))
+                    .flex_none()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(if missed { wash(l.p.destructive, 0.12) } else { wash(on, 0.07) })
+                    .child(icon(glyph, 18., mark)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        text(title, dt::font::BODY_DESKTOP, 20., if missed { l.p.destructive } else { on })
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(text(detail, dt::font::CAPTION, 16., ink.quiet(mine))),
+            );
+        let back = callable.then(|| {
+            let label = if video { "Call back, starts a video call" } else { "Call back, starts a voice call" };
+            div()
+                .id(SharedString::from(format!("call-back-{hex}")))
+                .role(Role::Button)
+                .aria_label(label)
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| s.shadow(ring(l)))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| crate::calls::start(chat, video, window, cx))
+                .mx(px(4.))
+                .mb(px(4.))
+                .h(px(32.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded(px(l.r.control))
+                .hover(move |s| s.bg(wash(on, 0.08)))
+                .child(icon(Icon::Phone, 16., on))
+                .child(text("Call back", dt::font::SMALL, 18., on).font_weight(FontWeight::MEDIUM))
+        });
+        div()
+            .flex()
+            .py(px(6.))
+            .when(mine, |el| el.child(div().flex_1()))
+            .child(
+                div()
+                    .w(px(250.))
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .rounded(px(l.r.bubble))
+                    .bg(c(plate))
+                    .child(summary)
+                    .children(back),
+            )
+            .into_any_element()
     }
 
     /// The bubble with three dots at the end while someone is typing.
@@ -878,4 +990,25 @@ fn self_check(chosen: bool, l: Look) -> Div {
     } else {
         mark.border_2().border_color(c(l.p.muted_foreground))
     }
+}
+
+/// What a call card says: "Missed video call" and "Tap to call back", "Outgoing voice call"
+/// and its length, "Incoming video call" and "Declined".
+fn call_words(call: &CallRecord) -> (String, String) {
+    let media = if call.video { "video" } else { "voice" };
+    let title = match call.direction {
+        CallDirection::Missed => format!("Missed {media} call"),
+        CallDirection::Failed if call.video => "Video call".to_owned(),
+        CallDirection::Failed => "Voice call".to_owned(),
+        CallDirection::Outgoing => format!("Outgoing {media} call"),
+        CallDirection::Incoming => format!("Incoming {media} call"),
+    };
+    let detail = match call.direction {
+        CallDirection::Missed => "Tap to call back".to_owned(),
+        CallDirection::Failed => "Couldn't connect".to_owned(),
+        CallDirection::Incoming if call.secs == 0 => "Declined".to_owned(),
+        CallDirection::Outgoing if call.secs == 0 => "No answer".to_owned(),
+        CallDirection::Incoming | CallDirection::Outgoing => crate::calls::length(call.secs),
+    };
+    (title, detail)
 }

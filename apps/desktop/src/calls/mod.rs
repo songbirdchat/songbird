@@ -34,6 +34,12 @@ pub fn new_call(window: &mut Window, cx: &mut App) {
     list::new_call(window, cx);
 }
 
+/// A call's length as the history says it: "45 sec", "12 min", "1 hr 3 min".
+#[must_use]
+pub fn length(secs: u32) -> String {
+    parts::length(secs)
+}
+
 mod list;
 mod parts;
 mod screen;

@@ -1,9 +1,9 @@
 //! What a conversation's list holds, in order: the top (the encryption note, or older messages
-//! on their way), time labels, the group's changes, notices, the unread divider, the messages
-//! in their runs, and who is typing. Each row has a key, so a change to the conversation moves
+//! on their way), time labels, the group's changes, notices, the chat's calls, the unread
+//! divider, the messages in their runs, and who is typing. Each row has a key, so a change to the conversation moves
 //! only the rows that changed and the list keeps its place.
 
-use songbird_session::{Change, ChatNotice, ChatNoticeKind, MessageItem, Status};
+use songbird_session::{CallRecord, Change, ChatNotice, ChatNoticeKind, MessageItem, Status};
 
 use crate::design::time::day_of;
 
@@ -27,6 +27,7 @@ pub(super) enum Key {
     Time(u64),
     Change(u64, usize),
     Notice(u64, u8),
+    Call([u8; 16]),
     Unread,
     Message(Name),
     Typing,
@@ -58,6 +59,8 @@ pub(super) enum Row {
     Change(String),
     /// A notice the core keeps with the conversation.
     Notice(ChatNotice),
+    /// A call of this chat, from the call history (MSG-40).
+    Call(CallRecord),
     /// "Unread messages", over the first one.
     Unread,
     /// A message.
@@ -81,6 +84,8 @@ pub(super) struct Parts<'a> {
     pub(super) messages: &'a [MessageItem],
     pub(super) notices: &'a [ChatNotice],
     pub(super) changes: &'a [Change],
+    /// This chat's calls from the call history, in any order.
+    pub(super) calls: &'a [CallRecord],
     /// The first unread message, where the divider goes.
     pub(super) unread: Option<Name>,
     /// Everything from the chat's start is loaded: notices and changes older than the first
@@ -96,6 +101,7 @@ pub(super) fn build(parts: &Parts<'_>) -> (Vec<Key>, Vec<Row>) {
         Message(usize, &'a MessageItem),
         Notice(&'a ChatNotice),
         Change(usize, &'a Change),
+        Call(&'a CallRecord),
     }
     let floor = if parts.whole {
         0
@@ -125,6 +131,13 @@ pub(super) fn build(parts: &Parts<'_>) -> (Vec<Key>, Vec<Row>) {
             .filter(|(_, c)| c.at_ms >= floor || parts.messages.is_empty())
             .map(|(i, c)| (c.at_ms, 1, Entry::Change(i, c))),
     );
+    entries.extend(
+        parts
+            .calls
+            .iter()
+            .filter(|c| c.at_ms >= floor || parts.messages.is_empty())
+            .map(|c| (c.at_ms, 3, Entry::Call(c))),
+    );
     // Messages keep the order the core gave them; the rest slots in by time.
     entries.sort_by_key(|(at, rank, _)| (*at, *rank));
 
@@ -141,15 +154,23 @@ pub(super) fn build(parts: &Parts<'_>) -> (Vec<Key>, Vec<Row>) {
             }
         }
     };
+    // A time label before what is laid out at `at`: where a day starts, or after a pause.
+    let label = |keys: &mut Vec<Key>,
+                 rows: &mut Vec<Row>,
+                 open: &mut Option<(usize, [u8; 16], u64)>,
+                 last_at: Option<u64>,
+                 at: u64| {
+        let day = last_at.is_none_or(|before| day_of(before) != day_of(at));
+        if day || last_at.is_some_and(|before| at.saturating_sub(before) >= PAUSE_MS) {
+            close(rows, open);
+            keys.push(Key::Time(at));
+            rows.push(Row::Time { at, day });
+        }
+    };
     for (at, _, entry) in entries {
         match entry {
             Entry::Message(index, message) => {
-                let day = last_at.is_none_or(|before| day_of(before) != day_of(at));
-                if day || last_at.is_some_and(|before| at.saturating_sub(before) >= PAUSE_MS) {
-                    close(&mut rows, &mut open_run);
-                    keys.push(Key::Time(at));
-                    rows.push(Row::Time { at, day });
-                }
+                label(&mut keys, &mut rows, &mut open_run, last_at, at);
                 if parts.unread == Some(name(message)) {
                     close(&mut rows, &mut open_run);
                     keys.push(Key::Unread);
@@ -182,6 +203,15 @@ pub(super) fn build(parts: &Parts<'_>) -> (Vec<Key>, Vec<Row>) {
                 close(&mut rows, &mut open_run);
                 keys.push(Key::Change(change.at_ms, index));
                 rows.push(Row::Change(change.text.clone()));
+            }
+            Entry::Call(call) => {
+                // A call card has no clock of its own: the time labels say when, as for a
+                // message.
+                label(&mut keys, &mut rows, &mut open_run, last_at, at);
+                close(&mut rows, &mut open_run);
+                keys.push(Key::Call(call.id));
+                rows.push(Row::Call(call.clone()));
+                last_at = Some(at);
             }
         }
     }
@@ -242,6 +272,7 @@ mod tests {
             messages,
             notices: &[],
             changes: &[],
+            calls: &[],
             unread: None,
             whole: true,
             typing: false,
@@ -280,6 +311,45 @@ mod tests {
         let (_, rows) = rows_of(&messages);
         assert!(matches!(rows.get(3), Some(Row::Time { day: false, .. })));
         assert!(matches!(rows.get(2), Some(Row::Message(l)) if l.last));
+    }
+
+    #[test]
+    fn a_call_sits_among_the_messages_by_time_and_ends_the_run() {
+        use songbird_session::{CallDirection, CallRecord};
+        let now = now_ms();
+        let messages = vec![message(1, 1, false, now), message(2, 1, false, now + 2_000)];
+        let call = CallRecord {
+            id: [5; 16],
+            chat: [9; 16],
+            group: false,
+            video: true,
+            direction: CallDirection::Missed,
+            at_ms: now + 1_000,
+            secs: 0,
+        };
+        let (keys, rows) = build(&Parts {
+            messages: &messages,
+            notices: &[],
+            changes: &[],
+            calls: std::slice::from_ref(&call),
+            unread: None,
+            whole: true,
+            typing: false,
+        });
+        assert_eq!(keys.get(3), Some(&Key::Call([5; 16])));
+        assert!(matches!(rows.get(2), Some(Row::Message(l)) if l.last));
+        assert!(matches!(rows.get(4), Some(Row::Message(l)) if l.first));
+        // A call older than what is loaded waits until its messages are.
+        let (keys, _) = build(&Parts {
+            messages: &messages[1..],
+            notices: &[],
+            changes: &[],
+            calls: std::slice::from_ref(&call),
+            unread: None,
+            whole: false,
+            typing: false,
+        });
+        assert!(!keys.contains(&Key::Call([5; 16])));
     }
 
     #[test]
