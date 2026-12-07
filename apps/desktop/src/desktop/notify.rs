@@ -12,7 +12,7 @@
 //! macOS delivers notifications only to an app that runs from its bundle (Songbird.app), and
 //! asks the person once, the first time one is shown; GPUI does both.
 
-use gpui_kit::{App, Global, SharedString, Subscription, SystemNotification, SystemNotificationAction, SystemNotificationResponse};
+use gpui_kit::{App, Global, Subscription, SystemNotification, SystemNotificationAction, SystemNotificationResponse};
 use songbird_session::{CoreEvent, Notice, NoticeKind};
 
 use crate::core::model::{attempt, core, model};
@@ -148,8 +148,8 @@ pub fn press_last(title: &str, read: bool, cx: &mut App) -> String {
         Some(chat) => {
             pressed(
                 SystemNotificationResponse {
-                    tag: SharedString::from(tag(&chat)),
-                    action_id: read.then(|| SharedString::from(MARK_READ)),
+                    tag: gpui_kit::SharedString::from(tag(&chat)),
+                    action_id: read.then(|| gpui_kit::SharedString::from(MARK_READ)),
                 },
                 cx,
             );

@@ -10,6 +10,10 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     /// The system hasn't asked the person yet: it asks at the device's first use.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only macOS asks per app; elsewhere access is Allowed")
+    )]
     NotAsked,
     /// The person, or a policy, said no.
     Denied,

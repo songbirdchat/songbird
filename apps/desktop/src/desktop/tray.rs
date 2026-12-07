@@ -18,6 +18,10 @@ pub enum Pick {
     /// New chat: the main window, with New chat open.
     NewChat,
     /// Quit Songbird.
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows")),
+        expect(dead_code, reason = "Linux has no tray menu to quit from (see OFFERED)")
+    )]
     Quit,
 }
 

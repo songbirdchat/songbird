@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     Action, AnyView, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FontWeight,
-    Global, Pixels, Role, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    Global, Role, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
     point, prelude::*, px, size,
 };
 use songbird_design_tokens as dt;
@@ -848,7 +848,7 @@ pub fn describe(cx: &mut App) -> String {
         let desk = cx.global::<Desk>();
         (desk.hidden, desk.chat_windows.len(), desk.prefs.clone(), desk.main)
     };
-    let place = |b: Bounds<Pixels>| {
+    let place = |b: Bounds<gpui_kit::Pixels>| {
         format!(
             "{:.0},{:.0},{:.0}x{:.0}",
             f32::from(b.origin.x),
