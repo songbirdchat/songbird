@@ -11,10 +11,10 @@ Windows VM's disk is full.** Of the 287 feature IDs in `PHX-features.md`:
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| done | 194 | driven and seen on this Mac (or on Linux), with a screenshot, a tree or a commit; 5 of them still need the owner for a part |
+| done | 195 | driven and seen on this Mac (or on Linux), with a screenshot, a tree or a commit; 5 of them still need the owner for a part |
 | decided | 38 | a D-entry says the desktop does it differently or not at all |
 | n/a | 17 | phone-only, or not something a desktop does, each with its reason |
-| open | 38 | built but not driven (21), waiting on the owner (10), the backend (4) or the core (2), not built (1) |
+| open | 37 | built but not driven (21), waiting on the owner (10), the backend (4) or the core (2) |
 
 "Done" here is stricter than in M3 and M4: it means the screen was driven on the real core and
 looked at. What is built but wasn't driven is counted open, with the reason, unless a decision
@@ -283,12 +283,10 @@ app is always a linked desktop of a test peer's account.
     join requests' second value is an age in seconds and requesters are nameless ("Someone
     new"); a Family seat can't be told pending from joined;
   - `RecoveryKey::parse` isn't exported and restore reports no stages.
-- **Desktop, still to build** (owner: the next desktop pass): call rows in the conversation
-  (MSG-40); a camera on Windows and Linux (D-0299); Escape on pushed pages (they close with Back
-  only); the group grid's right
-  tile reaching the stage's edge without its corner; the Subscription row naming the plan
-  (`plans::plan_name` is there, unused); a list row opening its list; "Linked", then Continue, at
-  the end of linking (the shell swaps the window as soon as the account appears).
+- **Desktop, still to build** (owner: the next desktop pass): a camera on Windows and Linux
+  (D-0299). Call rows, Escape on pushed pages, the grid tile's corner, the Subscription row's
+  plan, a list row opening its list and "Linked", then Continue, were built and seen after the
+  first report (see the rows).
 
 ## Not seen on screen
 
@@ -333,7 +331,7 @@ from those runs, before the areas were merged; `conversation.png`, `album.png`,
 |---|---|---|---|
 | SH-1 | Onboarding, then phone or wide shell | done | 75ad892; `shell/root.rs` (Link this device until linked, then the panes; one pane below 760 pt); `link-pin-wrong.png`, `conversation.png`, `narrow-chat.png` |
 | SH-2 | Layers over everything | done | `shell/root.rs`: palette, lock, call, sheets and menus, toasts, announcements in that order; nothing under the lock is drawn, so nothing reaches a screen reader (`lock-wait.png`); calls ring above the lock |
-| SH-3 | One push stack, no double push, re-tap pops | done | `nav::push` never pushes a key twice; choosing the destination that's showing closes its pages (0f46e38): You → Privacy → You again showed "Choose a setting." in the tree |
+| SH-3 | One push stack, no double push, re-tap pops | done | `nav::push` never pushes a key twice; choosing the destination that's showing closes its pages (0f46e38): You → Privacy → You again showed "Choose a setting." in the tree. Escape goes back as Back does: Privacy → Last seen closed one page a press, and in a narrow window chat info went back to the conversation, then the chat closed |
 | SH-4 | Info pane (third column) | done | `info/`, `nav::show_info`; third column with a close header, folded when narrow (info run); `group-info.png` |
 | SH-5 | Tabs, kept mounted, 999+ badge | done | Four destinations kept; "999+" in `design/parts.rs`; the count said once in the tab's name (84c776a); Linux tree "Destinations" (`linux-atspi-run.log`) |
 | SH-6 | Floating panes on a canvas | done | `shell/root.rs` (list, conversation with its own stack, info); every screenshot |
@@ -350,7 +348,7 @@ from those runs, before the areas were merged; `conversation.png`, `album.png`,
 |---|---|---|---|
 | SET-1 | You tab | done | 67de581, 5be3d60; profile card, presence pills with their own shapes, Set a status, the call-out, My QR code (`you-list.png`) |
 | SET-2 | Search settings and deep links | done | 67de581; 37 entries, search-only deep links included (you run) |
-| SET-3 | Row groups in order | decided | D-0296: no rows for Lists, Presence and nudges, Proxy (search leads to their pages); rows for Backups and About; Desktop and Keyboard shortcuts present. The Subscription row doesn't name the plan yet |
+| SET-3 | Row groups in order | decided | D-0296: no rows for Lists, Presence and nudges, Proxy (search leads to their pages); rows for Backups and About; Desktop and Keyboard shortcuts present. The Subscription row names the plan through `plans::plan_name` ("Subscription, Free" in the tree; Plus and Family not seen, dev accounts are free) |
 | SET-4 | Selected row wash and bar | done | `design/rows.rs` (a wash and a bar, so it reads without colour); `settings-account.png`. Top-level pages still show Back |
 | SET-5 | Profile | done | Name and about saved live, the username check and a taken name, links added, removed and refused (you run). Photo picker and the link's Copy, QR and Reset built, not driven (check by hand) |
 | SET-6 | Status sheet | done | "At work" for 4 hours, then Clear (you run) |
@@ -364,7 +362,7 @@ from those runs, before the areas were merged; `conversation.png`, `album.png`,
 | SET-14 | Notifications | done | Tone "Tweet" reached the peer; the tone lists (prefs run). Previews not heard (by hand) |
 | SET-15 | Storage and data | decided | 4707eab; manage, network usage, each chat's files (prefs run, `storage.png`). D-0296: auto-download follows the Wi-Fi column on a computer and says so |
 | SET-16 | Contacts | done | 756df75; added, edited and deleted both ways (prefs run) |
-| SET-17 | Lists | done | 19a0944; made, moved, renamed, deleted; the peer sees the order (prefs run). A list row doesn't open its list yet |
+| SET-17 | Lists | done | 19a0944; made, moved, renamed, deleted; the peer sees the order (prefs run). A list row opens Chats with that list chosen, as NSH's does (`list-opens.png`) |
 | SET-18 | Broadcast lists | done | 19a0944; both peers received the broadcast (prefs run) |
 | SET-19 | Starred messages | done | c14fc5a; opened in its chat and unstarred on every device (prefs run) |
 | SET-20 | Presence and nudges | done | Away chosen and back to Online (prefs run); per-person Nudges in info |
@@ -388,7 +386,7 @@ from those runs, before the areas were merged; `conversation.png`, `album.png`,
 | ON-11 | Who do you want to talk to? | decided | D-0208 |
 | ON-12 | Welcome back | decided | D-0208: the only way in is linking |
 | ON-13 | Restore | decided | D-0208: restore is Chat backup's on a linked desktop (BK-6) |
-| ON-14 | Link this device | done (needs owner) | 75ad892, a49b079; link code, two-step PIN, wrong PIN (`link-pin-wrong.png`); the passkey path gets NotAllowed on an unsigned app (D-0298). "Show a new code" built, not driven; "Linked, then Continue" isn't shown (the shell swaps as soon as the account appears) |
+| ON-14 | Link this device | done (needs owner) | 75ad892, a49b079; link code, two-step PIN, wrong PIN (`link-pin-wrong.png`); the passkey path gets NotAllowed on an unsigned app (D-0298). "Show a new code" built, not driven; "Linked" and Continue shown on a fresh copy linked to the peer phone, Continue opening the app (`linked-continue.png`) |
 | ON-15 | Lost key | decided | D-0208 |
 
 ## 4. Devices, safety numbers, supervision
@@ -477,7 +475,7 @@ from those runs, before the areas were merged; `conversation.png`, `album.png`,
 | CL-3 | Incoming | done | The corner card with Decline / Answer with video / Answer (`call-incoming.png`) |
 | CL-4 | Microphone explainer | open | Built, not driven: the microphone was already allowed on this Mac |
 | CL-5 | Call surface | done | The panel and the mini player (`call-mini.png`); the narrow return bar in the title band (D-0299) |
-| CL-6 | Tiles | done | The peer's video drawn, names, raised hand (`call-video.png`, `call-group-grid.png`). Our own camera's frames wait on the privacy prompt; the mic meter not seen |
+| CL-6 | Tiles | done | The peer's video drawn, names, raised hand (`call-video.png`, `call-group-grid.png`); a cropped video keeps its round corners and the speaking ring (`call-grid-corners.png`). Our own camera's frames wait on the privacy prompt; the mic meter not seen |
 | CL-7 | Controls | done | Mute (M), Camera, Share, Raise hand, Devices, More, End (`call-group-grid.png`) |
 | CL-8 | Notices | done | The lobby ("Mara Ionescu wants to join", D-0299), a raised hand (calls run) |
 | CL-9 | Verify this call | done | The Verify sheet (calls run) |
@@ -633,7 +631,7 @@ from those runs, before the areas were merged; `conversation.png`, `album.png`,
 | MSG-37 | Location | done | The card with pin and attribution (`message-kinds.png`); no tiles on the dev backend (MSG-98) |
 | MSG-38 | Sticker | done | Rich run; sound stickers built |
 | MSG-39 | View once | done | Opened once, then gone (rich run) |
-| MSG-40 | Call record | open | Not built: the conversation shows no call rows; calls are in the Calls destination's history. Desktop, next pass |
+| MSG-40 | Call record | done | The chat's calls from the call history, placed by time among the messages: missed in red with "Tap to call back", outgoing on this side with its length, Call back starting a call Mara answered (`call-rows.png`, narrow too) |
 | MSG-41 | Deleted | done | `selection.png` |
 | MSG-42 | Input capsule | done | Attach, the field, emoji, Send and mic trading places (`conversation.png`, `album.png`) |
 | MSG-43 | Drafts, typing, kept text | done | `core.set_draft` after a pause and on leaving; "Draft: …" in the list (`mention.png`); typing sent |
