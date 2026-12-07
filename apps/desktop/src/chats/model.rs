@@ -627,7 +627,7 @@ mod tests {
         let chats = vec![chat(1, "Ștefan Țurcanu"), chat(2, "Mara")];
         let found = search_chats(&chats, "stef");
         assert_eq!(found.len(), 1);
-        assert_eq!(match_range("Ștefan Țurcanu", "TUR"), Some(9..13));
+        assert_eq!(match_range("Ștefan Țurcanu", "TUR"), Some(8..12));
         assert_eq!(match_range("Mara", "x"), None);
     }
 

@@ -561,7 +561,7 @@ mod tests {
 
     use super::reaches_the_lock;
 
-    fn key(source: &str) -> Keystroke {
+    fn key(source: &'static str) -> Keystroke {
         Keystroke::parse(source).expect("a keystroke")
     }
 

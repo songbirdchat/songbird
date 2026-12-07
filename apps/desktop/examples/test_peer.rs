@@ -237,11 +237,6 @@ async fn run() {
                                 _ => Err("grouphoto <group hex> <picture file>".to_owned()),
                             }
                         }
-                        ("star", _) => match last {
-                            Some((c, author, id)) => core.set_starred(c, author, id, true)
-                                .map(|()| "starred".to_owned()).map_err(|e| e.to_string()),
-                            None => Err("nothing to star".to_owned()),
-                        },
                         ("hangup", _) => core.hang_up()
                             .map(|()| "hung up".to_owned()).map_err(|e| e.to_string()),
                         ("camera", _) => {
