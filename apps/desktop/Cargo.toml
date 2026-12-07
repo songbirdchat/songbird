@@ -48,6 +48,8 @@ songbird-calls-media = { path = "../calls-media" }
 songbird-device = { path = "../device" }
 # The voice-note recorder (D-0161): the microphone through cpal.
 songbird-recorder = { path = "../recorder" }
+# An incoming call's ringtone on the default output. Already in the tree under the recorder.
+cpal = "0.16"
 # The core's runtime is tokio; the app awaits its observables and commands from GPUI's executor.
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync", "time"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
