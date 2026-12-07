@@ -401,15 +401,16 @@ impl Conversation {
             return frame(self.request_bar(chat, l, cx));
         }
         if chat.blocked {
+            // Only the phone (the account's primary device) may unblock: the server refuses
+            // a linked device, which a desktop always is (D-0208).
             return frame(
                 bar(l)
                     .child(icon(Icon::Ban, 16., l.p.muted_foreground))
-                    .child(said_line("blocked-note", "You blocked this contact.", l))
-                    .child(
-                        button("blocked-unblock", "Unblock")
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| this.unblock(cx))),
-                    )
+                    .child(said_line(
+                        "blocked-note",
+                        "You blocked this contact. You can unblock them on your phone.",
+                        l,
+                    ))
                     .into_any_element(),
             );
         }

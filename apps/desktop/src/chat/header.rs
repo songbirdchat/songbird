@@ -305,21 +305,6 @@ impl Conversation {
         );
     }
 
-    pub(super) fn unblock(&mut self, cx: &mut Context<Self>) {
-        let chat = self.chat;
-        send(
-            cx,
-            move |core| async move { core.unblock(chat).await },
-            |done: Result<(), CoreError>, cx| match done {
-                Ok(()) => toast::show("Unblocked", cx),
-                Err(e) => {
-                    log::warn!("unblocking failed: {e}");
-                    toast::show("Couldn't unblock this contact", cx);
-                }
-            },
-        );
-    }
-
     /// Asks why, then reports the chat with its last five messages.
     pub(super) fn ask_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.chat;
@@ -952,9 +937,7 @@ fn more_items(view: &WeakEntity<Conversation>, chat: &ChatItem, nudges: bool, ma
     );
     if chat.kind == ChatKind::Direct {
         let first = first_name(&chat.title).to_owned();
-        if chat.blocked {
-            items.push(item(format!("Unblock {first}"), on(view, |this, _, cx| this.unblock(cx))).icon(Icon::Ban));
-        } else {
+        if !chat.blocked {
             items.push(
                 item(format!("Block {first}"), on(view, |this, window, cx| this.ask_block(window, cx)))
                     .icon(Icon::Ban)
