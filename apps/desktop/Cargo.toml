@@ -67,6 +67,9 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 # Symphonia decodes both in Rust, so audio that comes from other people never reaches a
 # platform decoder; cpal (above) plays the samples.
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "isomp4", "wav", "pcm"] }
+# Every emoji with its name, group and skin tones (Unicode's emoji-test.txt as a table), for
+# the picker's full, searchable set (GAP-26).
+emojis = "0.9.1"
 # Randomness for a key the system's store can't keep (Linux with no keyring): AWS-LC, as
 # everywhere in Songbird, never OpenSSL.
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
