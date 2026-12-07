@@ -50,9 +50,11 @@ struct Profile {
     /// What the name and about last said: "Saved", or why not.
     saved: Option<SharedString>,
     name_problem: Option<SharedString>,
-    username_problem: Option<SharedString>,
+    /// Why the username can't be had, and the words it was said about.
+    username_problem: Option<(String, SharedString)>,
     username_busy: bool,
-    link_problem: Option<SharedString>,
+    /// Why the link can't be added, and the words it was said about.
+    link_problem: Option<(String, SharedString)>,
     photo_busy: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -95,17 +97,23 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             cx.subscribe(&name, typed),
             cx.subscribe(&about, typed),
             cx.subscribe(&username, |this: &mut Profile, _, event: &InputEvent, cx| match event {
+                // Only new words clear the problem: the field also says Change when it
+                // merely settles what was typed (on Enter, or when it loses the focus).
                 InputEvent::Change => {
-                    this.username_problem = None;
-                    cx.notify();
+                    if stale(&this.username_problem, this.typed_username(cx)) {
+                        this.username_problem = None;
+                        cx.notify();
+                    }
                 }
                 InputEvent::PressEnter { .. } => this.claim(cx),
                 _ => {}
             }),
             cx.subscribe_in(&new_link, window, |this: &mut Profile, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    this.link_problem = None;
-                    cx.notify();
+                    if stale(&this.link_problem, this.typed_link(cx)) {
+                        this.link_problem = None;
+                        cx.notify();
+                    }
                 }
                 InputEvent::PressEnter { .. } => this.add_link(window, cx),
                 _ => {}
@@ -266,7 +274,7 @@ impl Profile {
             return;
         }
         if let Err(why) = check_username(&name) {
-            self.username_problem = Some(why.into());
+            self.username_problem = Some((name, why.into()));
             cx.notify();
             return;
         }
@@ -291,7 +299,7 @@ impl Profile {
                         toast::show("Username saved. New username link made.", cx);
                     }
                     Ok(None) => toast::show("Username saved", cx),
-                    Err(e) => this.username_problem = Some(e.to_string().into()),
+                    Err(e) => this.username_problem = Some((this.typed_username(cx), e.to_string().into())),
                 }
                 cx.notify();
             },
@@ -328,25 +336,35 @@ impl Profile {
         change_settings(cx, move |s| s.links = links, move |set, cx| {
             if let Err(e) = set {
                 let _gone = page.update(cx, |this, cx| {
-                    this.link_problem = Some(e.to_string().into());
+                    this.link_problem = Some((this.typed_link(cx), e.to_string().into()));
                     cx.notify();
                 });
             }
         });
     }
 
+    /// The link being typed, trimmed.
+    fn typed_link(&self, cx: &App) -> String {
+        self.new_link.read(cx).value().trim().to_owned()
+    }
+
     fn add_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let link = self.new_link.read(cx).value().trim().to_owned();
+        let link = self.typed_link(cx);
         if link.is_empty() {
             return;
         }
         let mut links = self.model.read(cx).settings.links.clone();
-        if links.len() >= MAX_LINKS {
-            self.link_problem = Some(format!("A profile carries at most {MAX_LINKS} links.").into());
+        let why: Option<SharedString> = if links.len() >= MAX_LINKS {
+            Some(format!("A profile carries at most {MAX_LINKS} links.").into())
         } else if !valid_link(&link) {
-            self.link_problem = Some("That isn't a link. It starts with https://".into());
+            Some("That isn't a link, like https://example.org".into())
         } else if links.contains(&link) {
-            self.link_problem = Some("That link is already on your profile.".into());
+            Some("That link is already on your profile.".into())
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            self.link_problem = Some((link, why));
         } else {
             links.push(link);
             self.set_links(links, cx);
@@ -457,7 +475,7 @@ impl Render for Profile {
                 &self.username,
                 "Username",
                 Some("People find you only with your exact username or your link. There's no search.".into()),
-                self.username_problem.clone().or_else(|| live_problem.map(Into::into)),
+                self.username_problem.clone().map(|(_, why)| why).or_else(|| live_problem.map(Into::into)),
                 l,
             ))
             .child(
@@ -633,7 +651,7 @@ impl Render for Profile {
                         &self.new_link,
                         "Add a link",
                         Some("Your website or another profile. The people who can see your about see your links.".into()),
-                        self.link_problem.clone(),
+                        self.link_problem.clone().map(|(_, why)| why),
                         l,
                     ))
                     .child(
@@ -923,4 +941,9 @@ impl Render for StatusSheet {
                     ),
             )
     }
+}
+
+/// Whether a problem no longer fits the field: its words have changed since it was said.
+fn stale(problem: &Option<(String, SharedString)>, now: String) -> bool {
+    problem.as_ref().is_some_and(|(about, _)| *about != now)
 }
