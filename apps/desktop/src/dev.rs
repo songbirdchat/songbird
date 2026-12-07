@@ -5,7 +5,8 @@
 //! With `SONGBIRD_DEV_DRIVER` naming a directory, the app reads commands appended to
 //! `<dir>/commands`, one a line, and appends what each did to `<dir>/results`:
 //!
-//! - `press <name>`: presses the first control whose accessible name starts with `<name>`,
+//! - `press <name>`: presses the first control whose accessible name is `<name>`, else the
+//!   first whose name starts with it,
 //!   through the platform's accessibility tree (so a control a screen reader can't reach
 //!   can't be pressed here either);
 //! - `click <name>`, `rclick <name>`, `dclick <name>`, `hover <name>`: the mouse, at the middle
@@ -525,10 +526,14 @@ mod platform {
         format!("focused {}", node.role)
     }
 
-    /// Presses the first pressable element whose name starts with `name`.
+    /// Presses the first pressable element named exactly `name`, else the first whose name
+    /// starts with it (an alert's "Block" is not the "Block Mara" row behind it).
     pub fn press(name: &str) -> String {
         let nodes = nodes();
-        let Some(node) = nodes.iter().find(|n| n.can_press && n.name().starts_with(name)) else {
+        let exact = nodes.iter().find(|n| n.can_press && n.name() == name);
+        let Some(node) =
+            exact.or_else(|| nodes.iter().find(|n| n.can_press && n.name().starts_with(name)))
+        else {
             return format!("nothing pressable is named {name}");
         };
         // SAFETY: the element answered that it allows accessibilityPerformPress.
