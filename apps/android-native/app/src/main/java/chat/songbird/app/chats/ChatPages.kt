@@ -1,13 +1,9 @@
 package chat.songbird.app.chats
 
-import android.Manifest
-import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
-import android.content.pm.PackageManager
-import android.hardware.biometrics.BiometricManager
-import android.hardware.biometrics.BiometricPrompt
-import android.os.Build
-import android.os.CancellationSignal
+import android.content.ContextWrapper
+import chat.songbird.app.you.DeviceAuth
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -87,8 +83,6 @@ import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
 
 /** Which chats `ChatListPage` shows. */
 enum class ChatListScope { Archived, Requests }
@@ -407,42 +401,17 @@ fun LockedChatsPage() {
 }
 
 /**
- * The device's strong biometrics (Android's own prompt, no library): offered only when the app may
- * use them (the manifest's USE_BIOMETRIC) and some are enrolled, from Android 11.
+ * The app lock's biometrics (D-0254) for locked chats too: the same Keystore key, so a fingerprint
+ * enrolled since biometric unlock was turned on opens neither; the passcode is asked instead.
  */
-// Each call checks USE_BIOMETRIC at run time first (`available`).
-@SuppressLint("MissingPermission")
 internal object Biometrics {
-    fun available(c: Context): Boolean {
-        if (Build.VERSION.SDK_INT < 30) return false
-        if (c.checkSelfPermission(Manifest.permission.USE_BIOMETRIC) != PackageManager.PERMISSION_GRANTED) return false
-        val bm = c.getSystemService(BiometricManager::class.java) ?: return false
-        return bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
-    }
+    fun available(c: Context): Boolean = DeviceAuth.available(c) && DeviceAuth.unchanged()
 
-    /** Asks for a biometric match; true when the person matched. `available` checked the permission. */
+    /** Asks for a biometric match through the app lock's key; true when the person matched. */
     suspend fun ask(c: Context, title: String): Boolean {
-        if (!available(c) || Build.VERSION.SDK_INT < 30) return false
-        return suspendCancellableCoroutine { cont ->
-            val cancel = CancellationSignal()
-            cont.invokeOnCancellation { cancel.cancel() }
-            val prompt = BiometricPrompt.Builder(c)
-                .setTitle(title)
-                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-                .setNegativeButton("Use passcode", c.mainExecutor) { _, _ -> if (cont.isActive) cont.resume(false) }
-                .build()
-            runCatching {
-                prompt.authenticate(cancel, c.mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                        if (cont.isActive) cont.resume(true)
-                    }
-
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                        if (cont.isActive) cont.resume(false)
-                    }
-                })
-            }.onFailure { if (cont.isActive) cont.resume(false) }
-        }
+        val activity = generateSequence(c) { (it as? ContextWrapper)?.baseContext }.firstOrNull { it is Activity } as? Activity
+            ?: return false
+        return DeviceAuth.match(activity, title) == DeviceAuth.Answer.Matched
     }
 }
 
