@@ -550,7 +550,10 @@ impl Render for Group {
                                             move |core| async move { core.report_group(chat, 0, 5).await },
                                             |done, cx| match done {
                                                 Ok(_) => toast::show("Reported. Thank you.", cx),
-                                                Err(e) => toast::show(e.to_string(), cx),
+                                                Err(_) => toast::show(
+                                                    "The report couldn't be sent. Try again in a while.",
+                                                    cx,
+                                                ),
                                             },
                                         );
                                     },
