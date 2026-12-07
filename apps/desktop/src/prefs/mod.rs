@@ -44,3 +44,4 @@ mod pages;
 mod parts;
 mod privacy;
 mod sound;
+mod storage;
