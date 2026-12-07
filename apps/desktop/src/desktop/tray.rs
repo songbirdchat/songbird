@@ -2,9 +2,9 @@
 //! and a menu with Open Songbird, New chat and Quit. While it shows, closing the main window
 //! keeps Songbird running there, so messages and calls still notify.
 //!
-//! macOS draws it with AppKit's NSStatusItem (GPUI has no tray). Windows' notification area
-//! and Linux's StatusNotifierItem have no implementation yet: there the icon isn't offered,
-//! and the Desktop settings page shows no switch for it.
+//! macOS draws it with AppKit's NSStatusItem (GPUI has no tray); Windows puts Songbird's icon
+//! in the notification area with the `tray-icon` crate, the unread count in its tooltip.
+//! Linux has none (see [`OFFERED`]).
 
 use gpui_kit::{App, Global, Subscription};
 
@@ -21,8 +21,15 @@ pub enum Pick {
     Quit,
 }
 
-/// Whether this system has a menu bar icon at all.
-pub const OFFERED: bool = cfg!(target_os = "macos");
+/// Whether this system has a menu bar or tray icon at all; the Desktop settings page shows
+/// its switch only then.
+///
+/// Not on Linux: stock GNOME, the most common desktop, shows no tray icons at all (a
+/// StatusNotifierItem needs a shell extension the person installs), so closing the window
+/// "to the tray" there would leave Songbird running where nobody can see or reach it. Other
+/// desktops' trays would also need GTK (libappindicator) in the app, which Songbird doesn't
+/// carry. Closing the window quits on Linux, as an app without a tray should.
+pub const OFFERED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 struct Tray {
     icon: Option<imp::Icon>,
@@ -258,13 +265,125 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+mod imp {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    use tokio::sync::mpsc::UnboundedSender;
+    use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+    use super::Pick;
+
+    /// Songbird's own icon, which the notification area shows in colour, as other apps' are.
+    const PICTURE: &[u8] = include_bytes!("../../assets/icon/songbird-512.png");
+    /// Its side in pixels: the notification area draws 16 at 100% and 32 at 200%, and Windows
+    /// scales 32 down well.
+    const SIDE: u32 = 32;
+
+    const OPEN: &str = "open";
+    const NEW_CHAT: &str = "new-chat";
+    const QUIT: &str = "quit";
+
+    /// The notification-area icon, while it shows; it leaves the notification area when
+    /// dropped (`TrayIcon`'s own Drop).
+    pub struct Icon {
+        tray: TrayIcon,
+        tooltip: RefCell<String>,
+    }
+
+    fn picture() -> Option<tray_icon::Icon> {
+        let image = image::load_from_memory_with_format(PICTURE, image::ImageFormat::Png)
+            .map_err(|e| log::warn!("the tray icon's picture: {e}"))
+            .ok()?;
+        let rgba = image.resize_exact(SIDE, SIDE, image::imageops::FilterType::Lanczos3).into_rgba8();
+        tray_icon::Icon::from_rgba(rgba.into_raw(), SIDE, SIDE)
+            .map_err(|e| log::warn!("the tray icon's picture: {e}"))
+            .ok()
+    }
+
+    impl Icon {
+        pub fn new(picks: UnboundedSender<Pick>) -> Option<Self> {
+            let menu = Menu::new();
+            let open = MenuItem::with_id(OPEN, "Open Songbird", true, None);
+            let new_chat = MenuItem::with_id(NEW_CHAT, "New chat", true, None);
+            let separator = PredefinedMenuItem::separator();
+            let quit = MenuItem::with_id(QUIT, "Quit Songbird", true, None);
+            let items: [&dyn IsMenuItem; 4] = [&open, &new_chat, &separator, &quit];
+            for item in items {
+                if let Err(e) = menu.append(item) {
+                    log::warn!("the tray icon's menu: {e}");
+                    return None;
+                }
+            }
+            // The menu's choices and the icon's clicks come on the main thread, from the
+            // notification area's window messages, which GPUI's message loop dispatches; they
+            // reach the app through the same channel as macOS's. The click handler can be set
+            // once a process (the channel is the same each time the icon comes back).
+            let from_menu = picks.clone();
+            MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+                let pick = if event.id == OPEN {
+                    Pick::Open
+                } else if event.id == NEW_CHAT {
+                    Pick::NewChat
+                } else if event.id == QUIT {
+                    Pick::Quit
+                } else {
+                    return;
+                };
+                let _sent = from_menu.send(pick);
+            })));
+            // As on Windows everywhere: a click on the icon opens the app, a right click its
+            // menu.
+            TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    let _sent = picks.send(Pick::Open);
+                }
+            }));
+            let tray = TrayIconBuilder::new()
+                .with_icon(picture()?)
+                .with_tooltip("Songbird")
+                .with_menu(Box::new(menu))
+                .with_menu_on_left_click(false)
+                .build()
+                .map_err(|e| log::warn!("the tray icon: {e}"))
+                .ok()?;
+            Some(Self { tray, tooltip: RefCell::new("Songbird".to_owned()) })
+        }
+
+        /// Windows shows no text beside a notification-area icon: the count is in `tooltip`.
+        pub fn show_count(&self, _count: u32, tooltip: &str) {
+            if let Err(e) = self.tray.set_tooltip(Some(tooltip)) {
+                log::warn!("the tray icon's tooltip: {e}");
+            }
+            tooltip.clone_into(&mut self.tooltip.borrow_mut());
+        }
+
+        #[cfg(feature = "dev-tls")]
+        pub fn title(&self) -> String {
+            String::new()
+        }
+
+        #[cfg(feature = "dev-tls")]
+        pub fn tooltip(&self) -> String {
+            self.tooltip.borrow().clone()
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp {
     use tokio::sync::mpsc::UnboundedSender;
 
     use super::Pick;
 
-    /// No icon on this system (see the module's note).
+    /// No icon on this system (see [`super::OFFERED`]).
     pub struct Icon;
 
     impl Icon {

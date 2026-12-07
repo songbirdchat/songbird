@@ -75,6 +75,12 @@ objc2-foundation = "0.3"
 # the app stays in the menu bar). Already in the tree under GPUI.
 raw-window-handle = "0.6"
 
+# Windows' notification-area icon (DT-5), which GPUI has no call for: the Tauri team's tray-icon
+# (MIT OR Apache-2.0), with its menu crate muda; on Windows only, so macOS (AppKit, above) and
+# Linux (no tray, see src/desktop/tray.rs) don't pull it in.
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = { version = "0.28.0", default-features = false }
+
 [dev-dependencies]
 # The test peer's own runtime and its `select!`.
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }

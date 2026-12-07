@@ -110,14 +110,23 @@ impl Render for DesktopSettings {
         }
         if tray::OFFERED {
             let on = shell::prefs(cx).tray;
-            let (title, switch) = if cfg!(target_os = "macos") {
-                ("Menu bar", "Show in menu bar")
+            // Linux has no switch: see `tray::OFFERED`.
+            let (title, switch, subtitle) = if cfg!(target_os = "macos") {
+                (
+                    "Menu bar",
+                    "Show in menu bar",
+                    "The feather shows your unread count. Closing the window keeps Songbird running there, so messages and calls still notify you.",
+                )
             } else {
-                ("System tray", "Show in system tray")
+                (
+                    "System tray",
+                    "Show in system tray",
+                    "Point at Songbird's icon to see your unread count. Closing the window keeps Songbird running there, so messages and calls still notify you.",
+                )
             };
             body = body.child(section_title(title, l)).child(group(
                 [row("desktop-tray", switch)
-                    .subtitle("The feather shows your unread count. Closing the window keeps Songbird running there, so messages and calls still notify you.")
+                    .subtitle(subtitle)
                     .switch(on)
                     .on_click(move |_, _, cx| shell::set_tray(!on, cx))
                     .into_any_element()],

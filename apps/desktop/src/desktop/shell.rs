@@ -600,9 +600,12 @@ fn window_closed(cx: &mut App, id: gpui_kit::WindowId) {
         desk.main = None;
         desk.hidden = false;
         desk.keeper = None;
-        // macOS keeps an app without windows running (the Dock opens the window again);
-        // Windows and Linux have no way back to it, so the app ends with its main window.
-        if !cfg!(target_os = "macos") {
+        // macOS keeps an app without windows running (the Dock opens the window again). On
+        // Windows the tray icon is the way back while it shows: the app stays connected, so
+        // messages and calls still notify, and Open Songbird opens the window again where it
+        // was (closing it rather than hiding it, as GPUI's activation on Windows doesn't show
+        // a hidden window). Without a tray icon, and on Linux, the app ends with its window.
+        if !cfg!(target_os = "macos") && !(prefs(cx).tray && tray::is_shown(cx)) {
             cx.quit();
         }
     } else if was_chat {
