@@ -45,6 +45,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -236,7 +237,7 @@ private fun GifGrid(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Mo
     var query by remember { mutableStateOf("") }
     var gifs by remember { mutableStateOf<List<GifInfo>>(emptyList()) }
     var next by remember { mutableStateOf<UInt?>(null) }
-    var phase by remember { mutableStateOf(0) } // 0 loading, 1 shown, 2 failed
+    var phase by remember { mutableIntStateOf(0) } // 0 loading, 1 shown, 2 failed
     var more by remember { mutableStateOf(false) }
     val stills = remember { mutableStateMapOf<String, ImageBitmap>() }
     val grid = rememberLazyStaggeredGridState()

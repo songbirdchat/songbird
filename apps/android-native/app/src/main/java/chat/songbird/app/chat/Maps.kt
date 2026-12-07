@@ -39,6 +39,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.net.toUri
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -437,7 +439,7 @@ fun StillMap(place: GeoPoint, modifier: Modifier = Modifier) {
 private fun openInMaps(c: Context, place: GeoPoint, label: String) {
     val ll = String.format(Locale.US, "%.6f,%.6f", place.lat, place.lon)
     val q = if (label.isEmpty()) ll else "$ll(${Uri.encode(label)})"
-    val view = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$ll?q=$q")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val view = Intent(Intent.ACTION_VIEW, "geo:$ll?q=$q".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     if (runCatching { c.startActivity(view) }.isFailure) toast("No maps app is installed to open it in.")
 }
 
@@ -450,7 +452,7 @@ fun PlaceMap(label: String, place: GeoPoint, modifier: Modifier = Modifier, onDi
     val t = sb
     val context = LocalContext.current
     var center by remember(place) { mutableStateOf(place) }
-    var zoom by remember(place) { mutableStateOf(15.0) }
+    var zoom by remember(place) { mutableDoubleStateOf(15.0) }
     Column(modifier.fillMaxSize().background(t.bg)) {
         ComposerTopBar(label.ifEmpty { "Location" }, action = onDismiss?.let { { ComposerBarAction("Done", onClick = it) } })
         SongbirdMap(center, zoom, Modifier.weight(1f).fillMaxWidth(), interactive = true, pin = place, onCenter = { center = it }, onZoom = { zoom = it })
@@ -530,7 +532,7 @@ internal fun LocationPicker(chatId: ByteArray, done: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var center by remember { mutableStateOf(lastPicked.first) }
-    var zoom by remember { mutableStateOf(lastPicked.second) }
+    var zoom by remember { mutableDoubleStateOf(lastPicked.second) }
     var locating by remember { mutableStateOf(false) }
     val kept by rememberUpdatedState(center to zoom)
     DisposableEffect(Unit) { onDispose { lastPicked = kept } }
