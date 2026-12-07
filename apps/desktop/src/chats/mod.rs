@@ -28,6 +28,13 @@ pub fn new_channel(window: &mut Window, cx: &mut App) {
     compose::new_channel(window, cx);
 }
 
+/// Shows Chats with the person's list `name` chosen, closing the pages over it (a row of
+/// Chat lists opens its list, as NSH's does).
+pub fn show_list(name: String, cx: &mut App) {
+    list::show(model::Filter::List(name), cx);
+    crate::shell::nav::set_tab(crate::shell::nav::Tab::Chats, cx);
+}
+
 /// Marks every inbox chat read (the menu's and the palette's "Mark all as read").
 pub fn mark_all_read(cx: &mut App) {
     list::mark_all_read(cx);

@@ -9,7 +9,7 @@ use gpui_kit::{
     Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{PlanLevel, PresenceChoice};
+use songbird_session::PresenceChoice;
 
 use super::Setting;
 use super::parts::{pill, presence_mark};
@@ -269,10 +269,7 @@ impl List {
             .selected(wide && self.chosen(entry, root))
             .on_click(cx.listener(move |this, _, window, cx| this.go(index, window, cx)));
         if entry.target == Target::Plans {
-            line = line.value(match self.model.read(cx).plan.level {
-                PlanLevel::Free => "Free",
-                PlanLevel::Plus => "Plus",
-            });
+            line = line.value(crate::plans::plan_name(cx));
         } else if !wide {
             line = line.chevron();
         }

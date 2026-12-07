@@ -13,7 +13,7 @@ use super::parts::{change, column, settings};
 use crate::core::model::{core, model};
 use crate::design::{
     Icon, Look, button, c, card, empty_state, field, footnote, icon_btn, icon_tile, look, overlay,
-    section_title, text, toast,
+    ring, section_title, text, toast, wash,
 };
 use crate::shell::nav;
 use crate::shell::page::page as frame;
@@ -137,7 +137,8 @@ impl Render for Lists {
                 .map(|(i, name)| {
                     let n = chats.iter().filter(|c| c.state.lists.iter().any(|x| x == name)).count();
                     let size = if n == 1 { "1 chat".to_owned() } else { format!("{n} chats") };
-                    let (up, down, rename, gone) = (name.clone(), name.clone(), name.clone(), name.clone());
+                    let (up, down, rename, gone, shown) =
+                        (name.clone(), name.clone(), name.clone(), name.clone(), name.clone());
                     div()
                         .id(("list", i))
                         .role(Role::ListItem)
@@ -151,17 +152,39 @@ impl Render for Lists {
                         .py_2()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .child(icon_tile(Icon::Layers, l))
+                        .gap_1()
                         .child(
+                            // The list's name opens it in Chats.
                             div()
+                                .id(("list-open", i))
+                                .role(Role::Button)
+                                .aria_label(SharedString::from(format!("Show {name}, {size}")))
+                                .focusable()
+                                .tab_stop(true)
+                                .focus_visible(move |s| s.shadow(ring(l)))
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| crate::chats::show_list(shown.clone(), cx))
                                 .flex_1()
                                 .min_w_0()
+                                .ml(px(-8.))
+                                .px_2()
+                                .py_1()
+                                .rounded(px(l.r.control))
+                                .hover(move |s| s.bg(wash(l.p.foreground, 0.04)))
                                 .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(text(name.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
-                                .child(text(size, dt::font::SMALL, 18., l.p.muted_foreground)),
+                                .items_center()
+                                .gap_3()
+                                .child(icon_tile(Icon::Layers, l))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(text(name.clone(), dt::font::BODY_DESKTOP, 20., l.p.foreground).truncate())
+                                        .child(text(size, dt::font::SMALL, 18., l.p.muted_foreground)),
+                                ),
                         )
                         .child(
                             icon_btn(("list-up", i), Icon::ChevronUp, format!("Move {name} up"))
