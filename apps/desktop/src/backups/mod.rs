@@ -1,10 +1,16 @@
-//! Chat backup: where it goes, how often, restore and transfer.
+//! Chat backup: where it goes, how often, the recovery key, and restoring (BK-1..6, BK-8 in
+//! the core; BK-7 is phone to phone).
 
 use gpui_kit::{App, Window};
 
 /// Opens Chat backup.
 pub fn open(window: &mut Window, cx: &mut App) {
-    pages::open(window, cx);
+    page::open(window, cx);
 }
 
-mod pages;
+mod key;
+mod page;
+mod parts;
+mod places;
+mod restore;
+mod wizard;
