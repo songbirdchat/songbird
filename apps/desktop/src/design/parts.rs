@@ -239,7 +239,7 @@ pub fn banner(
         .rounded(px(l.r.control))
         .bg(c(plate))
         .child(div().pt(px(1.)).child(icon(glyph, 16., ink)))
-        .child(text(message, dt::font::SMALL, 18., l.p.foreground).flex_1())
+        .child(text(message, dt::font::SMALL, 18., l.p.foreground).flex_1().min_w_0())
 }
 
 /// The state of a pane with nothing chosen, or a list with nothing in it (SH-7): a glyph in
