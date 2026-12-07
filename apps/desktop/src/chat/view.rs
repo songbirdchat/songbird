@@ -955,12 +955,21 @@ impl Conversation {
     /// account's last text when nothing is written, Page Up and Page Down scroll the
     /// messages, and Find searches this chat.
     fn key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A message row keeps the keyboard even while scrolled out of what is drawn, and
+        // nothing may be focused once a focused row went away: the keys are still the
+        // conversation's, and it takes the keyboard back where nothing has it.
+        let focused = window.focused(cx);
+        let lost = focused.is_none();
+        let on_row = focused.is_some_and(|f| self.message_focus.values().any(|h| *h == f));
         if window.window_handle() != self.window
-            || !self.focus.contains_focused(window, cx)
+            || !(lost || on_row || self.focus.contains_focused(window, cx))
             || overlay::is_open(window, cx)
             || !self.unlocked
         {
             return;
+        }
+        if lost {
+            window.focus(&self.focus, cx);
         }
         let keystroke = &event.keystroke;
         let mods = keystroke.modifiers;
@@ -972,8 +981,24 @@ impl Conversation {
             }
             "up" if plain && !mods.shift => self.edit_last(window, cx),
             "pageup" | "pagedown" if plain => {
-                let page = self.list.viewport_bounds().size.height * 0.85;
-                self.list.scroll_by(if keystroke.key == "pageup" { -page } else { page });
+                let height = self.list.viewport_bounds().size.height;
+                let page = height * 0.85;
+                // At the bottom the list's offset names its bottom edge (no anchor yet), and
+                // scroll_by counts from a top edge: start a viewport higher.
+                let at_end = self.list.logical_scroll_top().item_ix >= self.keys.len();
+                let distance = match (keystroke.key.as_str(), at_end) {
+                    ("pageup", true) => -(page + height),
+                    ("pageup", false) => -page,
+                    (_, true) => px(0.),
+                    _ => page,
+                };
+                if distance != px(0.) {
+                    self.list.scroll_by(distance);
+                    // scroll_to makes the new offset the list's own and stops the tail
+                    // following, which comes back at the bottom.
+                    let top = self.list.logical_scroll_top();
+                    self.list.scroll_to(top);
+                }
                 cx.notify();
                 true
             }
