@@ -1,5 +1,6 @@
 package chat.songbird.app.you
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
@@ -35,6 +36,7 @@ object DeviceAuth {
 
     /** Whether the device has a strong biometric enrolled. */
     fun available(c: Context): Boolean = when {
+        !allowed(c) -> false
         Build.VERSION.SDK_INT >= 30 ->
             c.getSystemService(BiometricManager::class.java)?.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
         Build.VERSION.SDK_INT == 29 ->
@@ -117,7 +119,15 @@ object DeviceAuth {
         return Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
     }
 
+    /** USE_BIOMETRIC is a normal permission, granted at install; checked as lint asks. */
+    private fun allowed(c: Context): Boolean =
+        c.checkSelfPermission(Manifest.permission.USE_BIOMETRIC) == PackageManager.PERMISSION_GRANTED
+
     private suspend fun prompt(a: Activity, title: String, cipher: Cipher): Answer = suspendCancellableCoroutine { cont ->
+        if (!allowed(a)) {
+            cont.resume(Answer.Refused)
+            return@suspendCancellableCoroutine
+        }
         val cancel = CancellationSignal()
         val executor = a.mainExecutor
         val prompt = BiometricPrompt.Builder(a)

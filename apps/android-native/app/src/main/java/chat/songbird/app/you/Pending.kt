@@ -2,12 +2,6 @@ package chat.songbird.app.you
 import androidx.compose.runtime.Composable
 import chat.songbird.app.core.ProfilePart
 import chat.songbird.design.Icon
-@Composable fun NotificationsPage() {}
-@Composable fun TonePage(ring: Boolean) {}
-@Composable fun StorageDataPage() {}
-@Composable fun ManageStoragePage() {}
-@Composable fun NetworkUsagePage() {}
-@Composable fun ChatStoragePage(chat: ByteArray) {}
 @Composable fun ParentalPage() {}
 @Composable fun LinkChildPage() {}
 @Composable fun ChildRulesPage() {}

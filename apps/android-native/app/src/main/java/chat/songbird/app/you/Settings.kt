@@ -157,7 +157,7 @@ fun SettingsDestination(page: SettingsPage) {
         SettingsPage.Backups -> BackupsPage()
         SettingsPage.Transfer -> TransferPage()
         // Restore is onboarding's step, which has no bar of its own: Back comes from here.
-        SettingsPage.Restore -> SettingsScaffold("", scroll = false) {
+        SettingsPage.Restore -> SettingsScaffold("Restore", scroll = false) {
             RestoreStep(finish = { Nav.pop() }, back = { Nav.pop() })
         }
         SettingsPage.Subscription -> SubscriptionPage()
