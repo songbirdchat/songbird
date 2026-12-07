@@ -520,7 +520,7 @@ impl Render for Person {
                         overlay::confirm(
                             "Clear this chat?",
                             "Messages will be removed from this device.",
-                            "Clear chat",
+                            "Clear",
                             window,
                             cx,
                             move |_, cx| {
