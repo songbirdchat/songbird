@@ -470,8 +470,15 @@ pub fn close(window: &mut Window, cx: &mut App) {
     let Some((_, palette)) = open_one(cx) else {
         return;
     };
+    let before = palette.read(cx).before.clone();
+    forget(before, window, cx);
+}
+
+/// Takes the palette away and gives the keyboard back to `before`. The palette's own
+/// listeners call this with what they hold, since the palette can't be read while it acts.
+fn forget(before: Option<FocusHandle>, window: &mut Window, cx: &mut App) {
     cx.set_global(Open(None));
-    match palette.read(cx).before.clone() {
+    match before {
         Some(before) => window.focus(&before, cx),
         None => window.blur(cx),
     }
@@ -650,7 +657,7 @@ impl Palette {
         };
         self.reveal_lit();
         if let Some(hit) = self.lit_hit() {
-            let hint = &self.pool[hit.entry].hint;
+            let hint = said_hint(&self.pool[hit.entry]);
             let title = self.title_of(hit);
             let spoken = if hint.is_empty() { title } else { format!("{title}, {hint}") };
             announce::say(spoken, cx);
@@ -662,7 +669,7 @@ impl Palette {
         let Some(target) = self.lit_hit().map(|hit| self.pool[hit.entry].target.clone()) else {
             return;
         };
-        close(window, cx);
+        forget(self.before.clone(), window, cx);
         open(target, window, cx);
     }
 
@@ -713,10 +720,11 @@ impl Palette {
             })
             .into_iter()
             .collect();
-        let spoken: SharedString = if entry.hint.is_empty() {
+        let hint = said_hint(entry);
+        let spoken: SharedString = if hint.is_empty() {
             title.clone().into()
         } else {
-            format!("{title}, {}", entry.hint).into()
+            format!("{title}, {hint}").into()
         };
         div()
             .id(("palette-row", at))
@@ -768,6 +776,14 @@ impl Palette {
                 )
             })
             .into_any_element()
+    }
+}
+
+/// A row's hint as a screen reader says it: a shortcut in words ("Command N").
+fn said_hint(entry: &Entry) -> String {
+    match &entry.target {
+        Target::Run(command) => keys::key_of(*command).map(super::settings::spoken).unwrap_or_default(),
+        _ => entry.hint.clone(),
     }
 }
 

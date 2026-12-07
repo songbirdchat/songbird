@@ -10,7 +10,8 @@
 //! - `desk tray <open|new-chat>`: chooses an item of the menu bar icon's menu;
 //! - `desk notice <title>` / `desk notice-read <title>`: presses the last notification shown
 //!   for that chat, or its Mark as read button;
-//! - `desk close`: the main window's close button; `desk reopen`: the Dock icon;
+//! - `desk close`: the main window's close button (`desk close chat`: a chat window's);
+//!   `desk reopen`: the Dock icon;
 //! - `desk window <main|chat>`: which window the driver draws, shoots and types into;
 //! - `desk login <on|off>`: the Open at login switch, without the page;
 //! - `desk state`: the windows, the tray, the badge, the notices, the login item.
@@ -48,6 +49,16 @@ pub fn run(command: &str, rest: &str, cx: &mut App) -> String {
         }
         "notice" => notify::press_last(rest, false, cx),
         "notice-read" => notify::press_last(rest, true, cx),
+        "close" if rest == "chat" => match shell::chat_window(cx) {
+            // A chat window's close button.
+            Some(window) => window
+                .update(cx, |_, window, cx| {
+                    crate::design::overlay::forget(window, cx);
+                    window.remove_window();
+                })
+                .map_or_else(|e| e.to_string(), |()| "closed".to_owned()),
+            None => "no chat window".to_owned(),
+        },
         "close" => shell::close_main(cx),
         "reopen" => {
             shell::show_main_window(cx);
