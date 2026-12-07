@@ -259,14 +259,12 @@ struct MainShell: View {
                                 EmptyPane(tab: tab)
                                     .navigationDestination(for: Route.self) { destination($0) }
                             }
-                            // The info pane (SH-4): iOS's own third column, beside the page.
-                            .inspector(isPresented: infoShown(tab)) {
-                                if let chat = nav.info {
-                                    InfoPane(chatId: chat).inspectorColumnWidth(320)
-                                }
-                            }
                         }
                         .navigationSplitViewStyle(.balanced)
+                        // The info pane (SH-4): iOS's own third column, beside the page.
+                        .inspector(isPresented: infoShown(tab)) {
+                            InfoPane(chatId: nav.info).inspectorColumnWidth(320)
+                        }
                     } else {
                         NavigationStack(path: nav.path(tab)) {
                             root(tab)
@@ -480,19 +478,22 @@ private struct YourLinkCard: View {
 
 /// The info pane (SH-4): a chat's or a space's info in the third column, under a header that
 /// closes it instead of going back. What it opens goes on the page's stack, beside it.
+/// Built while closed too (`chatId` nil), so the column keeps one identity as it opens.
 private struct InfoPane: View {
-    let chatId: Data
+    let chatId: Data?
     @Environment(\.sb) private var sb
 
     var body: some View {
         NavigationStack {
-            ChatInfoScreen(chatId: chatId)
-                .id(chatId)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        IconButton(.close, "Close info", size: 20) { Nav.shared.closeInfo() }
+            if let chatId {
+                ChatInfoScreen(chatId: chatId)
+                    .id(chatId)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            IconButton(.close, "Close info", size: 20) { Nav.shared.closeInfo() }
+                        }
                     }
-                }
+            }
         }
         .background(sb.bg)
     }

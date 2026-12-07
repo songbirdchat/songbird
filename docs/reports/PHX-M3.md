@@ -106,6 +106,11 @@ Screenshots: `docs/reports/PHX-M3/` (`conversation-quote-reaction.png`, `compose
   with the red End button glowing through (9bfbdc0).
 - The Spaces badge covered a space's initials, and the space page used a round avatar instead
   of the rounded-square mark (463820a, D-0248).
+- On the iPad, opening the info pane showed nothing and emptied the conversation. The inspector
+  sat on the detail stack, which SwiftUI rebuilt without presenting it, and the old
+  conversation's `closeChat` ran after the new one's `openChat`. The inspector now sits on the
+  split view, and a conversation closes the core's chat window only while it still holds it
+  (`ChatWindow` in Conversation.swift).
 
 Found, not fixed: `songbird-admin ca init-intermediate --out <root dir>` truncates `root.crt`.
 
@@ -146,6 +151,8 @@ call back, send a camera and make a group and a space:
   The dots after "You" are the microphone level;
 - group sender names (`group-sender-names.png`);
 - the space mark and View all (`spaces-tab.png`, `space-page.png`).
+- the iPad's info pane beside a conversation, and folded onto the stack in portrait
+  (`ipad-info-pane.png`, `ipad-info-folded.png`).
 
 Simulator notes: CallKit ends every incoming call it is told about on the simulator, so
 incoming calls ring in-app there. On a phone, CallKit's own screen shows. Location cards show
@@ -167,7 +174,7 @@ device*.
 | SH-1 | Onboarding, then phone or wide shell | done | ea2a7c7; `Features/Shell/MainShell.swift` (onboarded gate in `App/SongbirdApp.swift`; wide at 900pt = `NavigationSplitView`) |
 | SH-2 | Layers over everything | done | `Design/TopWindow.swift` (toast window above sheets; shield window with lock screen and privacy cover; app hidden from VoiceOver while locked), `CallLayer` overlay in MainShell. The jump-to palette is desktop (DT-9) |
 | SH-3 | One push stack, no double push, re-tap pops | done | 3e23846: choosing the tab that is showing takes it back to its first page (MainShell.swift `selection`); `Nav.push` skips a route equal to the top, so nothing is pushed twice |
-| SH-4 | Info pane (third column) | decided (unverified on screen: the iPad simulator check waits) | D-0261: iOS's inspector column, 320pt, from 1104pt wide (NSH's sum). `Nav.showInfo` toggles it from the same header, `foldInfo` moves it onto the stack when the window narrows, another chat, space or tab closes it, and its header closes it (`InfoPane` in MainShell.swift). iPhone and narrow iPad: the pushed page, as before |
+| SH-4 | Info pane (third column) | decided | D-0261: iOS's inspector column, 320pt, from 1104pt wide (NSH's sum). `Nav.showInfo` toggles it from the same header, `foldInfo` moves it onto the stack when the window narrows, another chat, space or tab closes it, and its header closes it (`InfoPane` in MainShell.swift). iPhone and narrow iPad: the pushed page, as before. Seen on the iPad Pro 13-inch simulator: opens, toggles and closes in landscape, folds onto the stack in portrait (`ipad-info-pane.png`, `ipad-info-folded.png`) |
 | SH-5 | Tabs, kept mounted, 999+ badge, SF Symbols | done | ea2a7c7, e49160b, a8e31ef; MainShell.swift `badge()` ("999+"), `TabView` with four `NavigationStack`s |
 | SH-6 | Floating panes on a canvas | n/a | [desktop] DT shell. iPad uses a list + pane split instead (MainShell.swift) |
 | SH-7 | Empty-pane states | n/a | [desktop]. iPad mirrors it anyway: `EmptyPane` in MainShell.swift ("Songbird for desktop", "Choose a space or a channel.", "Choose a setting.") |

@@ -100,6 +100,13 @@ final class ConversationState {
     }
 }
 
+/// Which conversation on screen holds the core's one chat window. A conversation SwiftUI
+/// rebuilds in place appears again before the old copy disappears, so the old copy closes the
+/// window only while it's still the one holding it, or it would shut the new copy's.
+@MainActor enum ChatWindow {
+    static var holder: UUID?
+}
+
 /// The conversation (MSG-10..40): the header, the messages, and the composer or what replaces
 /// it (a request's answers, a blocked chat, a channel only admins write in).
 struct ConversationScreen: View {
@@ -117,6 +124,8 @@ struct ConversationScreen: View {
     @State private var checkingSafety = false
     @State private var pinnedList = false
     @State private var actions = MessageActions()
+    /// This copy's claim on the core's one chat window (see `ChatWindow`).
+    @State private var claim = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sb) private var sb
     @Environment(\.scenePhase) private var phase
@@ -177,7 +186,12 @@ struct ConversationScreen: View {
         .onChange(of: Nav.shared.searchFor) { _, wanted in
             if wanted == chatId, Nav.shared.takeSearch(for: chatId) { state.searching = true }
         }
-        .onDisappear { try? model.core?.closeChat() }
+        .onAppear { ChatWindow.holder = claim }
+        .onDisappear {
+            guard ChatWindow.holder == claim else { return }
+            ChatWindow.holder = nil
+            try? model.core?.closeChat()
+        }
         .modifier(Shake(amount: shaking ? 1 : 0))
         .onChange(of: model.nudge?.at) { _, _ in
             // Under Reduce Motion the buzz carries it, without the swing.
