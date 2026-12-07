@@ -223,9 +223,13 @@ pub fn labelled_field(
                 .text_color(c(l.p.muted_foreground))
                 .child(label.clone()),
         )
-        .child(field(state, label, l))
+        .child(field(state, label.clone(), l))
         .children(note.map(|note| {
+            // Its own node, so a screen reader reads the hint and, above all, the problem.
             div()
+                .id(SharedString::from(format!("{label} note")))
+                .role(Role::Label)
+                .aria_label(note.clone())
                 .text_size(px(dt::font::SMALL))
                 .line_height(px(18.))
                 .text_color(c(ink))
