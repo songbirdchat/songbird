@@ -1173,6 +1173,7 @@ impl ScreenShare {
 }
 
 /// Screen frames per second.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const SCREEN_FPS: u64 = 15;
 
 /// Captures the screen on its own thread (the capturer is not `Send`) until `stop`, converting
