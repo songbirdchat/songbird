@@ -6,9 +6,6 @@ import chat.songbird.design.Icon
 @Composable fun AccountSecurityPage() {}
 @Composable fun AccountInfoPage() {}
 @Composable fun InactivityPage() {}
-@Composable fun AppLockPage() {}
-@Composable fun SetPasscodePage() {}
-@Composable fun TurnOffAppLockPage() {}
 @Composable fun PrivacyPage() {}
 @Composable fun LastSeenPage() {}
 @Composable fun AudiencePage(part: ProfilePart) {}
@@ -36,8 +33,4 @@ import chat.songbird.design.Icon
 @Composable fun ProxyPage(prefill: String) {}
 @Composable fun LinkedDevicesPage(scanned: String?) {}
 @Composable fun ServerConnectionPage() {}
-@Composable fun LockScreen() {}
-@Composable fun LockHero(icon: Icon) {}
 @Composable fun ServerChoiceStep(done: () -> Unit) {}
-@Composable fun PasscodePad(code: String, onCode: (String) -> Unit, shakes: Int = 0, problem: Boolean = false, disabled: Boolean = false) {}
-@Composable fun PadTextKey(title: String, action: () -> Unit) {}
