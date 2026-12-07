@@ -21,8 +21,14 @@ use crate::shell::nav;
 /// The id of a message notification's Mark as read button.
 const MARK_READ: &str = "mark-read";
 
+/// A chat's message tone sounds once in this long: an album's photos each bring a notice, and
+/// the newest replaces the banner, but one album is one chirp.
+const TONE_GAP: std::time::Duration = std::time::Duration::from_secs(2);
+
 struct Notices {
     badge: Option<u32>,
+    /// The chat whose tone sounded last, and when.
+    last_tone: Option<([u8; 16], std::time::Instant)>,
     /// Every notice shown since the app started, for the development driver.
     #[cfg(feature = "dev-tls")]
     shown: Vec<Notice>,
@@ -43,6 +49,7 @@ pub fn install(cx: &mut App) {
     ];
     cx.set_global(Notices {
         badge: None,
+        last_tone: None,
         #[cfg(feature = "dev-tls")]
         shown: Vec::new(),
         _subscriptions: subscriptions,
@@ -83,7 +90,15 @@ fn show(notice: &Notice, cx: &mut App) {
     });
     // A call rings with the call's own sound; a message or a reaction gets the message tone.
     if !notice.silent && notice.kind != NoticeKind::Call {
-        sound::play(&notice.tone);
+        let now = std::time::Instant::now();
+        let notices = cx.global_mut::<Notices>();
+        let again = notices
+            .last_tone
+            .is_some_and(|(chat, at)| chat == notice.chat && now.duration_since(at) < TONE_GAP);
+        if !again {
+            notices.last_tone = Some((notice.chat, now));
+            sound::play(&notice.tone);
+        }
     }
     #[cfg(feature = "dev-tls")]
     cx.global_mut::<Notices>().shown.push(notice.clone());

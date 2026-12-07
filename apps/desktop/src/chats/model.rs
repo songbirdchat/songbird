@@ -180,7 +180,7 @@ pub fn preview(chat: &ChatItem, typing: bool, open: bool) -> Preview {
     };
     Preview::Message {
         prefix,
-        text: chat.preview.clone(),
+        text: crate::chat::plain(&chat.preview),
     }
 }
 

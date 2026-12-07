@@ -21,6 +21,12 @@ pub fn install(cx: &mut App) {
     crate::rich::on_insert(|chat, emoji, window, cx| view::insert_text(chat, emoji, window, cx), cx);
 }
 
+/// `text` as it reads, without its emphasis markers (a chat list's preview).
+#[must_use]
+pub fn plain(text: &str) -> String {
+    words::plain(text)
+}
+
 /// `chat` became the open chat: the core's conversation follows it.
 pub fn opened(chat: [u8; 16], cx: &mut App) {
     view::opened(chat, cx);
