@@ -6,7 +6,6 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import chat.songbird.app.chat.BubbleInk
 import chat.songbird.app.chat.ChatWallpaper
 import chat.songbird.app.core.AppModel
@@ -206,7 +206,7 @@ fun ChatsSettingsPage() {
 /** Storage access refused (Android 8 and 9): the switch stays off, and the app's settings are a tap away. */
 private fun noGallery(c: Context) {
     toast("Songbird isn't allowed to save to your gallery.", "Settings") {
-        c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${c.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${c.packageName}".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 

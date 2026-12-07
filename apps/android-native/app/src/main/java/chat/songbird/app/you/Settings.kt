@@ -103,6 +103,11 @@ object SettingsIndex {
         SettingsEntry("Starred messages", "saved favourite star", Icon.Star) { Nav.push(Route.Starred) },
         SettingsEntry("Profile", "name photo about username link qr status", Icon.User) { push(SettingsPage.Profile) },
         SettingsEntry("Status", "custom status emoji away meeting", Icon.Smile) { push(SettingsPage.Profile) },
+        // Search-only deep links (SET-2): each opens the page the setting is on.
+        SettingsEntry("Read receipts", "privacy read seen ticks blue", Icon.Check) { push(SettingsPage.Privacy) },
+        SettingsEntry("Theme", "appearance dark light mode high contrast", Icon.Palette) { push(SettingsPage.Appearance) },
+        SettingsEntry("Wallpaper", "chats background chat theme", Icon.Image) { push(SettingsPage.Chats) },
+        SettingsEntry("Chat backup", "backups backup restore recovery key", Icon.Cloud) { push(SettingsPage.Backups) },
     )
 
     fun entry(title: String): SettingsEntry? = entries.firstOrNull { it.title == title }

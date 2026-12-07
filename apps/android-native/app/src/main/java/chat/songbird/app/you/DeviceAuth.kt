@@ -9,6 +9,7 @@ import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
+import androidx.annotation.RequiresApi
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -66,6 +67,7 @@ object DeviceAuth {
      * the phone. Answers Matched only after that match.
      */
     suspend fun enroll(a: Activity, title: String): Answer {
+        if (Build.VERSION.SDK_INT < 28) return Answer.Refused
         forget()
         val cipher = runCatching {
             val spec = KeyGenParameterSpec.Builder(KEY, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -90,6 +92,7 @@ object DeviceAuth {
      * made (the passcode is needed then), else the prompt's answer.
      */
     suspend fun match(a: Activity, title: String): Answer {
+        if (Build.VERSION.SDK_INT < 28) return Answer.Refused
         val cipher = try {
             cipher() ?: return Answer.Changed
         } catch (e: KeyPermanentlyInvalidatedException) {
@@ -120,9 +123,10 @@ object DeviceAuth {
     }
 
     /** USE_BIOMETRIC is a normal permission, granted at install; checked as lint asks. */
-    private fun allowed(c: Context): Boolean =
+    private fun allowed(c: Context): Boolean = Build.VERSION.SDK_INT >= 28 &&
         c.checkSelfPermission(Manifest.permission.USE_BIOMETRIC) == PackageManager.PERMISSION_GRANTED
 
+    @RequiresApi(28)
     private suspend fun prompt(a: Activity, title: String, cipher: Cipher): Answer = suspendCancellableCoroutine { cont ->
         if (!allowed(a)) {
             cont.resume(Answer.Refused)

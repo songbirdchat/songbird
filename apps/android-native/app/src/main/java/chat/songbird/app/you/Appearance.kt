@@ -32,6 +32,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.core.content.res.ResourcesCompat
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -210,12 +212,12 @@ private fun AppIconPicker() {
 @Composable
 private fun IconTile(icon: AppIcons.Choice, selected: Boolean, locked: Boolean, onClick: () -> Unit) {
     val t = sb
-    val context = LocalContext.current
+    val resources = LocalResources.current
     // The adaptive icon as the launcher shows it: its 108dp canvas drawn larger and the middle
     // 72dp kept, the part a launcher's mask leaves.
-    val image = remember(icon.res) {
+    val image = remember(icon.res, resources) {
         runCatching {
-            val d = context.getDrawable(icon.res) ?: return@runCatching null
+            val d = ResourcesCompat.getDrawable(resources, icon.res, null) ?: return@runCatching null
             val full = d.toBitmap(252, 252)
             android.graphics.Bitmap.createBitmap(full, 42, 42, 168, 168).asImageBitmap()
         }.getOrNull()
