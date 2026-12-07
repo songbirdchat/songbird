@@ -7,7 +7,6 @@ import androidx.compose.runtime.Composable
 enum class ChatListScope { Archived, Requests }
 enum class GroupKind { Community, Channel }
 
-@Composable fun ChatsTab() {}
 @Composable fun ChatListPage(scope: ChatListScope) {}
 @Composable fun LockedChatsPage() {}
 @Composable fun ChatListsPage() {}
