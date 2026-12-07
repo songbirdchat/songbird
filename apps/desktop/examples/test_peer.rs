@@ -23,6 +23,7 @@
 //! location                    a place
 //! poll <question>|<a>|<b>     a poll
 //! nudge                       a nudge
+//! unblock                     unblocks the chat found (only a primary device may)
 //! group <title>               a group with the chat's account, with three messages
 //! space <title>               a space holding the last group made
 //! call voice|video            ring the chat's account
@@ -393,6 +394,8 @@ async fn run() {
                             core.send_poll(c, question, parts.collect(), false).await
                                 .map(|_| "sent a poll".to_owned()).map_err(|e| e.to_string())
                         }
+                        ("unblock", Some(c)) => core.unblock(c).await
+                            .map(|()| "unblocked".to_owned()).map_err(|e| e.to_string()),
                         ("nudge", Some(c)) => core.nudge(c).await
                             .map(|_| "nudged".to_owned()).map_err(|e| e.to_string()),
                         ("group", Some(c)) => match core.create_group(rest.to_owned(), std::iter::once(c).chain(members.drain(..)).collect()).await {
