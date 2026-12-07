@@ -58,4 +58,6 @@ mod pages;
 mod parts;
 mod privacy;
 mod sound;
+mod starred;
 mod storage;
+mod whatsapp;
