@@ -10,7 +10,8 @@
 //!   can't be pressed here either);
 //! - `click <name>`, `rclick <name>`, `dclick <name>`, `hover <name>`: the mouse, at the middle
 //!   of the first element with that name (a right click opens a context menu); `clickat <x>
-//!   <y>` and `rclickat <x> <y>` at a point of the window;
+//!   <y>` and `rclickat <x> <y>` at a point of the window; `scroll <x> <y> <points>` turns
+//!   the wheel there (a positive number goes down the page);
 //! - `focus <name>`: gives that control the keyboard, as a screen reader would;
 //! - `files <path>…`: sends those files to the open chat, as a drop on the window does;
 //! - `key <keystroke>`: a key as GPUI writes it (`cmd-k`, `enter`, `escape`, `shift-tab`);
@@ -33,7 +34,8 @@ use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point, point, px, size,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, point, px, size,
 };
 
 use crate::core::model::model;
@@ -219,6 +221,34 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
                     cx,
                 ),
                 _ => format!("{verb} <x> <y>"),
+            }
+        }
+        "scroll" => {
+            let mut parts = rest.split_whitespace().filter_map(|p| p.parse::<f32>().ok());
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(x), Some(y), Some(down)) => {
+                    let at = point(px(x), px(y));
+                    let done = window.update(cx, |_, window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: at,
+                                pressed_button: None,
+                                modifiers: Modifiers::default(),
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            PlatformInput::Scroll(ScrollEvent {
+                                position: at,
+                                delta: ScrollDelta::Pixels(point(px(0.), px(-down))),
+                                ..ScrollEvent::default()
+                            }),
+                            cx,
+                        );
+                    });
+                    done.map_or_else(|e| e.to_string(), |()| format!("scrolled {down:.0} at {x:.0},{y:.0}"))
+                }
+                _ => "scroll <x> <y> <points down>".to_owned(),
             }
         }
         "files" => {
