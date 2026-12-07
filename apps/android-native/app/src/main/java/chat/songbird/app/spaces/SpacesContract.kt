@@ -1,4 +1,5 @@
-// TEMPORARY: replaced by the groups and spaces area.
+// CONTRACT STUB: the signatures other areas call. The owning area replaces this file with the
+// real screens, keeping these signatures (parameters with defaults may be added).
 package chat.songbird.app.spaces
 
 import androidx.compose.runtime.Composable

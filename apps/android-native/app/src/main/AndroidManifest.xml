@@ -123,6 +123,15 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Files opened in, or shared with, other apps (written to the cache, swept at start). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="chat.songbird.app.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/files" />
+        </provider>
+
         <!-- UnifiedPush (D-0176): the user's distributor wakes Songbird; no Google services. -->
         <service
             android:name=".core.SongbirdPushService"
