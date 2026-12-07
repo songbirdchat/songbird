@@ -420,12 +420,7 @@ fun LocationCard(label: String, lat: Double, lon: Double, ink: Color, modifier: 
         Dialog({ open = false }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             ToastScope {
                 Box(Modifier.fillMaxSize().background(sb.bg)) {
-                    PlaceMap(label, GeoPoint(lat, lon), Modifier.fillMaxSize())
-                    IconButton(
-                        Icon.Close, "Close", { open = false },
-                        Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp),
-                        filled = true,
-                    )
+                    PlaceMap(label, GeoPoint(lat, lon), Modifier.fillMaxSize(), onDismiss = { open = false })
                 }
             }
         }

@@ -163,7 +163,7 @@ internal fun ChatInfoPage(key: String, chatId: ByteArray) {
     when (key) {
         ChatInfoKeys.THEME -> ChatThemePage(chatId, onBack = { nav?.pop() })
         ChatInfoKeys.SCENE -> ChatScenePage(chatId, onBack = { nav?.pop() })
-        ChatInfoKeys.STARRED -> StarredPage(chatId)
+        ChatInfoKeys.STARRED -> StarredPage(chatId, onBack = { nav?.pop() })
         else -> {}
     }
 }

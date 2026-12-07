@@ -98,7 +98,8 @@ fun MainShell() {
                     holder.SaveableStateProvider(tab.name) { TabStack(tab) }
                 }
             }
-            if (!wide) Bar()
+            // A conversation takes the whole height, as iOS hides its tab bar there.
+            if (!wide && Nav.path(Nav.tab).lastOrNull() !is Route.Chat) Bar()
         }
         CallLayer()
         SecurityAlertLayer()
