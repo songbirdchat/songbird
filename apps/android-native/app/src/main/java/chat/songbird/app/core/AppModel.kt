@@ -1,0 +1,640 @@
+package chat.songbird.app.core
+
+import chat.songbird.design.toast
+import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import chat.songbird.app.KeystoreVault
+import chat.songbird.app.calls.CallCenter
+import chat.songbird.app.calls.CallVideo
+import chat.songbird.app.you.Shield
+import chat.songbird.core.AccountInfo
+import chat.songbird.core.AppSettings
+import chat.songbird.core.BackupState
+import chat.songbird.core.CallEntry
+import chat.songbird.core.CallInfo
+import chat.songbird.core.ChatEntry
+import chat.songbird.core.Contact
+import chat.songbird.core.ContactPresence
+import chat.songbird.core.ConversationView
+import chat.songbird.core.CoreConfig
+import chat.songbird.core.CoreEvent
+import chat.songbird.core.CoreFailure
+import chat.songbird.core.CoreState
+import chat.songbird.core.LinkState
+import chat.songbird.core.Person
+import chat.songbird.core.PlanInfo
+import chat.songbird.core.PresenceChoice
+import chat.songbird.core.Profile
+import chat.songbird.core.SecurityAlert
+import chat.songbird.core.SongbirdCore
+import chat.songbird.core.StartFailure
+import chat.songbird.core.TransferStage
+import chat.songbird.core.UploadEntry
+import chat.songbird.core.accounts
+import chat.songbird.core.backupStates
+import chat.songbird.core.callHistories
+import chat.songbird.core.calls
+import chat.songbird.core.chatLists
+import chat.songbird.core.contactLists
+import chat.songbird.core.contactPresences
+import chat.songbird.core.conversations
+import chat.songbird.core.events
+import chat.songbird.core.keyLogStates
+import chat.songbird.core.links
+import chat.songbird.core.planStates
+import chat.songbird.core.presenceChanges
+import chat.songbird.core.profiles
+import chat.songbird.core.settingsChanges
+import chat.songbird.core.states
+import chat.songbird.core.syncProblems
+import chat.songbird.core.transferStages
+import chat.songbird.core.uploadLists
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.TimeZone
+
+/** A byte id as a map key (ByteArray compares by identity). */
+@JvmInline
+value class Id(val hex: String) {
+    val bytes: ByteArray get() = hex.hexBytes()
+    companion object {
+        fun of(b: ByteArray) = Id(b.hex())
+    }
+}
+
+fun ByteArray.hex(): String = joinToString("") { "%02x".format(it) }
+
+fun String.hexBytes(): ByteArray {
+    require(length % 2 == 0)
+    return ByteArray(length / 2) { i -> substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+}
+
+/** Whether two ids are the same bytes. */
+infix fun ByteArray?.sameAs(other: ByteArray?): Boolean =
+    if (this == null || other == null) this == null && other == null else contentEquals(other)
+
+/**
+ * The one core of the process (D-0190) and its state for Compose. Started by the Application at
+ * process start, with or without a screen. Every core stream has a single reader (BoltFFI), and
+ * that reader is here: screens read these properties, never the streams.
+ */
+object AppModel {
+    lateinit var app: Application
+        private set
+
+    /** The main-thread scope every reader and command runs in. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    // The core's state.
+    var state by mutableStateOf<CoreState>(CoreState.Starting); private set
+    var startFailure by mutableStateOf<String?>(null); private set
+    /** The core is starting again (`restart`): the screens stay while it does. */
+    var restarting by mutableStateOf(false); private set
+    var account by mutableStateOf<AccountInfo?>(null); private set
+    var link by mutableStateOf<LinkState>(LinkState.Off); private set
+    var call by mutableStateOf<CallInfo?>(null); private set
+    var chats by mutableStateOf<List<ChatEntry>>(emptyList()); private set
+    var conversation by mutableStateOf(ConversationView(null, emptyList(), emptyList())); private set
+    var settings by mutableStateOf<AppSettings?>(null); private set
+    var profile by mutableStateOf(Profile("", "", "", "", 0uL, null, ByteArray(0))); private set
+    var contacts by mutableStateOf<List<Contact>>(emptyList()); private set
+    var syncProblem by mutableStateOf<String?>(null); private set
+    var callHistory by mutableStateOf<List<CallEntry>>(emptyList()); private set
+    var keyLogForked by mutableStateOf(false); private set
+    var uploads by mutableStateOf<List<UploadEntry>>(emptyList()); private set
+    var backup by mutableStateOf<BackupState?>(null); private set
+    var transfer by mutableStateOf<TransferStage?>(null); private set
+    var plan by mutableStateOf<PlanInfo?>(null); private set
+    /** What the user chose for themselves: online, away, busy, invisible. */
+    var presence by mutableStateOf(PresenceChoice.ONLINE); private set
+    /** The contacts' presence as their apps last said. */
+    val contactPresence = mutableStateMapOf<Id, ContactPresence>()
+
+    /** Who is typing, by chat, with when it started (elapsed realtime, ms). */
+    val typing = mutableStateMapOf<Id, Long>()
+    private val typists = mutableMapOf<Id, Id>()
+    /** A security alert to show at once (SH-2 layer), cleared once seen. */
+    var securityAlert by mutableStateOf<SecurityAlert?>(null)
+    /** The latest nudge: who, and when (the open chat with them shakes; MSG-8). */
+    var nudge by mutableStateOf<Pair<Id, Long>?>(null); private set
+    /** A chat a notification asked to open. */
+    var openRequest by mutableStateOf<ByteArray?>(null)
+    /** A Songbird link to follow (a scanned code, a tapped link): the shell opens what it names. */
+    var pendingLink by mutableStateOf<String?>(null)
+    /** Photos opened, by account, with the object they came from. */
+    val photos = mutableStateMapOf<Id, Pair<String, Bitmap>>()
+    /** Accounts this device has looked up, by id. */
+    val people = mutableStateMapOf<Id, Person>()
+    /** The app is in front. */
+    var inFront by mutableStateOf(false); private set
+
+    private var bump by mutableIntStateOf(0)
+
+    /** Onboarding finished on this device (the recovery key and the rest were shown). */
+    var onboarded: Boolean
+        get() {
+            bump
+            return prefs.getBoolean("onboarded", false) && account != null
+        }
+        set(value) {
+            prefs.edit().putBoolean("onboarded", value).apply()
+            bump++
+        }
+
+    var core: SongbirdCore? = null
+        private set
+    private val readers = mutableListOf<Job>()
+    private val asking = mutableSetOf<Id>()
+    private val fetchingPhoto = mutableSetOf<Id>()
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+
+    val prefs get() = app.getSharedPreferences("songbird", Context.MODE_PRIVATE)
+
+    val ready get() = state is CoreState.Ready
+    val me get() = account?.id
+
+    /** Starts the core once; later calls do nothing. */
+    fun start(application: Application) {
+        app = application
+        if (core != null || startFailure != null) return
+        try {
+            boot()
+        } catch (e: Exception) {
+            startFailure = e.describe()
+        }
+    }
+
+    /**
+     * Starts the core again, so a change to how it connects (the proxy) takes effect. Never during
+     * a call, which would drop. Throws what stopped the new core starting; the screens stay, with
+     * no core, until the caller starts one that works.
+     */
+    suspend fun restart() {
+        if (call != null) throw StartFailure.Config("a call is on")
+        readers.forEach { it.cancel() }
+        readers.clear()
+        stopWatchingNetwork()
+        CallVideo.stop()
+        restarting = true
+        core?.stop()
+        core?.close()
+        core = null
+        // A command still finishing holds the old core for a moment; the new one starts once
+        // that one lets go.
+        var attempt = 0
+        while (true) {
+            try {
+                boot()
+                return
+            } catch (e: StartFailure.AlreadyRunning) {
+                if (attempt >= 8) throw e
+                attempt++
+                delay(250)
+            }
+        }
+    }
+
+    /** The core couldn't start through the proxy: connect directly instead, as the person chose. */
+    fun startWithoutProxy() {
+        ProxySetting.set(null)
+        startFailure = null
+        restarting = false
+        start(app)
+    }
+
+    /** No core could start again: the failure screen says why. */
+    fun failedToStart(e: Throwable) {
+        restarting = false
+        startFailure = e.describe()
+    }
+
+    private fun boot() {
+        val core = SongbirdCore(KeystoreVault(app), config())
+        this.core = core
+        state = core.state()
+        val known = core.account()
+        if (known != null || !restarting) account = known
+        link = core.link()
+        read(core.states()) { s ->
+            state = s
+            if (s !is CoreState.Starting) restarting = false
+            when (s) {
+                is CoreState.Ready -> {
+                    Shield.coreReady()
+                    sendUtcOffset()
+                }
+                is CoreState.Failed, is CoreState.Stopped -> Shield.noCore()
+                else -> {}
+            }
+        }
+        read(core.accounts()) { a ->
+            // Starting again, the account reads as none until the store is open.
+            if (a.account == null && restarting) return@read
+            account = a.account
+            if (a.account != null) Push.send()
+        }
+        read(core.links()) { link = it }
+        read(core.calls()) { u ->
+            call = u.call
+            CallCenter.observe(u.call)
+            CallVideo.observe(u.call)
+        }
+        CallVideo.start(core)
+        read(core.chatLists()) { l ->
+            chats = l.chats
+            Notices.updateBadge()
+        }
+        read(core.conversations()) { conversation = it }
+        adopt(core.settings())
+        read(core.settingsChanges()) { adopt(it) }
+        read(core.profiles()) { p ->
+            val mine = me
+            if (mine != null) {
+                val kept = photos[Id.of(mine)]
+                if (kept != null && kept.first.isEmpty() && !(p.photo sameAs profile.photo)) {
+                    photos[Id.of(mine)] = p.photo.hex() to kept.second
+                }
+            }
+            profile = p
+        }
+        read(core.contactLists()) { contacts = it.contacts }
+        read(core.syncProblems()) { syncProblem = it.problem }
+        read(core.callHistories()) { callHistory = it.calls }
+        read(core.keyLogStates()) { keyLogForked = it.forked }
+        read(core.uploadLists()) { uploads = it.uploads }
+        read(core.backupStates()) { backup = it }
+        read(core.transferStages()) { transfer = it }
+        plan = core.plan()
+        read(core.planStates()) { plan = it }
+        presence = core.presence()
+        read(core.presenceChanges()) { presence = it }
+        read(core.contactPresences()) { l ->
+            contactPresence.clear()
+            l.contacts.forEach { contactPresence[Id.of(it.account)] = it }
+        }
+        read(core.events()) { handle(it) }
+        watchNetwork(core)
+    }
+
+    /** The settings as they now are, and what follows them outside the core. */
+    fun adopt(s: AppSettings) {
+        val ringtone = settings?.ringtone
+        settings = s
+        if (ringtone != null && ringtone != s.ringtone) CallCenter.ringtoneChanged()
+    }
+
+    private fun <T> read(flow: Flow<T>, apply: suspend (T) -> Unit) {
+        readers += scope.launch { flow.collect { apply(it) } }
+    }
+
+    /** Wi-Fi or not, for the auto-download settings (GAP-3); a network back reconnects. */
+    private fun watchNetwork(core: SongbirdCore) {
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                runCatching { core.setMetered(metered) }
+            }
+
+            override fun onAvailable(network: Network) {
+                runCatching { core.reconnect() }
+            }
+        }
+        cm.registerDefaultNetworkCallback(cb)
+        netCallback = cb
+    }
+
+    private fun stopWatchingNetwork() {
+        val cb = netCallback ?: return
+        runCatching { app.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+        netCallback = null
+    }
+
+    // MARK: - Events
+
+    private fun handle(event: CoreEvent) {
+        when (event) {
+            is CoreEvent.Typing -> {
+                val chat = Id.of(event.chat)
+                val who = Id.of(event.account)
+                if (event.started) {
+                    val at = SystemClock.elapsedRealtime()
+                    typing[chat] = at
+                    typists[chat] = who
+                    // PROTOCOL §5.7: "typing" ends 15 seconds after the last "started".
+                    scope.launch {
+                        delay(15_000)
+                        if (typing[chat] == at) typing.remove(chat)
+                    }
+                } else if (typists[chat] == who) {
+                    typing.remove(chat)
+                }
+            }
+            is CoreEvent.Message -> {
+                val chat = Id.of(event.message.chat)
+                if (typists[chat] == Id.of(event.message.author)) typing.remove(chat)
+            }
+            is CoreEvent.Notice -> Notices.show(event.notice)
+            is CoreEvent.Security -> securityAlert = event.alert
+            is CoreEvent.SaveToPhotos -> scope.launch {
+                PhotoLibrary.save(event.author, event.id, event.idx, event.video)
+            }
+            is CoreEvent.Nudged -> nudged(event.account)
+            else -> {}
+        }
+    }
+
+    fun isTyping(chat: ByteArray) = typing.containsKey(Id.of(chat))
+
+    /**
+     * A nudge came (the core already dropped it if nudges are off for them): a buzz, unless this
+     * account is Busy; the chat shakes if it's open, else a toast says who.
+     */
+    private fun nudged(account: ByteArray) {
+        nudge = Id.of(account) to SystemClock.elapsedRealtime()
+        if (presence != PresenceChoice.BUSY) Haptics.warning(app)
+        if (!(conversation.chat sameAs account) || Haptics.reduceMotion(app)) toast("${name(account)} nudged you")
+    }
+
+    /** The app came to the front or left it (notices for the open chat go silent; NT-1). */
+    fun setFocused(focused: Boolean) {
+        inFront = focused
+        runCatching { core?.setAppFocused(focused) }
+        if (focused) runCatching { core?.reconnect() }
+    }
+
+    // MARK: - People
+
+    /** What this device knows about an account, looked up once and kept. */
+    fun person(account: ByteArray): Person? {
+        val key = Id.of(account)
+        people[key]?.let { return it }
+        val core = core ?: return null
+        if (account.size != 16 || !asking.add(key)) return null
+        scope.launch {
+            runCatching { core.person(account) }.getOrNull()?.let { people[key] = it }
+            asking.remove(key)
+        }
+        return null
+    }
+
+    /** Forgets what was looked up, so the next read asks again (after a profile changed). */
+    fun refreshPerson(account: ByteArray) {
+        people.remove(Id.of(account))
+        person(account)
+    }
+
+    /**
+     * The name to show for an account: a saved contact's, else their profile's, else their
+     * @username, else the chat's title.
+     */
+    fun name(account: ByteArray): String {
+        if (account sameAs me) return "You"
+        val person = person(account)
+        val username = person?.username
+        if (!username.isNullOrEmpty()) {
+            contacts.firstOrNull { it.username == username && it.name.isNotEmpty() }?.let { return it.name }
+        }
+        if (!person?.name.isNullOrEmpty()) return person!!.name
+        chats.firstOrNull { it.id sameAs account && it.title.isNotEmpty() }?.let { return it.title }
+        if (!username.isNullOrEmpty()) return "@$username"
+        return "Someone"
+    }
+
+    fun chat(id: ByteArray): ChatEntry? = chats.firstOrNull { it.id sameAs id }
+
+    // MARK: - Photos
+
+    /**
+     * The photo of `account`, when they have one and it's been opened; asks for it otherwise.
+     * `photoId` is the object their profile names: a new one is fetched afresh.
+     */
+    fun photo(account: ByteArray, photoId: ByteArray?): Bitmap? {
+        if (photoId == null || photoId.isEmpty()) return null
+        val key = Id.of(account)
+        val want = photoId.hex()
+        photos[key]?.let { if (it.first == want) return it.second }
+        val core = core ?: return photos[key]?.second
+        if (!fetchingPhoto.add(key)) return photos[key]?.second
+        scope.launch {
+            val bytes = runCatching { core.avatar(account) }.getOrNull()
+            if (bytes != null) {
+                val bmp = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                if (bmp != null) photos[key] = want to bmp
+            }
+            fetchingPhoto.remove(key)
+        }
+        return photos[key]?.second
+    }
+
+    /** This account's own photo. */
+    val myPhoto: Bitmap?
+        get() {
+            val mine = me ?: return null
+            return photo(mine, profile.photo)
+        }
+
+    /** The photo of an account this device knows (a direct chat's peer, a member). */
+    fun photoOf(account: ByteArray): Bitmap? {
+        if (account sameAs me) return myPhoto
+        return photo(account, person(account)?.photo)
+    }
+
+    /** Sets this account's photo from a picked image: made small (640 px a side), as JPEG. */
+    suspend fun setPhoto(image: Bitmap) {
+        val small = image.fitted(640)
+        val jpeg = withContext(Dispatchers.Default) {
+            ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
+        }
+        if (run { it.setAvatar(jpeg) }) {
+            me?.let { photos[Id.of(it)] = "" to small }
+        }
+    }
+
+    suspend fun removePhoto() {
+        if (run { it.removeAvatar() }) me?.let { photos.remove(Id.of(it)) }
+    }
+
+    // MARK: - Commands
+
+    /** Runs a command, showing its failure as a toast. Answers whether it worked. */
+    suspend fun run(work: suspend (SongbirdCore) -> Unit): Boolean {
+        val core = core ?: return false.also { toast("Songbird is still starting.") }
+        return try {
+            work(core)
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toast(explain(e))
+            false
+        }
+    }
+
+    /** Runs a command and answers its value, or null after showing the failure. */
+    suspend fun <T> ask(work: suspend (SongbirdCore) -> T): T? {
+        val core = core ?: return null.also { toast("Songbird is still starting.") }
+        return try {
+            work(core)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: CoreFailure.Explained) {
+            if (e.message == SUPERVISION_NEEDS_APPROVAL) {
+                // A supervised child looked someone new up: their parent approves in person. The
+                // page goes on the You tab, so a sheet that asked (New chat) closes first.
+                Nav.sheet = null
+                Nav.push(Route.Settings(SettingsPage.AskParent), Tab.You)
+            } else {
+                toast(explain(e))
+            }
+            null
+        } catch (e: Exception) {
+            toast(explain(e))
+            null
+        }
+    }
+
+    /** Launches a command on the main scope, its failure shown. */
+    fun launch(work: suspend (SongbirdCore) -> Unit) {
+        scope.launch { run(work) }
+    }
+
+    /** A synchronous command, its failure shown. */
+    fun now(work: (SongbirdCore) -> Unit) {
+        val core = core ?: return
+        try {
+            work(core)
+        } catch (e: Exception) {
+            toast(explain(e))
+        }
+    }
+
+    /**
+     * Changes the settings: shown at once, then kept and synced by the core; put back, with the
+     * reason said, if the core refuses (a server-side setting offline, say).
+     */
+    fun change(edit: (AppSettings) -> AppSettings) {
+        val core = core ?: return
+        val before = settings ?: core.settings()
+        val next = edit(before)
+        if (next == before) return
+        adopt(next)
+        scope.launch {
+            if (!this@AppModel.run { it.setSettings(next) }) adopt(before)
+        }
+    }
+
+    /**
+     * Tells the core this phone's offset from UTC, for a supervised child's quiet hours (the core
+     * has no time-zone data): at start, in front, and when the zone or the clock changes.
+     */
+    fun sendUtcOffset() {
+        val core = core ?: return
+        val minutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+        scope.launch { runCatching { core.setUtcOffset(minutes) } }
+    }
+
+    // MARK: - Configuration
+
+    /** This build talks to the development server on the Mac (`SONGBIRD_DEV_BACKEND`). */
+    var devBackend = false
+        private set
+
+    /** The addresses the running core connects to (the development server's in a dev build). */
+    var endpoints = ServerSetting.Endpoints.at("songbird.chat")
+        private set
+
+    /**
+     * Songbird's servers, or the development backend a dev build carries (D-0221). The store
+     * lives in the app's no-backup files: a restore elsewhere couldn't open it without this
+     * device's Keystore key.
+     */
+    private fun config(): CoreConfig {
+        val dir = File(app.noBackupFilesDir, "songbird").path
+        SongbirdCore.devConfig(dir, true)?.let { dev ->
+            // The development server's pinned certificate never goes through a proxy (D-0221).
+            devBackend = true
+            ProxySetting.set(null)
+            endpoints = ServerSetting.Endpoints(dev.api, dev.apiName, dev.wsAddr, dev.wsName, dev.billing, dev.contentRelay)
+            return dev
+        }
+        val ep = ServerSetting.current
+        endpoints = ep
+        return CoreConfig(
+            dataDir = dir,
+            api = ep.api,
+            apiName = ep.apiName,
+            wsAddr = ep.wsAddr,
+            wsName = ep.wsName,
+            billing = ep.billing,
+            proxy = ProxySetting.address,
+            contentRelay = ep.contentRelay,
+            media = true,
+            devCa = null,
+        )
+    }
+
+    /** What the core says when a supervised child must ask their parent first. */
+    const val SUPERVISION_NEEDS_APPROVAL = "Your parent's approval is needed to message someone new."
+}
+
+/** A bitmap scaled down so its longer side is at most `maxSide` pixels. */
+fun Bitmap.fitted(maxSide: Int): Bitmap {
+    val longest = maxOf(width, height)
+    if (longest <= maxSide) return this
+    val f = maxSide.toFloat() / longest
+    return Bitmap.createScaledBitmap(this, (width * f).toInt().coerceAtLeast(1), (height * f).toInt().coerceAtLeast(1), true)
+}
+
+private fun Throwable.describe(): String = when (this) {
+    is StartFailure.Runtime -> reason
+    is StartFailure.Config -> reason
+    is StartFailure.AlreadyRunning -> "Songbird is already running."
+    else -> message ?: toString()
+}
+
+/** A core failure in the words a screen shows. */
+fun explain(e: Throwable): String = when (e) {
+    is CoreFailure.NotReady -> "Songbird is still starting."
+    is CoreFailure.NoAccount -> "There's no account on this device."
+    is CoreFailure.AlreadyRegistered -> "This device already has an account."
+    is CoreFailure.Refused -> when (e.status.toInt()) {
+        429 -> "Too many tries. Wait a moment and try again."
+        409 -> if (e.reason.isEmpty()) "That's taken." else "That ${e.reason} is taken."
+        403 -> "That isn't allowed."
+        404 -> "That wasn't found."
+        else -> "The server refused (${e.status})."
+    }
+    is CoreFailure.InvalidInvite -> "That invite code isn't in the right format."
+    is CoreFailure.Network -> "Songbird couldn't reach the server. Check your connection and try again."
+    is CoreFailure.Busy -> "You're already in a call."
+    is CoreFailure.NoCall -> "That call has ended."
+    is CoreFailure.NoMedia -> "Calls can't be joined here."
+    is CoreFailure.NotCallable -> "This chat can't be called."
+    is CoreFailure.LinkGone -> "This link doesn't work any more."
+    is CoreFailure.LobbyFull -> "The waiting room is full."
+    is CoreFailure.InvalidArgument -> "Something went wrong. Try again."
+    is CoreFailure.Rejected -> e.reason.replaceFirstChar { it.uppercase() } + if (e.reason.endsWith(".")) "" else "."
+    is CoreFailure.Explained -> e.message
+    is CoreFailure.Failed -> "Something went wrong. Try again."
+    else -> "Something went wrong. Try again."
+}

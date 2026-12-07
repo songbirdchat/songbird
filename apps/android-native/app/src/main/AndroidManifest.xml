@@ -1,13 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Songbird for Android (D-0190). M0 holds the shell: the core starts with the process, in
-  SongbirdApplication, and the activity shows its state in today's colours. Permissions,
-  services and the icon aliases (D-0179) come with the features that need them (M4).
+  Songbird for Android (D-0190), the Compose app on the core. The permissions are the NSH host's
+  (apps/android), each for the feature named beside it, plus what a self-managed call needs
+  (D-0251): the calls are Android's own (ConnectionService), shown with CallStyle.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- The core (M1): the api over HTTPS and the delivery connection. -->
+    <!-- The core: the api over HTTPS and the delivery connection. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Buying a plan in Google Play (D-0178). -->
+    <uses-permission android:name="com.android.vending.BILLING" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- A push wakes the core long enough to fetch (D-0176). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Calls (D-0251): a self-managed ConnectionService, its foreground service, a ring that
+         shows over the lock screen. -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Sharing the screen in a call (D-0180): MediaProjection in a foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Scanning link and safety-number codes, photos and videos to send, video calls. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Calls and voice messages (D-0176): the microphone, and the audio route of a call. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Songbird works without a camera (tablets, Chromebooks): the screens say so. -->
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <!-- Sharing where you are, once, when you ask (D-0174); never in the background. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <!-- Saving photos and videos on Android 8 and 9 (10+ uses MediaStore without it; D-0174). -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <!-- Haptics on nudges and the composer's long presses. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".SongbirdApplication"
@@ -17,16 +48,88 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:showWhenLocked="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale"
             android:windowSoftInputMode="adjustResize">
+            <!-- Songbird's links (an invite, a call, a proxy, a group), opened from anywhere. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="songbird" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="songbird.chat" />
+            </intent-filter>
+        </activity>
+
+        <!-- The app icon the person chose (D-0179): one launcher alias per icon, one enabled. -->
+        <activity-alias
+            android:name=".IconSongbird"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/icon_songbird"
+            android:roundIcon="@mipmap/icon_songbird"
+            android:enabled="true"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconNight"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/icon_night"
+            android:roundIcon="@mipmap/icon_night"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconPaper"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/icon_paper"
+            android:roundIcon="@mipmap/icon_paper"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconLavender"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/icon_lavender"
+            android:roundIcon="@mipmap/icon_lavender"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- UnifiedPush (D-0176): the user's distributor wakes Songbird; no Google services. -->
+        <service
+            android:name=".core.SongbirdPushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

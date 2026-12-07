@@ -1,74 +1,98 @@
 package chat.songbird.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.Notices
+import chat.songbird.app.core.ProxySetting
+import chat.songbird.app.onboarding.OnboardingView
+import chat.songbird.app.shell.MainShell
+import chat.songbird.app.you.LockScreen
+import chat.songbird.app.you.Shield
 import chat.songbird.core.CoreState
-import chat.songbird.core.SongbirdCore
-import chat.songbird.core.states
-import chat.songbird.design.Skin
-import chat.songbird.design.Tokens
+import chat.songbird.design.ButtonKind
+import chat.songbird.design.ButtonSize
+import chat.songbird.design.EmptyState
+import chat.songbird.design.Icon
+import chat.songbird.design.SBButton
+import chat.songbird.design.SongbirdTheme
+import chat.songbird.design.ToastScope
+import chat.songbird.design.sb
 
-/** M0's one screen: the core's state, in today's colours. M4 builds the app on it. */
+/** The one activity: the theme, onboarding or the shell, and the lock over them. */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val core = (application as SongbirdApplication).core
-        setContent { CoreScreen(core) }
+        Shield.attach(this)
+        take(intent)
+        setContent { RootView() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        take(intent)
+    }
+
+    /** A tapped notification opens its chat (MSG-96); a Songbird link opens what it names. */
+    private fun take(intent: Intent?) {
+        Notices.chatOf(intent)?.let { AppModel.openRequest = it }
+        if (intent?.action == Intent.ACTION_VIEW) intent.dataString?.let { AppModel.pendingLink = it }
     }
 }
 
 @Composable
-private fun CoreScreen(core: Result<SongbirdCore>) {
-    val p = Tokens.palette(Skin.Material, dark = isSystemInDarkTheme(), highContrast = false)
-    val state by produceState<CoreState?>(initialValue = core.getOrNull()?.state()) {
-        core.getOrNull()?.states()?.collect { value = it }
+fun RootView() {
+    SongbirdTheme(AppModel.settings?.theme) {
+        LaunchedEffect(AppModel.settings?.blockScreenshots, AppModel.settings?.hideInSwitcher, AppModel.onboarded) {
+            Shield.applySecure()
+        }
+        Box(Modifier.fillMaxSize().background(sb.bg)) {
+            val failure = AppModel.startFailure ?: (AppModel.state as? CoreState.Failed)?.reason
+            when {
+                failure != null -> StartFailure(failure)
+                // Until the core said whether the app lock is on, nothing of the account shows.
+                (AppModel.state is CoreState.Starting && !AppModel.restarting) || (AppModel.onboarded && Shield.checking) -> {}
+                // The same branch while the core starts again, so the screens keep their state.
+                AppModel.onboarded || AppModel.restarting -> MainShell()
+                else -> OnboardingView()
+            }
+        }
+        if (Shield.locked && AppModel.onboarded) {
+            // Its own window, over every sheet and dialog; TalkBack reads nothing beneath it.
+            Dialog(
+                onDismissRequest = {},
+                properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+            ) {
+                ToastScope { LockScreen() }
+            }
+        }
     }
-    val line = core.exceptionOrNull()?.message ?: when (val s = state) {
-        null, CoreState.Starting -> "Starting…"
-        CoreState.Ready -> "Ready"
-        is CoreState.Failed -> s.reason
-        CoreState.Stopped -> "Stopped"
-    }
-    Column(
-        modifier = Modifier.fillMaxSize().background(p.background).safeDrawingPadding().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+}
+
+/** The core couldn't start: say so plainly, with what it said. */
+@Composable
+private fun StartFailure(reason: String) {
+    EmptyState(
+        Icon.Alert,
+        "Songbird couldn't start",
+        "Your messages are safe on this device. Restart Songbird; if this keeps happening, contact support.\n\n$reason",
+        Modifier.fillMaxSize(),
     ) {
-        Text(
-            "Songbird",
-            color = p.foreground,
-            fontSize = Tokens.FontSize.DISPLAY.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.semantics { heading() },
-        )
-        Text(
-            line,
-            color = p.mutedForeground,
-            fontSize = Tokens.FontSize.BODY_MOBILE.sp,
-            modifier = Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-        )
+        // Never a silent fallback: where Songbird is blocked, connecting directly is the person's call.
+        if (ProxySetting.address != null) {
+            SBButton("Connect without the proxy", { AppModel.startWithoutProxy() }, kind = ButtonKind.Secondary, size = ButtonSize.Medium, fill = false)
+        }
     }
 }

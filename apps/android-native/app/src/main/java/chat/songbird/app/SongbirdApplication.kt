@@ -1,49 +1,30 @@
 package chat.songbird.app
 
 import android.app.Application
-import chat.songbird.core.CoreConfig
-import chat.songbird.core.SongbirdCore
-import chat.songbird.core.StartFailure
+import chat.songbird.app.calls.CallCenter
+import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.Push
+import chat.songbird.app.you.Shield
 import java.io.File
 
 /** Starts the one core of the process with the process, with or without a screen (D-0190). */
 class SongbirdApplication : Application() {
-    /** The core, or why it couldn't start. */
-    val core: Result<SongbirdCore> by lazy {
-        try {
-            Result.success(SongbirdCore(KeystoreVault(this), config()))
-        } catch (e: StartFailure) {
-            Result.failure(e)
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
-        core // started here, at process start, not when a screen first asks
+        sweepCache()
+        CallCenter.start(this)
+        Shield.start()
+        AppModel.start(this)
+        Push.register(this)
     }
 
     /**
-     * Songbird's public servers; the vault and the store in the app's no-backup files (a
-     * restore elsewhere couldn't open them without this device's Keystore key). Choosing
-     * another server is onboarding's (M2).
+     * What the app left in its cache last time: files opened to share or preview, videos picked to
+     * send, voice notes recorded, an exported recovery key or account report. They are copies,
+     * decrypted for the moment they were needed; nothing there is in use at launch.
      */
-    private fun config(): CoreConfig {
-        val dataDir = File(noBackupFilesDir, "songbird").path
-        // A development build of the core carries the Mac's LAN backend and its CA (D-0221);
-        // every other build answers null.
-        SongbirdCore.devConfig(dataDir, true)?.let { return it }
-        val domain = "songbird.chat"
-        return CoreConfig(
-            dataDir = dataDir,
-            api = "https://api.$domain",
-            apiName = "api.$domain",
-            wsAddr = "ws.$domain:443",
-            wsName = "ws.$domain",
-            billing = "https://billing.$domain",
-            proxy = null,
-            contentRelay = "content.$domain",
-            media = true,
-            devCa = null,
-        )
+    private fun sweepCache() {
+        val dir = File(cacheDir, "shared")
+        Thread { dir.deleteRecursively() }.start()
     }
 }
