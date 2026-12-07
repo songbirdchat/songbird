@@ -29,6 +29,16 @@
 //! camera on                   a moving test pattern as this peer's camera
 //! hangup                      end the call
 //! pin <digits>                set the account's PIN (the link then asks for it)
+//! answer on|off               answer calls by itself, or let them ring (`PEER_ANSWER=off`
+//!                             starts it off)
+//! pickup                      answer the call ringing now
+//! decline                     decline the call ringing now
+//! member <username>           someone else in the next group made
+//! groupcall voice|video       start or join the last group's call
+//! calllink <name>             make a call link with a lobby; its address goes to the log
+//! join <url>                  join a call link
+//! admit | deny                answer the first person waiting in this peer's link's lobby
+//! mute on|off, hand on|off    in the call
 //! ```
 #![allow(
     clippy::unwrap_used,
@@ -151,6 +161,8 @@ async fn run() {
     let mut group: Option<[u8; 16]> = None;
     let mut camera: Option<tokio::task::JoinHandle<()>> = None;
     let quiet = std::env::var("PEER_QUIET").is_ok();
+    let mut answers = std::env::var("PEER_ANSWER").map_or(true, |v| v != "off");
+    let mut members: Vec<[u8; 16]> = Vec::new();
 
     loop {
         tokio::select! {
@@ -170,8 +182,14 @@ async fn run() {
             }
             c = calls.next() => {
                 let Some(Some(s)) = c else { continue };
-                println!("PEER CALL {:?} video={} participants={}", s.phase, s.video, s.participants.len());
-                if s.phase == CallPhase::Incoming {
+                println!(
+                    "PEER CALL {:?} video={} participants={} waiting={}",
+                    s.phase,
+                    s.video,
+                    s.participants.len(),
+                    s.link.as_ref().map_or(0, |l| l.waiting.len()),
+                );
+                if s.phase == CallPhase::Incoming && answers {
                     match core.answer_call().await {
                         Ok(()) => println!("PEER answered"),
                         Err(e) => println!("PEER couldn't answer: {e}"),
@@ -206,6 +224,44 @@ async fn run() {
                             camera = Some(test_pattern(Arc::clone(&media)));
                             Ok("camera on".to_owned())
                         }
+                        ("answer", _) => {
+                            answers = rest != "off";
+                            Ok(format!("answers calls: {answers}"))
+                        }
+                        ("pickup", _) => core.answer_call().await
+                            .map(|()| "answered".to_owned()).map_err(|e| e.to_string()),
+                        ("decline", _) => core.decline_call()
+                            .map(|()| "declined".to_owned()).map_err(|e| e.to_string()),
+                        ("member", _) => match core.find(rest.to_owned()).await {
+                            Ok(Found::Account { account, username }) => {
+                                members.push(account);
+                                Ok(format!("@{username} joins the next group"))
+                            }
+                            Ok(other) => Err(format!("found {other:?}")),
+                            Err(e) => Err(e.to_string()),
+                        },
+                        ("groupcall", _) => match group {
+                            Some(gid) => core.start_group_call(gid, rest == "video").await
+                                .map(|_| "group calling".to_owned()).map_err(|e| e.to_string()),
+                            None => Err("make a group first".to_owned()),
+                        },
+                        ("calllink", _) => core.create_call_link(rest.to_owned(), true, true).await
+                            .map(|l| format!("call link {}", l.url)).map_err(|e| e.to_string()),
+                        ("join", _) => core.join_call_link(rest.to_owned()).await
+                            .map(|_| "joining the link".to_owned()).map_err(|e| e.to_string()),
+                        ("admit" | "deny", _) => {
+                            let waiting = core.call().get()
+                                .and_then(|c| c.link).and_then(|l| l.waiting.first().cloned());
+                            match waiting {
+                                Some(g) => core.admit(g.handle, verb == "admit").await
+                                    .map(|()| format!("{verb} {}", g.name)).map_err(|e| e.to_string()),
+                                None => Err("nobody waits".to_owned()),
+                            }
+                        }
+                        ("mute", _) => core.set_muted(rest == "on")
+                            .map(|()| format!("muted: {rest}")).map_err(|e| e.to_string()),
+                        ("hand", _) => core.set_hand(rest == "on")
+                            .map(|()| format!("hand: {rest}")).map_err(|e| e.to_string()),
                         ("space", _) => match group {
                             Some(gid) => match core.create_community(rest.to_owned(), chat.into_iter().collect()).await {
                                 Ok(cid) => core.community_add_group(cid, gid).await
@@ -240,7 +296,7 @@ async fn run() {
                         }
                         ("nudge", Some(c)) => core.nudge(c).await
                             .map(|_| "nudged".to_owned()).map_err(|e| e.to_string()),
-                        ("group", Some(c)) => match core.create_group(rest.to_owned(), vec![c]).await {
+                        ("group", Some(c)) => match core.create_group(rest.to_owned(), std::iter::once(c).chain(members.drain(..)).collect()).await {
                             Ok(gid) => {
                                 group = Some(gid);
                                 for t in ["Who's bringing the tent?", "I can drive on Saturday, there's room for three.", "Let's leave at 9"] {

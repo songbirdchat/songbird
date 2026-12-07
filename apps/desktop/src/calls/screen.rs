@@ -808,18 +808,22 @@ fn mini(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
     let status = seen.status();
     if !seen.wide {
         let words: SharedString = format!("Return to call · {status}").into();
-        return div()
-            .absolute()
-            .top(px(seen.top - 4.))
-            .left(px(12.))
-            .right(px(12.))
+        // In the band the traffic lights sit in, beside them, where it hides nothing; at the
+        // bottom, over the destination bar's top edge, where there is no such band.
+        let in_band = seen.top >= 36.;
+        let holder = if in_band {
+            div().absolute().top(px(4.)).left(px(80.)).right(px(12.))
+        } else {
+            div().absolute().bottom(px(72.)).left(px(12.)).right(px(12.))
+        };
+        return holder
             .child(
                 div()
                     .id("call-return")
                     .role(Role::Button)
                     .aria_label(words.clone())
                     .occlude()
-                    .h(px(40.))
+                    .h(px(if in_band { 32. } else { 40. }))
                     .px_4()
                     .flex()
                     .items_center()

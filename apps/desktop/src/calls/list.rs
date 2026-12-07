@@ -4,7 +4,7 @@
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Div, Entity, FontWeight,
+    AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
     Global, MouseButton, MouseDownEvent, Role, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
@@ -78,7 +78,10 @@ fn direction(record: &CallRecord) -> (Icon, &'static str, bool) {
     match record.direction {
         CallDirection::Missed => (Icon::PhoneMissed, "Missed", true),
         CallDirection::Failed => (Icon::PhoneOff, "Couldn't connect", true),
+        // Never connected: as the phones say it (CL-16).
+        CallDirection::Incoming if record.secs == 0 => (Icon::PhoneIncoming, "Declined", false),
         CallDirection::Incoming => (Icon::PhoneIncoming, "Incoming", false),
+        CallDirection::Outgoing if record.secs == 0 => (Icon::PhoneOutgoing, "No answer", false),
         CallDirection::Outgoing => (Icon::PhoneOutgoing, "Outgoing", false),
     }
 }
@@ -213,7 +216,7 @@ fn record_row(
         spoken.push_str(", group call");
     }
     let ink = if problem { l.p.destructive } else { l.p.muted_foreground };
-    let (chat, video, record) = (record.chat, record.video, record.clone());
+    let (chat, video, group_call, record) = (record.chat, record.video, record.group, record.clone());
     let menu = record_menu(&record, &title);
     let known = title != "Call link";
     let main = div()
@@ -256,7 +259,7 @@ fn record_row(
                                 .min_w_0()
                                 .truncate(),
                         )
-                        .children(record_group_tag(&title, known, index, l)),
+                        .children(group_call.then(|| tag("Group", l))),
                 )
                 .child(
                     div()
@@ -302,10 +305,7 @@ fn record_row(
         .into_any_element()
 }
 
-/// The "Group" tag beside a group call's name.
-fn record_group_tag(_title: &str, _known: bool, _index: usize, _l: Look) -> Option<Div> {
-    None
-}
+
 
 impl Render for List {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -532,8 +532,8 @@ impl Render for Info {
             .enumerate()
             .map(|(i, r)| {
                 let (_, word, _) = direction(r);
-                let kind = format!("{word} {} call", if r.video { "video" } else { "voice" });
-                let mut line = row(("call-info-row", i), kind).subtitle(clock(r.at_ms)).lead(
+                let kind = format!("{} call · {}", if r.video { "Video" } else { "Voice" }, clock(r.at_ms));
+                let mut line = row(("call-info-row", i), word).subtitle(kind).lead(
                     div().w(px(30.)).flex().justify_center().child(icon(
                         direction(r).0,
                         18.,
@@ -541,7 +541,7 @@ impl Render for Info {
                     )),
                 );
                 if r.secs > 0 {
-                    line = line.trailing(text(length(r.secs), dt::font::BODY_DESKTOP, 20., l.p.muted_foreground));
+                    line = line.value(length(r.secs));
                 }
                 line.into_any_element()
             })

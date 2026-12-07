@@ -436,6 +436,7 @@ pub fn sheet(seen: &Seen, l: Look, cx: &mut App) -> Option<AnyElement> {
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .rounded(px(l.r.sheet))
                 .bg(wash(l.p.call_foreground, 0.05))
                 .child(
                     div()

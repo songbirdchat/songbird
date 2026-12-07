@@ -20,6 +20,8 @@ use crate::design::{Icon, Look, avatar, c, icon, text, wash};
 struct Tile<'a> {
     key: SharedString,
     name: &'a str,
+    /// The name the stand-in picture's initials come from.
+    pictured: &'a str,
     /// Whose picture stands in while there is no video.
     account: [u8; 16],
     /// Their video, and whether it is a screen (shown whole, not cropped).
@@ -63,6 +65,7 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
     let picture: AnyElement = match t.video {
         Some((frame, screen)) if t.decrypting => img(frame)
             .size_full()
+            .rounded(px(l.r.card))
             .object_fit(if screen { ObjectFit::Contain } else { ObjectFit::Cover })
             .into_any_element(),
         _ => div()
@@ -72,7 +75,7 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
             .items_center()
             .justify_center()
             .gap_2()
-            .child(avatar(t.account, t.name, if t.big { 112. } else { 64. }, l, cx))
+            .child(avatar(t.account, t.pictured, if t.big { 112. } else { 64. }, l, cx))
             .children((!t.decrypting).then(|| {
                 text("Can't decrypt", dt::font::SMALL, 18., l.p.call_foreground.opacity(0.8))
             }))
@@ -84,7 +87,6 @@ fn tile(t: Tile<'_>, l: Look, cx: &mut App) -> Stateful<Div> {
         .aria_label(SharedString::from(spoken))
         .relative()
         .size_full()
-        .min_h(px(if t.big { 220. } else { 120. }))
         .rounded(px(l.r.card))
         .overflow_hidden()
         .bg(wash(l.p.call_foreground, 0.06))
@@ -137,6 +139,7 @@ fn tiles<'a>(seen: &'a Seen) -> Vec<Tile<'a>> {
             out.push(Tile {
                 key: format!("tile-screen-{}", p.identity).into(),
                 name: &p.name,
+                pictured: &p.name,
                 account: p.account.unwrap_or_else(|| stand_in(&p.identity)),
                 video: Some((Arc::clone(frame), true)),
                 muted: false,
@@ -153,6 +156,7 @@ fn tiles<'a>(seen: &'a Seen) -> Vec<Tile<'a>> {
     out.push(Tile {
         key: "tile-you".into(),
         name: "You",
+        pictured: if seen.me.1.is_empty() { "You" } else { &seen.me.1 },
         account: seen.me.0,
         video: seen.own.clone().filter(|_| seen.camera_on).map(|f| (f, false)),
         muted: seen.call.muted,
@@ -168,6 +172,7 @@ fn person_tile<'a>(seen: &'a Seen, p: &'a Person, big: bool) -> Tile<'a> {
     Tile {
         key: format!("tile-{}", p.identity).into(),
         name: &p.name,
+        pictured: &p.name,
         account: p.account.unwrap_or_else(|| stand_in(&p.identity)),
         video: seen
             .feeds
@@ -181,33 +186,57 @@ fn person_tile<'a>(seen: &'a Seen, p: &'a Person, big: bool) -> Tile<'a> {
     }
 }
 
-/// A group's grid: three columns on a wide window, two on a narrow one, 16:9 tiles; a short
-/// last row centres.
+/// A group's grid: as many columns as fit the window (three at most on a wide one, two on a
+/// narrow one), every row sharing the stage's height, so everyone shows without scrolling; a
+/// short last row centres, its tiles as wide as the others.
 fn grid(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
     let all = tiles(seen);
-    let columns: f32 = match (seen.wide, all.len()) {
-        (_, 1) => 1.,
-        (true, 2..=4) | (false, _) => 2.,
-        (true, _) => 3.,
+    let count = all.len();
+    let columns: usize = match (seen.wide, count) {
+        (_, 0 | 1) => 1,
+        (true, 2..=4) | (false, _) => 2,
+        (true, _) => 3,
     };
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a share of the stage's width among at most three columns"
+    )]
+    let share = 1. / columns as f32;
+    let mut rows = Vec::new();
+    let mut tiles = all.into_iter().peekable();
+    while tiles.peek().is_some() {
+        let row: Vec<AnyElement> = tiles
+            .by_ref()
+            .take(columns)
+            .map(|t| {
+                div()
+                    .w(relative(share))
+                    .h_full()
+                    .p_1()
+                    .child(tile(t, l, cx))
+                    .into_any_element()
+            })
+            .collect();
+        rows.push(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .children(row),
+        );
+    }
     div()
         .id("call-grid")
         .role(Role::List)
         .aria_label("In this call")
         .size_full()
-        .overflow_y_scroll()
         .flex()
-        .flex_wrap()
-        .justify_center()
-        .content_center()
+        .flex_col()
         .p_1()
-        .children(all.into_iter().map(|t| {
-            div()
-                .w(relative(1. / columns))
-                .max_w(px(if columns == 1. { 720. } else { 2000. }))
-                .p_1()
-                .child(div().w_full().aspect_ratio(16. / 9.).child(tile(t, l, cx)))
-        }))
+        .children(rows)
         .into_any_element()
 }
 
@@ -362,7 +391,11 @@ fn face_to_face(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
                 .items_center()
                 .justify_center()
                 .child(match seen.own.clone().filter(|_| seen.camera_on) {
-                    Some(frame) => img(frame).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+                    Some(frame) => img(frame)
+                        .size_full()
+                        .rounded(px(l.r.card))
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element(),
                     None => icon(Icon::VideoOff, 22., l.p.call_foreground.opacity(0.7)).into_any_element(),
                 })
         }))
