@@ -78,7 +78,7 @@ private fun isMain(): Boolean = runCatching { AppModel.core?.isMainDevice() }.ge
 fun AccountPage() {
     var factors by remember { mutableStateOf<Factors?>(null) }
     var main by remember { mutableStateOf(true) }
-    var invitesLeft by remember { mutableStateOf<Int?>(null) }
+    var invitesLeft by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmLogOut by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -86,10 +86,7 @@ fun AccountPage() {
         val core = AppModel.core ?: return@LaunchedEffect
         factors = runCatching { core.factors() }.getOrNull()
         if (main) {
-            invitesLeft = runCatching {
-                val codes = core.inviteCodes()
-                codes.count { !it.used } + core.inviteAllowance().allowance.toInt()
-            }.getOrNull()
+            invitesLeft = PlanLines.invitesLeft()
         }
     }
     val pinValue = factors?.let { if (it.pinUnusable) "Locked" else if (it.pin) "On" else "Off" } ?: ""
@@ -117,7 +114,7 @@ fun AccountPage() {
         SectionTitle("Your data")
         SBGroup {
             if (main) {
-                item { SBRow("Invites", icon = Icon.Gift, end = invitesLeft?.let { RowEnd.Value("$it left") } ?: RowEnd.Chevron, onClick = { SettingsIndex.push(SettingsPage.Invites) }) }
+                item { SBRow("Invites", icon = Icon.Gift, end = invitesLeft?.let { RowEnd.Value(it) } ?: RowEnd.Chevron, onClick = { SettingsIndex.push(SettingsPage.Invites) }) }
                 item { SBRow("Request account info", icon = Icon.File, end = RowEnd.Chevron, onClick = { SettingsIndex.push(SettingsPage.AccountInfo) }) }
                 item {
                     SBRow("Delete if I'm away", icon = Icon.Timer, end = RowEnd.Value("After ${AppModel.settings?.inactivityMonths ?: 12u} months"), onClick = { SettingsIndex.push(SettingsPage.Inactivity) })

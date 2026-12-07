@@ -75,7 +75,7 @@ object SettingsIndex {
         SettingsEntry("Storage and data", "storage space files delete network usage data mobile wifi auto-download hd upload quality less data calls", Icon.Database) { push(SettingsPage.StorageData) },
         SettingsEntry("Backups", "backup restore recovery key transfer new phone cloud nextcloud s3 export", Icon.Cloud) { push(SettingsPage.Backups) },
         SettingsEntry("Transfer to a new phone", "backups move migrate new phone wifi", Icon.Smartphone) { push(SettingsPage.Transfer) },
-        SettingsEntry("Subscription", "plan plus family premium pay billing price restore purchases manage cancel google play", Icon.Sparkles, value = { PlanName.current }) { push(SettingsPage.Subscription) },
+        SettingsEntry("Subscription", "plan plus family premium pay billing price restore purchases manage cancel google play", Icon.Sparkles, value = { PlanLines.plan }) { push(SettingsPage.Subscription) },
         SettingsEntry("Manage subscription", "plan billing cancel renew google play", Icon.Settings) { push(SettingsPage.ManageSubscription) },
         SettingsEntry("Invite a friend", "invite link qr share friend join beta", Icon.Heart) { push(SettingsPage.InviteFriend) },
         SettingsEntry("Invites", "invite codes beta friends joined left", Icon.Gift) { push(SettingsPage.Invites) },
@@ -156,7 +156,8 @@ fun SettingsDestination(page: SettingsPage) {
         is SettingsPage.LinkedDevices -> LinkedDevicesPage(page.scanned)
         SettingsPage.Backups -> BackupsPage()
         SettingsPage.Transfer -> TransferPage()
-        SettingsPage.Restore -> SettingsScaffold("Restore", scroll = false) {
+        // Restore is onboarding's step, which has no bar of its own: Back comes from here.
+        SettingsPage.Restore -> SettingsScaffold("", scroll = false) {
             RestoreStep(finish = { Nav.pop() }, back = { Nav.pop() })
         }
         SettingsPage.Subscription -> SubscriptionPage()

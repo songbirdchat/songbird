@@ -154,9 +154,22 @@ fun SettingToggle(
     ToggleRow(title, on, { v -> AppModel.change { it.set(v) } }, subtitle = subtitle, icon = icon, enabled = enabled)
 }
 
-/** The plan's name, as the You list says it. */
-object PlanName {
-    val current: String get() = if (AppModel.plan?.tier == PlanTier.PLUS) "Plus" else "Free"
+/**
+ * The values the Subscription and Invites rows show. The plans area owns both
+ * (`chat.songbird.app.plans.PlanName.current` and `chat.songbird.app.plans.Invites.leftLine`);
+ * until its branch merges they're read here from the same facts, and after it these two lines
+ * call those.
+ */
+object PlanLines {
+    /** "Free" or "Plus" ("Family" needs the plans area's Play state). */
+    val plan: String get() = if (AppModel.plan?.tier == PlanTier.PLUS) "Plus" else "Free"
+
+    /** "4 left": unused codes plus what the server would still make; null until known. */
+    suspend fun invitesLeft(): String? = runCatching {
+        val core = AppModel.core ?: return null
+        val left = core.inviteCodes().count { !it.used } + core.inviteAllowance().allowance.toInt()
+        "$left left"
+    }.getOrNull()
 }
 
 /** The first 8 hex of an id, for display ("—" with none). */
