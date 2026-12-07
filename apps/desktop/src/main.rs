@@ -2,6 +2,9 @@
 
 // A Windows release has no console window behind it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// An unoptimised build's unwind tables pass the 16 MB that Apple's linker can index compactly,
+// so it says panics unwind a little slower there; release builds stay under it.
+#![cfg_attr(debug_assertions, allow(linker_messages))]
 
 use std::sync::Arc;
 
