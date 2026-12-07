@@ -183,7 +183,7 @@ impl Conversation {
         let weak = cx.entity().downgrade();
         let chat_for_menu = chat.clone();
         let nudges = self.model.read(cx).settings.nudges;
-        let main = nav::current_chat(cx) == Some(id) && window.window_handle() == self.window;
+        let main = !self.standalone && nav::current_chat(cx) == Some(id) && window.window_handle() == self.window;
         let more = capsule(l)
             .w(px(l.m.capsule_h))
             .flex()
@@ -194,7 +194,7 @@ impl Conversation {
                 let items = more_items(&weak, &chat_for_menu, nudges, main);
                 overlay::menu_at_click(event, items, window, cx);
             }));
-        let back = (!wide).then(|| {
+        let back = (!wide && !self.standalone).then(|| {
             capsule(l)
                 .w(px(l.m.capsule_h))
                 .flex()
@@ -810,7 +810,7 @@ impl Conversation {
 
     /// A locked chat before the person proved it is them.
     pub(super) fn locked(&mut self, chat: &ChatItem, ink: Ink, l: Look, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let back = (!wide).then(|| {
+        let back = (!wide && !self.standalone).then(|| {
             div().absolute().top(px(CAPSULE_INSET)).left(px(CAPSULE_INSET)).child(
                 capsule(l)
                     .w(px(l.m.capsule_h))

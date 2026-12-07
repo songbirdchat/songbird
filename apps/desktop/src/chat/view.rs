@@ -201,19 +201,21 @@ pub struct Conversation {
     pub(super) shakes: u64,
     /// The person proved it is them, where the chat is locked.
     pub(super) unlocked: bool,
+    /// Files are being dragged over the conversation.
     pub(super) dragging: bool,
-
+    /// The conversation is a window of its own: no Back, and Escape never closes the chat.
+    pub(super) standalone: bool,
     pub(super) focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 /// The conversation with `chat`.
-pub fn build(chat: [u8; 16], window: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| Conversation::new(chat, window, cx)).into()
+pub fn build(chat: [u8; 16], standalone: bool, window: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx| Conversation::new(chat, standalone, window, cx)).into()
 }
 
 impl Conversation {
-    fn new(chat: [u8; 16], window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(chat: [u8; 16], standalone: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = model(cx);
         let item = model.read(cx).chat(chat).cloned();
         let enter_sends = model.read(cx).settings.enter_sends;
@@ -312,6 +314,7 @@ impl Conversation {
             shakes: 0,
             unlocked: !locked,
             dragging: false,
+            standalone,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -990,7 +993,7 @@ impl Conversation {
             self.close_search(window, cx);
         } else if self.editing.is_some() || self.reply.is_some() {
             self.cancel_bar(window, cx);
-        } else if !crate::shell::root::is_wide(window) && nav::current_chat(cx) == Some(self.chat) {
+        } else if !self.standalone && !crate::shell::root::is_wide(window) && nav::current_chat(cx) == Some(self.chat) {
             nav::close_chat(cx);
         } else {
             return false;

@@ -4,7 +4,14 @@ use gpui_kit::{AnyView, App, Window};
 
 /// The conversation with `chat`, for the conversation pane or a window of its own.
 pub fn conversation(chat: [u8; 16], window: &mut Window, cx: &mut App) -> AnyView {
-    view::build(chat, window, cx)
+    view::build(chat, false, window, cx)
+}
+
+/// The conversation with `chat` as the whole of a window of its own (a popped-out chat): it
+/// has no Back, and Escape only closes what is open in it (a bar, the search, a menu), never
+/// the main window's chat.
+pub fn standalone_conversation(chat: [u8; 16], window: &mut Window, cx: &mut App) -> AnyView {
+    view::build(chat, true, window, cx)
 }
 
 /// `chat` became the open chat: the core's conversation follows it.
