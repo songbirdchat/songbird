@@ -199,6 +199,224 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0271 — On Android, each tone's sound and vibration live in its notification channel
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the iOS app keeps the sound, vibration and importance of each tone (messages, groups,
+  calls) in Songbird's settings. Since Android 8, a notification's sound, vibration and importance
+  belong to its channel, and once a channel exists only the user can change them, in the system's
+  settings.
+- Options considered: Songbird's own settings, deleting and remaking channels whenever one
+  changes; the system's channel settings, linked from Songbird.
+- Decision: one channel per tone. Songbird's Notifications page keeps what is Songbird's (which
+  tone, previews, what shows on the lock screen) and links each tone to its channel's system
+  page for sound, vibration and importance. The ring channel itself is silent: the app plays the
+  ringtone, so a new choice applies at once and follows silent and vibrate (D-0251).
+- Consequences: no remade channels, which Android limits and which lose what the user set.
+  Settings synced from another device don't carry a tone's sound to Android.
+
+## D-0270 — Android's app icons are activity aliases
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: NSH has four app icons (SET-12), with every icon but the first for Plus. iOS changes
+  its icon through `setAlternateIconName`. Android has no such call.
+- Options considered: activity aliases, one per icon, with one enabled at a time; a shortcut on
+  the home screen.
+- Decision: one `activity-alias` per icon in the manifest. Changing the icon enables the chosen
+  alias first, then disables the others, all with `DONT_KILL_APP`, so there is never a moment
+  with no launcher entry. Choosing an icon other than the first opens the paywall without Plus.
+- Consequences: some launchers take a few seconds to redraw, and some drop the icon from the
+  home screen when its alias changes. Deep links and the push service are on the activity itself
+  and don't move.
+
+## D-0259 — How the best of both designs (D-0248) lands on Android
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (under D-0248)
+- Context: D-0248 keeps NSH's design where it is Songbird's own and the platform's where NSH only
+  imitated a control. M4 had to say which Material 3 parts replace NSH's drawn ones.
+- Options considered: per element, as D-0248 says.
+- Decision: Material's top app bar on every pushed page, with NSH's `ArrowLeft` and Back calling
+  the app's own navigation; `DropdownMenu` for long presses and choice rows (Material has no
+  submenus, so Mute and Add to list open in place); `AlertDialog` for confirmations, the action in
+  the destructive colour; the docked `SearchBar` for chat search; `ModalBottomSheet` (through
+  `SBSheet`, which shows toasts above itself) without iOS's Done and Cancel bars, since a sheet
+  closes by swipe, scrim or Back, and a committing action is a full-width button at the bottom;
+  Material's floating button for New chat; segmented buttons and switches. NSH keeps the quiet
+  chat rows, the lists capsule, receipt circles, bubble details, the floating composer and the
+  call screen, in NSH's colours and icons.
+- Consequences: the Android app looks like an Android app around Songbird's own content. Pages
+  opened from an info page stack inside the info route with their own Back.
+
+## D-0258 — A Play purchase counts once the core has redeemed it
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: Plus and Family are bought in Google Play (D-0178). Play says a purchase happened;
+  Songbird's billing service decides what the account gets. Between the two, the app can be
+  killed or offline.
+- Options considered: treat Play's purchase as the plan; hand Play's token to the core and wait
+  for its answer.
+- Decision: the token goes to the core as `StorePurchase.Google(token)`. The purchase counts as
+  finished only once the core has redeemed it, which the app tracks by a hash of the token on the
+  device. A token not yet redeemed is handed to the core again whenever the plan state is read.
+  The app acknowledges the purchase after redemption, as a fallback to the billing service's own
+  acknowledgement. Prices come from each plan's base offer; no obfuscated account ids go to Play.
+- Consequences: a purchase made offline or cut short is never lost and never shown as active
+  before the server agrees. Testing needs the Play Console and a licence tester (owner).
+
+## D-0257 — Android's composer camera is Songbird's own, and picked videos lose their metadata
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: MSG-50 asks for photos and videos taken in the composer that no other app touches.
+  Android's usual way is the system camera intent, which hands the shot to a vendor's camera app.
+- Options considered: the camera intent; Songbird's own CameraX surface.
+- Decision: a full-screen CameraX surface of Songbird's own (preview, Flip, photo and video, with
+  `camera-video`). The photo stays in memory. A vendor camera handed an output file can geotag it,
+  keep a copy in the gallery or sync it to its cloud. Videos picked from the gallery are remuxed
+  with `MediaExtractor` and `MediaMuxer`, which drops location, date and device, and renamed
+  `video.mp4`; if the remux fails, the video isn't sent. Videos keep their resolution: iOS's 720p
+  re-encode would need Media3 Transformer.
+- Consequences: the camera needs the CAMERA permission, which the intent needed anyway because the
+  manifest declares it. Large videos go up at full size until a re-encoder is chosen.
+
+## D-0256 — Android's folder backups go through the system's folder picker, and restore asks where the backup is
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the "Encrypted file" backup place (BK-*) writes to a folder the user picks. iOS uses
+  iCloud Drive or Files. Android apps can't write outside their own storage without the Storage
+  Access Framework, and the core writes to a path.
+- Options considered: the core writing through a content URI; the core writing to the app's own
+  folder, copied out by the app.
+- Decision: the user picks a folder with the system's folder picker, and the grant is kept. The
+  core writes to the app's no-backup folder; after each backup the app copies it into "Songbird
+  backups" in the chosen folder (new chunks first, the manifest last, then removes chunks the core
+  dropped). Turning backups off deletes both copies. Restore starts with "Your backup is in":
+  Songbird's servers, a folder, Nextcloud or S3; a folder backup is copied in before restoring.
+  iCloud Drive isn't offered.
+- Consequences: a backup on the phone's own storage or a USB drive can be restored on a new phone,
+  which iOS doesn't need to ask. The copy doubles the space while it runs.
+
+## D-0255 — Android passkeys use the framework's Credential Manager
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: passkeys sign in and protect the account (SET-6, ON-*). The usual Android way is
+  Jetpack's `androidx.credentials`, a new dependency that pulls in Play services for older phones.
+- Options considered: `androidx.credentials`; the framework's `CredentialManager`, built into
+  Android 14.
+- Decision: the framework's `CredentialManager` on Android 14 and later. On older phones the
+  passkey button is hidden and the PIN and recovery key remain.
+- Consequences: no new dependency and no Play services. Passkeys need Digital Asset Links
+  (`assetlinks.json`) for the relying party's domain on the server, which the owner publishes.
+
+## D-0254 — Android's biometric unlock is a Keystore key that needs the user
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the app lock (LK-*) and locked chats can open with a fingerprint or face. A plain
+  `BiometricPrompt` success is a callback that a hooked process can fake, and it stays valid when
+  someone enrols a new fingerprint.
+- Options considered: the prompt's callback alone; a Keystore key that needs authentication and is
+  checked by using it.
+- Decision: an AES-GCM key in the Android Keystore that needs strong biometric authentication and
+  is invalidated when a new fingerprint or face is enrolled. A match counts only if the key
+  actually decrypts through the prompt's `CryptoObject`. If enrolment invalidated it, biometrics
+  turn off with a toast and the passcode is needed. Android 9 and later only, strong biometrics
+  only, through the framework's `BiometricPrompt`, with no new dependency.
+  Locked chats ask through the same key.
+- Consequences: a new fingerprint opens neither the app nor locked chats until biometric unlock
+  is turned on again with the passcode. Face unlock that isn't "strong" on a phone isn't offered.
+
+## D-0253 — Android's calls give libwebrtc the JavaVM through the core
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: calls on Android connected but carried no audio or video. libwebrtc's native half
+  needs the JavaVM and the app's context, which it normally gets from its own `JNI_OnLoad`. That
+  object is stripped from the core's copy of libwebrtc, because BoltFFI defines `JNI_OnLoad` too
+  (D-0201), and BoltFFI keeps the JavaVM private. libwebrtc's Java half (its package renamed
+  `livekit.org.webrtc` by LiveKit) wasn't in the app at all.
+- Options considered: patch BoltFFI to share the JavaVM; a JNI entry of the core's own.
+- Decision: the core exports one JNI method, `chat.songbird.app.calls.WebRtc.init(context)`
+  (`crates/songbird-ffi/src/android.rs`, with the `jni` crate on Android only; LiveKit's
+  own dependency, pinned at the version already in the lock file), which runs
+  LiveKit's `initialize_android_context` with the calling JavaVM and the application context.
+  The app calls it once at start. `scripts/build-core.sh` copies `libwebrtc.jar` from the same
+  verified libwebrtc build next to the core, and the app depends on it as a file.
+- Consequences: voice and video calls carry media on Android (checked on the emulator with a test
+  peer: playout, recording, the peer's video and our camera). The Java half always matches the
+  native half, since both come from one pinned build. If the call fails, the app logs "WebRTC
+  setup failed" and calls stay silent rather than crashing.
+
+## D-0252 — Android draws and reads QR codes with ZXing's core
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: Android shows QR codes (your link, linking a device, transfer, parental linking,
+  safety numbers) and scans them. iOS uses Core Image and AVFoundation. Android's usual scanner is
+  ML Kit, which needs Play services.
+- Options considered: ML Kit; ZXing's `core` (Apache-2.0, plain Java); the core drawing codes.
+- Decision: `com.google.zxing:core` 3.5.3 for both, on CameraX's frames: the scanner reads the
+  luminance plane and tries again inverted for light-on-dark codes. It unbinds only its own
+  camera use cases, so a call's camera stays bound.
+- Consequences: no Play services, nothing leaves the phone. One small dependency in Gradle's
+  verification metadata.
+
+## D-0251 — Android calls are a self-managed ConnectionService with CallStyle notifications
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: iOS rings through CallKit. Android needs calls to ring over the lock screen, to hold
+  audio focus against the phone app, to show in the system's call surfaces, and to keep running
+  with the screen off.
+- Options considered: a plain foreground service and a full-screen notification; Telecom's
+  self-managed `ConnectionService` with `CallStyle` notifications; Jetpack core-telecom.
+- Decision: a self-managed `ConnectionService` registers each call with Telecom, and the call's
+  notification is a `CallStyle` notification. A foreground service of type `phoneCall` runs while
+  ringing and adds `microphone` and `camera` once answered or the camera is on (Android 11 and
+  later); if Android refuses, it keeps `phoneCall`. `CallActivity` has its own task and shows only
+  the call over the lock screen, so answering doesn't need the app lock; folding it asks the phone
+  to unlock, then opens the app. Answer opens `CallActivity` so the microphone can be asked for;
+  Decline and Hang up go through a receiver. When Telecom refuses an incoming call it is declined
+  in the core, so the caller hears it. In the main app, a call shows above the app lock.
+- Consequences: works at target 36. API 37 deprecates self-managed Telecom
+  (`CAPABILITY_SELF_MANAGED`) in favour of `TelecomManager.addCall` and core-telecom, so a
+  migration is due when the target moves.
+
+## D-0250 — Android push is Web Push through UnifiedPush
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (under D-0176)
+- Context: D-0176 rules out Google services for push. Android needs something to wake Songbird
+  when a message or a call comes in.
+- Options considered: Firebase Cloud Messaging; UnifiedPush with Songbird's own payload; UnifiedPush
+  as standard Web Push.
+- Decision: UnifiedPush's connector (3.3.6). The distributor's endpoint and its keys go to
+  Songbird's api through `core.setWebPush(url, p256dh, auth)`, the same Web Push registration the
+  server already speaks, so no Android-only push path exists on the server. A push carries only
+  "fetch your mail" (PROTOCOL §9): the app takes a short wake lock, the core connects and fetches,
+  and shows what came under the notification rules; a ring becomes the call's notification. With
+  one distributor installed it is chosen; with several the person picks on the Notifications page.
+- Consequences: a phone without a distributor gets messages only while Songbird runs. Testing
+  needs a distributor on a real phone (owner).
+
 ## D-0249 — The native wallpapers are named for the hue each one shows
 
 - Date: 2026-12-06
