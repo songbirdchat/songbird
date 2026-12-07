@@ -97,6 +97,8 @@ struct Menu {
     items: Vec<MenuItem>,
     min_w: f32,
     focus: FocusHandle,
+    /// What had the keyboard before the menu opened: it gets it back when the menu closes.
+    back: Option<FocusHandle>,
 }
 
 /// A sheet that is open: a centred panel over a scrim.
@@ -105,6 +107,8 @@ struct Sheet {
     content: AnyView,
     width: f32,
     focus: FocusHandle,
+    /// What had the keyboard before the sheet opened: it gets it back when the sheet closes.
+    back: Option<FocusHandle>,
 }
 
 /// What floats over one window.
@@ -153,10 +157,12 @@ pub fn menu_wide(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let back = window.focused(cx);
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
     state(window, cx).update(cx, |layer, cx| {
-        layer.menu = Some(Menu { at, items, min_w, focus });
+        let back = layer.menu.take().map_or(back, |open| open.back);
+        layer.menu = Some(Menu { at, items, min_w, focus, back });
         cx.notify();
     });
 }
@@ -174,34 +180,68 @@ pub fn sheet_wide(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let back = window.focused(cx);
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
     let title = title.into();
     state(window, cx).update(cx, |layer, cx| {
-        layer.menu = None;
-        layer.sheet = Some(Sheet { title, content, width, focus });
+        // A sheet opened from a menu, or in place of another sheet, gives the keyboard back
+        // to what had it before those.
+        let back = match (layer.menu.take(), layer.sheet.take()) {
+            (_, Some(open)) => open.back,
+            (Some(open), None) => open.back,
+            (None, None) => back,
+        };
+        layer.sheet = Some(Sheet { title, content, width, focus, back });
         cx.notify();
     });
 }
 
 /// Closes the menu, or else the sheet. Answers whether anything was open.
 pub fn dismiss(window: &mut Window, cx: &mut App) -> bool {
-    state(window, cx).update(cx, |layer, cx| {
-        let open = layer.menu.take().is_some() || layer.sheet.take().is_some();
-        if open {
+    let closed = state(window, cx).update(cx, |layer, cx| {
+        let closed = match layer.menu.take() {
+            Some(menu) => Some((menu.focus, menu.back)),
+            None => layer.sheet.take().map(|sheet| (sheet.focus, sheet.back)),
+        };
+        if closed.is_some() {
             cx.notify();
         }
-        open
-    })
+        closed
+    });
+    let Some((focus, back)) = closed else { return false };
+    give_back(&focus, back, window, cx);
+    true
 }
 
 /// Closes the window's sheet (and any menu over it).
 pub fn close_sheet(window: &mut Window, cx: &mut App) {
-    state(window, cx).update(cx, |layer, cx| {
-        layer.menu = None;
-        layer.sheet = None;
+    let closed = state(window, cx).update(cx, |layer, cx| {
+        let menu = layer.menu.take().map(|menu| (menu.focus, menu.back));
+        let sheet = layer.sheet.take().map(|sheet| (sheet.focus, sheet.back));
         cx.notify();
+        (menu, sheet)
     });
+    match closed {
+        (menu, Some((focus, back))) => {
+            // A menu over the sheet counts as the sheet's.
+            match menu.filter(|(menu, _)| menu.contains_focused(window, cx)) {
+                Some((menu, _)) => give_back(&menu, back, window, cx),
+                None => give_back(&focus, back, window, cx),
+            }
+        }
+        (Some((focus, back)), None) => give_back(&focus, back, window, cx),
+        (None, None) => {}
+    }
+}
+
+/// Gives the keyboard back to what had it before the menu or sheet that `closed` held took
+/// it, unless something else took it since.
+fn give_back(closed: &FocusHandle, back: Option<FocusHandle>, window: &mut Window, cx: &mut App) {
+    let Some(back) = back else { return };
+    if window.focused(cx).is_none() || closed.contains_focused(window, cx) {
+        window.focus(&back, cx);
+    }
 }
 
 /// Whether a sheet or a menu is open in `window`.
