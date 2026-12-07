@@ -22,4 +22,21 @@ pub fn layer(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     state::layer(window, cx)
 }
 
+/// Asks the person to prove it is them (Touch ID, Windows Hello, or the app's passcode)
+/// before something private: opening a locked chat, showing the recovery key. `then` hears
+/// whether they did. With no app lock set and nothing the device can check, it says yes.
+pub fn confirm(
+    reason: &str,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+) {
+    state::confirm(reason, window, cx, then);
+}
+
+/// Opens the App lock settings page (You, Privacy).
+pub fn open_settings(window: &mut Window, cx: &mut App) {
+    state::open_settings(window, cx);
+}
+
 mod state;

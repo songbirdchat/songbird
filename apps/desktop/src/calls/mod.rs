@@ -24,5 +24,10 @@ pub fn start(peer: [u8; 16], video: bool, window: &mut Window, cx: &mut App) {
     screen::start(peer, video, window, cx);
 }
 
+/// Opens a call link (`https://songbird.chat/call#…`): joins its call after asking.
+pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
+    screen::open_link(url, window, cx);
+}
+
 mod list;
 mod screen;

@@ -8,6 +8,11 @@
 //! - `press <name>`: presses the first control whose accessible name starts with `<name>`,
 //!   through the platform's accessibility tree (so a control a screen reader can't reach
 //!   can't be pressed here either);
+//! - `click <name>`, `rclick <name>`, `dclick <name>`, `hover <name>`: the mouse, at the middle
+//!   of the first element with that name (a right click opens a context menu); `clickat <x>
+//!   <y>` and `rclickat <x> <y>` at a point of the window;
+//! - `focus <name>`: gives that control the keyboard, as a screen reader would;
+//! - `files <path>…`: sends those files to the open chat, as a drop on the window does;
 //! - `key <keystroke>`: a key as GPUI writes it (`cmd-k`, `enter`, `escape`, `shift-tab`);
 //! - `type <text>`: types the text into whatever has the focus;
 //! - `tab <chats|calls|spaces|you>`, `chat <title>`: goes there;
@@ -23,7 +28,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AsyncApp, Keystroke, Modifiers, OperatingSystem, px, size,
+    AnyWindowHandle, App, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point, point, px, size,
 };
 
 use crate::core::model::model;
@@ -139,6 +145,47 @@ fn shot(path: &Path, _window: AnyWindowHandle, _cx: &mut App) -> String {
     platform::shot(path)
 }
 
+/// The mouse at `at`: moved there, and pressed and let go for a click.
+fn mouse(verb: &str, at: Point<Pixels>, window: AnyWindowHandle, cx: &mut App) -> String {
+    let button = if verb == "rclick" { MouseButton::Right } else { MouseButton::Left };
+    let clicks = if verb == "dclick" { 2 } else { 1 };
+    let done = window.update(cx, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+        if verb == "hover" {
+            return;
+        }
+        for count in 1..=clicks {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at,
+                    modifiers: Modifiers::default(),
+                    click_count: count,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: at,
+                    modifiers: Modifiers::default(),
+                    click_count: count,
+                }),
+                cx,
+            );
+        }
+    });
+    done.map_or_else(|e| e.to_string(), |()| format!("at {:.0},{:.0}", f32::from(at.x), f32::from(at.y)))
+}
+
 /// The system this build runs on, for the keys a command names.
 const fn host() -> OperatingSystem {
     if cfg!(target_os = "macos") {
@@ -153,6 +200,32 @@ const fn host() -> OperatingSystem {
 fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App) -> String {
     match verb {
         "press" => platform::press(rest.trim()),
+        "focus" => platform::focus(rest.trim()),
+        "click" | "rclick" | "dclick" | "hover" => match platform::middle(rest.trim()) {
+            Some((x, y)) => mouse(verb, point(px(x), px(y)), window, cx),
+            None => format!("nothing is named {}", rest.trim()),
+        },
+        "clickat" | "rclickat" => {
+            let mut parts = rest.split_whitespace().filter_map(|p| p.parse::<f32>().ok());
+            match (parts.next(), parts.next()) {
+                (Some(x), Some(y)) => mouse(
+                    if verb == "clickat" { "click" } else { "rclick" },
+                    point(px(x), px(y)),
+                    window,
+                    cx,
+                ),
+                _ => format!("{verb} <x> <y>"),
+            }
+        }
+        "files" => {
+            let Some(chat) = nav::current_chat(cx) else {
+                return "no chat is open".to_owned();
+            };
+            let paths: Vec<PathBuf> = rest.split_whitespace().map(PathBuf::from).collect();
+            window
+                .update(cx, |_, window, cx| crate::rich::send_files(chat, paths, window, cx))
+                .map_or_else(|e| e.to_string(), |()| "ok".to_owned())
+        }
         "a11y" => {
             let json = window.update(cx, |_, window, _| {
                 format!(
@@ -256,9 +329,13 @@ mod platform {
     use objc2::runtime::AnyObject;
     use objc2::{MainThreadMarker, msg_send};
     use objc2_app_kit::NSApplication;
-    use objc2_foundation::{NSArray, NSString};
+    use objc2_foundation::{NSArray, NSRect, NSString};
 
     struct Node {
+        /// Where it is on the screen (AppKit's coordinates: the origin is bottom-left).
+        frame: NSRect,
+        /// The frame of the window it is in.
+        window: NSRect,
         depth: usize,
         role: String,
         label: String,
@@ -284,11 +361,11 @@ mod platform {
         s.map(|s| s.to_string()).unwrap_or_default()
     }
 
-    fn walk(object: Retained<AnyObject>, depth: usize, out: &mut Vec<Node>) {
+    fn walk(object: Retained<AnyObject>, window: NSRect, depth: usize, out: &mut Vec<Node>) {
         let o: &AnyObject = &object;
         // SAFETY: every receiver is an NSView or an NSAccessibilityElement, which answer
         // these NSAccessibility getters (nil or NO where an element has none).
-        let (role, label, title, value, selected, can_press, children) = unsafe {
+        let (role, label, title, value, selected, can_press, frame, children) = unsafe {
             let value: Option<Retained<AnyObject>> = msg_send![o, accessibilityValue];
             let value = value.map(|v| {
                 let d: Retained<NSString> = msg_send![&*v, description];
@@ -304,13 +381,14 @@ mod platform {
                 value.unwrap_or_default(),
                 msg_send![o, isAccessibilitySelected],
                 can_press,
+                msg_send![o, accessibilityFrame],
                 children,
             )
         };
-        out.push(Node { depth, role, label, title, value, selected, can_press, object });
+        out.push(Node { frame, window, depth, role, label, title, value, selected, can_press, object });
         if let Some(children) = children {
             for child in children.iter() {
-                walk(child, depth + 1, out);
+                walk(child, window, depth + 1, out);
             }
         }
     }
@@ -323,7 +401,8 @@ mod platform {
         let app = NSApplication::sharedApplication(mtm);
         for window in app.windows().iter() {
             if let Some(view) = window.contentView() {
-                walk(Retained::into_super(Retained::into_super(view)).into(), 0, &mut out);
+                let frame = window.frame();
+                walk(Retained::into_super(Retained::into_super(view)).into(), frame, 0, &mut out);
             }
         }
         out
@@ -349,6 +428,30 @@ mod platform {
             out.push('\n');
         }
         out
+    }
+
+    /// The middle of the first element whose name starts with `name`, in its window's own
+    /// coordinates (the origin is the window's top-left corner).
+    pub fn middle(name: &str) -> Option<(f32, f32)> {
+        let nodes = nodes();
+        let node = nodes.iter().find(|n| n.depth > 1 && n.name().starts_with(name))?;
+        let x = node.frame.origin.x + node.frame.size.width / 2. - node.window.origin.x;
+        let top = node.window.origin.y + node.window.size.height;
+        let y = top - (node.frame.origin.y + node.frame.size.height / 2.);
+        #[allow(clippy::cast_possible_truncation, reason = "points on a screen")]
+        Some((x as f32, y as f32))
+    }
+
+    /// Gives the keyboard to the first element whose name starts with `name`.
+    pub fn focus(name: &str) -> String {
+        let nodes = nodes();
+        let Some(node) = nodes.iter().find(|n| n.depth > 1 && n.name().starts_with(name)) else {
+            return format!("nothing is named {name}");
+        };
+        // SAFETY: an NSAccessibility element answers this setter (it ignores it when it
+        // can't take the focus).
+        let () = unsafe { msg_send![&*node.object, setAccessibilityFocused: true] };
+        format!("focused {}", node.role)
     }
 
     /// Presses the first pressable element whose name starts with `name`.
@@ -400,6 +503,14 @@ mod platform {
 
     pub fn press(_name: &str) -> String {
         "press is macOS only".to_owned()
+    }
+
+    pub fn focus(_name: &str) -> String {
+        "focus is macOS only".to_owned()
+    }
+
+    pub fn middle(_name: &str) -> Option<(f32, f32)> {
+        None
     }
 
     #[cfg(not(feature = "dev-shots"))]

@@ -34,6 +34,11 @@ pub fn opened(chat: [u8; 16], cx: &mut App) {
     });
 }
 
+/// Opens `chat`; the message is found by the conversation once it is written.
+pub fn reveal(chat: [u8; 16], _author: [u8; 16], _id: [u8; 16], _window: &mut Window, cx: &mut App) {
+    nav::open_chat(chat, cx);
+}
+
 /// A conversation's view.
 pub struct Conversation {
     chat: [u8; 16],

@@ -39,6 +39,17 @@ pub fn record(chat: [u8; 16], window: &mut Window, cx: &mut App) {
     voice::start(chat, window, cx);
 }
 
+/// A message's picture, video or file as a square tile `side` points wide, for grids of
+/// shared media; pressing it opens it.
+pub fn tile(chat: [u8; 16], message: &MessageItem, side: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+    bubbles::tile(chat, message, side, window, cx)
+}
+
+/// Opens a message's picture or video in the media viewer, or its file with the system.
+pub fn open_media(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx: &mut App) {
+    bubbles::open_media(chat, message, window, cx);
+}
+
 mod attach;
 mod bubbles;
 mod picker;
