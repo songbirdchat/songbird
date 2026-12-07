@@ -512,11 +512,20 @@ mod platform {
         out
     }
 
-    /// The middle of the first element whose name starts with `name`, in its window's own
-    /// coordinates (the origin is the window's top-left corner).
+    /// The first node `fits` and named exactly `name`, else the first whose name starts with it
+    /// (so "Block" finds an alert's Block button before its "Block Mara?" title).
+    fn named<'a>(nodes: &'a [Node], name: &str, fits: impl Fn(&Node) -> bool) -> Option<&'a Node> {
+        nodes
+            .iter()
+            .find(|n| fits(n) && n.name() == name)
+            .or_else(|| nodes.iter().find(|n| fits(n) && n.name().starts_with(name)))
+    }
+
+    /// The middle of the first element named `name` (or starting with it), in its window's
+    /// own coordinates (the origin is the window's top-left corner).
     pub fn middle(name: &str) -> Option<(f32, f32)> {
         let nodes = nodes();
-        let node = nodes.iter().find(|n| n.depth > 1 && n.name().starts_with(name))?;
+        let node = named(&nodes, name, |n| n.depth > 1)?;
         let x = node.frame.origin.x + node.frame.size.width / 2. - node.window.origin.x;
         let top = node.window.origin.y + node.window.size.height;
         let y = top - (node.frame.origin.y + node.frame.size.height / 2.);
@@ -524,10 +533,10 @@ mod platform {
         Some((x as f32, y as f32))
     }
 
-    /// Gives the keyboard to the first element whose name starts with `name`.
+    /// Gives the keyboard to the first element named `name` (or starting with it).
     pub fn focus(name: &str) -> String {
         let nodes = nodes();
-        let Some(node) = nodes.iter().find(|n| n.depth > 1 && n.name().starts_with(name)) else {
+        let Some(node) = named(&nodes, name, |n| n.depth > 1) else {
             return format!("nothing is named {name}");
         };
         // SAFETY: an NSAccessibility element answers this setter (it ignores it when it
@@ -536,14 +545,10 @@ mod platform {
         format!("focused {}", node.role)
     }
 
-    /// Presses the first pressable element named exactly `name`, else the first whose name
-    /// starts with it (so an alert's "Turn off" is reachable beside "Turn off backups").
+    /// Presses the first pressable element named `name` (or starting with it).
     pub fn press(name: &str) -> String {
         let nodes = nodes();
-        let exact = nodes.iter().find(|n| n.can_press && n.name() == name);
-        let Some(node) =
-            exact.or_else(|| nodes.iter().find(|n| n.can_press && n.name().starts_with(name)))
-        else {
+        let Some(node) = named(&nodes, name, |n| n.can_press) else {
             return format!("nothing pressable is named {name}");
         };
         // SAFETY: the element answered that it allows accessibilityPerformPress.
