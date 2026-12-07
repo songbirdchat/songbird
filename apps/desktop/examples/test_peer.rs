@@ -270,7 +270,91 @@ async fn run() {
                             },
                             None => Err("make a group first".to_owned()),
                         },
+                        ("unblock", _) => match core.blocked().await {
+                            Ok(accounts) => {
+                                let mut done = Ok(format!("unblocked {}", accounts.len()));
+                                for account in accounts {
+                                    if let Err(e) = core.unblock(account).await {
+                                        done = Err(e.to_string());
+                                    }
+                                }
+                                done
+                            }
+                            Err(e) => Err(e.to_string()),
+                        },
+                        ("settings", _) => {
+                            let s = core.settings().get();
+                            Ok(format!(
+                                "settings theme={:?} read_receipts={} typing={} groups_add={:?} requests={} tone={} ringtone={} wallpaper={} animations={} nudges={} keep_archived={} enter_sends={} hd={} auto_video={:?} lists={:?} broadcasts={} reactions={:?} timer={:?} icon={} presence={:?} contacts={}",
+                                s.theme, s.read_receipts, s.typing_indicators, s.groups_add, s.message_requests,
+                                s.message_tone, s.ringtone, s.chat_wallpaper, s.animations, s.nudges, s.keep_archived,
+                                s.enter_sends, s.hd_uploads, s.auto_video, s.lists, s.broadcasts.len(),
+                                s.default_reactions, s.default_timer, s.app_icon, core.presence().get(),
+                                core.contacts().get().iter().map(|c| c.name.clone()).collect::<Vec<_>>().join("|"),
+                            ))
+                        }
+                        ("set", _) => {
+                            let (what, value) = rest.split_once(' ').unwrap_or((rest, ""));
+                            let on = value == "on";
+                            let mut s = core.settings().get();
+                            let known = match what {
+                                "receipts" => { s.read_receipts = on; true }
+                                "typing" => { s.typing_indicators = on; true }
+                                "animations" => { s.animations = on; true }
+                                "nudges" => { s.nudges = on; true }
+                                "tone" => { s.message_tone = value.to_owned(); true }
+                                "wallpaper" => { s.chat_wallpaper = value.parse().unwrap_or(0); true }
+                                "theme" => {
+                                    s.theme = match value {
+                                        "light" => songbird_session::ThemeChoice::Light,
+                                        "dark" => songbird_session::ThemeChoice::Dark,
+                                        "contrast" => songbird_session::ThemeChoice::HighContrast,
+                                        _ => songbird_session::ThemeChoice::System,
+                                    };
+                                    true
+                                }
+                                _ => false,
+                            };
+                            if known {
+                                core.set_settings(s).await
+                                    .map(|()| format!("set {what} {value}")).map_err(|e| e.to_string())
+                            } else {
+                                Err(format!("unknown setting: {what}"))
+                            }
+                        }
+                        ("star", _) => match last {
+                            Some((c, author, id)) => core.set_starred(c, author, id, rest != "off")
+                                .map(|()| "starred".to_owned()).map_err(|e| e.to_string()),
+                            None => Err("nothing to star".to_owned()),
+                        },
                         (_, None) => Err("no chat yet: find <username> first".to_owned()),
+                        ("photo", Some(c)) => {
+                            let bytes = include_bytes!("../assets/icon/songbird-512.png").to_vec();
+                            match songbird_desktop::core::picture::facts(&bytes) {
+                                Some(facts) => core.send_files(c, vec![songbird_session::OutgoingFile {
+                                    bytes,
+                                    mime: "image/png".to_owned(),
+                                    name: "songbird.png".to_owned(),
+                                    width: facts.width,
+                                    height: facts.height,
+                                    duration_ms: 0,
+                                    voice: false,
+                                    gif: false,
+                                    waveform: Vec::new(),
+                                    blurhash: facts.blurhash,
+                                }], rest.to_owned()).await
+                                    .map(|_| "sent a photo".to_owned()).map_err(|e| e.to_string()),
+                                None => Err("the picture couldn't be read".to_owned()),
+                            }
+                        }
+                        ("contact", Some(c)) => {
+                            let username = core.known(c).await.map(|k| k.username).unwrap_or_default();
+                            core.save_contact(songbird_session::SavedContact {
+                                name: rest.to_owned(),
+                                username,
+                                ..Default::default()
+                            }).map(|id| format!("saved contact {id}")).map_err(|e| e.to_string())
+                        }
                         ("say", Some(c)) => core.send_text(c, rest.to_owned(), None).await
                             .map(|_| "said it".to_owned()).map_err(|e| e.to_string()),
                         ("reply", Some(c)) => core
