@@ -338,7 +338,7 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
     }
     if (encryption) GroupEncryptionSheet(details?.members?.size ?: 0) { encryption = false }
     if (polling) {
-        SBSheet(onDismiss = { polling = false }) { PollComposer(chatId) { polling = false } }
+        SBSheet(onDismiss = { polling = false }) { PollComposer(chatId, done = { polling = false }) }
     }
     member?.let { m ->
         MemberSheet(chatId, m, details?.myRole ?: GroupRole.MEMBER, changed = reload, onDismiss = { member = null })
