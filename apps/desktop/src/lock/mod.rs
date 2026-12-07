@@ -39,4 +39,9 @@ pub fn open_settings(window: &mut Window, cx: &mut App) {
     state::open_settings(window, cx);
 }
 
+mod confirm;
+mod entry;
+mod parts;
+mod screen;
+mod settings;
 mod state;
