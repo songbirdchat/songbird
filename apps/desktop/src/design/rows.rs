@@ -212,7 +212,8 @@ impl RenderOnce for Row {
             Trailing::Value(value) => {
                 spoken.push_str(", ");
                 spoken.push_str(value);
-                (Role::Button, None)
+                // A value that can't be changed here is read, not offered as a button.
+                (if pressable { Role::Button } else { Role::Label }, None)
             }
             _ => (if pressable { Role::Button } else { Role::Label }, None),
         };
