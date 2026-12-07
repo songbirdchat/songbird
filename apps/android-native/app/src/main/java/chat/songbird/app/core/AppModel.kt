@@ -285,6 +285,8 @@ object AppModel {
         read(core.transferStages()) { transfer = it }
         plan = core.plan()
         read(core.planStates()) { plan = it }
+        // A Play purchase not yet redeemed by the core is handed to it again (PL-6).
+        chat.songbird.app.plans.PlayStore.start()
         presence = core.presence()
         read(core.presenceChanges()) { presence = it }
         read(core.contactPresences()) { l ->
