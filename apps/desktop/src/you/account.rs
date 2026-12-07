@@ -19,7 +19,7 @@ use songbird_device::passkeys;
 use songbird_session::{CoreError, Factors, Settings};
 
 use super::Setting;
-use super::parts::{copy, fact, failed, loading};
+use super::parts::{change_settings, copy, fact, failed, loading};
 use crate::core::model::{AppModel, core, model, run};
 use crate::design::overlay;
 use crate::design::{
@@ -38,6 +38,8 @@ struct Account {
     /// Whether this device is the account's main one.
     main: bool,
     report_busy: bool,
+    /// How many invite codes this account may still make, once the server said.
+    invites_left: Option<u64>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -46,10 +48,19 @@ pub fn build(_window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let model = model(cx);
         let subscriptions = vec![cx.observe(&model, |_, _, cx| cx.notify())];
+        run(
+            cx,
+            |core| async move { core.invite_allowance().await },
+            |this: &mut Account, allowance, cx| {
+                this.invites_left = allowance.ok().map(|a| a.allowance);
+                cx.notify();
+            },
+        );
         Account {
             model,
             main: core(cx).is_main_device(),
             report_busy: false,
+            invites_left: None,
             _subscriptions: subscriptions,
         }
     })
@@ -102,18 +113,12 @@ pub fn ask_log_out(window: &mut Window, cx: &mut App) {
 }
 
 impl Account {
-    fn change(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
-        let mut next = self.model.read(cx).settings.clone();
-        change(&mut next);
-        run(
-            cx,
-            |core| async move { core.set_settings(next).await },
-            |_, set: Result<(), CoreError>, cx| {
-                if let Err(e) = set {
-                    toast::show(format!("Couldn't change that: {e}"), cx);
-                }
-            },
-        );
+    fn change(&mut self, change: impl FnOnce(&mut Settings) + Send + 'static, cx: &mut Context<Self>) {
+        change_settings(cx, change, |set, cx| {
+            if let Err(e) = set {
+                toast::show(format!("Couldn't change that: {e}"), cx);
+            }
+        });
     }
 
     /// Asks the server for its report of the account and saves it where the person says.
@@ -216,7 +221,7 @@ impl Render for Account {
                     .tile(Icon::Bell)
                     .switch(notices)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change(|s| s.security_notifications = !notices, cx);
+                        this.change(move |s| s.security_notifications = !notices, cx);
                     }))
                     .into_any_element(),
             ],
@@ -224,29 +229,53 @@ impl Render for Account {
             l,
         );
 
+        let mut invites = row("account-invites", "Invites")
+            .tile(Icon::Gift)
+            .on_click(|_, window, cx| crate::plans::invite(window, cx));
+        invites = match self.invites_left {
+            Some(left) => invites.value(format!("{left} left")),
+            None => invites.chevron(),
+        };
         let devices = group(
-            [row("account-devices", "Linked devices")
-                .tile(Icon::Laptop)
-                .chevron()
-                .on_click(|_, window, cx| super::list::open(Setting::LinkedDevices, window, cx))
-                .into_any_element()],
+            [
+                row("account-devices", "Linked devices")
+                    .tile(Icon::Laptop)
+                    .chevron()
+                    .on_click(|_, window, cx| super::list::open(Setting::LinkedDevices, window, cx))
+                    .into_any_element(),
+                invites.into_any_element(),
+            ],
             INSET_TILE,
             l,
         );
 
         let months = settings.inactivity_months;
-        let away = group(
-            [6_u8, 12, 24].into_iter().map(|choice| {
-                row(("account-away", usize::from(choice)), format!("{choice} months"))
-                    .radio(months == choice)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change(|s| s.inactivity_months = choice, cx);
-                    }))
-                    .into_any_element()
-            }),
-            INSET_PLAIN,
-            l,
-        );
+        // The server takes this choice only from the main phone.
+        let away = if self.main {
+            group(
+                [6_u8, 12, 24].into_iter().map(|choice| {
+                    row(("account-away", usize::from(choice)), format!("{choice} months"))
+                        .radio(months == choice)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(move |s| s.inactivity_months = choice, cx);
+                        }))
+                        .into_any_element()
+                }),
+                INSET_PLAIN,
+                l,
+            )
+        } else {
+            group(
+                [fact("account-away", "Away for", format!("{months} months"), l)],
+                INSET_PLAIN,
+                l,
+            )
+        };
+        let away_note = if self.main {
+            "Your devices are reminded a month and a week before. Using Songbird on any device restarts the clock."
+        } else {
+            "Your devices are reminded a month and a week before. Using Songbird on any device restarts the clock. Change it on your main phone: You, then Account."
+        };
 
         let mut body = div()
             .flex()
@@ -269,10 +298,7 @@ impl Render for Account {
             .child(devices)
             .child(section_title("Delete my account if I'm away for", l))
             .child(away)
-            .child(footnote(
-                "Your devices are reminded a month and a week before. Using Songbird on any device restarts the clock.",
-                l,
-            ));
+            .child(footnote(away_note, l));
 
         if self.main {
             body = body
@@ -315,7 +341,7 @@ impl Render for Account {
                     INSET_TILE,
                     l,
                 ))
-                .child(div().mx_4().mt_4().child(banner(
+                .child(div().mx_4().mt_4().flex().flex_col().child(banner(
                     Tone::Info,
                     Icon::Smartphone,
                     "Your two-step PIN, your passkeys, the report of what our servers hold and deleting your account are on your main phone: You, then Account.",
@@ -622,7 +648,7 @@ impl Security {
             )
             .child(section_title("Two-step PIN", l))
             .children(pin_warning.map(|warning| {
-                div().mx_4().mb_3().child(banner(Tone::Warning, Icon::Alert, warning, l))
+                div().mx_4().mb_3().flex().flex_col().child(banner(Tone::Warning, Icon::Alert, warning, l))
             }))
             .child(group(pin_rows, INSET_TILE, l))
             .child(footnote(

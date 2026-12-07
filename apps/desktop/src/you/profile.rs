@@ -12,18 +12,18 @@ use gpui_kit::{
 };
 use songbird_design_tokens as dt;
 use songbird_session::{
-    CoreError, MAX_ABOUT_CHARS, MAX_STATUS_CHARS, Settings, check_username, valid_link,
+    CoreError, MAX_ABOUT_CHARS, MAX_STATUS_CHARS, check_username, valid_link,
 };
 
 use super::list::{status_words, until_label};
-use super::parts::{copy, pill};
+use super::parts::{change_settings, copy, pill, suggestion};
 use crate::core::model::{AppModel, model, run};
 use crate::core::picture::avatar_jpeg;
 use crate::design::overlay;
 use crate::design::qr::qr_code;
 use crate::design::time::now_ms;
 use crate::design::{
-    INSET_PLAIN, INSET_TILE, Icon, Tone, avatar, banner, button, caption, card, chip, footnote,
+    INSET_PLAIN, INSET_TILE, Icon, Tone, avatar, banner, button, caption, card, footnote,
     group, icon_btn, labelled_field, look, ring, row, section_title, small, text, toast,
 };
 use crate::shell::page::page;
@@ -324,20 +324,15 @@ impl Profile {
 
     /// Changes the profile's links to `links`.
     fn set_links(&mut self, links: Vec<String>, cx: &mut Context<Self>) {
-        let next = Settings {
-            links,
-            ..self.model.read(cx).settings.clone()
-        };
-        run(
-            cx,
-            |core| async move { core.set_settings(next).await },
-            |this, set: Result<(), CoreError>, cx| {
-                if let Err(e) = set {
+        let page = cx.weak_entity();
+        change_settings(cx, move |s| s.links = links, move |set, cx| {
+            if let Err(e) = set {
+                let _gone = page.update(cx, |this, cx| {
                     this.link_problem = Some(e.to_string().into());
                     cx.notify();
-                }
-            },
-        );
+                });
+            }
+        });
     }
 
     fn add_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -833,10 +828,10 @@ impl Render for StatusSheet {
         });
         let presets = PRESETS.iter().enumerate().map(|(i, (glyph, words))| {
             let (glyph, words) = (*glyph, *words);
-            chip(
+            suggestion(
                 ("status-preset", i),
                 format!("{glyph} {words}"),
-                false,
+                words,
                 l,
                 cx.listener(move |this, _, window, cx| {
                     this.emoji = glyph;
@@ -844,7 +839,6 @@ impl Render for StatusSheet {
                     cx.notify();
                 }),
             )
-            .aria_label(words)
         });
         let expiry = EXPIRY.iter().enumerate().map(|(i, label)| {
             pill(

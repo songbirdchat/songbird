@@ -6,8 +6,31 @@ use gpui_kit::{
     Stateful, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
+use songbird_session::{CoreError, PresenceChoice, Settings};
+
+use crate::core::model::send;
 
 use crate::design::{Icon, Look, button, c, icon, muted, ring, spinner, text, toast};
+
+/// Changes some settings: `change` is made to the newest settings, one change at a time, so
+/// two quick changes (a switch, then a choice) don't undo each other. `done` hears how it went.
+pub fn change_settings(
+    cx: &mut App,
+    change: impl FnOnce(&mut Settings) + Send + 'static,
+    done: impl FnOnce(Result<(), CoreError>, &mut App) + 'static,
+) {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    send(
+        cx,
+        move |core| async move {
+            let _turn = ONE_AT_A_TIME.lock().await;
+            let mut next = core.settings().get();
+            change(&mut next);
+            core.set_settings(next).await
+        },
+        done,
+    );
+}
 
 /// Puts `words` on the clipboard and says `told`.
 pub fn copy(words: impl Into<String>, told: &'static str, cx: &mut App) {
@@ -92,15 +115,58 @@ pub fn pill(
         .child(label)
 }
 
-/// A dot in `color`, filled, or a ring when `hollow`: the mark of a presence.
+/// The mark of a presence, each with its own shape so it reads without colour (NSH's): a
+/// filled dot for Online, a clock for Away, a disc with a bar for Busy, a ring for Invisible.
 #[must_use]
-pub fn dot(color: dt::Rgba, hollow: bool) -> AnyElement {
-    let dot = div().size(px(9.)).flex_none().rounded_full();
-    if hollow {
-        dot.border_2().border_color(c(color)).into_any_element()
-    } else {
-        dot.bg(c(color)).into_any_element()
+pub fn presence_mark(choice: PresenceChoice, l: Look) -> AnyElement {
+    let disc = || div().size(px(10.)).flex_none().rounded_full();
+    match choice {
+        PresenceChoice::Online => disc().bg(c(l.p.online)).into_any_element(),
+        PresenceChoice::Away => icon(Icon::Clock, 11., l.p.warning).into_any_element(),
+        PresenceChoice::Busy => disc()
+            .bg(c(l.p.destructive))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(6.)).h(px(2.)).rounded_full().bg(c(l.p.primary_foreground)))
+            .into_any_element(),
+        PresenceChoice::Invisible => disc()
+            .border_2()
+            .border_color(c(l.p.muted_foreground))
+            .into_any_element(),
     }
+}
+
+/// A ready-made answer to pick: a chip that fills something in (a button, not a toggle).
+pub fn suggestion(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    spoken: impl Into<SharedString>,
+    l: Look,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(spoken.into())
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .h(px(32.))
+        .px_3()
+        .flex()
+        .flex_none()
+        .items_center()
+        .rounded(px(l.r.chip))
+        .bg(c(l.p.secondary))
+        .text_size(px(dt::font::SMALL))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(l.p.foreground))
+        .whitespace_nowrap()
+        .hover(|s| s.opacity(0.85))
+        .focus_visible(move |s| s.shadow(ring(l)))
+        .on_click(on_click)
+        .child(label.into())
 }
 
 /// A page whose facts are on their way.

@@ -86,7 +86,7 @@ impl Render for Parental {
                     .collect();
                 if rules.supervised {
                     body = body
-                        .child(div().mx_4().mt_5().child(banner(
+                        .child(div().mx_4().mt_5().flex().flex_col().child(banner(
                             Tone::Secure,
                             Icon::ShieldCheck,
                             "A parent supervises this account. Your parent never sees your messages, calls, photos or contacts.",
@@ -131,7 +131,7 @@ impl Render for Parental {
                 INSET_PLAIN,
                 l,
             ))
-            .child(div().mx_4().mt_5().child(banner(
+            .child(div().mx_4().mt_5().flex().flex_col().child(banner(
                 Tone::Info,
                 Icon::Smartphone,
                 "Set it up, change the rules or approve a contact on your phones: open Songbird there, then You, then Parental controls. The two phones scan each other's codes, and the link stays on them.",

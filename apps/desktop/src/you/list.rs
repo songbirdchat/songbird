@@ -12,7 +12,7 @@ use songbird_design_tokens as dt;
 use songbird_session::{PlanLevel, PresenceChoice};
 
 use super::Setting;
-use super::parts::{dot, pill};
+use super::parts::{pill, presence_mark};
 use crate::core::model::{AppModel, attempt, core, follow, model};
 use crate::design::time::{clock, day_of, now_ms};
 use crate::design::{
@@ -292,10 +292,16 @@ impl List {
             profile.name.clone()
         };
         let chosen = wide && root.is_some_and(|k| k.as_ref() == describe(Setting::Profile).0);
+        let status = profile
+            .status
+            .clone()
+            .filter(|s| s.live_at(now_ms()))
+            .map(|s| status_words(&s));
         div()
             .id("you-profile")
             .role(Role::Button)
             .aria_label(SharedString::from(format!("Your profile, {name}")))
+            .aria_selected(chosen)
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
@@ -306,7 +312,9 @@ impl List {
             .gap_3()
             .rounded(px(l.r.card))
             .bg(c(if chosen { l.p.sidebar_accent } else { l.p.card }))
-            .when(l.m.card_stroke, |el| el.border_1().border_color(c(l.p.border)))
+            .when(l.m.card_stroke || chosen, |el| {
+                el.border_1().border_color(c(if chosen { l.p.primary } else { l.p.border }))
+            })
             .hover(move |s| if chosen { s } else { s.bg(wash(l.p.foreground, 0.05)) })
             .focus_visible(move |s| s.shadow(ring(l)))
             .on_click(|_, window, cx| open(Setting::Profile, window, cx))
@@ -337,7 +345,10 @@ impl List {
                             text(profile.about.clone(), dt::font::SMALL, 18., l.p.muted_foreground)
                                 .truncate(),
                         )
-                    }),
+                    })
+                    .children(status.map(|line| {
+                        text(line, dt::font::SMALL, 18., l.p.primary).truncate()
+                    })),
             )
             .when(!wide, |el| el.child(icon(Icon::ChevronRight, 18., l.p.muted_foreground)))
             .into_any_element()
@@ -354,12 +365,7 @@ impl List {
             .filter(|s| s.live_at(now_ms()));
         let pills = PRESENCES.iter().enumerate().map(|(i, (choice, label))| {
             let choice = *choice;
-            let mark = match choice {
-                PresenceChoice::Online => dot(l.p.online, false),
-                PresenceChoice::Away => dot(l.p.warning, false),
-                PresenceChoice::Busy => dot(l.p.destructive, false),
-                PresenceChoice::Invisible => dot(l.p.muted_foreground, true),
-            };
+            let mark = presence_mark(choice, l);
             pill(("presence", i), *label, Some(mark), self.presence == choice, l, move |_, _, cx| {
                 Self::set_presence(choice, cx);
             })

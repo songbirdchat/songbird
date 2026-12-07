@@ -153,7 +153,7 @@ impl Render for Devices {
                     let full = limit > 0 && u32::try_from(linked).is_ok_and(|n| n >= limit);
                     body = body.child(div().h_5());
                     if full {
-                        body = body.child(div().mx_4().child(banner(
+                        body = body.child(div().mx_4().flex().flex_col().child(banner(
                             Tone::Info,
                             Icon::Info,
                             "You've linked as many devices as your plan allows. Log one out to link another.",
@@ -172,7 +172,7 @@ impl Render for Devices {
                         ));
                     }
                 } else {
-                    body = body.child(div().mx_4().mt_5().child(banner(
+                    body = body.child(div().mx_4().mt_5().flex().flex_col().child(banner(
                         Tone::Info,
                         Icon::Smartphone,
                         "Link new devices from your main phone: You, then Linked devices. Only the main phone can link a device or log another one out.",
