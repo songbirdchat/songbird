@@ -369,9 +369,10 @@ impl Conversation {
         let chat = self.chat;
         let now = self.chat_item(cx).map_or(0, |c| c.timer_secs);
         let weak = cx.entity().downgrade();
-        let choices = [(0u32, "Off"), (86_400, "24 hours"), (604_800, "7 days"), (2_419_200, "4 weeks")]
+        let choices = [0u32, 86_400, 604_800, 2_419_200]
             .into_iter()
-            .map(|(secs, label)| {
+            .map(|secs| {
+                let label = timer_words(secs);
                 let weak = weak.clone();
                 choice(label, move |_, cx| {
                     let weak = weak.clone();

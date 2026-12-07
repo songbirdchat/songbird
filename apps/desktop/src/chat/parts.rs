@@ -39,12 +39,12 @@ pub(super) fn status_words(status: Status) -> &'static str {
     }
 }
 
-/// How long messages last, in words: "1 day", "1 week", "4 weeks".
+/// How long messages last, in the timer sheet's own words: "24 hours", "7 days", "4 weeks".
 pub(super) fn timer_words(secs: u32) -> &'static str {
     match secs {
         0 => "Off",
-        1..=86_400 => "1 day",
-        86_401..=604_800 => "1 week",
+        1..=86_400 => "24 hours",
+        86_401..=604_800 => "7 days",
         _ => "4 weeks",
     }
 }
