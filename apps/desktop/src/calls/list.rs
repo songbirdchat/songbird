@@ -375,29 +375,28 @@ impl Render for List {
                 .enumerate()
                 .map(|(i, link)| {
                     let (url, copy, gone) = (link.url.clone(), link.url.clone(), link.clone());
-                    row(("call-link", i), link.name.clone())
-                        .subtitle(if link.lobby { "Admins admit people" } else { "Anyone with the link joins" })
-                        .tile(Icon::Link)
-                        .trailing(
-                            div()
-                                .flex()
-                                .items_center()
-                                .child(
-                                    icon_btn(("copy-link", i), Icon::Copy, format!("Copy link to {}", link.name))
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            copy_link(&copy, cx);
-                                        }),
-                                )
-                                .child(
-                                    icon_btn(("revoke-link", i), Icon::Trash, format!("Revoke {}", link.name))
-                                        .on_click(move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            revoke(&gone, window, cx);
-                                        }),
-                                ),
+                    // The link's row opens it; Copy and Revoke sit beside it, not inside it,
+                    // so each is a control of its own to a screen reader.
+                    div()
+                        .flex()
+                        .items_center()
+                        .pr_2()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                row(("call-link", i), link.name.clone())
+                                    .subtitle(if link.lobby { "Admins admit people" } else { "Anyone with the link joins" })
+                                    .tile(Icon::Link)
+                                    .on_click(move |_, window, cx| super::open_link(&url, window, cx)),
+                            ),
                         )
-                        .on_click(move |_, window, cx| super::open_link(&url, window, cx))
+                        .child(
+                            icon_btn(("copy-link", i), Icon::Copy, format!("Copy link to {}", link.name))
+                                .on_click(move |_, _, cx| copy_link(&copy, cx)),
+                        )
+                        .child(
+                            icon_btn(("revoke-link", i), Icon::Trash, format!("Revoke {}", link.name))
+                                .on_click(move |_, window, cx| revoke(&gone, window, cx)),
+                        )
                         .into_any_element()
                 })
                 .collect();
@@ -930,7 +929,7 @@ pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
         );
         JoinSheet { url, link: None }
     });
-    overlay::sheet("Join call", view.into(), window, cx);
+    overlay::sheet("Call link", view.into(), window, cx);
 }
 
 impl Render for JoinSheet {

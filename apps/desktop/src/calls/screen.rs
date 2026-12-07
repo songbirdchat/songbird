@@ -525,18 +525,20 @@ fn notices(seen: &Seen, l: Look) -> Option<Div> {
         out.push(notice("notice-sharing", words.to_owned(), true, vec![stop], l));
     }
     if seen.call.link.as_ref().is_some_and(|link| link.admin) && !seen.waiting.is_empty() {
-        let words = match seen.waiting.len() {
-            1 => "1 person waiting".to_owned(),
-            n => format!("{n} people waiting"),
+        let words = match seen.waiting.as_slice() {
+            [(_, name)] => format!("{name} wants to join"),
+            more => format!("{} people waiting", more.len()),
         };
         let actions = if let [(guest, name)] = seen.waiting.as_slice() {
             let handle = guest.handle;
             vec![
-                call_pill("lobby-deny", None, format!("Deny {name}"), l)
+                call_pill("lobby-deny", None, "Deny", l)
+                    .aria_label(format!("Deny {name}"))
                     .h(px(32.))
                     .on_click(move |_, _, cx| state::admit(handle, false, cx))
                     .into_any_element(),
-                call_pill("lobby-admit", None, format!("Admit {name}"), l)
+                call_pill("lobby-admit", None, "Admit", l)
+                    .aria_label(format!("Admit {name}"))
                     .h(px(32.))
                     .on_click(move |_, _, cx| state::admit(handle, true, cx))
                     .into_any_element(),
@@ -944,12 +946,17 @@ fn mini(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
 impl Render for Layer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
+        // The keyboard goes to the call once its screen shows: a call answered from its card
+        // asks for it while the card still shows, and gets it a draw later.
         let (surface, focus, wants_focus) = self.center.update(cx, |c, _| {
-            (c.surface(), c.focus.clone(), std::mem::take(&mut c.wants_focus))
+            let surface = c.surface();
+            let takes = matches!(surface, Surface::Panel | Surface::Permission);
+            let wants = takes && std::mem::take(&mut c.wants_focus);
+            (surface, c.focus.clone(), wants)
         });
         let _ = &self.model;
         let seen = self.center.update(cx, |c, cx| c.seen(window, cx));
-        if wants_focus && matches!(surface, Surface::Panel | Surface::Permission) {
+        if wants_focus {
             window.focus(&focus, cx);
         }
         let content = match (surface, seen) {
