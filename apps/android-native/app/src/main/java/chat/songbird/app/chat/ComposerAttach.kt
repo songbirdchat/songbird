@@ -1,6 +1,27 @@
 package chat.songbird.app.chat
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.os.SystemClock
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import chat.songbird.app.core.Times
+import chat.songbird.design.LocalReduceMotion
+import chat.songbird.design.settle
+import kotlinx.coroutines.delay
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -265,11 +286,23 @@ internal fun ComposerAttachSheet(chatId: ByteArray, done: () -> Unit) {
     }
 
     if (camera) {
-        CameraCapture(onDismiss = { camera = false }) { jpeg ->
+        CameraCapture(onDismiss = { camera = false }) { shot ->
             camera = false
-            scope.launch {
-                val f = Outgoing.photo(jpeg, hd)
-                if (f == null) toast("That couldn't be read.") else send(listOf(f))
+            when (shot) {
+                is Shot.Photo -> scope.launch {
+                    val f = Outgoing.photo(shot.jpeg, hd)
+                    if (f == null) toast("That couldn't be read.") else send(listOf(f))
+                }
+                // A video just recorded: stripped like a picked one, then neither copy is kept.
+                is Shot.Movie -> {
+                    sending = true
+                    scope.launch {
+                        val f = cleanVideo(context, Uri.fromFile(shot.file))
+                        shot.file.delete()
+                        sending = false
+                        if (f == null) toast("That video couldn't be prepared.") else send(listOf(f))
+                    }
+                }
             }
         }
     }
@@ -376,25 +409,55 @@ private suspend fun cleanVideo(c: Context, uri: Uri): FileToSend? = withContext(
 
 // MARK: - Camera
 
+/** What the camera brings back: a photo's JPEG bytes, or a recorded video's file. */
+private sealed interface Shot {
+    class Photo(val jpeg: ByteArray) : Shot
+    class Movie(val file: File) : Shot
+}
+
+/** The longest video the camera records (iOS's `CameraPicker.maxVideoSeconds`). */
+private const val MAX_VIDEO_MS = 300_000L
+
 /**
  * The camera (MSG-50, BE-26), Songbird's own full-screen surface on CameraX: a live preview,
- * Flip, and Take photo. The photo stays in memory, comes back as JPEG bytes without metadata
- * (decoded and drawn again, turned upright), and is never saved to the library; no other app
- * sees it.
+ * Flip, Photo or Video, and the shutter. In Photo a tap takes a photo and a hold records a video
+ * while held; in Video a tap starts and stops one, with its time shown. A photo stays in memory
+ * and comes back as JPEG bytes without metadata; a video goes to the app's private cache, at
+ * most five minutes and within the server's limit, and the caller strips and deletes it. Nothing
+ * is saved to the library and no other app sees either. The microphone is asked for the first
+ * time a video is recorded; without it the video is silent.
  */
+@SuppressLint("MissingPermission")
 @Composable
-private fun CameraCapture(onDismiss: () -> Unit, onShot: (ByteArray) -> Unit) {
+private fun CameraCapture(onDismiss: () -> Unit, onShot: (Shot) -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val context = LocalContext.current
         val lifecycle = LocalLifecycleOwner.current
         val scope = rememberCoroutineScope()
+        val reduce = LocalReduceMotion.current
         var front by remember { mutableStateOf(false) }
+        var video by remember { mutableStateOf(false) }
         var lenses by remember { mutableIntStateOf(0) }
+        /** Video can be recorded with what's bound now (some cameras can't add it to photos). */
+        var videoReady by remember { mutableStateOf(false) }
         var taking by remember { mutableStateOf(false) }
+        var recording by remember { mutableStateOf<Recording?>(null) }
+        var held by remember { mutableStateOf(false) }
+        var startedAt by remember { mutableLongStateOf(0L) }
+        var elapsed by remember { mutableLongStateOf(0L) }
+        /** A recording stopped by closing: thrown away when it finishes. */
+        val discard = remember { booleanArrayOf(false) }
+        val hd = AppModel.settings?.hdUploads ?: false
         val capture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build() }
+        // Standard uploads record at up to 720p, as iOS re-encodes them; HD at up to 1080p (SET-15).
+        val movie = remember(hd) {
+            val quality = if (hd) Quality.FHD else Quality.HD
+            VideoCapture.withOutput(Recorder.Builder().setQualitySelector(QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))).build())
+        }
         val preview = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+        fun micAllowed() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-        DisposableEffect(front) {
+        DisposableEffect(front, video, movie) {
             val future = ProcessCameraProvider.getInstance(context)
             var provider: ProcessCameraProvider? = null
             future.addListener({
@@ -406,15 +469,110 @@ private fun CameraCapture(onDismiss: () -> Unit, onShot: (ByteArray) -> Unit) {
                 if (lenses == 0) { toast("This device has no camera."); onDismiss(); return@addListener }
                 val selector = if ((front && selfie) || !back) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                 val shown = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
-                try {
-                    p.unbindAll()
-                    p.bindToLifecycle(lifecycle, selector, shown, capture)
-                } catch (_: Exception) {
-                    toast("The camera couldn't be opened.")
-                    onDismiss()
+                p.unbindAll()
+                // Video binds the preview and the recorder; Photo adds the recorder for a hold
+                // where the camera allows all three, and does without it where it doesn't.
+                val tries = if (video) listOf(listOf(shown, movie)) else listOf(listOf(shown, capture, movie), listOf(shown, capture))
+                val bound = tries.firstOrNull { cases ->
+                    runCatching { p.unbindAll(); p.bindToLifecycle(lifecycle, selector, *cases.toTypedArray()) }.isSuccess
                 }
+                if (bound == null) { toast("The camera couldn't be opened."); onDismiss(); return@addListener }
+                videoReady = movie in bound
             }, ContextCompat.getMainExecutor(context))
             onDispose { provider?.unbindAll() }
+        }
+        DisposableEffect(Unit) {
+            onDispose {
+                discard[0] = true
+                recording?.stop()
+            }
+        }
+        LaunchedEffect(recording) {
+            while (recording != null) {
+                elapsed = SystemClock.elapsedRealtime() - startedAt
+                delay(250)
+            }
+        }
+
+        fun startRecording(byHold: Boolean) {
+            if (recording != null || !videoReady) return
+            val dir = File(context.cacheDir, "outgoing").apply { mkdirs() }
+            val file = File(dir, "${UUID.randomUUID()}.mp4")
+            val options = FileOutputOptions.Builder(file)
+                .setDurationLimitMillis(MAX_VIDEO_MS)
+                .setFileSizeLimit(MAX_FILE_BYTES - 2 * 1024 * 1024)
+                .build()
+            var pending = movie.output.prepareRecording(context, options)
+            if (micAllowed()) pending = pending.withAudioEnabled()
+            discard[0] = false
+            held = byHold
+            startedAt = SystemClock.elapsedRealtime()
+            elapsed = 0
+            recording = pending.start(ContextCompat.getMainExecutor(context)) { e ->
+                if (e !is VideoRecordEvent.Finalize) return@start
+                recording = null
+                held = false
+                val kept = !e.hasError() || e.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED ||
+                    e.error == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED
+                when {
+                    discard[0] -> file.delete()
+                    !kept -> {
+                        file.delete()
+                        toast(if (e.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) "Too short to send." else "The video couldn't be recorded.")
+                    }
+                    else -> onShot(Shot.Movie(file))
+                }
+            }
+            view(context)?.announceForAccessibility("Recording video")
+        }
+
+        // The microphone, asked for the first time a video is recorded; a tap in Video goes on
+        // recording once it's answered.
+        var startAfterAsk by remember { mutableStateOf(false) }
+        val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            if (!ok) toast("Recording without sound: Songbird may not use the microphone.")
+            if (startAfterAsk) { startAfterAsk = false; startRecording(byHold = false) }
+        }
+        val askedMic = remember { booleanArrayOf(false) }
+        /** Starts a video, asking for the microphone first if it hasn't been asked this time. */
+        fun record(byHold: Boolean) {
+            if (!micAllowed() && !askedMic[0]) {
+                askedMic[0] = true
+                startAfterAsk = !byHold
+                askMic.launch(Manifest.permission.RECORD_AUDIO)
+                return
+            }
+            startRecording(byHold)
+        }
+
+        fun takePhoto() {
+            if (taking || recording != null) return
+            taking = true
+            capture.takePicture(ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val buf = image.planes[0].buffer
+                    val raw = ByteArray(buf.remaining()).also { buf.get(it) }
+                    val turn = image.imageInfo.rotationDegrees
+                    image.close()
+                    scope.launch {
+                        val jpeg = withContext(Dispatchers.Default) { upright(raw, turn) }
+                        taking = false
+                        if (jpeg == null) toast("That photo couldn't be read.") else onShot(Shot.Photo(jpeg))
+                    }
+                }
+
+                override fun onError(e: ImageCaptureException) {
+                    taking = false
+                    toast("The photo couldn't be taken.")
+                }
+            })
+        }
+
+        val live = recording != null
+        val shutterLabel = when {
+            live -> "Stop recording"
+            video -> "Start recording"
+            else -> "Take photo"
         }
 
         ToastScope {
@@ -423,48 +581,124 @@ private fun CameraCapture(onDismiss: () -> Unit, onShot: (ByteArray) -> Unit) {
                 Box(Modifier.statusBarsPadding().padding(8.dp).align(Alignment.TopStart)) {
                     IconButton(Icon.Close, "Close camera", onDismiss, tint = Color.White)
                 }
-                Row(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 32.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Spacer(Modifier.size(48.dp))
-                    Box(
+                if (live) {
+                    Row(
                         Modifier
-                            .size(76.dp)
-                            .border(4.dp, Color.White, CircleShape)
-                            .padding(8.dp)
-                            .clip(CircleShape)
-                            .background(if (taking) Color.White.copy(alpha = 0.5f) else Color.White)
-                            .clickable(enabled = !taking, role = Role.Button) {
-                                taking = true
-                                capture.takePicture(ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageCapturedCallback() {
-                                    override fun onCaptureSuccess(image: ImageProxy) {
-                                        val buf = image.planes[0].buffer
-                                        val raw = ByteArray(buf.remaining()).also { buf.get(it) }
-                                        val turn = image.imageInfo.rotationDegrees
-                                        image.close()
-                                        scope.launch {
-                                            val jpeg = withContext(Dispatchers.Default) { upright(raw, turn) }
-                                            taking = false
-                                            if (jpeg == null) toast("That photo couldn't be read.") else onShot(jpeg)
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 16.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .semantics(mergeDescendants = true) { contentDescription = "Recording, ${elapsed / 1000} seconds" },
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(8.dp).background(Color(0xFFE5484D), CircleShape))
+                        Text(Times.duration((elapsed / 1000).toULong()), style = sbStyle(SBText.Body, FontWeight.SemiBold, mono = true), color = Color.White)
+                    }
+                }
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    // Photo or Video, as the system camera offers them; hidden while recording.
+                    Row(
+                        Modifier.alpha(if (live) 0f else 1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(false to "Photo", true to "Video").forEach { (isVideo, title) ->
+                            val on = video == isVideo
+                            Text(
+                                title,
+                                style = sbStyle(SBText.Small, if (on) FontWeight.SemiBold else FontWeight.Medium),
+                                color = if (on) Color.Black else Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (on) Color.White else Color.Black.copy(alpha = 0.35f))
+                                    .clickable(enabled = !live, role = Role.Tab) { video = isVideo }
+                                    .semantics { selected = on }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Spacer(Modifier.size(48.dp))
+                        val red = Color(0xFFE5484D)
+                        val inner by animateDpAsState(if (live) 28.dp else 60.dp, settle(), label = "shutter")
+                        Box(
+                            Modifier
+                                .size(76.dp)
+                                .border(4.dp, Color.White, CircleShape)
+                                .pointerInput(video, videoReady) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            tryAwaitRelease()
+                                            // A hold in Photo records while held; lifting ends it.
+                                            if (held) recording?.stop()
+                                        },
+                                        onLongPress = { if (!video && videoReady && recording == null) record(byHold = true) },
+                                        onTap = {
+                                            when {
+                                                recording != null -> recording?.stop()
+                                                video -> record(byHold = false)
+                                                else -> takePhoto()
+                                            }
+                                        },
+                                    )
+                                }
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = shutterLabel
+                                    onClick {
+                                        when {
+                                            recording != null -> recording?.stop()
+                                            video -> record(byHold = false)
+                                            else -> takePhoto()
                                         }
+                                        true
                                     }
-
-                                    override fun onError(e: ImageCaptureException) {
-                                        taking = false
-                                        toast("The photo couldn't be taken.")
-                                    }
-                                })
-                            }
-                            .semantics { contentDescription = "Take photo" },
-                    )
-                    if (lenses > 1) IconButton(Icon.FlipCamera, "Flip camera", { front = !front }, tint = Color.White)
-                    else Spacer(Modifier.size(48.dp))
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(if (reduce) (if (live) 28.dp else 60.dp) else inner)
+                                    .clip(if (live) RoundedCornerShape(6.dp) else CircleShape)
+                                    .background(
+                                        when {
+                                            live || video -> red
+                                            taking -> Color.White.copy(alpha = 0.5f)
+                                            else -> Color.White
+                                        },
+                                    ),
+                            )
+                        }
+                        if (lenses > 1 && !live) IconButton(Icon.FlipCamera, "Flip camera", { front = !front }, tint = Color.White)
+                        else Spacer(Modifier.size(48.dp))
+                    }
+                    if (!video && videoReady && !live) {
+                        Text("Hold for video", style = sbStyle(SBText.Caption), color = Color.White.copy(alpha = 0.8f))
+                    }
                 }
             }
         }
     }
+}
+
+/** The view to announce through, from a context that may be wrapped. */
+private fun view(c: Context): android.view.View? {
+    var x: Context? = c
+    while (x is android.content.ContextWrapper) {
+        if (x is android.app.Activity) return x.window?.decorView
+        x = x.baseContext
+    }
+    return null
 }
 
 /** The camera's JPEG decoded, turned upright and drawn again: no EXIF, no place, no device. */
