@@ -61,4 +61,12 @@ pub fn describe(setting: Setting) -> (&'static str, &'static str) {
     list::describe(setting)
 }
 
+mod about;
+mod account;
+mod centre;
+mod devices;
 mod list;
+mod parental;
+mod parts;
+mod profile;
+mod server;
