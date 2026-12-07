@@ -199,6 +199,49 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0312 — The review's lower findings, fixed where they could be
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6, the owner's "fix everything")
+- Context: PHX-M6 listed 14 lower findings.
+- Decision:
+  - **macOS vault key.** The key is now kept in the data-protection keychain, readable after
+    the first unlock, on this device only, as on iOS. A key in the login keychain is moved
+    there the first time, and deleted from the login keychain only once the new item reads
+    back the same. A build without the entitlement (unsigned, ad hoc) gets
+    `errSecMissingEntitlement` and keeps the login keychain, as before. Checked on this Mac:
+    the unsigned example reads the same key twice, and the item stays in the login keychain.
+    The signed app needs a provisioning profile with its application identifier (owner).
+  - **Android Keystore.** A new wrapping key is made in StrongBox where the phone has one,
+    falling back to the Keystore's own on `StrongBoxUnavailableException`, or the plain
+    `ProviderException` some phones throw. A key already made stays where it is: nothing is
+    re-keyed.
+  - **Android Web Push.** The P-256 key and the auth secret are sealed under a Keystore key of
+    their own (`chat.songbird.push`), each bound to its name. Plain values from older versions
+    are sealed on first read and the plain entries deleted.
+  - **The desktop's capture protection.** A window the app opens is covered when it opens, not
+    at the next half-second check.
+  - **The desktop's tray** shows no unread count while the app is locked.
+  - **Accessibility under the lock and the cover.** iOS hides the app from VoiceOver under the
+    privacy cover too, not only the lock. Android takes the content under the lock, and the
+    sheets and dialogs above it, out of the accessibility tree.
+  - **A fuzz target for the core's metadata filter** (`metadata_strip`), in the nightly matrix:
+    788,389 runs in 60 s found nothing.
+  - **Not changed, with reasons:**
+    - `songbird-ffi` allows `unsafe` (BoltFFI's generated code, D-0191).
+    - `dev-tls` isn't tied to `debug_assertions` (D-0221).
+    - Re-entering a backup password for a changed place is D-0309's cost.
+    - The desktop's in-process backup form has no FFI boundary to guard.
+    - An app with accessibility rights reads what the person reads.
+    - The unmaintained transitive crates are D-0311's.
+- Consequences:
+  - Android's `PhoneAccount.CAPABILITY_SELF_MANAGED` keeps a scoped `@Suppress`, with its
+    reason: Android 17 deprecates it for Core Telecom, a rewrite of the call integration to
+    be tested on phones. The app targets API 36.
+  - The Android and iOS changes are build-checked only, so TalkBack and VoiceOver need a run
+    by hand.
+
 ## D-0311 — New advisories: patched where a patch exists, two reasoned ignores
 
 - Date: 2026-12-07

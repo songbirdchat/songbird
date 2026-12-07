@@ -5,16 +5,15 @@ only implementation of something, review the whole move for security, add the na
 the threat model, and pass the gate. M6 ends with the owner's approval: nothing here is pushed.
 
 **Result: NSH is removed in a commit of its own, after its design sources moved to `design/`.
-The security review found 9 faults worth fixing now, all fixed, and 14 lower ones listed below.
-The core, the ffi, the desktop's own crates, the iOS app and the Android app build, and their
-tests pass. Every warning and lint left in the gate is in code unchanged since `a8fd6c6`, and
-none is from M6 (section 7): rustfmt drift (on `main` too), 57 clippy lints from the desktop's
-newer toolchain, one lint and one test build error in the root workspace, two manifest guards
-that predate `crates/session`, and the Swift and Kotlin compilers' warnings.** Windows
+The security review found 9 faults worth fixing now and 14 lower ones; all 9 and 8 of the 14 are fixed, and the other 6 are kept with reasons.
+The core, the ffi, the desktop and its crates, the iOS app and the Android app build with no
+compiler warning or lint, and every test passes. One step of the gate still fails: rustfmt, on
+lines unchanged since `a8fd6c6` (on `main` too), left because the owner's rule is never to run
+`cargo fmt` (section 7).** Windows
 was not built, and Linux was not driven after the last merges, so desktop parity on those two
 systems is unchecked. Section 6 says what that means for removing NSH.
 
-Decisions D-0306 to D-0311.
+Decisions D-0306 to D-0312.
 
 ## 1. Commits
 
@@ -27,7 +26,14 @@ On `native-retire-nsh`, from `a8fd6c6` (the end of M5):
 | `3257ecd` fix(security) | The review's fixes (section 3) |
 | `6903227` build(deps) | Patch updates for advisories published after M5, cargo-vet's publisher records for them, and two ignores with reasons (D-0311) |
 | `e9da3fc` fix(calls-media) | The phones' core built with a warning: an unused screen frame rate, now compiled only for the desktop |
-| this report's commit, docs | `docs/THREAT_MODEL.md` §3.29, D-0306 to D-0311, this report |
+| `6f205ac` docs | `docs/THREAT_MODEL.md` §3.29, D-0306 to D-0311, this report's first pass |
+| `14c8ba9` fix(core) | The root gate's inherited failures: `push.rs`'s lint, `songbird-e2e`'s build, the two manifest guards |
+| `a35e49f` test(fuzz) | `metadata_strip` (finding 9) |
+| `96bc883` fix(security) | Findings 1, 4 and 10: the data-protection Keychain, capture protection as a window opens, no tray count while locked |
+| `b193a8f` fix(desktop) | The desktop's 57 clippy lints |
+| `712eacd` fix(ios) | The Swift warnings; finding 6 |
+| `09184b2` fix(android) | The Kotlin warnings; findings 2, 3 and 5 |
+| the last commit, docs | §3.29's rows brought up to date, D-0312, this report's second pass |
 
 ## 2. Is anything in `apps/ui` still the only implementation?
 
@@ -98,26 +104,27 @@ Rust core, SwiftUI, Compose and GPUI, against the plan's "Security and privacy" 
    handed to the share sheet as bytes.
 9. **The bounds and key-store faults** in section 3.1.
 
-### 3.3 Listed, not fixed
+### 3.3 The lower findings (D-0312)
 
-Low severity, or needing the owner, a signed build or a design call:
+Listed in the first pass of this report; after the owner's "fix everything", fixed where code
+can fix them:
 
-| # | Finding | Why it stays |
+| # | Finding | Now |
 | --- | --- | --- |
-| 1 | macOS keeps the vault key in the login Keychain, not the data-protection Keychain | The data-protection Keychain needs a signed app with a keychain-access-group entitlement (owner's signing) |
-| 2 | Android's Keystore key isn't in StrongBox | Not every phone has StrongBox. Asking for it, then falling back, is a small change to `KeystoreVault.kt` that needs checking on a phone with it and one without |
-| 3 | Android keeps the Web Push auth secret in SharedPreferences | It decrypts wake-ups, not messages (they are end-to-end sealed). Moving it under the Keystore is a follow-up |
-| 4 | On the desktop, screen-capture protection reaches a new window on the next check (`PROTECT` in `lock/state.rs`), not at once | A window opened between two checks can be captured for that moment. Applying it when GPUI opens the window needs a hook GPUI doesn't give |
-| 5 | The desktop's and Android's privacy cover is drawn over an accessibility tree that is still there | The switcher's snapshot is covered. A screen reader in front of the app reads what the person could read anyway. iOS hides the tree while locked |
-| 6 | iOS hides the app's tree from VoiceOver only while locked, not under the privacy cover alone | As 5 |
-| 7 | `songbird-ffi` allows `unsafe` crate-wide (`deny`, not `forbid`) | BoltFFI's generated code needs it (D-0191). A narrower allow needs BoltFFI's macros to carry it |
-| 8 | `dev-tls` isn't tied to `debug_assertions` | Deliberate: phone development builds use the release profile (D-0221). The bundle script's guard is the stop for the desktop. Phone releases are signed by the owner from a build without it |
-| 9 | The core's metadata stripper (`crates/app-core/src/metadata.rs`) has a proptest but no fuzz target | The `jpeg_strip` fuzz target fuzzed `apps/camera`'s stripper and went with it. A target for the core's own is a follow-up |
-| 10 | The tray shows the unread count while the app is locked | A count, no names or text, as the phones' badge |
-| 11 | Changing a saved Nextcloud or S3 place on the phones asks for the password again | The cost of D-0309, and right for a new host. Same host, new region: retyped too |
-| 12 | The desktop's backup form holds the secret in the core's config in its own process | No FFI boundary there. The fields are masked |
-| 13 | An app with accessibility rights reads whatever the person can read while unlocked | No platform prevents it |
-| 14 | Unmaintained transitive crates in the desktop and device trees (instant, paste, rustls-pemfile, ttf-parser, zbus_names, zvariant, chrono) | No vulnerability. They come through GPUI, LiveKit and the Secret Service crate (D-0311) |
+| 1 | macOS kept the vault key in the login Keychain, not the data-protection Keychain | **Fixed**: the data-protection Keychain (this device only, after first unlock), moved from the login Keychain once it reads back the same. An unsigned build keeps the login Keychain (checked on this Mac). The signed app needs a provisioning profile with its application identifier (owner) |
+| 2 | Android's Keystore key wasn't in StrongBox | **Fixed**: a new key is made in StrongBox where the phone has one, with a fallback. An existing key stays as it is |
+| 3 | Android kept the Web Push auth secret in SharedPreferences | **Fixed**: sealed under a Keystore key of its own; old plain values are sealed and deleted on first read |
+| 4 | On the desktop, capture protection reached a new window at the next check | **Fixed**: a window is covered as the app opens it |
+| 5 | The privacy cover was drawn over a live accessibility tree | **Fixed on Android**: the content under the lock, and the sheets and dialogs above it, are out of the tree. Android draws no cover of its own: "hide in switcher" is `FLAG_SECURE`. The desktop already hides its content from screen readers while locked |
+| 6 | iOS hid the app's tree from VoiceOver only while locked | **Fixed**: under the privacy cover too |
+| 7 | `songbird-ffi` allows `unsafe` crate-wide | Kept: BoltFFI's generated code needs it (D-0191) |
+| 8 | `dev-tls` isn't tied to `debug_assertions` | Kept on purpose (D-0221); the bundle script refuses a development binary |
+| 9 | The core's metadata stripper had no fuzz target | **Fixed**: `metadata_strip`, in the nightly matrix; 788,389 runs in 60 s, nothing found |
+| 10 | The tray showed the unread count while locked | **Fixed**: no count while locked |
+| 11 | Changing a saved Nextcloud or S3 place asks for the password again | Kept: right for a new host (D-0309) |
+| 12 | The desktop's backup form holds the secret in its own process | Kept: no FFI boundary there; the fields are masked |
+| 13 | An app with accessibility rights reads what the person reads | No platform prevents it |
+| 14 | Unmaintained transitive crates | No vulnerability; they come through GPUI, LiveKit and the Secret Service crate (D-0311) |
 
 ## 4. The threat model
 
@@ -174,7 +181,8 @@ alone.
 Still the owner's, as before:
 
 - signing and notarisation: macOS, Windows Authenticode, iOS and Android release builds;
-- the data-protection Keychain (finding 1), which needs signing;
+- a provisioning profile with the macOS app's application identifier, so the signed app keeps
+  its key in the data-protection Keychain (finding 1; the code is done, D-0312);
 - VoiceOver listened to by ear on the desktop (M5);
 - a camera on Windows and Linux (D-0299);
 - the store consoles and the App Group / push / Associated Domains provisioning (M3, M4);
@@ -183,59 +191,48 @@ Still the owner's, as before:
 - approval of `THREAT_MODEL.md` §3.29 and of D-0306;
 - the core items from M5's report, unchanged.
 
-Follow-ups, each its own work:
-
-- the gate's inherited failures (section 7): rustfmt drift, the desktop's 57 clippy lints, the root's
-  `push.rs` lint, `songbird-e2e`'s build, the two manifest guards, and the Swift and Kotlin
-  warnings;
-- StrongBox (finding 2);
-- the Web Push secret under the Keystore (finding 3);
-- a fuzz target for the core's metadata stripper (finding 9).
+Follow-ups: only the rustfmt drift (section 7). The rest of the first pass's follow-ups (the
+other inherited gate failures, StrongBox, the Web Push secret, the fuzz target) are fixed on this
+branch (D-0312).
 
 ## 7. The gate
 
 Run on this Mac (macOS, Apple silicon), as `.github/workflows/ci.yml` defines each job, with
-libwebrtc from `scripts/fetch-libwebrtc.sh mac-arm64-release`. Exit codes; "clean" means no
-warnings.
+libwebrtc from `scripts/fetch-libwebrtc.sh mac-arm64-release`, after the fixes of D-0312. Exit
+codes; "clean" means no warnings.
 
 | Job (CI) | Step | Result |
 | --- | --- | --- |
 | `checks` (`cargo xtask ci fast`) | workflow policy, push-credential scope | pass |
-| | rustfmt | **fails, inherited** (below); M6's own lines clean |
-| | clippy `--workspace --all-targets -D warnings` | **fails, inherited**: one `indexing_slicing` in `crates/session/src/push.rs:63`. With that lint allowed and `songbird-e2e` left out: clean |
-| | nextest | 1,096 run, 1,094 pass, 8 skipped. **2 fail, inherited**: `no_service_or_server_crate_depends_on_content` and `no_service_or_server_crate_links_client_side_mls_crypto`, whose client lists predate `crates/session` (it depends on `songbird-app-core`). `songbird-e2e` **doesn't build, inherited**: `tests/invariants.rs` lacks `ProxyConfig`'s `content` and `mode`. M6's tests pass (`the_app_lock_hides_who_and_what`, the notify tests) |
+| | rustfmt | **fails, inherited** (below) |
+| | clippy `--workspace --all-targets -D warnings` | clean |
+| | nextest | 1,210 run, 1,210 pass, 12 skipped (`songbird-e2e` builds and runs) |
 | | doctests, rustdoc `-D warnings` | pass |
-| | `cargo deny check` | pass |
-| | `cargo audit --deny warnings` | pass |
-| | `cargo vet --locked` | pass (after `6903227`'s publisher records) |
-| `core` (ffi workspace) | `cargo fmt --check` | **fails, inherited** (`src/android.rs`, `src/lib.rs:945`) |
+| | `cargo deny check`, `cargo audit --deny warnings`, `cargo vet --locked` | pass |
+| `core` (ffi workspace) | `cargo fmt --check` | **fails, inherited** (`src/android.rs`, `src/lib.rs`) |
 | | clippy, and clippy `--features dev-tls`, `-D warnings` | clean |
 | | `cargo deny check` | pass |
-| | `cargo test` | pass, without the compose stack (below). The four new `backup::tests` pass |
+| | `cargo test` | pass, without the compose stack (below) |
 | `desktop` | `cargo fmt --check` | **fails, inherited** (`examples/test_peer.rs` and others) |
-| | `cargo build --locked --examples` (the `ios` job's macOS step) | builds |
-| | clippy `--all-targets -D warnings` | **fails, inherited**: 57 lints in 35 files. M6's one lint fixed |
-| | `cargo test` | pass |
-| | `cargo deny check` | pass |
+| | `cargo build --locked --examples` | builds |
+| | clippy `--all-targets -D warnings` | clean |
+| | `cargo test`, `cargo deny check` | pass |
 | `apps/device`, `apps/recorder`, `apps/calls-media` | fmt check, clippy `-D warnings`, tests | clean, pass. `apps/device` also clippy-clean for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` |
-| `ios` | `scripts/build-core.sh ios dev` | builds, no warnings (after `e9da3fc`) |
-| | xcodegen; xcodebuild for the simulator, unsigned | **BUILD SUCCEEDED**; 47 Swift warning lines (Sendable, deprecations), none on a line M6 changed |
+| nightly fuzz | `cargo +nightly fuzz build metadata_strip` | builds; 788,389 runs in 60 s, nothing found |
+| `ios` | `scripts/build-core.sh ios dev` | builds, no warnings |
+| | xcodegen; xcodebuild for the simulator, unsigned, clean | **BUILD SUCCEEDED**, no Swift warning. One linker note: the debug core's `__eh_frame` is over the 16 MB compact-unwind limit, which only slows unwinding in a debug build |
 | `android` | `scripts/build-core.sh android` | builds, no warnings |
-| | `gradle -p apps/android-native assembleDebug` | **BUILD SUCCESSFUL**; 42 Kotlin warnings (deprecations, opt-ins), none on a line M6 changed |
+| | `gradle -p apps/android-native clean assembleDebug` | **BUILD SUCCESSFUL**, no Kotlin warning |
 
-**The inherited failures**, each in code unchanged since `a8fd6c6`, listed for a pass of their own:
+**Left:**
 
-- **rustfmt.** The root's `cargo fmt --all -- --check`, the ffi's and the desktop's fail on
-  files this branch didn't change. The root's fail on `main` too (`services/api/src/lib.rs`,
-  `crates/router/tests/valkey_live.rs`, `crates/session/src/{calls,lib,media,push,…}.rs`, the
-  ffi's `android.rs` and `lib.rs`, the desktop's `examples/test_peer.rs` and more). The owner's
-  rule is never to run `cargo fmt`, so they are listed, not reformatted. M6's own lines were
-  checked one by one and are clean. Because `cargo xtask ci fast` stops at rustfmt, its later
-  steps were run one by one (above).
-- **The desktop's clippy.** It reports 57 lints of clippy 1.100 (collapsible `if`s, `as_chunks`,
-  redundant closures, …) in 35 files, on lines unchanged since `a8fd6c6`. Lints are file-local, so
-  `a8fd6c6` fails the same way. M6's one lint, an item after a test module, was fixed. They are
-  listed for a desktop pass rather than fixed here.
+- **rustfmt.** The root's `cargo fmt --all -- --check`, the ffi's and the desktop's fail on lines
+  unchanged since `a8fd6c6`, and fail the same way on `main`: `services/api/src/lib.rs`,
+  `crates/router/tests/valkey_live.rs`, `crates/session/src/{calls,chats,crash,help,leaving,lib,media,push}.rs`,
+  the ffi's `android.rs` and `lib.rs`, and many of the desktop's files. The owner's rule is never
+  to run `cargo fmt`, so they are not reformatted here; running `cargo fmt --all` at the root, in
+  `crates/songbird-ffi` and in `apps/desktop` clears them, and is the owner's call. Because
+  `cargo xtask ci fast` stops at rustfmt, its later steps were run one by one (above).
 - **The compose-backed core tests** (CI's `core` job against SurrealDB, Iggy, Valkey, RustFS and
   LiveKit) need `.env`, which agents don't read. The ffi's tests ran without the stack, which
   skips the stack's tests.
