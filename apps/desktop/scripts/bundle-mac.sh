@@ -5,13 +5,13 @@
 #   scripts/bundle-mac.sh [path/to/songbird] [path/to/out-dir]
 #
 # With no arguments it takes target/release/songbird, else target/debug/songbird, and writes
-# target/bundle/Songbird.app. The usage texts and the bundle's id are NSH's (apps/ui/nsh.json),
-# read from there so the two can't drift. The bundle is not signed: Developer ID signing and
-# notarisation are the owner's (with Songbird.entitlements, written beside the bundle).
+# target/bundle/Songbird.app. The usage texts, the bundle's id and the entitlements are in
+# scripts/macos.json, word for word NSH's manifest's (D-0306), the same texts the phones use.
+# The bundle is not signed: Developer ID signing and notarisation are the owner's (with
+# Songbird.entitlements, written beside the bundle).
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
-root=$(cd "$here/../.." && pwd)
 binary=${1:-}
 if [ -z "$binary" ]; then
   for candidate in "$here/target/release/songbird" "$here/target/debug/songbird"; do
@@ -44,34 +44,33 @@ done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Songbird.icns"
 rm -rf "$(dirname "$icons")"
 
-python3 - "$root/apps/ui/nsh.json" "$app/Contents/Info.plist" "$out/Songbird.entitlements" "$version" <<'EOF'
+python3 - "$here/scripts/macos.json" "$app/Contents/Info.plist" "$out/Songbird.entitlements" "$version" <<'EOF'
 import json, plistlib, sys
 
 manifest, plist_path, entitlements_path, version = sys.argv[1:5]
 with open(manifest, encoding="utf-8") as f:
-    nsh = json.load(f)
-mac = nsh["macos"]
+    m = json.load(f)
 info = {
-    "CFBundleName": nsh["name"],
-    "CFBundleDisplayName": nsh["name"],
-    "CFBundleIdentifier": nsh["id"],
+    "CFBundleName": m["name"],
+    "CFBundleDisplayName": m["name"],
+    "CFBundleIdentifier": m["id"],
     "CFBundleExecutable": "songbird",
     "CFBundleIconFile": "Songbird",
     "CFBundlePackageType": "APPL",
     "CFBundleInfoDictionaryVersion": "6.0",
     "CFBundleShortVersionString": version,
-    "CFBundleVersion": str(nsh.get("build", 1)),
+    "CFBundleVersion": str(m.get("build", 1)),
     "LSMinimumSystemVersion": "12.0",
     "LSApplicationCategoryType": "public.app-category.social-networking",
     "NSHighResolutionCapable": True,
     "NSSupportsAutomaticGraphicsSwitching": True,
     "NSPrincipalClass": "NSApplication",
 }
-info.update(mac["infoPlist"])
+info.update(m["infoPlist"])
 with open(plist_path, "wb") as f:
     plistlib.dump(info, f)
 with open(entitlements_path, "wb") as f:
-    plistlib.dump(mac["entitlements"], f)
+    plistlib.dump(m["entitlements"], f)
 EOF
 
 echo "$app"

@@ -28,7 +28,7 @@ fn ios_has_the_four_icons_unchanged() {
     ] {
         same(
             &root,
-            &format!("apps/ui/assets/icon/{icon}-1024.png"),
+            &format!("design/icon/{icon}-1024.png"),
             &format!("apps/ios-native/Songbird/Assets.xcassets/{set}.appiconset/{icon}-1024.png"),
         );
     }
@@ -45,7 +45,7 @@ fn android_has_the_four_adaptive_icons_unchanged() {
     for file in files {
         same(
             &root,
-            &format!("apps/android/src/main/res/{file}"),
+            &format!("design/icon/android/{file}"),
             &format!("apps/android-native/app/src/main/res/{file}"),
         );
     }
@@ -54,17 +54,22 @@ fn android_has_the_four_adaptive_icons_unchanged() {
 #[test]
 fn desktop_has_every_icon_unchanged() {
     let root = repo_root();
-    let entries = fs::read_dir(root.join("apps/ui/assets/icon")).expect("apps/ui/assets/icon");
+    let entries = fs::read_dir(root.join("design/icon")).expect("design/icon");
     let mut count = 0;
     for entry in entries {
-        let name = entry.expect("an icon").file_name();
+        let entry = entry.expect("an icon");
+        // `android/` holds Android's adaptive icons, checked above.
+        if entry.file_type().expect("an icon's type").is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
         let name = name.to_string_lossy();
         same(
             &root,
-            &format!("apps/ui/assets/icon/{name}"),
+            &format!("design/icon/{name}"),
             &format!("apps/desktop/assets/icon/{name}"),
         );
         count += 1;
     }
-    assert!(count >= 14, "apps/ui/assets/icon has {count} files");
+    assert!(count >= 14, "design/icon has {count} files");
 }

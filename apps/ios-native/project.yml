@@ -83,7 +83,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Songbird
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        # What each permission is for, word for word the NSH app's (apps/ui/nsh.json).
+        # What each permission is for, from the NSH app's manifest (D-0306; the desktop's copy is
+        # apps/desktop/scripts/macos.json).
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Songbird uses your local network only when you move your chats to a new phone: the two phones connect to each other directly, encrypted, without going through any server."
         INFOPLIST_KEY_NSCameraUsageDescription: "Songbird uses the camera to scan codes when you link a device or verify a contact, to take photos and videos you choose to send, and for video calls. Nothing it sees leaves your device unless you send it, and what you send is end-to-end encrypted."
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Songbird uses the microphone for calls, and for voice messages and videos you choose to record. Your voice goes only to the people in the call or chat, end-to-end encrypted."
@@ -93,7 +94,7 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        # Today's icon and its three alternates (D-0179), byte for byte from apps/ui.
+        # Today's icon and its three alternates (D-0179), byte for byte from design/icon.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Night Paper Lavender
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES

@@ -50,7 +50,7 @@ fn theme_json_is_unchanged() -> R {
     assert_eq!(
         theme_sha256(&repo_root())?,
         THEME_SHA256,
-        "apps/ui/theme.json changed: the colour scheme is the owner's (D-0190, CO-1)"
+        "design/theme.json changed: the colour scheme is the owner's (D-0190, CO-1)"
     );
     Ok(())
 }

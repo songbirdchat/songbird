@@ -1,7 +1,8 @@
 //! The design-token generator (D-0190, `PHX-plan.md` "The design system, once").
 //!
-//! Today's app keeps the tokens in `apps/ui/theme.json` and a few of its Rust files; they stay
-//! the one source and are never edited (the owner's condition: the same colour scheme). This
+//! The tokens live in `design/theme.json` and a few of the NSH app's Rust files, copied byte for
+//! byte into `design/source` when the NSH app was removed (D-0306); they stay the one source and
+//! are never edited (the owner's condition: the same colour scheme). This
 //! crate reads them ([`source`]) and writes them for the three native UIs ([`emit`]):
 //!
 //! - Rust for the GPUI desktop: `crates/design-tokens/src/generated.rs`;

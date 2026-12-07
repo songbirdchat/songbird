@@ -1,6 +1,6 @@
 [package]
 name = "songbird-gen-tokens"
-description = "Writes today's design tokens (apps/ui) as Swift, Kotlin and Rust constants (D-0190, PHX M0)"
+description = "Writes today's design tokens (design/) as Swift, Kotlin and Rust constants (D-0190, PHX M0)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

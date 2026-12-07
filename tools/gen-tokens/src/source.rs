@@ -1,16 +1,17 @@
-//! Reads the design tokens from where today's app keeps them, unchanged:
+//! Reads the design tokens from `design/`, where they were copied byte for byte from the NSH
+//! app at `a8fd6c6` when it was removed (D-0306):
 //!
-//! - `apps/ui/theme.json`: the base radii, the light and dark colours, and the skins' surface
+//! - `design/theme.json`: the base radii, the light and dark colours, and the skins' surface
 //!   overrides (CO-1, CO-2);
-//! - `apps/ui/src/theming.rs`: `HIGH_CONTRAST_LIGHT` and `HIGH_CONTRAST_DARK` (CO-3);
-//! - `apps/ui/src/ui/skin.rs`: each skin's radii and `FULL` (CO-5);
-//! - `apps/ui/src/ui/tokens.rs`: the type scale, motion and the touch target (CO-6 to CO-8);
-//! - `apps/ui/src/features/chat/theme.rs` and `store/model.rs`: the seven chat themes, in the
+//! - `design/source/theming.rs`: `HIGH_CONTRAST_LIGHT` and `HIGH_CONTRAST_DARK` (CO-3);
+//! - `design/source/ui/skin.rs`: each skin's radii and `FULL` (CO-5);
+//! - `design/source/ui/tokens.rs`: the type scale, motion and the touch target (CO-6 to CO-8);
+//! - `design/source/features/chat/theme.rs` and `store/model.rs`: the seven chat themes, in the
 //!   picker's order, and the bubble's quiet and wash strengths (CO-9);
-//! - `apps/ui/src/features/settings/chats.rs`: the nine wallpapers (CO-9, SET-12).
+//! - `design/source/features/settings/chats.rs`: the nine wallpapers (CO-9, SET-12).
 //!
-//! The Rust files are parsed with `syn`, never edited: the NSH app is frozen as the reference
-//! (D-0190), so its sources stay the one place each value is written.
+//! The Rust files are parsed with `syn`, never compiled or edited: they are the frozen NSH
+//! sources (D-0190), kept whole so each value is still written in the one place it was.
 
 use std::{fmt, fs, path::Path};
 
@@ -89,13 +90,13 @@ pub struct Source {
 }
 
 /// The paths of the source files under the repository root.
-pub const THEME_JSON: &str = "apps/ui/theme.json";
-pub const THEMING_RS: &str = "apps/ui/src/theming.rs";
-pub const SKIN_RS: &str = "apps/ui/src/ui/skin.rs";
-pub const TOKENS_RS: &str = "apps/ui/src/ui/tokens.rs";
-pub const CHAT_THEME_RS: &str = "apps/ui/src/features/chat/theme.rs";
-pub const MODEL_RS: &str = "apps/ui/src/store/model.rs";
-pub const CHATS_RS: &str = "apps/ui/src/features/settings/chats.rs";
+pub const THEME_JSON: &str = "design/theme.json";
+pub const THEMING_RS: &str = "design/source/theming.rs";
+pub const SKIN_RS: &str = "design/source/ui/skin.rs";
+pub const TOKENS_RS: &str = "design/source/ui/tokens.rs";
+pub const CHAT_THEME_RS: &str = "design/source/features/chat/theme.rs";
+pub const MODEL_RS: &str = "design/source/store/model.rs";
+pub const CHATS_RS: &str = "design/source/features/settings/chats.rs";
 
 /// Every source file, for change detection.
 pub const ALL_SOURCES: [&str; 7] = [
@@ -682,8 +683,8 @@ fn wallpaper_opacity(items: &[Item]) -> Result<f32> {
 }
 
 /// The names the native apps show for the wallpapers, one per avatar hue (D-0249). NSH named
-/// them out of order with their tints (a blue "Coral", a purple "Amber"), so VoiceOver and
-/// TalkBack read out the wrong colour; the tints and their order stay NSH's.
+/// them out of order with their tints (a blue "Coral", a purple "Amber"), so `VoiceOver` and
+/// `TalkBack` read out the wrong colour; the tints and their order stay NSH's.
 const HUE_NAMES: [&str; 9] = [
     "Default", "Sky", "Iris", "Rose", "Meadow", "Orchid", "Indigo", "Heather", "Lagoon",
 ];
