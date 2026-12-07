@@ -83,7 +83,7 @@ block-padding	0.4.2	MIT OR Apache-2.0	e8541ea93f027a6c,775a3e20a9af7160
 block2	0.5.1	MIT	05489560f446c997
 block2	0.6.2	MIT	05489560f446c997
 blocking	1.7.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
-bmrng	0.5.2	MIT OR Apache-2.0	db11fec9946737df
+bmrng	0.5.2	MIT OR Apache-2.0	4808013025311035
 bstr	1.14.0	MIT OR Apache-2.0	8649bf6c5eca0205,954f335b8baf5e1a,ffea24dba8d2d373
 bumpalo	3.20.4	MIT OR Apache-2.0	954f335b8baf5e1a,5662394bebb1a815
 bytemuck	1.25.2	Zlib OR Apache-2.0 OR MIT	0e3cbff251c122b9,dfbd1c2a36dcf9af,943f36fd309fb5ea
@@ -812,7 +812,7 @@ triomphe	0.1.17	MIT OR Apache-2.0	8a0891912e753577,66a2ea9ed607dd0e
 try-lock	0.2.5	MIT	381f992f70f7089d
 ttf-parser	0.25.1	MIT OR Apache-2.0	954f335b8baf5e1a,0b3a181cccee1c28
 tungstenite	0.29.0	MIT OR Apache-2.0	954f335b8baf5e1a,a69edb2155ca65cd
-typenum	1.20.1	MIT OR Apache-2.0	db11fec9946737df,65dc2a869ff7fe71,87ebb37988efc328
+typenum	1.20.1	MIT OR Apache-2.0	65dc2a869ff7fe71,87ebb37988efc328
 uds_windows	1.2.1	MIT	8e1c6bd583a7e67b
 unicase	2.10.0	MIT OR Apache-2.0	954f335b8baf5e1a,05f344491a7d18e1
 unicode-bidi	0.3.18	MIT OR Apache-2.0	7c7940368dc9f42d,954f335b8baf5e1a,033a9383ff21d1e4
@@ -7342,6 +7342,26 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+4808013025311035
+Copyright (c) the bmrng authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 48d36a6709db4f01
 The MIT License (MIT)
 
@@ -24473,8 +24493,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-db11fec9946737df
-MIT OR Apache-2.0
 db7e563b03fa70fa
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.

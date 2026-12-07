@@ -76,6 +76,9 @@ def crates():
         folder = pathlib.Path(p["manifest_path"]).parent
         files = sorted(f for f in folder.iterdir() if f.is_file() and LICENCE_FILE.match(f.name))
         texts = [f.read_text(errors="replace").strip() for f in files]
+        # A file holding only the licence's name ("MIT OR Apache-2.0") is no text: the
+        # standard one stands in for it below.
+        texts = [t for t in texts if len(t) > 100]
         if not texts and p.get("license_file"):
             texts = [(folder / p["license_file"]).read_text(errors="replace").strip()]
         yield {
