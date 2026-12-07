@@ -31,6 +31,7 @@
 //! pin <digits>                set the account's PIN (the link then asks for it)
 //! join <group link>           join a group by its invite link, or ask to
 //! grouphoto <group hex> <file> set that group's photo from a picture file
+//! star                        star the last message received (synced to linked devices)
 //! ```
 #![allow(
     clippy::unwrap_used,
@@ -218,6 +219,11 @@ async fn run() {
                                 _ => Err("grouphoto <group hex> <picture file>".to_owned()),
                             }
                         }
+                        ("star", _) => match last {
+                            Some((c, author, id)) => core.set_starred(c, author, id, true)
+                                .map(|()| "starred".to_owned()).map_err(|e| e.to_string()),
+                            None => Err("nothing to star".to_owned()),
+                        },
                         ("hangup", _) => core.hang_up()
                             .map(|()| "hung up".to_owned()).map_err(|e| e.to_string()),
                         ("camera", _) => {
