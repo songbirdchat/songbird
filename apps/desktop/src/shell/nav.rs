@@ -218,6 +218,33 @@ pub fn focus_search(cx: &mut App) {
     });
 }
 
+/// Whether the main window's conversation is out of sight in a window `width` wide: a page is
+/// pushed over it, another destination shows, or the info page covers it where it has no
+/// pane of its own.
+pub fn conversation_covered(width: f32, cx: &App) -> bool {
+    let Some(shared) = cx.try_global::<Shared>() else {
+        return false;
+    };
+    let nav = shared.0.read(cx);
+    !nav.stack.is_empty() || nav.tab != Tab::Chats || (nav.info.is_some() && !crate::design::info_fits(width))
+}
+
+/// Goes back from what covers the conversation pane, as Escape does: the page on top, else
+/// the info page drawn over the conversation in a window `width` wide. Answers whether there
+/// was one.
+pub fn escape(width: f32, cx: &mut App) -> bool {
+    change(cx, |nav, _| {
+        if nav.stack.pop().is_some() {
+            true
+        } else if nav.info.is_some() && !crate::design::info_fits(width) {
+            nav.info = None;
+            true
+        } else {
+            false
+        }
+    })
+}
+
 /// The chat open now.
 pub fn current_chat(cx: &mut App) -> Option<[u8; 16]> {
     state(cx).read(cx).chat

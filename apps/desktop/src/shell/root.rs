@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, Context, Entity, FocusHandle,
-    FontWeight, Role, SharedString, Subscription, Window, WindowControlArea, div, prelude::*, px,
+    FontWeight, KeyDownEvent, Role, SharedString, Subscription, Window, WindowControlArea, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{Lifecycle, ThemeChoice};
@@ -429,10 +429,12 @@ fn starting(l: Look, reduced: bool) -> AnyElement {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
-        let (lifecycle, linked, reduced) = {
+        let (lifecycle, account, reduced) = {
             let m = self.model.read(cx);
             (m.lifecycle.clone(), m.account.is_some(), !m.settings.animations)
         };
+        // Just linked here, the flow keeps the window until its Continue.
+        let linked = account && !(self.onboarding.is_some() && crate::onboarding::linking(cx));
         let locked = crate::lock::is_locked(cx);
         let content = match (&lifecycle, linked) {
             (Lifecycle::Starting | Lifecycle::Stopped, _) => starting(l, reduced),
@@ -476,9 +478,31 @@ impl Render for Root {
             None
         };
         let layers = overlay::layer(window, cx);
+        // Escape goes back from a pushed page (or the info page over the conversation), as
+        // Back does. A key reaches the root only through what is focused, so while something
+        // covers the conversation and the keyboard is nowhere in the window (the control that
+        // opened the page went with what it was on), the root takes it; once nothing covers
+        // the conversation it gives it back, and the conversation takes the keys again.
+        let covered = linked && nav::conversation_covered(f32::from(window.viewport_size().width), cx);
+        if covered && !locked && !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        } else if !covered && self.focus.is_focused(window) {
+            window.blur(cx);
+        }
         let mut root = div()
             .id("songbird")
             .track_focus(&self.focus)
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let stroke = &event.keystroke;
+                if linked
+                    && !locked
+                    && stroke.key == "escape"
+                    && !stroke.modifiers.modified()
+                    && nav::escape(f32::from(window.viewport_size().width), cx)
+                {
+                    cx.stop_propagation();
+                }
+            })
             .relative()
             .size_full()
             .bg(c(l.p.canvas))

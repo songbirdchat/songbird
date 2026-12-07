@@ -1,7 +1,7 @@
 //! The Desktop settings page (DT-8) and the keyboard shortcuts' cheat sheet (DT-3), NSH's.
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, FocusHandle, KeyDownEvent, Role, SharedString,
+    AnyElement, App, AppContext as _, Context, FocusHandle, Role, SharedString,
     Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
@@ -19,14 +19,6 @@ use crate::shell::page::page;
 
 const DESKTOP_KEY: &str = "desktop-settings";
 const SHORTCUTS_KEY: &str = "shortcuts";
-
-/// Escape on a page goes back, as Back does.
-fn escape_pops(event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
-    if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-        nav::pop(cx);
-        cx.stop_propagation();
-    }
-}
 
 // ---- Desktop -----------------------------------------------------------------------------
 
@@ -156,7 +148,6 @@ impl Render for DesktopSettings {
             .aria_label("Desktop settings")
             .track_focus(&self.focus)
             .size_full()
-            .on_key_down(escape_pops)
             .child(page(DESKTOP_KEY, "Desktop", Vec::new(), body, window, cx))
     }
 }
@@ -255,7 +246,6 @@ impl Render for CheatSheet {
             .aria_label("Keyboard shortcuts")
             .track_focus(&self.focus)
             .size_full()
-            .on_key_down(escape_pops)
             .child(page(SHORTCUTS_KEY, "Keyboard shortcuts", Vec::new(), body, window, cx))
     }
 }
