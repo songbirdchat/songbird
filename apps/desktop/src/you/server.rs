@@ -196,7 +196,7 @@ impl Render for Server {
                         overlay::confirm(
                             "Forget this account here?",
                             "The account stays on the server and on your main phone. This device loses its keys and its chats, and can't sign in again until you link it again.",
-                            "Forget",
+                            "Forget account",
                             window,
                             cx,
                             |_, cx| super::account::log_out_here(cx),

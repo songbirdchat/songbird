@@ -20,7 +20,7 @@ use songbird_session::{CoreError, Factors, Settings};
 
 use super::Setting;
 use super::parts::{change_settings, copy, fact, failed, loading};
-use crate::core::model::{AppModel, core, model, run};
+use crate::core::model::{AppModel, core, model, run, send};
 use crate::design::overlay;
 use crate::design::{
     INSET_PLAIN, INSET_TILE, Icon, Tone, avatar, banner, button, footnote, group, icon_btn,
@@ -90,14 +90,19 @@ fn push_security(cx: &mut App) {
 /// Erases the account from this device (a linked device logging itself out) and leaves the
 /// settings: the window shows the start again.
 pub fn log_out_here(cx: &mut App) {
-    match core(cx).forget_this_device() {
-        Ok(()) => {
-            nav::pop_to_root(cx);
-            nav::set_tab(nav::Tab::Chats, cx);
-            toast::show("Logged out. Your chats are erased from this device.", cx);
-        }
-        Err(e) => toast::show(format!("Couldn't log out: {e}"), cx),
-    }
+    // Erasing the files is the core's own disk work: on its threads, not the window's.
+    send(
+        cx,
+        |core| async move { core.forget_this_device() },
+        |forgot, cx| match forgot {
+            Ok(()) => {
+                nav::pop_to_root(cx);
+                nav::set_tab(nav::Tab::Chats, cx);
+                toast::show("Logged out. Your chats are erased from this device.", cx);
+            }
+            Err(e) => toast::show(format!("Couldn't log out: {e}"), cx),
+        },
+    );
 }
 
 /// Asks, then logs this device out.
@@ -105,7 +110,7 @@ pub fn ask_log_out(window: &mut Window, cx: &mut App) {
     overlay::confirm(
         "Log out of this device?",
         "Your main phone keeps the account. Logging out erases it from this device only. Link it again from your main phone to use it.",
-        "Log out",
+        "Log out here",
         window,
         cx,
         |_, cx| log_out_here(cx),
