@@ -450,8 +450,6 @@ impl List {
             .items_center()
             .p(px(4.))
             .gap(px(2.))
-            .bg(c(l.p.secondary))
-            .rounded(px(if round { dt::RADIUS_FULL } else { l.r.control + 2. }))
             .children(views.into_iter().enumerate().map(|(i, view)| {
                 let on = view == current;
                 let label: SharedString = view.label().into();
@@ -505,6 +503,7 @@ impl List {
                     .min_w_0()
                     .flex()
                     .overflow_x_scroll()
+                    .bg(c(l.p.secondary))
                     .rounded(px(if round { dt::RADIUS_FULL } else { l.r.control + 2. }))
                     .child(track),
             )

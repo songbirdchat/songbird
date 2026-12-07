@@ -227,6 +227,7 @@ pub fn spoken(chat: &ChatItem, shown: &Preview, when: &str, presence: Option<&st
         parts.push(presence.to_lowercase());
     }
     match shown {
+        Preview::None if chat.last_ms == 0 => parts.push("no messages yet".into()),
         Preview::None => {}
         Preview::Typing => parts.push("typing".into()),
         Preview::Draft(draft) => parts.push(format!("draft: {draft}")),

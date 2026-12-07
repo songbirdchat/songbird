@@ -245,6 +245,10 @@ pub fn chat_row(chat: &ChatItem, place: &Place, wide: bool, l: Look, cx: &mut Ap
     let small = |content: String, ink: dt::Rgba| text(content, dt::font::SMALL, 20., ink);
     let mut preview_line = div().flex().items_center().gap_1();
     match &shown {
+        Preview::None if chat.last_ms == 0 => {
+            preview_line = preview_line
+                .child(small("No messages yet".into(), l.p.muted_foreground).flex_1().truncate());
+        }
         Preview::None => {
             preview_line = preview_line.child(div().flex_1());
         }
