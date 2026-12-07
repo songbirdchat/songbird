@@ -492,7 +492,8 @@ impl Conversation {
             .bg(c(plate))
             .text_color(c(on))
             .rounded(px(round))
-            .tooltip(move |_, cx| hint(sent_at.clone(), cx));
+            // No time tip over an open message menu or while selecting.
+            .when(self.menu.is_none() && !selecting, |el| el.tooltip(move |_, cx| hint(sent_at.clone(), cx)));
         bubble = if mine {
             bubble.rounded_tr(px(top)).rounded_br(px(bottom))
         } else {

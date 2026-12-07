@@ -1049,6 +1049,10 @@ impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
         let wide = crate::shell::root::is_wide(window);
+        // A drag that left the window without dropping ends with no event here.
+        if self.dragging && !cx.has_active_drag() {
+            self.dragging = false;
+        }
         if std::mem::take(&mut self.focus_composer) {
             self.composer.update(cx, |state, cx| state.focus(window, cx));
         }
