@@ -348,7 +348,7 @@ impl Render for SubscriptionPage {
         body = body
             .child(section_title("Choose how you pay", l))
             .child(div().px_4().flex().child(segmented(
-                "plans-billing",
+                "plans-billing", "Choose how you pay",
                 &labels,
                 chosen,
                 l,
@@ -518,7 +518,7 @@ impl Render for PurchaseSheet {
                     .child(small(renews, l)),
             )
             .child(div().flex().child(segmented(
-                "purchase-billing",
+                "purchase-billing", "Choose how you pay",
                 &labels,
                 chosen,
                 l,

@@ -553,7 +553,7 @@ impl Render for Picker {
             .flex_col()
             .gap_2()
             .text_size(px(dt::font::BODY_DESKTOP))
-            .child(div().px_4().child(segmented("picker-tabs", &labels, chosen, l, choose)))
+            .child(div().px_4().child(segmented("picker-tabs", "Stickers and GIFs", &labels, chosen, l, choose)))
             .child(
                 div()
                     .id("picker-body")

@@ -75,6 +75,7 @@ pub fn toggle(
 /// readers.
 pub fn segmented(
     id: impl Into<SharedString>,
+    name: impl Into<SharedString>,
     labels: &[SharedString],
     chosen: usize,
     l: Look,
@@ -86,6 +87,7 @@ pub fn segmented(
     div()
         .id(id.clone())
         .role(Role::TabList)
+        .aria_label(name.into())
         .flex()
         .flex_none()
         .items_center()

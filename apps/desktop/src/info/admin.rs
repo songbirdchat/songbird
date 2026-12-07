@@ -559,7 +559,7 @@ impl Render for Link {
         body = body
             .child(section_title("Link expires", l))
             .child(div().px_4().flex().child(
-                segmented("link-ttl", &ttl_labels, ttl_at, l, move |i, window, cx| {
+                segmented("link-ttl", "Link expires", &ttl_labels, ttl_at, l, move |i, window, cx| {
                     let _gone = for_ttl.update(cx, |this, cx| {
                         let ttl = TTLS[i];
                         if ttl == this.ttl || this.working {
@@ -577,7 +577,7 @@ impl Render for Link {
             ))
             .child(section_title("People who can join", l))
             .child(div().px_4().flex().child(
-                segmented("link-uses", &uses_labels, uses_at, l, move |i, window, cx| {
+                segmented("link-uses", "People who can join", &uses_labels, uses_at, l, move |i, window, cx| {
                     let _gone = for_uses.update(cx, |this, cx| {
                         let uses = USES[i];
                         if uses == this.uses || this.working {

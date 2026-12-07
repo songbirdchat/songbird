@@ -444,7 +444,7 @@ impl Backups {
                         .items_center()
                         .gap_3()
                         .child(div().flex_1().child(text("How often", dt::font::BODY_DESKTOP, 20., l.p.foreground)))
-                        .child(segmented("backup-often", &labels, chosen, l, move |i, _, cx| {
+                        .child(segmented("backup-often", "How often", &labels, chosen, l, move |i, _, cx| {
                             let _gone = page.update(cx, |this, cx| {
                                 this.change(cx, |c| c.frequency = FREQUENCIES[i]);
                             });

@@ -221,7 +221,7 @@ impl Wizard {
                             "Backups run in the background while Songbird is open.",
                             l,
                         ))
-                        .child(div().px_4().flex().child(segmented("wizard-often", &labels, chosen, l, move |i, _, cx| {
+                        .child(div().px_4().flex().child(segmented("wizard-often", "How often", &labels, chosen, l, move |i, _, cx| {
                             let _gone = this.update(cx, |this, cx| {
                                 this.frequency = FREQUENCIES[i];
                                 cx.notify();

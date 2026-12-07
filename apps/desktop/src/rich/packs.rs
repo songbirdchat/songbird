@@ -309,7 +309,7 @@ impl Render for Packs {
         let entity = cx.entity().downgrade();
         let labels: Vec<SharedString> = KINDS.iter().map(|(_, t)| SharedString::from(*t)).collect();
         let chosen = KINDS.iter().position(|(k, _)| *k == self.kind).unwrap_or_default();
-        let kinds = segmented("pack-kinds", &labels, chosen, l, move |i, _, cx| {
+        let kinds = segmented("pack-kinds", "Kind of pack", &labels, chosen, l, move |i, _, cx| {
             let kind = KINDS.get(i).map_or(PackKind::Stickers, |(k, _)| *k);
             let _gone = entity.update(cx, |this, cx| {
                 this.kind = kind;

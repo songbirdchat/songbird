@@ -155,7 +155,7 @@ impl Render for Media {
         let this = cx.weak_entity();
         let labels: [SharedString; 3] = ["Media".into(), "Docs".into(), "Links".into()];
         let tabs = div().px_4().pt_3().pb_3().flex().child(
-            segmented("media-tabs", &labels, self.tab, l, move |i, _, cx| {
+            segmented("media-tabs", "Shared", &labels, self.tab, l, move |i, _, cx| {
                 let _gone = this.update(cx, |this, cx| {
                     this.tab = i;
                     cx.notify();

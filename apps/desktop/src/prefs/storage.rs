@@ -151,13 +151,12 @@ impl Render for Storage {
             ))
             .child(section_title("Media upload quality", l))
             .child(div().px_4().flex().child(segmented(
-                "upload-quality",
+                "upload-quality", "Media upload quality",
                 &quality,
                 usize::from(s.hd_uploads),
                 l,
                 |i, _, cx| change(cx, move |s| s.hd_uploads = i == 1),
-            )
-            .aria_label("Media upload quality")))
+            )))
             .child(footnote("HD photos and videos look sharper, but they're larger and take longer to send.", l));
         frame("storage", "Storage and data", Vec::new(), body, window, cx)
     }

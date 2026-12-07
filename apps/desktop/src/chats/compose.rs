@@ -775,13 +775,12 @@ impl Render for Details {
             .position(|(s, _)| *s == self.timer)
             .unwrap_or(0);
         let me = cx.entity().downgrade();
-        let timer = segmented("new-group-timer", &labels, chosen, l, move |i, _, cx| {
+        let timer = segmented("new-group-timer", "Disappearing messages", &labels, chosen, l, move |i, _, cx| {
             let _gone = me.update(cx, |this, cx| {
                 this.timer = TIMERS.get(i).map_or(0, |(s, _)| *s);
                 cx.notify();
             });
-        })
-        .aria_label("Disappearing messages");
+        });
         let settings = vec![
             div()
                 .px_4()

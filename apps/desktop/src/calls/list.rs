@@ -344,7 +344,7 @@ impl Render for List {
         }
         let this = cx.entity();
         let labels: [SharedString; 2] = ["All".into(), "Missed".into()];
-        let filter = segmented("calls-filter", &labels, usize::from(self.missed_only), l, move |i, _, cx| {
+        let filter = segmented("calls-filter", "Call history", &labels, usize::from(self.missed_only), l, move |i, _, cx| {
             this.update(cx, |this, cx| {
                 this.missed_only = i == 1;
                 cx.notify();
