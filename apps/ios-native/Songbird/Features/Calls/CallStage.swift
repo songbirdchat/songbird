@@ -329,6 +329,7 @@ struct CallMoreSheet: View {
     let devices: () -> Void
     @State private var video = CallVideo.shared
     @State private var model = AppModel.shared
+    @State private var rows: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
 
     private var canVideo: Bool { !(call.isGroup && !call.video) }
@@ -363,12 +364,14 @@ struct CallMoreSheet: View {
                     row(.sliders, "Audio and video settings") { devices() }
                 }
                 .padding(.top, 8)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rows = $0 }
             }
             .navigationTitle("More")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .presentationDetents([.medium, .large])
+        // As tall as its rows (a 1:1 call has fewer than a group's), under the title bar.
+        .presentationDetents(rows > 0 ? [.height(rows + 96)] : [.medium])
     }
 
     private func row(_ icon: Icon, _ title: String, _ action: @escaping () -> Void) -> some View {
