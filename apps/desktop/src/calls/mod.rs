@@ -20,14 +20,25 @@ pub fn layer(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
 }
 
 /// Calls `peer` (a person or a group), with video or without.
-pub fn start(peer: [u8; 16], video: bool, window: &mut Window, cx: &mut App) {
-    screen::start(peer, video, window, cx);
+pub fn start(peer: [u8; 16], video: bool, _window: &mut Window, cx: &mut App) {
+    state::start(peer, video, cx);
 }
 
 /// Opens a call link (`https://songbird.chat/call#…`): joins its call after asking.
 pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
-    screen::open_link(url, window, cx);
+    list::open_link(url, window, cx);
+}
+
+/// Opens New call: someone to call, a call link to join, or a new link (CL-18).
+pub fn new_call(window: &mut Window, cx: &mut App) {
+    list::new_call(window, cx);
 }
 
 mod list;
+mod parts;
 mod screen;
+mod sheets;
+mod stage;
+mod state;
+mod system;
+mod tones;

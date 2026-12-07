@@ -238,6 +238,26 @@ impl LiveKitMedia {
         cam.is_some_and(|c| c.send_rgba((width, height), (pixels, width * 4), timestamp_us))
     }
 
+    /// Sends one 32-bit BGRA camera frame (what a desktop's camera gives), `stride` bytes a
+    /// row, into the call. `false` when the camera is off, or the frame was malformed or
+    /// dropped.
+    #[must_use]
+    pub fn send_camera_bgra(
+        &self,
+        size: (u32, u32),
+        pixels: (&[u8], u32),
+        timestamp_us: i64,
+    ) -> bool {
+        let cam = {
+            let l = self.live();
+            if !l.camera_on {
+                return false;
+            }
+            l.camera.clone()
+        };
+        cam.is_some_and(|c| c.send_bgra(size, pixels, timestamp_us))
+    }
+
     /// Starts sharing this desktop's screen, or one window with `window` (CL-13): on macOS the
     /// system's picker asks which; elsewhere the first the platform lists. The track is
     /// encrypted like the camera. [`MediaEvent::Sharing`] says when it is shared and when it no
