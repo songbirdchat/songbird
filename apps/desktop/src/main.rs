@@ -5,20 +5,11 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{
-    AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
-};
 use songbird_desktop::core::media::{AudioInput, LiveKitMedia};
 use songbird_desktop::core::platform::Desktop;
 use songbird_desktop::core::{config, model};
 use songbird_desktop::design::assets::Assets;
-use songbird_desktop::shell::root::Root;
 use songbird_session::{CallMedia, Config, Core};
-
-/// The main window's first size (NSH's).
-const WINDOW: (f32, f32) = (1200., 832.);
-/// The smallest the main window goes: one column.
-const WINDOW_MIN: (f32, f32) = (380., 560.);
 
 fn main() {
     // What a support ticket carries is collected from the start.
@@ -50,39 +41,24 @@ fn main() {
         }));
     }
 
-    gpui_kit::application().with_assets(Assets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(Assets);
+    // The Dock icon pressed with the window closed or in the menu bar: it comes back (DT-1).
+    app.on_reopen(songbird_desktop::desktop::show_main_window);
+    app.run(move |cx| {
         gpui_kit::init(cx);
         model::install(core, media, cx);
         songbird_desktop::lock::install(cx);
         songbird_desktop::calls::install(cx);
         songbird_desktop::desktop::install(cx);
 
-        let bounds = Bounds::centered(None, size(px(WINDOW.0), px(WINDOW.1)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Songbird".into()),
-                // On macOS the panes float under the traffic lights (SH-6); Windows and
-                // Linux keep their own title bar (D-0248: the platform's window chrome).
-                appears_transparent: cfg!(target_os = "macos"),
-                traffic_light_position: Some(point(px(12.), px(12.))),
-            }),
-            ..Default::default()
-        };
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| Root::new(window, cx))
-        });
-        let window = match opened {
-            Ok(window) => window,
-            Err(e) => {
-                eprintln!("Songbird couldn't open its window: {e}");
-                cx.quit();
-                return;
-            }
+        // Where it was left, or 1200 by 832 in the middle of the screen (DT-1).
+        let Some(window) = songbird_desktop::desktop::open_main_window(cx) else {
+            eprintln!("Songbird couldn't open its window");
+            cx.quit();
+            return;
         };
         #[cfg(feature = "dev-tls")]
-        songbird_desktop::dev::install(window.0, cx);
+        songbird_desktop::dev::install(window, cx);
         #[cfg(not(feature = "dev-tls"))]
         let _ = window;
         cx.activate(true);
