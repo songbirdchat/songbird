@@ -262,8 +262,9 @@ mod tests {
                 continue;
             }
             for keys in shortcut.keys {
-                let written = keystroke(keys);
-                assert!(gpui_kit::Keystroke::parse(&written).is_ok(), "{written}");
+                // GPUI parses only text that lives as long as the app; a test may leak it.
+                let written: &'static str = keystroke(keys).leak();
+                assert!(gpui_kit::Keystroke::parse(written).is_ok(), "{written}");
                 assert!(!seen.contains(&written), "{written} is bound twice");
                 seen.push(written);
             }
