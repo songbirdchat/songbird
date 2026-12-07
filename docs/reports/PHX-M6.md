@@ -34,7 +34,7 @@ On `native-retire-nsh`, from `a8fd6c6` (the end of M5):
 | `09184b2` fix(android) | The Kotlin warnings; findings 2, 3 and 5 |
 | `350220f` docs | §3.29's rows brought up to date, D-0312, this report's second pass |
 | `14b9fda` style | The owner's `cargo fmt` at the root, in the ffi and in the desktop, which clears the drift inherited from `main` |
-| the last commit, docs | This report's gate after the format pass |
+| the last commits, docs | This report's gate after the format pass and the smoke step |
 
 ## 2. Is anything in `apps/ui` still the only implementation?
 
@@ -210,7 +210,7 @@ codes; "clean" means no warnings.
 | | nextest | 1,210 run, 1,210 pass, 12 skipped (`songbird-e2e` builds and runs) |
 | | doctests, rustdoc `-D warnings` | pass |
 | | `cargo deny check`, `cargo audit --deny warnings`, `cargo vet --locked` | pass |
-| | smoke (each service's `/readyz`, `/metrics`, a clean SIGTERM) | push, worker, calls and billing pass. Delivery and api couldn't bind their admin ports on this Mac, where the owner's dev backend holds 9101 and 9102; on 9191 and 9192 they pass the same checks |
+| | smoke (each service's `/readyz`, `/metrics`, a clean SIGTERM) | all six pass (delivery, api, push, worker, calls, billing), once the owner's dev backend no longer held ports 9101 and 9102 |
 | `core` (ffi workspace) | `cargo fmt --check` | pass (after `14b9fda`) |
 | | clippy, and clippy `--features dev-tls`, `-D warnings` | clean |
 | | `cargo deny check` | pass |
