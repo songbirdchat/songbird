@@ -106,12 +106,12 @@ final class CallCenter: NSObject {
         let action = CXStartCallAction(call: uuid, handle: handle)
         action.isVideo = video
         action.contactIdentifier = name
-        controller.request(CXTransaction(action: action)) { error in
-            if error != nil {
-                // CallKit refused (another app's call, say): the call goes on without it, with
-                // WebRTC's audio as usual.
-                Task { @MainActor in CallCenter.manualAudio(false) }
-            }
+        do {
+            try await controller.request(CXTransaction(action: action))
+        } catch {
+            // CallKit refused (another app's call, say): the call goes on without it, with
+            // WebRTC's audio as usual.
+            Self.manualAudio(false)
         }
     }
 
@@ -130,8 +130,10 @@ final class CallCenter: NSObject {
         bound = (uuid, id, false)
         minimised = false
         let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: "Call link"))
-        controller.request(CXTransaction(action: action)) { error in
-            if error != nil { Task { @MainActor in CallCenter.manualAudio(false) } }
+        do {
+            try await controller.request(CXTransaction(action: action))
+        } catch {
+            Self.manualAudio(false)
         }
     }
 
@@ -144,8 +146,10 @@ final class CallCenter: NSObject {
                 permission = MicPermission(call: call.id) { CallCenter.shared.answer() }
                 return
             }
-            controller.request(CXTransaction(action: CXAnswerCallAction(call: uuid))) { error in
-                if error != nil { Task { @MainActor in await CallCenter.shared.answerInCore() } }
+            do {
+                try await controller.request(CXTransaction(action: CXAnswerCallAction(call: uuid)))
+            } catch {
+                await answerInCore()
             }
         }
     }
@@ -334,7 +338,7 @@ final class CallCenter: NSObject {
 
     private static func configureAudio(video: Bool) {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: video ? .videoChat : .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
+        try? session.setCategory(.playAndRecord, mode: video ? .videoChat : .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP])
     }
 }
 

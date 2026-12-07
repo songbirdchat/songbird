@@ -249,7 +249,6 @@ private final class FrameInbox: Sendable {
 
     /// Keeps `image` as `key`'s newest; `true` when the main thread needs telling.
     func put(_ key: FeedKey, _ image: UIImage) -> Bool {
-        nonisolated(unsafe) let image = image
         return state.withLock { s in
             s.frames[key] = image
             if s.scheduled { return false }

@@ -78,7 +78,7 @@ final class Onboarding {
             } catch CoreFailure.refused(let status, _) where status == 403 || status == 410 {
                 fail(toInvite: true)
             } catch {
-                if AppModel.shared.account != nil || (try? core.account()) != nil {
+                if AppModel.shared.account != nil || core.account() != nil {
                     // The account stands; only the username wasn't saved (ON-4).
                     takenName = username
                     replace(.claimUsername)

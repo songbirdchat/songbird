@@ -13,7 +13,7 @@ extension View {
     func popIn(_ fresh: Bool) -> some View { modifier(PopIn(fresh: fresh)) }
 
     /// A short bounce each time `trigger` changes, if animations are on.
-    func bounce<V: Equatable>(on trigger: V) -> some View { modifier(Bounce(trigger: trigger)) }
+    func bounce<V: Equatable & Sendable>(on trigger: V) -> some View { modifier(Bounce(trigger: trigger)) }
 }
 
 private struct PopIn: ViewModifier {
@@ -33,7 +33,7 @@ private struct PopIn: ViewModifier {
     }
 }
 
-private struct Bounce<V: Equatable>: ViewModifier {
+private struct Bounce<V: Equatable & Sendable>: ViewModifier {
     let trigger: V
     @Environment(\.accessibilityReduceMotion) private var reduce
 

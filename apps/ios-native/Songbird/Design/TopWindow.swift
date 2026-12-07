@@ -14,6 +14,8 @@ enum TopWindow {
     private static var window: PassThroughWindow?
     private static var shield: ShieldWindow?
     private static weak var app: UIWindow?
+    /// Whether the app beneath is hidden from VoiceOver now; `nil` until first set.
+    private static var appHidden: Bool?
 
     /// Puts the windows over the scene once it has one.
     static func install(in scene: UIWindowScene) {
@@ -35,13 +37,29 @@ enum TopWindow {
         s.isHidden = false
         shield = s
         Shield.shared.captured = s.traitCollection.sceneCaptureState == .active
-        shieldChanged()
+        followShield()
     }
 
-    /// The lock opened or closed: the app beneath is read by VoiceOver only while it's open.
+    /// The lock or the cover came or went: the app beneath is read by VoiceOver only while
+    /// neither shows. VoiceOver is told the screen changed only when that flips.
     static func shieldChanged() {
-        app?.accessibilityElementsHidden = Shield.shared.locked
+        let hidden = Shield.shared.showing
+        guard hidden != appHidden else { return }
+        appHidden = hidden
+        app?.accessibilityElementsHidden = hidden
         UIAccessibility.post(notification: .screenChanged, argument: nil)
+    }
+
+    /// Calls `shieldChanged()` now and each time what the shield shows changes: the lock, and
+    /// the cover, which follows the app going away, the screen being captured and the settings.
+    private static func followShield() {
+        withObservationTracking {
+            _ = Shield.shared.showing
+        } onChange: {
+            // Called before the change lands; read it once it has, on the main actor.
+            Task { @MainActor in followShield() }
+        }
+        shieldChanged()
     }
 }
 

@@ -586,7 +586,7 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
         let allowed: Bool = await withCheckedContinuation { c in AVAudioApplication.requestRecordPermission { c.resume(returning: $0) } }
         guard allowed else { toast("Allow Songbird to use the microphone, then record again."); return }
         do {
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(UUID().uuidString).m4a")
             let r = try AVAudioRecorder(url: url, settings: [

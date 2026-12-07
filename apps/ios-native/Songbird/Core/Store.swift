@@ -143,7 +143,7 @@ final class Store {
         }
         current = Item(rawValue: t.productID)
         expires = t.expirationDate
-        if let status = try? await t.subscriptionStatus, case .verified(let info) = status.renewalInfo {
+        if let status = await t.subscriptionStatus, case .verified(let info) = status.renewalInfo {
             renews = info.willAutoRenew
         }
     }

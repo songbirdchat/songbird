@@ -12,10 +12,10 @@ enum Times {
         return f
     }
 
-    nonisolated(unsafe) private static let clockF = formatter("HH:mm")
-    nonisolated(unsafe) private static let weekdayF: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "EEEE"; return f }()
-    nonisolated(unsafe) private static let dayMonthF: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "d MMM"; return f }()
-    nonisolated(unsafe) private static let dayMonthYearF: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "d MMM yyyy"; return f }()
+    private static let clockF = formatter("HH:mm")
+    private static let weekdayF: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "EEEE"; return f }()
+    private static let dayMonthF: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "d MMM"; return f }()
+    private static let dayMonthYearF: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "d MMM yyyy"; return f }()
 
     /// "09:24".
     static func clock(_ ms: UInt64) -> String { clockF.string(from: date(ms)) }

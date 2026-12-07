@@ -191,7 +191,7 @@ struct MainShell: View {
     @Environment(\.sb) private var sb
 
     /// The width from which the shell shows a list and a pane side by side (SH-1).
-    static let wideFrom: CGFloat = 900
+    nonisolated static let wideFrom: CGFloat = 900
 
     var body: some View {
         // A minimised call takes the top of the screen and the app starts under it, so nothing

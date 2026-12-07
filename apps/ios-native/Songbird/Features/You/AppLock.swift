@@ -224,7 +224,9 @@ struct PasscodePad<Corner: View>: View {
     }
 
     private var dots: some View {
-        HStack(spacing: 16) {
+        // The shake reads a copy: the animator's closure runs off the main actor.
+        let reduce = reduce
+        return HStack(spacing: 16) {
             ForEach(0 ..< Passcode.digits, id: \.self) { i in
                 Circle()
                     .fill(i < code.count ? sb.fg : .clear)
