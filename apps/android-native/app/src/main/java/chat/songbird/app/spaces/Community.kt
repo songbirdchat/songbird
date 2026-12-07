@@ -218,7 +218,7 @@ private fun CommunityRoot(communityId: ByteArray, groups: List<ByteArray>, detai
     }
     if (creatingGroup) {
         SBSheet(onDismiss = { creatingGroup = false; reload() }) {
-            NewGroupFlow(communityId) { creatingGroup = false; reload() }
+            NewGroupFlow(communityId, close = { creatingGroup = false; reload() })
         }
     }
     if (leaving) {

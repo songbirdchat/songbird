@@ -108,7 +108,7 @@ fun MainShell() {
     when (val s = Nav.sheet) {
         Sheet.NewChat -> NewChatSheet(onDismiss = { Nav.sheet = null })
         Sheet.NewGroup -> NewGroupSheet(onDismiss = { Nav.sheet = null })
-        Sheet.Scan -> ScannerSheet(onDismiss = { Nav.sheet = null }) { text ->
+        Sheet.Scan -> ScannerSheet(onDismiss = { Nav.sheet = null }, title = "Scan QR code", yourLink = true) { text ->
             Nav.sheet = null
             Nav.follow(text, camera = true)
         }
@@ -266,8 +266,9 @@ private fun Destination(route: Route) {
         Route.Requests -> ChatListPage(ChatListScope.Requests)
         Route.Lists -> ChatListsPage()
         Route.Starred -> StarredPage(null)
-        Route.NewChat -> NewChatSheet(onDismiss = { Nav.pop() })
-        Route.NewGroup -> NewGroupSheet(onDismiss = { Nav.pop() })
+        // New chat and New group are sheets: a route to them (a link, say) opens the sheet.
+        Route.NewChat -> LaunchedEffect(Unit) { Nav.pop(); Nav.sheet = Sheet.NewChat }
+        Route.NewGroup -> LaunchedEffect(Unit) { Nav.pop(); Nav.sheet = Sheet.NewGroup }
         is Route.Media -> ChatMediaPage(route.id.bytes)
         is Route.Community -> CommunityScreen(route.id.bytes)
         is Route.SpaceMembers -> SpaceMembersPage(route.id.bytes)
