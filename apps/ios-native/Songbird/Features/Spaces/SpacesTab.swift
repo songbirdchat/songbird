@@ -175,6 +175,8 @@ struct SpaceMark: View {
     let name: String
     let id: Data
     var size: CGFloat = 40
+    /// On the page background rather than a card: the badge's ring takes the page's colour.
+    var onPage = false
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -182,9 +184,12 @@ struct SpaceMark: View {
         let shape = RoundedRectangle(cornerRadius: size >= 64 ? sb.r.sheet : sb.r.control, style: .continuous)
         ZStack {
             sb.avatar(id)
+            // NSH fills the mark with generated scenery; with no picture to show, the initials
+            // sit a little up and left so the Spaces badge on the corner never covers a letter.
             Text(initials(name))
-                .font(.system(size: max(11, size * 0.4), weight: .semibold))
+                .font(.system(size: max(11, size * 0.36), weight: .semibold))
                 .foregroundStyle(sb.p.avatarForeground.color)
+                .offset(x: -size * 0.075, y: -size * 0.075)
         }
         .frame(width: size, height: size)
         .clipShape(shape)
@@ -195,7 +200,7 @@ struct SpaceMark: View {
                 .frame(width: disc, height: disc)
                 .background(sb.secondary, in: Circle())
                 .padding(2)
-                .background(sb.card, in: Circle())
+                .background(onPage ? sb.bg : sb.card, in: Circle())
                 .offset(x: 2, y: 2)
         }
         .accessibilityHidden(true)
@@ -254,7 +259,7 @@ struct CommunityScreen: View {
         let admin = details?.myRole.isAdmin == true
         SBPage {
             VStack(spacing: 8) {
-                Avatar(name: title, id: communityId, size: 88, group: true)
+                SpaceMark(name: title, id: communityId, size: 88, onPage: true)
                 Text(title).sbFont(.heading, .bold).foregroundStyle(sb.fg).multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
                 Text(summary).sbFont(.small).foregroundStyle(sb.mutedFg)
