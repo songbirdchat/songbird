@@ -674,11 +674,19 @@ fn person_row(id: [u8; 16], name: &str, index: usize, l: Look, cx: &mut App) -> 
                 .gap_1()
                 .child(
                     icon_btn(("new-call-voice", index), Icon::Phone, format!("Voice call {name}"))
-                        .on_click(move |_, window, cx| super::start(id, false, window, cx)),
+                        .on_click(move |_, window, cx| {
+                            // New call has done its work once the call starts.
+                            nav::pop(cx);
+                            super::start(id, false, window, cx);
+                        }),
                 )
                 .child(
                     icon_btn(("new-call-video", index), Icon::Video, format!("Video call {name}"))
-                        .on_click(move |_, window, cx| super::start(id, true, window, cx)),
+                        .on_click(move |_, window, cx| {
+                            // New call has done its work once the call starts.
+                            nav::pop(cx);
+                            super::start(id, true, window, cx);
+                        }),
                 ),
         )
         .into_any_element()
@@ -710,7 +718,10 @@ impl Render for NewCall {
                 row("join-call-link", "Join this call link")
                     .tile(Icon::Link)
                     .chevron()
-                    .on_click(move |_, window, cx| super::open_link(&url, window, cx))
+                    .on_click(move |_, window, cx| {
+                        nav::pop(cx);
+                        super::open_link(&url, window, cx);
+                    })
                     .into_any_element(),
             );
         }
