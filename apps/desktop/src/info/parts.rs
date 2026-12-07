@@ -521,7 +521,7 @@ pub fn delete_chat(chat: [u8; 16], title: &str, window: &mut Window, cx: &mut Ap
     overlay::confirm(
         &format!("Delete chat with {title}?"),
         "Its messages are deleted from this device. Others in the chat keep their copy.",
-        "Delete chat",
+        "Delete",
         window,
         cx,
         move |_, cx| {

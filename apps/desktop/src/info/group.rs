@@ -229,7 +229,7 @@ impl Group {
                 format!("Exit \u{201C}{title}\u{201D}?")
             },
             &leave_words(&read.info),
-            if channel { "Unfollow" } else { "Exit group" },
+            if channel { "Unfollow" } else { "Exit" },
             window,
             cx,
             move |_, cx| {
