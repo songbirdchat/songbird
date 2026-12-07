@@ -653,6 +653,7 @@ impl Conversation {
                                 |this, done: Result<(), CoreError>, cx| match done {
                                     Ok(()) => {
                                         toast::show("Request accepted", cx);
+                                        this.focus_composer = true;
                                         this.refresh(cx);
                                     }
                                     Err(e) => {

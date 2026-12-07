@@ -205,6 +205,8 @@ pub struct Conversation {
     pub(super) dragging: bool,
     /// The conversation is a window of its own: no Back, and Escape never closes the chat.
     pub(super) standalone: bool,
+    /// The composer takes the keyboard at the next frame (it just appeared, after Accept).
+    pub(super) focus_composer: bool,
     pub(super) focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -319,6 +321,7 @@ impl Conversation {
             unlocked: !locked,
             dragging: false,
             standalone,
+            focus_composer: false,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -1046,6 +1049,9 @@ impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
         let wide = crate::shell::root::is_wide(window);
+        if std::mem::take(&mut self.focus_composer) {
+            self.composer.update(cx, |state, cx| state.focus(window, cx));
+        }
         if self.list.is_following_tail() {
             self.unseen = 0;
         }
