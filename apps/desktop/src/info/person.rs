@@ -361,6 +361,8 @@ impl Render for Person {
                 .find(|c| c.username == known.username)
                 .cloned()
         };
+        // Only the main device may unblock: the server keeps the block list for the phone.
+        let main = core(cx).is_main_device();
         let blocked = chat
             .as_ref()
             .map_or_else(|| self.read.as_ref().is_some_and(|r| r.blocked), |c| c.blocked);
@@ -536,23 +538,7 @@ impl Render for Person {
                     .into_any_element(),
             ];
             if blocked {
-                let shown = name.clone();
-                rows.push(
-                    row("info-unblock", format!("Unblock {first}"))
-                        .tile(Icon::Ban)
-                        .on_click(move |_, _, cx| {
-                            let shown = shown.clone();
-                            send(
-                                cx,
-                                move |core| async move { core.unblock(account).await },
-                                move |done, cx| match done {
-                                    Ok(()) => toast::show(format!("{shown} unblocked"), cx),
-                                    Err(e) => toast::show(e.to_string(), cx),
-                                },
-                            );
-                        })
-                        .into_any_element(),
-                );
+                rows.push(unblock_row(account, &name, &first, main));
             } else {
                 let shown = name.clone();
                 rows.push(
@@ -600,7 +586,10 @@ impl Render for Person {
                                     move |core| async move { core.report(account, 0, 5).await },
                                     |done, cx| match done {
                                         Ok(_) => toast::show("Reported. Thank you.", cx),
-                                        Err(e) => toast::show(e.to_string(), cx),
+                                        Err(_) => toast::show(
+                                            "The report couldn't be sent. Try again in a while.",
+                                            cx,
+                                        ),
                                     },
                                 );
                             },
@@ -622,29 +611,35 @@ impl Render for Person {
                     l,
                 ));
         } else if blocked {
-            let shown = name.clone();
             body = body.child(
-                group(
-                    [row("info-unblock", format!("Unblock {first}"))
-                        .tile(Icon::Ban)
-                        .on_click(move |_, _, cx| {
-                            let shown = shown.clone();
-                            send(
-                                cx,
-                                move |core| async move { core.unblock(account).await },
-                                move |done, cx| match done {
-                                    Ok(()) => toast::show(format!("{shown} unblocked"), cx),
-                                    Err(e) => toast::show(e.to_string(), cx),
-                                },
-                            );
-                        })
-                        .into_any_element()],
-                    INSET_TILE,
-                    l,
-                )
-                .mt_5(),
+                group([unblock_row(account, &name, &first, main)], INSET_TILE, l).mt_5(),
             );
         }
         page(self.key.clone(), "Contact info", Vec::new(), body, window, cx)
     }
+}
+
+/// The row that lifts a block. The server lets only the main device do it, so on a linked
+/// device it says where to go instead of offering a press that would fail.
+fn unblock_row(account: [u8; 16], name: &SharedString, first: &SharedString, main: bool) -> AnyElement {
+    let r = row("info-unblock", format!("Unblock {first}")).tile(Icon::Ban);
+    if !main {
+        return r
+            .subtitle(format!("Blocked. Only your phone can unblock {first}."))
+            .disabled(true)
+            .into_any_element();
+    }
+    let shown = name.clone();
+    r.on_click(move |_, _, cx| {
+        let shown = shown.clone();
+        send(
+            cx,
+            move |core| async move { core.unblock(account).await },
+            move |done, cx| match done {
+                Ok(()) => toast::show(format!("{shown} unblocked"), cx),
+                Err(_) => toast::show(format!("{shown} couldn't be unblocked. Try again."), cx),
+            },
+        );
+    })
+    .into_any_element()
 }

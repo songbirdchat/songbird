@@ -498,7 +498,7 @@ pub fn link_tile(
         .items_center()
         .justify_center()
         .gap_1()
-        .p(px(6.))
+        .p(px(4.))
         .rounded(px(l.r.small))
         .bg(c(l.p.accent))
         .overflow_hidden()
@@ -506,10 +506,13 @@ pub fn link_tile(
         .on_click(on_click)
         .child(icon(Icon::Link, 20., l.p.primary))
         .child(
+            // A site is one word: cut short at its end, never broken inside.
             text(title, 10., 12., l.p.foreground)
                 .w_full()
                 .text_center()
-                .line_clamp(2),
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis(),
         )
 }
 
