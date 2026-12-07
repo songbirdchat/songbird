@@ -18,6 +18,17 @@ pub fn open_presence(_window: &mut Window, cx: &mut App) {
     crate::shell::nav::push("presence", view, cx);
 }
 
+/// Opens Chat lists (SET-17): the person's own lists, made, renamed, moved and deleted. The
+/// chat list's "+" beside its lists and the Chats settings page lead here.
+pub fn open_lists(window: &mut Window, cx: &mut App) {
+    lists::open(window, cx);
+}
+
+/// Opens New broadcast list (MSG-81): a name and at least two people. New chat leads here.
+pub fn new_broadcast(window: &mut Window, cx: &mut App) {
+    broadcasts::open_new(window, cx);
+}
+
 /// Starts what the settings do by themselves on this computer: the chosen app icon is shown
 /// at start-up and follows the setting and the plan (BE-22). Call once, after the core is
 /// installed.
@@ -38,8 +49,10 @@ pub fn stop_tone() {
 }
 
 mod appearance;
+mod broadcasts;
 mod chats;
 mod contacts;
+mod lists;
 mod notifications;
 mod pages;
 mod parts;

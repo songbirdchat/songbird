@@ -68,6 +68,12 @@ fn body(l: Look, _window: &mut Window, cx: &mut App) -> Div {
         .child(section_title("Chat settings", l))
         .child(group(
             [
+                row("chat-lists", "Chat lists")
+                    .subtitle("Your own lists beside All at the top of Chats.")
+                    .tile(Icon::Layers)
+                    .chevron()
+                    .on_click(|_, window, cx| super::lists::open(window, cx))
+                    .into_any_element(),
                 switch_row("enter-sends", "Enter is send", send_key, Some(Icon::Keyboard), s.enter_sends, |s, on| {
                     s.enter_sends = on;
                 }),

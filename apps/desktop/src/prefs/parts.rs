@@ -207,7 +207,6 @@ pub(super) fn pick_person(
             }),
             cx.observe(&model(cx), |_, _, cx| cx.notify()),
         ];
-        query.update(cx, |input, cx| input.focus(window, cx));
         Picker {
             query,
             exclude,
@@ -216,7 +215,10 @@ pub(super) fn pick_person(
             _subscriptions: subscriptions,
         }
     });
-    overlay::sheet(title, view.into(), window, cx);
+    overlay::sheet(title, view.clone().into(), window, cx);
+    // The sheet takes the keyboard as it opens; the search field takes it from there.
+    let query = view.read(cx).query.clone();
+    query.update(cx, |input, cx| input.focus(window, cx));
 }
 
 impl Render for Picker {
