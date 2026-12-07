@@ -199,6 +199,196 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0300 — What the desktop's chat list leaves out, and how it reaches channels
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: NSH's chat list has a one-time announcement card (SH-10), a Scan QR action in New
+  chat, an Undo on the archive toast and a channel directory (MSG-91, GAP-23).
+- Options considered: copy each as NSH has it; keep only what the core really backs.
+- Evidence: NSH's announcement card is fixed text with a comment that it should come from the
+  server's signed notices; the core has no notice source and stores no dismissal, and the card
+  tells the reader to link their computer, which is wrong on the computer. The core has no
+  channel directory. The desktop has no camera path for scanning. The shared toast takes no
+  action.
+- Decision: no announcement card until the server signs notices; New chat offers "Copy your
+  link" instead of Scan QR; Find channels follows a channel by its link (a wrong link is said
+  plainly and Follow stays off); archiving says so in a toast without Undo, and the chat comes
+  back from Archived.
+- Consequences: SH-10 is decided, not built; MSG-91 and GAP-23 are decided. A notice source in
+  the core, or an action on toasts, reopens them.
+
+## D-0299 — Calls on the desktop: tones, history words, the camera and the lobby
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0151 and D-0281)
+- Context: the calls area needs a ringtone, wording for calls that never connected, a camera on
+  three systems and a lobby notice that fits the call screen.
+- Options considered: system sounds or NSH's own files; NSH's or iOS's history words; a camera
+  crate for all three systems now, or AVFoundation on macOS first.
+- Evidence: `cpal` 0.16 is already in the tree under `songbird-recorder` (MIT/Apache-2.0) and
+  plays on CoreAudio, WASAPI and ALSA; NSH's ringtones are in `apps/ui/assets/sounds` (copied
+  byte for byte). iOS says Declined and No answer for zero-length calls. AVFoundation is reached
+  through objc2 (D-0288) with no new crate.
+- Decision: ringtones and tone previews play NSH's wav files through `cpal` on the default
+  output; history says Declined / No answer / Group as iOS does; the camera is AVFoundation on
+  macOS only for now (`calls::system::CAMERA`), and Windows and Linux offer no camera switch
+  rather than a dead one; the lobby notice names the person ("Mara Ionescu wants to join") with
+  short Admit and Deny buttons whose accessible names keep the person's name; narrow, the
+  return-to-call bar sits in the title band.
+- Consequences: video calls on Windows and Linux receive video but don't send it until a camera
+  path is built there (open in PHX-M5.md, CL-ids noted). Own-camera frames and screen sharing
+  need the owner to answer the macOS privacy prompts.
+
+## D-0298 — A linked desktop's backups, recovery key and passkey link
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0208)
+- Context: the desktop links and never registers (D-0208), yet Chat backup (BK-1..8) needs a
+  recovery key, and Link this device can use a passkey (ON-14).
+- Options considered: share the phone's recovery key; give the desktop its own; check a typed
+  key as it is typed or after.
+- Evidence: the core makes a device's own recovery key on first ask; `RecoveryKey::parse` is not
+  exported from the core and exporting it would add `songbird-backup-format` to the desktop; an
+  unsigned macOS build gets NotAllowed from the system passkey sheet.
+- Decision: the desktop's recovery key is its own, shown only after `lock::confirm` and followed
+  by a check of its last group; restore checks the key through the core's answer and shows the
+  typo the core found; a second copy goes only to Songbird's servers or an encrypted file (no
+  second sign-in); Link this device offers "Use a passkey instead" beside the PIN and says
+  plainly when no passkey answered.
+- Consequences: the passkey path needs the owner's Associated Domains / webcredentials
+  entitlement on the signed app; until then the PIN is the way in. Restore shows one
+  indeterminate stage because the core reports none.
+
+## D-0297 — What a linked desktop shows but can't change
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0208)
+- Context: some account actions are the main phone's only; the server refuses them from a linked
+  device (403, or "Only your main phone can do that").
+- Options considered: show them as switches that fail; hide them; show them as facts.
+- Evidence: driven against the development backend from a linked desktop: the away period,
+  unblocking a contact, the invite link, PIN and passkeys, and linking another device were all
+  refused by the server.
+- Decision: they are shown read-only, with one sentence saying the phone does it ("Blocked. Only
+  your phone can unblock Mara."); nothing on a linked desktop is a switch that can't act.
+- Consequences: a desktop that is ever the main device (not planned, D-0208) shows them as
+  controls; the code paths are built for that case.
+
+## D-0296 — The You list's shape and how settings are changed on the desktop
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: NSH's You list has rows for Lists, Presence and nudges, and Proxy, and none for
+  Backups or About; settings are written whole, so two quick changes can undo each other.
+- Options considered: NSH's rows exactly; rows for what has its own page on desktop.
+- Evidence: Lists live in Chats settings, Presence beside Privacy, the proxy in Server
+  connection; the core cannot change the endpoint or proxy of an existing account and has no
+  getter for the one kept in the vault; NSH's auto-download has a mobile-data column that
+  nothing reports on a computer.
+- Decision: no rows for Lists, Presence and nudges, or Proxy (search still leads to their pages);
+  rows for Backups and About; Replay welcome opens as a sheet; each change is applied to the
+  newest settings one at a time (`you::parts::change_settings`); Server connection shows the
+  configured endpoint read-only and Proxy shows its host only; auto-download on the desktop
+  follows the Wi-Fi column and says the other is the phones'; the WhatsApp page says the bridge
+  isn't open and has no controls (D-0184).
+- Consequences: SET-21 (changing the proxy) is open on the core; SET-22, MSG-99 and GAP-1 are
+  decided.
+
+## D-0295 — The desktop's menu bar icon, tray and closing the window
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: DT-5 asks for a menu bar or tray icon with the unread count, and DT-1 for what closing
+  the main window does.
+- Options considered: one cross-platform tray crate for all three; the platform's own on macOS,
+  a small crate on Windows, and Linux by its desktop.
+- Evidence: GPUI has no tray. On macOS an NSStatusItem is reached through objc2 (D-0288). On
+  Windows `tray-icon` 0.28.0 (MIT OR Apache-2.0, with muda 0.22.2, keyboard-types and dpi) works
+  with GPUI's message loop and builds without its GTK backend (`default-features = false`).
+  Stock GNOME shows no tray icons without an extension, and other Linux desktops need GTK or
+  libappindicator. GPUI's activate on Windows restores a minimised window but doesn't show a
+  hidden one.
+- Decision: macOS: an NSStatusItem with the unread count, Open / New chat / Quit. Windows:
+  `tray-icon` (Windows target only) with the count in its tooltip and the same menu. Linux: no
+  tray and no switch for one (the reason is in `desktop::tray::OFFERED`). With the icon showing,
+  closing the main window keeps Songbird running and connected (hidden on macOS, closed and
+  reopened at its place on Windows); without it, closing quits. Open at login uses SMAppService
+  on macOS, the Run key on Windows and XDG autostart on Linux.
+- Consequences: the Windows tray is built, not yet run (the Windows VM's disk is full); its
+  icon gets a GUID after Authenticode signing. `cargo tree -i openssl-sys` stays empty for every
+  target.
+
+## D-0294 — Notifications on the desktop: the system's, from the bundle, without Reply
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: DT-10, NT-1, MSG-95 and GAP-5 ask for notifications per chat with a tone, Mark as
+  read and Reply.
+- Options considered: UserNotifications through objc2; GPUI's `show_system_notification`.
+- Evidence: GPUI's system notifications take buttons only, no text field. macOS delivers them
+  only to a bundled app (D-0289) after the user allows it.
+- Decision: GPUI's system notifications, one per chat by tag, with the core's title and a Mark
+  as read action; no Reply action (GAP-5 decided); Desktop settings say notifications need the
+  installed app; the tone is NSH's file through NSSound on macOS and the system's sound on
+  Windows and Linux.
+- Consequences: delivery to Notification Center is built and waits on the signed bundle for a
+  check by hand.
+
+## D-0293 — Buying and sharing on the desktop
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0129 and D-0184)
+- Context: PL-6 asks what a desktop offers for buying a plan; PL-7 shares invites; GPUI has no
+  share sheet.
+- Options considered: no buying on desktop; the EU provider's checkout in the browser; an app
+  store.
+- Evidence: the core's `checkout` returns the EU provider's page; `subscription()` and `renew()`
+  report the result; the development backend has no payment provider and says so.
+- Decision: the desktop buys only through the EU provider's checkout in the browser, then checks
+  `subscription()` every 5 s for 15 minutes (Stop waiting ends it) and renews; Restore runs
+  subscription, renew, claim seat and refresh plan; sharing copies the text to the clipboard and
+  says "Copied. Paste it into any app to share it."; a failure shows the server's reason;
+  "Was this helpful?" Yes says "Glad it helped." and sends nothing.
+- Consequences: a real paid checkout is the owner's check by hand.
+
+## D-0292 — Sounds, voice notes and emoji on the desktop
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5); crates approved by the lead per the plan's dependency rule
+- Context: voice notes must play on three systems; tones and ringtones need an output; the emoji
+  picker needs the full, searchable set (GAP-26).
+- Options considered: platform players per system; `rodio`; `symphonia` decoding through `cpal`.
+- Evidence: `cpal` 0.16 is already in the tree under the recorder. `symphonia` with
+  default-features off and only aac, isomp4, wav and pcm decodes what the core sends; it is
+  MPL-2.0, like `hpke-rs` already allowed per crate in `deny.toml`. The `emojis` crate is
+  MIT/Apache-2.0 and carries Unicode's names and groups.
+- Decision: `cpal` plays every sound; `symphonia` (those features only, its own commit, a
+  per-crate MPL-2.0 exception) decodes voice notes behind `rich/sound.rs`; `emojis` backs the
+  picker.
+- Consequences: no system player differences between macOS, Windows and Linux.
+
+## D-0291 — Small desktop rules the areas share
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: ten areas were built at once; a few rules came up in several.
+- Decision: an alert names its action in one word (Clear, Delete, Exit, Reset, Turn off, Remove),
+  so the action never shares a name with the row behind it; a value that can't be changed is
+  read as text, not offered as a button; the info pane's avatar is 96 pt so the third column
+  fits; a failed report or ticket says plainly that it couldn't be sent and why.
+- Consequences: screen readers hear the same words the buttons show.
+
 ## D-0290 — libwebrtc for arm64 Linux and arm64 Windows is pinned beside the others
 
 - Date: 2026-12-07
