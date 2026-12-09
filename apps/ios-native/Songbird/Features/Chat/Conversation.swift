@@ -258,22 +258,36 @@ struct ConversationScreen: View {
                                 if chat?.muted == true { Glyph(.bellOff, size: 13).foregroundStyle(sb.mutedFg).accessibilityLabel("Muted") }
                                 if (chat?.timerSecs ?? 0) > 0 { Glyph(.timer, size: 13).foregroundStyle(sb.mutedFg).accessibilityLabel("Disappearing messages on") }
                             }
-                            Text(subtitle).sbFont(.caption).foregroundStyle(model.isTyping(chatId) ? sb.primary : sb.mutedFg).lineLimit(1)
+                            // None for a chat not made yet: the name then sits centred in the pill.
+                            if !subtitle.isEmpty {
+                                Text(subtitle).sbFont(.caption).foregroundStyle(model.isTyping(chatId) ? sb.primary : sb.mutedFg).lineLimit(1)
+                            }
                         }
                     }
+                    // Its own pill, as NSH drew it (the owner's pick): the name reads as the
+                    // way into the chat's info, beside the round back, call and More.
+                    .padding(.leading, 5).padding(.trailing, 16).padding(.vertical, 5)
+                    .contentShape(Capsule())
+                    .glass(in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(chat?.displayTitle ?? "")\(verified ? ", verified" : ""), \(subtitle). Opens chat info")
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if callable {
-                    // Phones keep the row for the name: the voice call here, the video call in
-                    // More (MSG-3). Wide screens show both.
+            if callable {
+                // Phones keep the row for the name: the voice call here, the video call in
+                // More (MSG-3). Wide screens show both.
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     if sizeClass == .regular {
                         Button { call(video: true) } label: { Glyph(.video, size: 22) }.accessibilityLabel("Video call")
                     }
                     Button { call(video: false) } label: { Glyph(.phone, size: 21) }.accessibilityLabel("Voice call")
                 }
+                // Call and More each in their own circle (iOS 26's glass would join them).
+                if #available(iOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu { headerMenu } label: { Glyph(.more, size: 22).accessibilityLabel("More options") }
             }
         }
