@@ -414,27 +414,32 @@ final class AppModel {
 
     // MARK: - Configuration
 
-    /// Songbird's servers, or the development backend a dev build carries (D-0221). The store
-    /// lives in the app group's container when the entitlement is there (shared with the
-    /// notification extension), else in Application Support; never backed up to iCloud.
+    /// The store's folder: the app's own Application Support, never backed up to iCloud
+    /// (D-0314). Not the app group's container: the store is SQLCipher in WAL mode, whose open
+    /// connection always holds a lock on its `-shm` file, and iOS kills an app that suspends
+    /// holding a lock on a file in a shared container (0xdead10cc) unless it can read a plain
+    /// SQLite header there, which an encrypted database hasn't. No extension reads the store.
     static func dataDir() throws -> URL {
-        let base: URL
-        if let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.id) {
-            base = group
-        } else {
-            base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        }
+        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         var dir = base.appendingPathComponent("Songbird", isDirectory: true)
-        // A store made before the app group existed moves into it once (same device, same
-        // Keychain key), so the account isn't lost when the entitlement arrives.
-        if let old = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        let fm = FileManager.default
+        // A store an earlier build kept in the app group's container moves out once, with its
+        // WAL beside it (same device, same Keychain key), before the core opens it. An empty
+        // folder here doesn't count as a store.
+        if let group = fm.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.id)?
             .appendingPathComponent("Songbird", isDirectory: true),
-            old.path != dir.path,
-            FileManager.default.fileExists(atPath: old.path),
-            !FileManager.default.fileExists(atPath: dir.path) {
-            try? FileManager.default.moveItem(at: old, to: dir)
+            fm.fileExists(atPath: group.path),
+            (try? fm.contentsOfDirectory(atPath: dir.path).isEmpty) ?? true {
+            do {
+                if fm.fileExists(atPath: dir.path) { try fm.removeItem(at: dir) }
+                try fm.moveItem(at: group, to: dir)
+            } catch {
+                // Not moved: the account stays reachable where it is (a new, empty store here
+                // would lose it), and the next launch tries again.
+                return group
+            }
         }
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try dir.setResourceValues(values)
