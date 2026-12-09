@@ -22,6 +22,9 @@ ready="ready() { local ip; for _ in \$(seq 1 90); do
 
 case "$cmd" in
 invite)
+  # Coolify's image cleanup removes images no container uses, as the one-off admin's is.
+  r "docker image inspect songbird-admin:dev >/dev/null 2>&1 || (cd $remote/src && DOCKER_BUILDKIT=1 \
+     docker build -q -f deploy/docker/Dockerfile --build-arg BIN=songbird-admin -t songbird-admin:dev . >/dev/null)"
   r "set -a; . $remote/secrets/env; set +a; $compose run --rm -e SURREAL_PASS admin \
      invites create --addr surrealdb:8000 --host surrealdb --count 1 \
      --confirm songbird/songbird --audit-log /var/lib/songbird-admin/audit.jsonl"
