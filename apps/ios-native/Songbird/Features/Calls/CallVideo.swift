@@ -292,6 +292,13 @@ struct FeedSurface: UIViewRepresentable {
         return v
     }
 
+    /// The space it's offered, never the picture's own size: an image view's intrinsic size is
+    /// the frame's pixels (720 by 1280, say), which would grow the tile past the screen and
+    /// push the self view in its corner out of sight.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: FeedView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
     func updateUIView(_ v: FeedView, context: Context) {
         guard context.coordinator.key != key else { return }
         if let old = context.coordinator.key { CallVideo.shared.detach(v, from: old) }
@@ -322,9 +329,26 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     /// Set and read on `queue`.
     private var core: SongbirdCore?
     private var input: AVCaptureDeviceInput?
-    private var coordinator: AVCaptureDevice.RotationCoordinator?
-    private var watch: NSKeyValueObservation?
-    private let rotation = OSAllocatedUnfairLock(initialState: UInt16(90))
+    private let turn = OSAllocatedUnfairLock(initialState: Turn())
+    /// The device-orientation observer, set and read on the main thread.
+    private var turning: NSObjectProtocol?
+
+    /// Clockwise degrees to turn a frame for display, from how the phone is held, worked out as
+    /// WebRTC's own iOS capturer does. Not AVFoundation's rotation coordinator: for the iPhone
+    /// 18 Pro Max's front camera (iOS 27) it answers 0° held upright, so the other side saw the
+    /// picture on its side.
+    private struct Turn {
+        var front = true
+        var held = UIDeviceOrientation.portrait
+        var degrees: UInt16 {
+            switch held {
+            case .portraitUpsideDown: 270
+            case .landscapeLeft: front ? 180 : 0
+            case .landscapeRight: front ? 0 : 180
+            default: 90
+            }
+        }
+    }
 
     static func allowed() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -337,10 +361,17 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     /// Opens the camera and starts sending its frames to `core`; `false` without a camera.
     func start(core: SongbirdCore, front: Bool) -> Bool {
         guard Self.device(front: front) != nil else { return false }
+        DispatchQueue.main.async { [self] in
+            MainActor.assumeIsolated { followOrientation() }
+        }
         queue.async { [self] in
             self.core = core
             session.beginConfiguration()
             session.sessionPreset = .hd1280x720
+            // The call's audio session is CallKit's and WebRTC's: the camera mustn't change it
+            // as it starts (which can leave a call silent both ways).
+            session.automaticallyConfiguresApplicationAudioSession = false
+            session.usesApplicationAudioSession = false
             if output.sampleBufferDelegate == nil {
                 output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
                 output.alwaysDiscardsLateVideoFrames = true
@@ -368,6 +399,27 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             core = nil
             if session.isRunning { session.stopRunning() }
         }
+        DispatchQueue.main.async { [self] in
+            guard let turning else { return }
+            NotificationCenter.default.removeObserver(turning)
+            self.turning = nil
+            MainActor.assumeIsolated { UIDevice.current.endGeneratingDeviceOrientationNotifications() }
+        }
+    }
+
+    /// Keeps `turn` on how the phone is held; flat on a table, it keeps the last way.
+    @MainActor private func followOrientation() {
+        guard turning == nil else { return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        let turn = turn
+        let held = { @MainActor in
+            let o = UIDevice.current.orientation
+            if o.isValidInterfaceOrientation { turn.withLock { $0.held = o } }
+        }
+        held()
+        turning = NotificationCenter.default.addObserver(forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { held() }
+        }
     }
 
     private static func device(front: Bool) -> AVCaptureDevice? {
@@ -381,15 +433,7 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
               session.canAddInput(new) else { return }
         session.addInput(new)
         input = new
-        let c = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
-        coordinator = c
-        let lock = rotation
-        let angle = UInt16(Int(c.videoRotationAngleForHorizonLevelCapture) % 360)
-        lock.withLock { $0 = angle }
-        watch = c.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.new]) { c, _ in
-            let angle = UInt16(Int(c.videoRotationAngleForHorizonLevelCapture) % 360)
-            lock.withLock { $0 = angle }
-        }
+        turn.withLock { $0.front = front }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
@@ -404,7 +448,7 @@ final class CallCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         let at = CMSampleBufferGetPresentationTimeStamp(sample)
         let us = Int64(CMTimeGetSeconds(at) * 1_000_000)
         _ = core.sendCameraFrame(width: UInt32(w), height: UInt32(h), luma: luma, lumaStride: UInt32(yStride),
-                                 chroma: chroma, chromaStride: UInt32(uvStride), rotation: rotation.withLock { $0 }, timestampUs: us)
+                                 chroma: chroma, chromaStride: UInt32(uvStride), rotation: turn.withLock { $0.degrees }, timestampUs: us)
     }
 }
 
