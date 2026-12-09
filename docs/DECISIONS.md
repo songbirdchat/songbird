@@ -199,6 +199,61 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0316 — A call's frames turn by how the phone is held
+
+- Date: 2026-12-09
+- Status: accepted
+- Decided by: agent (the owner's report: on a video call the iPhone 18 Pro Max's picture showed
+  on its side on the other phone)
+- Context: the camera tagged each frame with `AVCaptureDevice.RotationCoordinator`'s
+  horizon-level capture angle. Measured on both test phones, held upright: the iPhone 16 Pro
+  Max's front camera answers 90°, the iPhone 18 Pro Max's (iOS 27.2.1) answers 0°, though its
+  frames need the same 90° turn. The receiving side honours the tag, so the 18's picture arrived
+  sideways.
+- Decision: the turn comes from the device orientation with the mapping WebRTC's own iOS camera
+  capturer uses (portrait 90°, upside down 270°, landscape left 180° front / 0° back, landscape
+  right 0° front / 180° back); flat on a table keeps the last way it was held. The self view's
+  preview layer keeps the coordinator, which shows it upright on both phones.
+- Consequences: one mapping on every iPhone, verified on both test phones in both directions.
+
+## D-0315 — Calls set WebRTC's own audio configuration
+
+- Date: 2026-12-09
+- Status: accepted
+- Decided by: agent (the owner's report: calls connected but were silent both ways)
+- Context: CallKit activates the audio session and the app sets `.playAndRecord` with
+  `.voiceChat` (or `.videoChat`). LiveKit's WebRTC keeps its own `RTCAudioSessionConfiguration`
+  and re-applies it when its audio engine starts on a session that is already active, which is the
+  caller's case (the callee answers after CallKit's activation). That configuration still held
+  the app's launch default, `SoloAmbient`: measured on the caller, the session dropped to it as
+  the call connected, with no input and the loudspeaker route, so the caller neither sent nor
+  played sound. The callee's engine starts before activation and kept the right category.
+- Decision: wherever the app configures the call's audio it also sets WebRTC's configuration to
+  the same category, mode and options. The camera neither configures nor uses the app's audio
+  session, so starting it mid-call changes nothing.
+- Consequences: verified on two phones: both directions heard, voice and video.
+
+## D-0314 — The store lives outside the app group's container
+
+- Date: 2026-12-09
+- Status: accepted
+- Decided by: agent (the owner's report: the TestFlight build crashed on every phone, also
+  after being closed)
+- Context: the store is SQLCipher in WAL mode, kept in the app group's shared container. A WAL
+  connection holds a lock on its `-shm` file for as long as it is open, and iOS terminates an app
+  that suspends holding a lock on a file in a shared container (RunningBoard, `0xdead10cc`)
+  unless it can read a plain SQLite header there, which an encrypted database hasn't. Debug runs
+  attached to Xcode never suspend, so only the Release build showed it, on every trip to the
+  background. No extension opens the store: the notification extension reads the group's
+  defaults, the screen-share extension its socket.
+- Decision: the store lives in the app's own Application Support (`Songbird/`, excluded from
+  backups). A store an earlier build kept in the group's container moves there once, with its
+  WAL, before the core opens it; if the move fails the old place stays in use and the next launch
+  tries again, so an account is never stranded.
+- Consequences: verified on the iPhone 18 Pro Max: the account and chats moved, and the app no
+  longer crashes when it goes to the background. An extension that ever needs the store must go
+  through the app, not the file.
+
 ## D-0313 — The test server runs the whole stack
 
 - Date: 2026-12-07
