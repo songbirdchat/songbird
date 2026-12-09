@@ -338,7 +338,20 @@ final class CallCenter: NSObject {
 
     private static func configureAudio(video: Bool) {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: video ? .videoChat : .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP])
+        let mode: AVAudioSession.Mode = video ? .videoChat : .voiceChat
+        let options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
+        try? session.setCategory(.playAndRecord, mode: mode, options: options)
+        // WebRTC re-applies its own configuration when its audio starts on a session CallKit has
+        // already activated (the caller's case: the callee answers after activation), so it
+        // must say the same, or the call drops to the app's default category, with no
+        // microphone and no earpiece, and is silent both ways.
+        if let cls = NSClassFromString("RTCAudioSessionConfiguration") as? NSObject.Type,
+           let config = cls.perform(NSSelectorFromString("webRTCConfiguration"))?.takeUnretainedValue() as? NSObject {
+            config.setValue(AVAudioSession.Category.playAndRecord.rawValue, forKey: "category")
+            config.setValue(mode.rawValue, forKey: "mode")
+            config.setValue(options.rawValue, forKey: "categoryOptions")
+            cls.perform(NSSelectorFromString("setWebRTCConfiguration:"), with: config)
+        }
     }
 }
 
