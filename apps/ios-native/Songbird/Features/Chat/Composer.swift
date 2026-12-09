@@ -774,6 +774,9 @@ struct AttachSheet: View {
                     VStack(spacing: 12) { ProgressView(); Text("Preparing…").sbFont(.small).foregroundStyle(sb.mutedFg) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
+                    // One view: a Group hands its modifiers to each child, and three children
+                    // drew the toolbar's Cancel three times.
+                    VStack(spacing: 0) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 20) {
                         tile(.image, "Photos") { pickingPhotos = true }
                         tile(.camera, "Camera") { camera = true }
@@ -791,6 +794,7 @@ struct AttachSheet: View {
                         .sbFont(.caption)
                         .foregroundStyle(sb.mutedFg)
                         .padding(.bottom, 16)
+                    }
                 }
             }
             .navigationTitle("Attach")

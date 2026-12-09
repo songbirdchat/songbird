@@ -689,10 +689,10 @@ struct MessageList: View {
     }
 
     /// Runs (one sender, under ten minutes apart), day breaks, pauses of an hour, and albums
-    /// (MSG-31), as the NSH app draws them: photos and videos tagged as one album of four or
-    /// more make one row at the first of them, in album order (an incoming one keeps places for
-    /// items still on their way for five minutes); smaller albums stay single photos. Older,
-    /// untagged ones are grouped by time: four or more from one sender, a minute apart at most.
+    /// (MSG-31): photos and videos tagged as one album of two or more make one row at the first
+    /// of them, in album order (an incoming one keeps places for items still on their way for
+    /// five minutes). Older, untagged ones are grouped by time: four or more from one sender, a
+    /// minute apart at most.
     static func items(_ messages: [MessageEntry], now: UInt64 = Times.nowMs) -> [MessageItem] {
         struct Key: Hashable { let author: Data; let album: Data }
         var tagged: [Key: [Int]] = [:]
@@ -701,7 +701,7 @@ struct MessageList: View {
             guard let a = m.album else { continue }
             let key = Key(author: m.author, album: a)
             seen[key, default: []].insert(m.albumIndex)
-            if m.albumCount >= 4 && m.isVisual { tagged[key, default: []].append(i) }
+            if m.albumCount >= 2 && m.isVisual { tagged[key, default: []].append(i) }
         }
         var rows: [(at: Int, members: [Int], places: Int)] = []
         var i = 0
@@ -718,7 +718,7 @@ struct MessageList: View {
                     let newest = ordered.map { messages[$0].sentMs }.max() ?? m.sentMs
                     let waiting = !m.mine && now &- newest <= 5 * 60_000
                     let places = waiting ? present + max(0, Int(m.albumCount) - filled) : present
-                    if places >= 4 {
+                    if places >= 2 {
                         rows.append((i, ordered, places))
                     } else {
                         rows += ordered.map { ($0, [], 0) }

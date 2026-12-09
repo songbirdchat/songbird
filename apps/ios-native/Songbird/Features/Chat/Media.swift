@@ -139,6 +139,25 @@ struct MessageImage: View {
     }
 
     var body: some View {
+        // The box takes the width it's offered and the picture's shape, never the picture's
+        // pixels: a tall screenshot (1320 by 2868) otherwise pushed its bubble past the screen.
+        Color.clear
+            .aspectRatio(aspect ?? 1, contentMode: .fit)
+            .overlay { picture }
+            .clipped()
+            // Taps stop at the crop too: a tall picture's fill reaches past it.
+            .contentShape(Rectangle())
+            .task(id: Attempt(ref: ref, downloaded: ref.downloaded, removed: ref.removed, tries: tries)) {
+                guard !ref.removed else { image = nil; return }
+                image = MediaCache.shared.cachedImage(video ? FileRef(author: ref.author, id: ref.id, idx: ref.idx + 10_000) : ref)
+                guard image == nil, ref.downloaded || tries > 0 else { return }
+                failed = false
+                image = video ? await MediaCache.shared.poster(ref) : await MediaCache.shared.image(ref)
+                if image == nil && !Task.isCancelled { failed = true }
+            }
+    }
+
+    private var picture: some View {
         ZStack {
             if ref.removed {
                 standIn
@@ -160,16 +179,6 @@ struct MessageImage: View {
                 }
             }
             UploadRing(message: ref.id)
-        }
-        .aspectRatio(aspect, contentMode: .fill)
-        .clipped()
-        .task(id: Attempt(ref: ref, downloaded: ref.downloaded, removed: ref.removed, tries: tries)) {
-            guard !ref.removed else { image = nil; return }
-            image = MediaCache.shared.cachedImage(video ? FileRef(author: ref.author, id: ref.id, idx: ref.idx + 10_000) : ref)
-            guard image == nil, ref.downloaded || tries > 0 else { return }
-            failed = false
-            image = video ? await MediaCache.shared.poster(ref) : await MediaCache.shared.image(ref)
-            if image == nil && !Task.isCancelled { failed = true }
         }
     }
 

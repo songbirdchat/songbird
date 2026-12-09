@@ -143,7 +143,7 @@ struct MessageBubble: View {
                         .hugs()
                         .accessibilityLabel("Reply to \(model.name(of: replyAuthor)): \(m.replyText)")
                     }
-                    MessageContent(item: item, ink: textInk, fill: fill)
+                    MessageContent(item: item, ink: textInk, fill: fill, bare: bare)
                     if marked {
                         HStack(spacing: 4) {
                             if m.starred { Glyph(.star, size: 11).accessibilityLabel("Starred") }
@@ -158,6 +158,13 @@ struct MessageBubble: View {
                     }
                 }
                 .background(bare ? Color.clear : fill, in: BubbleShape(mine: m.mine, first: item.first, last: item.last))
+                // A hairline round a picture without a bubble: a dark screenshot of a chat
+                // otherwise reads as the chat itself.
+                .overlay {
+                    if bare && m.isVisual {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(sb.border, lineWidth: 0.5)
+                    }
+                }
                 .frame(minWidth: 44, alignment: .leading)
                 .containerRelativeFrame(.horizontal, alignment: m.mine ? .trailing : .leading) { w, _ in w * 0.72 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -177,9 +184,12 @@ struct MessageBubble: View {
         .padding(.top, item.first ? 10 : 2)
     }
 
+    /// Drawn without a bubble: a sticker, and a photo, video or album with nothing beside it
+    /// (no caption, quote, "Forwarded" or marks), which shows as the picture alone with rounded
+    /// corners, as iMessage and Telegram draw them, not inside a frame of the bubble's colour.
     private var isBare: Bool {
         if case .sticker = m.body { return true }
-        return false
+        return m.isVisual && m.copyText.isEmpty && m.replyId == nil && !m.forwarded && !marked
     }
 
     private var marked: Bool { m.starred || m.pinned || (m.edited && m.body != .deleted) }
@@ -221,9 +231,12 @@ struct MessageContent: View {
     let item: MessageItem
     let ink: Color
     let fill: Color
+    /// No bubble around it: the picture goes edge to edge.
+    var bare = false
     @Environment(\.sb) private var sb
 
     private var m: MessageEntry { item.m }
+    private var inset: CGFloat { bare ? 0 : 3 }
 
     var body: some View {
         if item.album.count > 1 {
@@ -233,7 +246,7 @@ struct MessageContent: View {
                     RichText(text: m.copyText, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 9.5)
                 }
             }
-            .padding(4)
+            .padding(inset)
         } else {
             content
         }
@@ -259,7 +272,7 @@ struct MessageContent: View {
                     RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 9.5)
                 }
             }
-            .padding(4)
+            .padding(inset)
         case .video(let caption, let secs):
             VStack(alignment: .leading, spacing: 0) {
                 VideoTile(ref: FileRef(m), secs: secs, message: m)
@@ -267,7 +280,7 @@ struct MessageContent: View {
                     RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 9.5)
                 }
             }
-            .padding(4)
+            .padding(inset)
         case .voice(let secs, let played, let waveform):
             VoiceNote(ref: FileRef(m), secs: secs, played: played, waveform: waveform, mine: m.mine, ink: ink)
                 .padding(.horizontal, 10)
@@ -305,9 +318,11 @@ struct MessageContent: View {
     /// uploads keep (MSG-49), whoever sent it.
     static func isHD(_ w: UInt32, _ h: UInt32) -> Bool { max(w, h) > 1600 }
 
+    /// The picture's shape, kept between 3:4 and 2:1: a tall screenshot is cropped to 3:4
+    /// (the viewer shows all of it) instead of filling the screen.
     private func aspect(_ w: UInt32, _ h: UInt32) -> CGFloat? {
         guard w > 0, h > 0 else { return 4.0 / 3.0 }
-        return min(max(CGFloat(w) / CGFloat(h), 0.6), 2.0)
+        return min(max(CGFloat(w) / CGFloat(h), 0.75), 2.0)
     }
 }
 
@@ -474,7 +489,6 @@ struct PhotoTile: View {
     var body: some View {
         Button { if !ref.removed { viewing = true } } label: {
             MessageImage(ref: ref, aspect: aspect, blurhash: blurhash)
-                .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(alignment: .bottomLeading) {
                     if let label {
@@ -492,8 +506,9 @@ struct PhotoTile: View {
     }
 }
 
-/// Photos and videos sent together, as one grid (WhatsApp's rule: four or more): the first
-/// four, the fourth saying how many more; a place still on its way waits with a spinner.
+/// Photos and videos sent together, as one grid (Telegram's and iMessage's rule: two or
+/// more): two side by side, three as one wide over two, four or more in two rows of two, the
+/// fourth saying how many more. A place still on its way waits with a spinner.
 struct AlbumGrid: View {
     let items: [MessageEntry]
     /// Its places, those still arriving included.
@@ -501,40 +516,20 @@ struct AlbumGrid: View {
     @State private var viewing: Int?
     @Environment(\.sb) private var sb
 
+    private var total: Int { max(places, items.count) }
+    private var more: Int { total - min(4, total) }
+
     var body: some View {
-        let total = max(places, items.count)
-        let shown = min(4, total)
-        let more = total - shown
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)], spacing: 2) {
-            ForEach(0 ..< shown, id: \.self) { i in
-                if i < items.count {
-                    let m = items[i]
-                    Button { viewing = i } label: {
-                        MessageImage(ref: FileRef(m), aspect: 1, video: m.isVideo, blurhash: m.blurhash)
-                            .overlay {
-                                if m.isVideo && !(i == 3 && more > 0) {
-                                    Image(systemName: "play.fill").font(.body).foregroundStyle(.white)
-                                        .frame(width: 36, height: 36).background(.black.opacity(0.45), in: Circle())
-                                }
-                            }
-                            .overlay {
-                                if i == 3 && more > 0 {
-                                    ZStack { Color.black.opacity(0.45); Text("+\(more)").font(.title2.weight(.semibold)).foregroundStyle(.white) }
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(m.isVideo ? "Video \(i + 1) of \(total)" : "Photo \(i + 1) of \(total)")
-                } else {
-                    ZStack {
-                        sb.muted
-                        ProgressView().tint(sb.mutedFg)
-                    }
-                    .aspectRatio(1, contentMode: .fill)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .accessibilityLabel("Still arriving")
-                }
+        VStack(spacing: 2) {
+            switch min(4, total) {
+            case 2:
+                HStack(spacing: 2) { cell(0, aspect: 0.8); cell(1, aspect: 0.8) }
+            case 3:
+                cell(0, aspect: 1.6)
+                HStack(spacing: 2) { cell(1, aspect: 1); cell(2, aspect: 1) }
+            default:
+                HStack(spacing: 2) { cell(0, aspect: 1); cell(1, aspect: 1) }
+                HStack(spacing: 2) { cell(2, aspect: 1); cell(3, aspect: 1) }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -542,6 +537,33 @@ struct AlbumGrid: View {
         .accessibilityLabel("Album, \(total) items")
         .fullScreenCover(item: Binding(get: { viewing.map { IdentifiedInt(value: $0) } }, set: { viewing = $0?.value })) { start in
             MediaViewer(messages: items, start: start.value)
+        }
+    }
+
+    @ViewBuilder private func cell(_ i: Int, aspect: CGFloat) -> some View {
+        if i < items.count {
+            let m = items[i]
+            Button { viewing = i } label: {
+                MessageImage(ref: FileRef(m), aspect: aspect, video: m.isVideo, blurhash: m.blurhash)
+                    .overlay {
+                        if m.isVideo && !(i == 3 && more > 0) {
+                            Image(systemName: "play.fill").font(.body).foregroundStyle(.white)
+                                .frame(width: 36, height: 36).background(.black.opacity(0.45), in: Circle())
+                        }
+                    }
+                    .overlay {
+                        if i == 3 && more > 0 {
+                            ZStack { Color.black.opacity(0.45); Text("+\(more)").font(.title2.weight(.semibold)).foregroundStyle(.white) }
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(m.isVideo ? "Video \(i + 1) of \(total)" : "Photo \(i + 1) of \(total)")
+        } else {
+            sb.muted
+                .aspectRatio(aspect, contentMode: .fit)
+                .overlay { ProgressView().tint(sb.mutedFg) }
+                .accessibilityLabel("Still arriving")
         }
     }
 }

@@ -199,6 +199,25 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0317 — Photos sent together form one album; a photo alone has no bubble
+
+- Date: 2026-12-09
+- Status: accepted
+- Decided by: agent (the owner's report: one photo or several "look horrible", on both phones)
+- Context: albums were grouped only from four items, so two or three photos came as separate
+  full-width tiles; every photo sat in a 4pt frame of the bubble's colour; the picture's box took
+  the image's pixel size, so a tall screenshot (1320 by 2868) pushed past the screen; and the
+  Attach sheet drew its Cancel three times (a `Group`'s toolbar went to each of its children).
+- Decision: photos and videos tagged as one album group from two, laid out by count (two side by
+  side, three as one wide over two, four or more as two by two with "+N"), as Telegram and
+  iMessage do. A photo, video or album with nothing beside it (no caption, quote, "Forwarded" or
+  marks) shows without a bubble, rounded 16pt, with a 0.5pt hairline of the border colour, so a
+  dark screenshot of a chat doesn't read as the chat. The picture's box takes the width offered
+  and the photo's shape, kept between 3:4 and 2:1 (the viewer shows all of it), and taps stop
+  at its crop. Untagged older photos still group by time from four.
+- Consequences: verified on both test phones, both directions, one photo, two and three; received
+  photos download by themselves, as the auto-download settings already said.
+
 ## D-0316 — A call's frames turn by how the phone is held
 
 - Date: 2026-12-09
