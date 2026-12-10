@@ -216,12 +216,16 @@ private struct LinkConfirmSheet: View {
                 finished(true)
                 toast("Your new device is linked")
             } catch {
-                toast(Self.explain(error))
+                toast(Self.linkProblem(error))
             }
         }
     }
 
-    static func explain(_ error: Error) -> String {
+    /// What went wrong linking, in words: the two refusals only linking has, else the app's
+    /// own words for the failure. Named apart from the app-wide `explain`, which a method of the
+    /// same name here would hide: calling it then called this one forever, and the app crashed
+    /// on any other failure (a stack overflow once a scanned code's link failed).
+    static func linkProblem(_ error: Error) -> String {
         if case CoreFailure.refused(409, let reason) = error {
             if reason == "limit" { return "You've linked as many devices as your plan allows. Log one out to link another." }
             if reason == "primary" { return "Only your main phone can link devices." }
