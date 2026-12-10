@@ -159,6 +159,8 @@ final class AppModel {
                 case .ready:
                     Shield.shared.coreReady()
                     m.sendUtcOffset()
+                    // A live location this device was sharing goes on following where it is.
+                    Task { await LiveLocationService.shared.refresh() }
                 case .failed, .stopped: Shield.shared.noCore()
                 case .starting: break
                 }

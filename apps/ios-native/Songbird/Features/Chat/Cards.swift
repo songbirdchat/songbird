@@ -344,6 +344,8 @@ struct ContactCard: View {
 /// place to the maps app only when the person chooses it.
 struct LocationCard: View {
     let label: String
+    /// A found place's street and town (empty: none).
+    var address = ""
     let lat: Double
     let lon: Double
     let ink: Color
@@ -367,12 +369,13 @@ struct LocationCard: View {
             .accessibilityHint("Opens the map")
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).sbFont(.small, .medium).foregroundStyle(ink)
-                if label != coordinates {
+                if !address.isEmpty {
+                    Text(address).sbFont(.caption).foregroundStyle(ink.opacity(0.7))
+                } else if label != coordinates {
                     Text(coordinates).font(.caption.monospacedDigit()).foregroundStyle(ink.opacity(0.7)).textSelection(.enabled)
                 }
             }
-            Button("Open in Maps") { openInMaps(GeoPoint(lat: lat, lon: lon), label: label) }
-                .buttonStyle(.sb(.secondary, .small))
+            OpenInMapsButton(place: GeoPoint(lat: lat, lon: lon), label: label, size: .small)
         }
         .frame(width: 240, alignment: .leading)
         .accessibilityElement(children: .contain)

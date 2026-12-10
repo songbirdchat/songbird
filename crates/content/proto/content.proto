@@ -132,6 +132,7 @@ message DataMessage {
     CallEvent call_event = 20;
     GroupUpdate group_update = 21;
     ChatPolicy chat_policy = 22;
+    LiveLocation live_location = 23;
   }
 }
 
@@ -228,6 +229,19 @@ message LocationPin {
   sint32 longitude_e7 = 2; // degrees × 10^7, within ±180°
   string name = 3;         // at most 256 bytes
   string address = 4;      // at most 1,024 bytes
+  uint32 live_s = 5;       // 0 a place; else a live location shared for 900, 3,600 or 28,800 s
+  uint32 accuracy_m = 6;   // 0 unknown; at most 100,000
+}
+
+// A live location's next position, or its end (PROTOCOL §5.4, D-0318): only from the author of
+// the live LocationPin message it names, while that share lasts.
+message LiveLocation {
+  bytes target_message_id = 1; // 16 bytes: the author's live LocationPin message
+  sint32 latitude_e7 = 2;      // degrees × 10^7, within ±90°
+  sint32 longitude_e7 = 3;     // degrees × 10^7, within ±180°
+  uint32 accuracy_m = 4;       // 0 unknown; at most 100,000
+  uint32 counter = 5;          // at least 1, increasing per share; the highest wins
+  bool stop = 6;               // the share ends now (the position is the last one)
 }
 
 message StickerRef {

@@ -319,8 +319,24 @@ pub enum MessageBody {
         account: Option<Vec<u8>>,
         username: String,
     },
-    /// A place.
-    Location { label: String, lat: f64, lon: f64 },
+    /// A place, or a live location where it is now (D-0318).
+    Location {
+        label: String,
+        /// A found place's street and town (empty: none).
+        address: String,
+        lat: f64,
+        lon: f64,
+        /// A live location's length in seconds; 0 for a place.
+        live_seconds: u32,
+        /// When it ends or ended (this device's clock).
+        live_ends_ms: u64,
+        /// When it last moved.
+        live_updated_ms: u64,
+        /// Metres (0 unknown).
+        accuracy_m: u32,
+        /// Still running.
+        live_running: bool,
+    },
     /// A sticker; `art` is its artwork's media type (empty: none), the message's file 0.
     Sticker {
         emoji: String,
@@ -341,6 +357,33 @@ pub struct PollChoice {
     pub text: String,
     /// Votes for it.
     pub votes: u32,
+}
+
+impl MessageBody {
+    /// A place, or a live location's state flattened for Swift and Kotlin.
+    fn location(place: core::MessageBody) -> Self {
+        let core::MessageBody::Location {
+            label,
+            address,
+            lat,
+            lon,
+            live,
+        } = place
+        else {
+            return Self::Deleted;
+        };
+        Self::Location {
+            label,
+            address,
+            lat,
+            lon,
+            live_seconds: live.map_or(0, |l| l.seconds),
+            live_ends_ms: live.map_or(0, |l| l.ends_ms),
+            live_updated_ms: live.map_or(0, |l| l.updated_ms),
+            accuracy_m: live.map_or(0, |l| l.accuracy_m),
+            live_running: live.is_some_and(|l| l.running),
+        }
+    }
 }
 
 impl From<core::MessageBody> for MessageBody {
@@ -434,7 +477,7 @@ impl From<core::MessageBody> for MessageBody {
                 account: account.map(|a| a.to_vec()),
                 username,
             },
-            B::Location { label, lat, lon } => Self::Location { label, lat, lon },
+            place @ B::Location { .. } => Self::location(place),
             B::Sticker { emoji, pack, art } => Self::Sticker {
                 emoji,
                 pack: pack.to_vec(),
@@ -2633,18 +2676,21 @@ impl SongbirdCore {
             .await
     }
 
-    /// Shares a place: its id.
+    /// Shares a place (its name, and a found place's street and town): its id.
     pub async fn send_location(
         &self,
         chat: Vec<u8>,
         lat: f64,
         lon: f64,
         name: String,
+        address: String,
     ) -> Result<Vec<u8>, CoreFailure> {
         let chat = id16(&chat, "the chat")?;
-        self.on_core(move |core| async move { core.send_location(chat, lat, lon, name).await })
-            .await
-            .map(|id| id.to_vec())
+        self.on_core(
+            move |core| async move { core.send_location(chat, lat, lon, name, address).await },
+        )
+        .await
+        .map(|id| id.to_vec())
     }
 
     /// Shares a contact: its id.

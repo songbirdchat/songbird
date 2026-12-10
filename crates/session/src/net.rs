@@ -105,7 +105,26 @@ impl Api {
         body: Option<(&str, Vec<u8>)>,
         deadline: Duration,
     ) -> Result<Response, HttpError> {
+        self.unsigned_with(method, path_or_url, body, &[], deadline)
+            .await
+    }
+
+    /// [`Self::unsigned`] with extra request headers (`accept-encoding` for map tiles).
+    ///
+    /// # Errors
+    /// [`HttpError`].
+    pub async fn unsigned_with(
+        &self,
+        method: &str,
+        path_or_url: &str,
+        body: Option<(&str, Vec<u8>)>,
+        headers: &[(&str, &str)],
+        deadline: Duration,
+    ) -> Result<Response, HttpError> {
         let mut req = Request::new(method, self.url(path_or_url));
+        for (name, value) in headers {
+            req = req.header(name, *value);
+        }
         if let Some((content_type, body)) = body {
             req = req.header("content-type", content_type).body(body);
         }

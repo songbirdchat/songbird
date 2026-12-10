@@ -1,9 +1,7 @@
 package chat.songbird.app.chat
 
-import android.content.Intent
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import android.net.Uri
 import android.view.WindowManager
 import android.widget.VideoView
 import androidx.compose.foundation.Canvas
@@ -390,23 +388,20 @@ fun ContactCard(name: String, account: ByteArray?, username: String, ink: Color,
 }
 
 /** Hands a place to the maps app the person uses, only when they choose it. */
-internal fun convOpenInMaps(context: android.content.Context, lat: Double, lon: Double, label: String) {
-    val q = if (label.isEmpty()) "$lat,$lon" else "$lat,$lon(${Uri.encode(label)})"
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$q")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (runCatching { context.startActivity(intent) }.isFailure) toast("No maps app on this phone opens places.")
-}
+internal fun convOpenInMaps(context: android.content.Context, lat: Double, lon: Double, label: String) =
+    openInMaps(context, GeoPoint(lat, lon), label)
 
 /**
- * A place (MSG-37): a still map of it at zoom 15 from Songbird's own map server (D-0142), its pin
- * at the centre, then its name. A tap opens the map full screen; "Open in Maps" hands the place
- * to a maps app only when the person chooses it.
+ * A place (MSG-37, D-0318): a still map of it at zoom 15 from Songbird's own map server (D-0142),
+ * its pin at the centre, then its name and a found place's street and town. A tap opens the map
+ * full screen; "Open in Maps" hands the place to a maps app only when the person chooses it.
  */
 @Composable
-fun LocationCard(label: String, lat: Double, lon: Double, ink: Color, modifier: Modifier = Modifier) {
+fun LocationCard(label: String, address: String, lat: Double, lon: Double, ink: Color, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     val name = label.ifEmpty { "Location" }
-    val coordinates = String.format(Locale.US, "%.5f, %.5f", lat, lon)
+    val coords = coordinates(lat, lon)
     Column(modifier.width(240.dp).semantics { contentDescription = "Location: $name" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
             Modifier.size(240.dp, 140.dp).clip(RoundedCornerShape(12.dp))
@@ -415,7 +410,8 @@ fun LocationCard(label: String, lat: Double, lon: Double, ink: Color, modifier: 
         ) { StillMap(GeoPoint(lat, lon), Modifier.fillMaxSize()) }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(name, style = sbStyle(SBText.Small, FontWeight.Medium), color = ink)
-            if (label != coordinates) SelectionContainer { Text(coordinates, style = sbStyle(SBText.Caption, mono = true), color = ink.copy(alpha = 0.7f)) }
+            if (address.isNotEmpty()) Text(address, style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.85f))
+            if (label != coords) SelectionContainer { Text(coords, style = sbStyle(SBText.Caption, mono = true), color = ink.copy(alpha = 0.7f)) }
         }
         SBButton("Open in Maps", { convOpenInMaps(context, lat, lon, label) }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
     }

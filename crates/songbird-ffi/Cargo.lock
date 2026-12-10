@@ -4273,6 +4273,7 @@ dependencies = [
  "akd",
  "aws-lc-rs",
  "bytes",
+ "flate2",
  "log",
  "openmls",
  "openmls_memory_storage",

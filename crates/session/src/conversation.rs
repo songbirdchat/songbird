@@ -44,6 +44,21 @@ impl Rsvp {
     }
 }
 
+/// A live location's state (D-0318), on this device's clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveState {
+    /// When it ends, or ended.
+    pub ends_ms: u64,
+    /// When it last moved.
+    pub updated_ms: u64,
+    /// Metres (0 unknown).
+    pub accuracy_m: u32,
+    /// How long it was shared for.
+    pub seconds: u32,
+    /// Still running.
+    pub running: bool,
+}
+
 /// What a message is, as the screens show it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MessageBody {
@@ -136,14 +151,18 @@ pub enum MessageBody {
         /// Their username.
         username: String,
     },
-    /// A place.
+    /// A place, or a live location (D-0318) where it is now.
     Location {
         /// Its name, else its coordinates.
         label: String,
+        /// Its street and town, when the sender gave them.
+        address: String,
         /// Latitude.
         lat: f64,
         /// Longitude.
         lon: f64,
+        /// A live location's state; `None` for a place.
+        live: Option<LiveState>,
     },
     /// A sticker.
     Sticker {
@@ -364,12 +383,32 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
         };
     }
     if let Some((lat, lon, name)) = location_of(&row.content) {
-        let label = if name.is_empty() {
+        let (live_s, address) = message_in(&row.content)
+            .and_then(|m| m.location)
+            .map_or((0, String::new()), |l| (l.live_s, l.address));
+        let label = if live_s > 0 {
+            "Live location".to_owned()
+        } else if name.is_empty() {
             format!("{lat:.5}, {lon:.5}")
         } else {
             name
         };
-        return MessageBody::Location { label, lat, lon };
+        // A live location's state comes from the store ([`items`]); until then it reads as
+        // ended at its start, never as running.
+        let live = (live_s > 0).then_some(LiveState {
+            ends_ms: row.sent_ms,
+            updated_ms: row.sent_ms,
+            accuracy_m: 0,
+            seconds: live_s,
+            running: false,
+        });
+        return MessageBody::Location {
+            label,
+            address,
+            lat,
+            lon,
+            live,
+        };
     }
     if let Some(m) = message_in(&row.content) {
         if let Some(c) = m.contacts.into_iter().next() {
@@ -450,6 +489,7 @@ pub fn preview(body: &MessageBody) -> String {
         MessageBody::Poll { question, .. } => format!("Poll: {question}"),
         MessageBody::Event { title, .. } => format!("Event: {title}"),
         MessageBody::Contact { name, .. } => format!("Contact: {name}"),
+        MessageBody::Location { live: Some(_), .. } => "Live location".into(),
         MessageBody::Location { label, .. } => format!("Location · {label}"),
         MessageBody::Sticker { emoji, .. } => format!("{emoji} Sticker"),
         MessageBody::ViewOnce { photo: true, .. } => "View once photo".into(),
@@ -534,6 +574,30 @@ fn tally_rsvps(
     Ok(())
 }
 
+/// A live location's position and state as this device has them now (D-0318).
+fn live_now(
+    m: &Messenger,
+    row: &MessageRow,
+    body: &mut MessageBody,
+) -> songbird_app_core::Result<()> {
+    if let MessageBody::Location {
+        lat,
+        lon,
+        live: Some(live),
+        ..
+    } = body
+        && let Some(r) = m.store.live_location(&row.author, &row.id)?
+    {
+        *lat = f64::from(r.lat_e7) / 1e7;
+        *lon = f64::from(r.lon_e7) / 1e7;
+        live.ends_ms = r.ends_ms;
+        live.updated_ms = r.updated_ms;
+        live.accuracy_m = r.accuracy_m;
+        live.running = r.ends_ms > crate::chats::now_ms();
+    }
+    Ok(())
+}
+
 /// Decorates stored rows: bodies, quotes, reactions, polls, pins and stars. On the actor.
 pub(crate) fn items(
     m: &Messenger,
@@ -572,6 +636,7 @@ pub(crate) fn items(
             *closed = final_;
         }
         tally_rsvps(m, &row, me, &mut body)?;
+        live_now(m, &row, &mut body)?;
         let reply_to = quote_in(&row.content).map(|(author, id)| QuoteItem {
             author,
             id,
@@ -1165,7 +1230,8 @@ impl Core {
         Ok(())
     }
 
-    /// Shares a place.
+    /// Shares a place: its name ("Cafe Central", or a pinned point's street address) and its
+    /// address (a found place's street and town; empty when the name says it all).
     ///
     /// # Errors
     /// [`CoreError::Invalid`] for coordinates that aren't on Earth.
@@ -1175,6 +1241,7 @@ impl Core {
         lat: f64,
         lon: f64,
         name: String,
+        address: String,
     ) -> Result<[u8; 16], CoreError> {
         if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
             return Err(CoreError::Invalid("that place isn't on the map"));
@@ -1183,7 +1250,8 @@ impl Core {
             latitude_e7: e7(lat),
             longitude_e7: e7(lon),
             name: name.trim().chars().take(200).collect(),
-            address: String::new(),
+            address: address.trim().chars().take(500).collect(),
+            ..Default::default()
         };
         let message = schema::Message {
             location: Some(pin),
@@ -1497,7 +1565,7 @@ impl Core {
 type MessageKey = ([u8; 16], [u8; 16]);
 
 /// A coordinate in the pin's fixed point (1e-7 degrees).
-fn e7(deg: f64) -> i32 {
+pub(crate) fn e7(deg: f64) -> i32 {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
@@ -1565,8 +1633,7 @@ mod tests {
             location: Some(schema::LocationPin {
                 latitude_e7: e7(44.4268),
                 longitude_e7: e7(26.1025),
-                name: String::new(),
-                address: String::new(),
+                ..Default::default()
             }),
             ..Default::default()
         });

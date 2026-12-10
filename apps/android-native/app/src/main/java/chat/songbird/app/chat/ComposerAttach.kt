@@ -272,10 +272,7 @@ internal fun ComposerAttachSheet(chatId: ByteArray, done: () -> Unit) {
                         AttachPage.Poll -> PollComposer(chatId, done, onBack = back)
                         AttachPage.Event -> EventComposer(chatId, done, back)
                         AttachPage.Contact -> ContactPicker(chatId, done, back)
-                        AttachPage.Location -> {
-                            ComposerTopBar(p.title, onBack = back, insets = WindowInsets(0))
-                            LocationPicker(chatId, done)
-                        }
+                        AttachPage.Location -> LocationSheet(chatId, done, back)
                         AttachPage.Sticker -> {
                             ComposerTopBar(p.title, onBack = back, insets = WindowInsets(0))
                             StickerPicker(chatId, done, Modifier.fillMaxWidth().fillMaxHeight(0.85f))

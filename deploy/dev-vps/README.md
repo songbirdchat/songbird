@@ -48,6 +48,15 @@ support keys' private halves stay in `/opt/songbird/offline`. Every service's co
 checked (`--check-config`) before the running stack is touched, then they start in order: the
 stores, api (a new database's schema), delivery, the rest.
 
+Maps and place search (D-0318, `docs/RUNBOOKS/maps.md`): the tiles are one PMTiles archive in
+the attachments bucket, loaded once it's built; search is Photon (profile `places`, private
+network only), started by `up` once its index is in `/opt/songbird/photon`:
+
+```bash
+deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> maps /opt/songbird/maps-build/europe.pmtiles
+deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> photon   # ~32 GB download, then starts it
+```
+
 The apps reach this server without a special build: in onboarding, Choose a server takes the
 domain and derives `api.`, `ws.`, `billing.` and `content.` from it (D-0235), then an invite code
 and a username register the device. Build the apps as `apps/ios-native`, `apps/android-native`

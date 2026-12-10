@@ -62,7 +62,7 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
 }
 
 /// The schema version this code writes.
-pub const SCHEMA: i64 = 13;
+pub const SCHEMA: i64 = 14;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -162,6 +162,71 @@ pub struct MessageRow {
     pub content: Vec<u8>,
     /// Outgoing status (incoming messages: `Delivered`, then `Read` once read here).
     pub status: Status,
+}
+
+/// A live location as this device has it (D-0318).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveRow {
+    /// The sharer.
+    pub author: [u8; 16],
+    /// The message that started it.
+    pub id: [u8; 16],
+    /// Its chat.
+    pub chat: [u8; 16],
+    /// Where it is now, degrees × 10⁷.
+    pub lat_e7: i32,
+    /// Degrees × 10⁷.
+    pub lon_e7: i32,
+    /// Metres (0 unknown).
+    pub accuracy_m: u32,
+    /// The highest update applied (0: none yet).
+    pub counter: u32,
+    /// When it ends (or ended), this device's clock.
+    pub ends_ms: u64,
+    /// When it last moved.
+    pub updated_ms: u64,
+}
+
+const LIVE_COLUMNS: &str =
+    "author, id, chat, lat_e7, lon_e7, accuracy_m, counter, ends_ms, updated_ms";
+
+fn row_live(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<LiveRow>> {
+    let (author, id, chat): (Vec<u8>, Vec<u8>, Vec<u8>) = (r.get(0)?, r.get(1)?, r.get(2)?);
+    let (lat, lon, acc, counter, ends, updated): (i32, i32, i64, i64, i64, i64) = (
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+    );
+    Ok((|| {
+        Ok(LiveRow {
+            author: arr16(&author)?,
+            id: arr16(&id)?,
+            chat: arr16(&chat)?,
+            lat_e7: lat,
+            lon_e7: lon,
+            accuracy_m: u32::try_from(acc).unwrap_or(0),
+            counter: u32::try_from(counter).unwrap_or(0),
+            ends_ms: ms(ends),
+            updated_ms: ms(updated),
+        })
+    })())
+}
+
+/// A live location's start in a stored message: (lat × 10⁷, lon × 10⁷, accuracy, seconds).
+fn live_start(content: &[u8]) -> Option<(i32, i32, u32, u32)> {
+    use songbird_content::schema::{content::Body, data_message::Kind};
+    let c = <songbird_content::schema::Content as prost::Message>::decode(content).ok()?;
+    let Some(Body::Data(d)) = c.body else {
+        return None;
+    };
+    let Some(Kind::Message(m)) = d.kind else {
+        return None;
+    };
+    let l = m.location?;
+    (l.live_s > 0).then_some((l.latitude_e7, l.longitude_e7, l.accuracy_m, l.live_s))
 }
 
 /// An address and its sessions, as read back.
@@ -469,7 +534,25 @@ impl Store {
         if v < 13 {
             self.migrate_13()?;
         }
+        if v < 14 {
+            self.migrate_14()?;
+        }
         Ok(())
+    }
+
+    /// Live locations (D-0318): where each share is now, how far its updates have got and when
+    /// it ends (this device's clock).
+    fn migrate_14(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "CREATE TABLE live_locations (author BLOB NOT NULL, id BLOB NOT NULL, chat BLOB NOT NULL,
+                 lat_e7 INTEGER NOT NULL, lon_e7 INTEGER NOT NULL, accuracy_m INTEGER NOT NULL,
+                 counter INTEGER NOT NULL, ends_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL,
+                 PRIMARY KEY (author, id));
+             CREATE INDEX live_locations_chat ON live_locations (chat, ends_ms);
+             PRAGMA user_version = 14;",
+        ))?;
+        db(tx.commit())
     }
 
     /// Who a security line is about (a timer change's setter, MSG-7); empty for the older
@@ -626,7 +709,14 @@ impl Store {
         let tx = db(self.db.transaction())?;
         let mut out = Vec::with_capacity(gone.len());
         for (chat, author, id) in gone {
-            for table in ["files", "reactions", "poll_votes", "poll_closes", "franks"] {
+            for table in [
+                "files",
+                "reactions",
+                "poll_votes",
+                "poll_closes",
+                "franks",
+                "live_locations",
+            ] {
                 db(tx.execute(
                     &format!("DELETE FROM {table} WHERE author = ?1 AND id = ?2"),
                     params![author, id],
@@ -906,6 +996,7 @@ impl Store {
             "poll_votes",
             "poll_closes",
             "rsvps",
+            "live_locations",
         ] {
             db(tx.execute(
                 &format!(
@@ -950,6 +1041,7 @@ impl Store {
             "poll_closes",
             "rsvps",
             "pins",
+            "live_locations",
             "messages",
         ] {
             db(tx.execute(
@@ -1637,6 +1729,7 @@ impl Store {
         } else {
             m.stored_ms.saturating_add(u64::from(timer) * 1000)
         };
+        let live = live_start(&m.content);
         let n = db(tx.execute(
             "INSERT OR IGNORE INTO messages (chat, author, id, sent_ms, stored_ms, text, content, status, expires_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -1649,9 +1742,105 @@ impl Store {
                    preview = CASE WHEN ?2 >= last_ms THEN ?3 ELSE preview END, unread = unread + ?4",
                 params![&m.chat[..], sql_ms(m.sent_ms), m.text, i64::from(incoming)],
             ))?;
+            if let Some((lat, lon, accuracy, live_s)) = live {
+                // A share lasts its length from when it was sent, never past that from when it
+                // arrived here: a sender's clock far ahead can't stretch it.
+                let ends = m
+                    .sent_ms
+                    .min(m.stored_ms)
+                    .saturating_add(u64::from(live_s) * 1000);
+                db(tx.execute(
+                    "INSERT OR IGNORE INTO live_locations
+                     (author, id, chat, lat_e7, lon_e7, accuracy_m, counter, ends_ms, updated_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
+                    params![
+                        &m.author[..],
+                        &m.id[..],
+                        &m.chat[..],
+                        lat,
+                        lon,
+                        accuracy,
+                        sql_ms(ends),
+                        sql_ms(m.sent_ms.min(m.stored_ms))
+                    ],
+                ))?;
+            }
         }
         db(tx.commit())?;
         Ok(n == 1)
+    }
+
+    /// A live location (D-0318), if `(author, id)` is one.
+    pub fn live_location(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Option<LiveRow>> {
+        let r = db(self
+            .db
+            .query_row(
+                &format!("SELECT {LIVE_COLUMNS} FROM live_locations WHERE author = ?1 AND id = ?2"),
+                params![&author[..], &id[..]],
+                row_live,
+            )
+            .optional())?;
+        r.transpose()
+    }
+
+    /// Moves a live location, or ends it (`stop`): only a later `counter` than any applied, and
+    /// only while it lasts. Answers whether it changed.
+    #[allow(clippy::too_many_arguments, reason = "one update's fields")]
+    pub fn update_live_location(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        lat_e7: i32,
+        lon_e7: i32,
+        accuracy_m: u32,
+        counter: u32,
+        stop: bool,
+        now_ms: u64,
+    ) -> Result<bool> {
+        let n = db(self.db.execute(
+            "UPDATE live_locations SET lat_e7 = ?3, lon_e7 = ?4, accuracy_m = ?5, counter = ?6,
+                 updated_ms = ?7, ends_ms = CASE WHEN ?8 THEN min(ends_ms, ?7) ELSE ends_ms END
+             WHERE author = ?1 AND id = ?2 AND counter < ?6 AND ends_ms > ?7",
+            params![
+                &author[..],
+                &id[..],
+                lat_e7,
+                lon_e7,
+                i64::from(accuracy_m),
+                i64::from(counter),
+                sql_ms(now_ms),
+                stop
+            ],
+        ))?;
+        Ok(n == 1)
+    }
+
+    /// The live locations still running in a chat at `now_ms`, most recently moved first.
+    pub fn live_locations_in(&self, chat: &[u8; 16], now_ms: u64) -> Result<Vec<LiveRow>> {
+        self.lives(
+            &format!(
+                "SELECT {LIVE_COLUMNS} FROM live_locations WHERE chat = ?1 AND ends_ms > ?2
+                 ORDER BY updated_ms DESC"
+            ),
+            params![&chat[..], sql_ms(now_ms)],
+        )
+    }
+
+    /// `author`'s live locations still running at `now_ms` (this device's own shares).
+    pub fn live_locations_by(&self, author: &[u8; 16], now_ms: u64) -> Result<Vec<LiveRow>> {
+        self.lives(
+            &format!(
+                "SELECT {LIVE_COLUMNS} FROM live_locations WHERE author = ?1 AND ends_ms > ?2
+                 ORDER BY ends_ms"
+            ),
+            params![&author[..], sql_ms(now_ms)],
+        )
+    }
+
+    fn lives(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<LiveRow>> {
+        let mut st = db(self.db.prepare(sql))?;
+        let rows = db(st.query_map(p, row_live))?;
+        rows.map(|r| db(r).and_then(|r| r)).collect()
     }
 
     /// Marks a chat a group (before its first message).
@@ -2092,6 +2281,97 @@ mod tests {
         }
     }
 
+    fn live(chat: u8, author: u8, id: u8, sent: u64, stored: u64, live_s: u32) -> MessageRow {
+        use songbird_content::schema::{
+            Content, DataMessage, LocationPin, Message, content::Body, data_message::Kind,
+        };
+        let c = Content {
+            version: 1,
+            message_id: vec![id; 16],
+            sent_at_ms: sent,
+            body: Some(Body::Data(DataMessage {
+                kind: Some(Kind::Message(Message {
+                    location: Some(LocationPin {
+                        latitude_e7: 444_268_000,
+                        longitude_e7: 261_025_000,
+                        live_s,
+                        accuracy_m: 10,
+                        ..LocationPin::default()
+                    }),
+                    ..Message::default()
+                })),
+                ..DataMessage::default()
+            })),
+            ..Content::default()
+        };
+        MessageRow {
+            stored_ms: stored,
+            content: prost::Message::encode_to_vec(&c),
+            ..msg(chat, author, id, sent, "Live location")
+        }
+    }
+
+    #[test]
+    fn live_locations_move_forward_only_while_they_last_and_go_with_their_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("db"), &[7; 32]).unwrap();
+        let t0 = 1_800_000_000_000;
+        // An hour's share, and a plain place (no live row).
+        s.insert_message(&live(1, 2, 3, t0, t0 + 500, 3_600), true)
+            .unwrap();
+        s.insert_message(&live(1, 2, 4, t0, t0, 0), true).unwrap();
+        assert_eq!(s.live_location(&[2; 16], &[4; 16]).unwrap(), None);
+        let row = s.live_location(&[2; 16], &[3; 16]).unwrap().unwrap();
+        assert_eq!((row.counter, row.ends_ms), (0, t0 + 3_600_000));
+        assert_eq!(s.live_locations_in(&[1; 16], t0 + 1).unwrap().len(), 1);
+        assert_eq!(s.live_locations_by(&[2; 16], t0 + 1).unwrap().len(), 1);
+
+        let up = |s: &Store, counter, lat, stop, at| {
+            s.update_live_location(&[2; 16], &[3; 16], lat, 1, 5, counter, stop, at)
+                .unwrap()
+        };
+        assert!(up(&s, 2, 444_300_000, false, t0 + 60_000));
+        // An older or repeated update changes nothing.
+        assert!(!up(&s, 1, 0, false, t0 + 61_000));
+        assert!(!up(&s, 2, 0, false, t0 + 61_000));
+        let row = s.live_location(&[2; 16], &[3; 16]).unwrap().unwrap();
+        assert_eq!((row.lat_e7, row.counter), (444_300_000, 2));
+        // Past its end nothing moves it, and it no longer counts as running.
+        assert!(!up(&s, 9, 1, false, t0 + 3_600_000));
+        assert_eq!(
+            s.live_locations_in(&[1; 16], t0 + 3_600_000).unwrap(),
+            Vec::new()
+        );
+        // Stopping ends it at once.
+        s.insert_message(&live(1, 2, 5, t0, t0, 900), true).unwrap();
+        assert!(
+            s.update_live_location(&[2; 16], &[5; 16], 1, 1, 0, 1, true, t0 + 10)
+                .unwrap()
+        );
+        assert_eq!(
+            s.live_location(&[2; 16], &[5; 16])
+                .unwrap()
+                .unwrap()
+                .ends_ms,
+            t0 + 10
+        );
+        // A sender's clock far ahead can't stretch a share past its length from arrival.
+        s.insert_message(&live(1, 2, 6, t0 + 86_400_000, t0, 900), true)
+            .unwrap();
+        assert_eq!(
+            s.live_location(&[2; 16], &[6; 16])
+                .unwrap()
+                .unwrap()
+                .ends_ms,
+            t0 + 900_000
+        );
+        // Deleting the message deletes the share.
+        s.delete_message(&[2; 16], &[3; 16]).unwrap();
+        assert_eq!(s.live_location(&[2; 16], &[3; 16]).unwrap(), None);
+        s.clear_chat(&[1; 16]).unwrap();
+        assert_eq!(s.live_location(&[2; 16], &[6; 16]).unwrap(), None);
+    }
+
     #[test]
     fn the_file_is_encrypted_and_a_wrong_key_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -2180,6 +2460,7 @@ mod tests {
              DROP TABLE group_outbox;
              DROP TABLE rsvps;
              DROP TABLE chat_notices;
+             DROP TABLE live_locations;
              PRAGMA user_version = 7;",
         )
         .unwrap();

@@ -140,6 +140,66 @@
       "type": "Content"
     },
     {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b13452270a10999999999999999999999999999999995213321108c0f7d7a70310d0b3f7f80128901c300c",
+      "message": {
+        "data": {
+          "groupId": "mZmZmZmZmZmZmZmZmZmZmQ==",
+          "message": {
+            "location": {
+              "accuracyM": 12,
+              "latitudeE7": 444268000,
+              "liveS": 3600,
+              "longitudeE7": 261025000
+            }
+          }
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "live_location_start",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b13452370a1099999999999999999999999999999999ba01220a103333333333333333333333333333333310c89ed8a70318b091f8f80120082804",
+      "message": {
+        "data": {
+          "groupId": "mZmZmZmZmZmZmZmZmZmZmQ==",
+          "liveLocation": {
+            "accuracyM": 8,
+            "counter": 4,
+            "latitudeE7": 444270500,
+            "longitudeE7": 261031000,
+            "targetMessageId": "MzMzMzMzMzMzMzMzMzMzMw=="
+          }
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "live_location_update",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1345225ba01220a103333333333333333333333333333333310c89ed8a70318b091f8f80128053001",
+      "message": {
+        "data": {
+          "liveLocation": {
+            "counter": 5,
+            "latitudeE7": 444270500,
+            "longitudeE7": 261031000,
+            "stop": true,
+            "targetMessageId": "MzMzMzMzMzMzMzMzMzMzMw=="
+          }
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "live_location_stop",
+      "type": "Content"
+    },
+    {
       "hex": "08011a10010101010101010101010101010101012080a0f1c2b13452235221421f0a064c756e63683f120550697a7a6112055375736869120553616c61641801",
       "message": {
         "data": {

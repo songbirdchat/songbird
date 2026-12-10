@@ -13,14 +13,13 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.SystemClock
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,19 +34,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.net.toUri
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -75,14 +71,11 @@ import chat.songbird.core.MapClass
 import chat.songbird.core.MapShape
 import chat.songbird.core.SongbirdCore
 import chat.songbird.design.ButtonKind
-import chat.songbird.design.ButtonSize
 import chat.songbird.design.Glyph
 import chat.songbird.design.Icon
 import chat.songbird.design.IconButton
 import chat.songbird.design.SBButton
-import chat.songbird.design.SBText
 import chat.songbird.design.sb
-import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -91,12 +84,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
+import kotlin.math.log2
 import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.math.sinh
+import kotlin.math.sqrt
 import kotlin.math.tan
 
 // Maps (D-0142, D-0246, MSG-37, MSG-53, MSG-98, BE-23): OpenStreetMap vector tiles from
@@ -108,7 +105,7 @@ import kotlin.math.tan
 data class GeoPoint(val lat: Double, val lon: Double)
 
 /** Web Mercator, as `crates/app-core/src/maps.rs` has it: tile coordinates at zoom `z`. */
-private object WebMercator {
+internal object WebMercator {
     /** A tile's side in dp. */
     const val TILE = 256.0
 
@@ -133,6 +130,40 @@ private object WebMercator {
         val scale = TILE * 2.0.pow(zoom - fz)
         val (x, y) = project(center, fz)
         return unproject(x - dx / scale, y - dy / scale, fz)
+    }
+
+    /** Metres one dp spans at `lat` and `zoom` (a tile is 256 dp). */
+    fun metersPerDp(lat: Double, zoom: Double): Double =
+        156_543.033_92 * cos(lat.coerceIn(-85.0, 85.0) * Math.PI / 180) / 2.0.pow(zoom)
+
+    /**
+     * The centre and zoom that show every place in a `w` × `h` dp map with `margin` dp around
+     * them; one place alone at zoom 15. Zoom from 3 to 16.
+     */
+    fun fit(places: List<GeoPoint>, w: Double, h: Double, margin: Double = 56.0): Pair<GeoPoint, Double> {
+        if (places.size == 1) return places[0] to 15.0
+        val xy = places.map { project(it, 0.0) }
+        val x0 = xy.minOf { it.first }
+        val x1 = xy.maxOf { it.first }
+        val y0 = xy.minOf { it.second }
+        val y1 = xy.maxOf { it.second }
+        val center = unproject((x0 + x1) / 2, (y0 + y1) / 2, 0.0)
+        val spanX = (x1 - x0) * TILE
+        val spanY = (y1 - y0) * TILE
+        val fx = if (spanX > 0) log2(maxOf(w - 2 * margin, 1.0) / spanX) else 16.0
+        val fy = if (spanY > 0) log2(maxOf(h - 2 * margin, 1.0) / spanY) else 16.0
+        return center to minOf(fx, fy).coerceIn(3.0, 16.0)
+    }
+
+    /** Metres between two places (haversine). */
+    fun distance(a: GeoPoint, b: GeoPoint): Double {
+        val r = 6_371_008.8
+        val p1 = a.lat * Math.PI / 180
+        val p2 = b.lat * Math.PI / 180
+        val dp = p2 - p1
+        val dl = (b.lon - a.lon) * Math.PI / 180
+        val h = sin(dp / 2).pow(2) + cos(p1) * cos(p2) * sin(dl / 2).pow(2)
+        return 2 * r * asin(sqrt(minOf(1.0, h)))
     }
 
     /** The server's deepest zoom. */
@@ -332,11 +363,29 @@ private class MapScene(
 // MARK: - The map
 
 /**
+ * What a map shows now, for what's drawn over it: where a place falls, in dp from the map's
+ * top left, and how many metres a dp spans.
+ */
+internal class MapView(val center: GeoPoint, val zoom: Double, val width: Double, val height: Double) {
+    private val iz = floor(zoom).coerceIn(0.0, WebMercator.maxZoom())
+    private val scale = WebMercator.TILE * 2.0.pow(zoom - iz)
+    private val c = WebMercator.project(center, iz)
+
+    fun at(p: GeoPoint): Pair<Double, Double> {
+        val (px, py) = WebMercator.project(p, iz)
+        return (px - c.first) * scale + width / 2 to (py - c.second) * scale + height / 2
+    }
+
+    val metersPerDp get() = WebMercator.metersPerDp(center.lat, zoom)
+}
+
+/**
  * A map centred on `center` at `zoom`; `interactive` lets the person pan it (the centre follows
- * on release) and zoom with buttons (2…18). `pin` marks a place on it.
+ * on release; `onMoving` says when a drag starts and ends) and zoom with buttons (2…18). `pin`
+ * marks a place on it; `overlay` draws more over the tiles (people, the "you" dot).
  */
 @Composable
-private fun SongbirdMap(
+internal fun SongbirdMap(
     center: GeoPoint,
     zoom: Double,
     modifier: Modifier = Modifier,
@@ -344,6 +393,8 @@ private fun SongbirdMap(
     pin: GeoPoint? = null,
     onCenter: (GeoPoint) -> Unit = {},
     onZoom: (Double) -> Unit = {},
+    onMoving: (Boolean) -> Unit = {},
+    overlay: (@Composable BoxScope.(MapView) -> Unit)? = null,
 ) {
     val t = sb
     val density = LocalDensity.current.density
@@ -352,6 +403,7 @@ private fun SongbirdMap(
     val now by rememberUpdatedState(center)
     val zoomNow by rememberUpdatedState(zoom)
     val centerTo by rememberUpdatedState(onCenter)
+    val moving by rememberUpdatedState(onMoving)
     BoxWithConstraints(
         modifier
             .clipToBounds()
@@ -359,11 +411,13 @@ private fun SongbirdMap(
                 if (!interactive) Modifier
                 else Modifier.pointerInput(Unit) {
                     detectDragGestures(
+                        onDragStart = { moving(true) },
                         onDragEnd = {
                             centerTo(WebMercator.moved(now, drag.x.toDouble(), drag.y.toDouble(), zoomNow))
                             drag = Offset.Zero
+                            moving(false)
                         },
-                        onDragCancel = { drag = Offset.Zero },
+                        onDragCancel = { drag = Offset.Zero; moving(false) },
                     ) { change, amount ->
                         change.consume()
                         drag += amount / density
@@ -378,12 +432,11 @@ private fun SongbirdMap(
             MapTiles.revision
             MapTiles.scene(shown, zoom, size.width / density.toDouble(), size.height / density.toDouble(), dark).paint(this, measurer)
         }
+        val view = MapView(shown, zoom, maxWidth.value.toDouble(), maxHeight.value.toDouble())
+        overlay?.invoke(this, view)
         if (pin != null) {
-            val iz = floor(zoom).coerceIn(0.0, WebMercator.maxZoom())
-            val scale = WebMercator.TILE * 2.0.pow(zoom - iz)
-            val (cx, cy) = WebMercator.project(shown, iz)
-            val (px, py) = WebMercator.project(pin, iz)
-            PinMark((px - cx) * scale + maxWidth.value / 2, (py - cy) * scale + maxHeight.value / 2)
+            val (x, y) = view.at(pin)
+            PinMark(x, y)
         }
         Text(
             "© OpenStreetMap contributors",
@@ -405,7 +458,7 @@ private fun SongbirdMap(
 
 /** A place's pin: its tip on the place (`x`, `y` in dp), a soft shadow under it (the NSH bubble's pin). */
 @Composable
-private fun PinMark(x: Double, y: Double) {
+internal fun PinMark(x: Double, y: Double) {
     val t = sb
     Box(Modifier.fillMaxSize().clearAndSetSemantics {}) {
         Box(
@@ -438,12 +491,19 @@ fun StillMap(place: GeoPoint, modifier: Modifier = Modifier) {
     SongbirdMap(place, 15.0, modifier, interactive = false, pin = place)
 }
 
-/** Hands a place to the maps app, only when the person chooses it. */
-private fun openInMaps(c: Context, place: GeoPoint, label: String) {
+/**
+ * Hands a place to a maps app, only when the person chooses it: Android's chooser lists every
+ * installed app that opens places (Google Maps, Waze, Organic Maps, OsmAnd, …), even when one is
+ * set as the default, as WhatsApp does.
+ */
+internal fun openInMaps(c: Context, place: GeoPoint, label: String) {
     val ll = String.format(Locale.US, "%.6f,%.6f", place.lat, place.lon)
     val q = if (label.isEmpty()) ll else "$ll(${Uri.encode(label)})"
-    val view = Intent(Intent.ACTION_VIEW, "geo:$ll?q=$q".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (runCatching { c.startActivity(view) }.isFailure) toast("No maps app is installed to open it in.")
+    val view = Intent(Intent.ACTION_VIEW, "geo:$ll?q=$q".toUri())
+    val choose = Intent.createChooser(view, "Open in").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (view.resolveActivity(c.packageManager) == null || runCatching { c.startActivity(choose) }.isFailure) {
+        toast("No maps app is installed to open it in.")
+    }
 }
 
 /**
@@ -470,10 +530,15 @@ fun PlaceMap(label: String, place: GeoPoint, modifier: Modifier = Modifier, onDi
 
 // MARK: - Where the device is
 
-/** This device's location, found once when asked (MSG-53); never followed, never in the background. */
-private object LocationFix {
+/**
+ * This device's location, from the framework's own providers (no Play services): one fix when
+ * the person asks for it (MSG-53), or followed while the location sheet is open and while a live
+ * location runs (D-0318). Never in the background otherwise.
+ */
+internal object LocationFix {
     sealed interface Answer {
-        data class Found(val lat: Double, val lon: Double) : Answer
+        /** `accuracy` in metres, 0 when the provider didn't say. */
+        data class Found(val lat: Double, val lon: Double, val accuracy: Float) : Answer
         data object Denied : Answer
         data object Failed : Answer
     }
@@ -482,10 +547,32 @@ private object LocationFix {
         ContextCompat.checkSelfPermission(c, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(c, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    /** Whether the device's location is switched on at all (Settings › Location). */
+    fun switchedOn(c: Context): Boolean {
+        val lm = c.getSystemService(LocationManager::class.java) ?: return false
+        return if (Build.VERSION.SDK_INT >= 28) lm.isLocationEnabled
+        else runCatching { lm.getProviders(true).any { it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER } }.getOrDefault(false)
+    }
+
+    /** The app's own page in the system settings, where location can be allowed again. */
+    fun openSettings(c: Context) {
+        val i = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${c.packageName}".toUri())
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { c.startActivity(i) }.isFailure) toast("Open your device's settings to allow Songbird to use your location.")
+    }
+
+    /** The device's location settings, when location is off for every app. */
+    fun openLocationSettings(c: Context) {
+        val i = Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { c.startActivity(i) }.isFailure) openSettings(c)
+    }
+
+    /** What to ask for when location is needed: precise or approximate, as the person chooses. */
+    val permissions = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+
     /**
-     * One fix, now, from the framework's own providers (no Play services): the platform's fused
-     * provider where there is one, else the network's, else GPS. A fix that hasn't come in 30 s
-     * is none.
+     * One fix, now: the platform's fused provider where there is one, else the network's, else
+     * GPS. A fix that hasn't come in 30 s is none.
      */
     @SuppressLint("MissingPermission")
     suspend fun locate(c: Context): Answer {
@@ -519,74 +606,66 @@ private object LocationFix {
                 }
             }
         }
-        return if (fix != null) Answer.Found(fix.latitude, fix.longitude) else Answer.Failed
+        return if (fix != null) Answer.Found(fix.latitude, fix.longitude, if (fix.hasAccuracy()) fix.accuracy else 0f) else Answer.Failed
+    }
+
+    /**
+     * Whether `next` should replace `last`: a fix as accurate or better, or one that's 10 s
+     * newer (GPS and the network's fixes come mixed; a coarse one mustn't undo a precise one).
+     */
+    fun better(next: Location, last: Location?): Boolean {
+        if (last == null) return true
+        if (next.time - last.time > 10_000) return true
+        if (!next.hasAccuracy()) return !last.hasAccuracy()
+        return !last.hasAccuracy() || next.accuracy <= last.accuracy
     }
 }
 
-// MARK: - The picker
+/**
+ * Follows the device's location from GPS and the network (no Play services) until [stop]:
+ * at most one fix each `minMs`, and only after `minMeters` moved. Main thread.
+ */
+internal class LocationWatch(
+    private val c: Context,
+    private val minMs: Long,
+    private val minMeters: Float,
+    private val onFix: (Location) -> Unit,
+) {
+    private val lm = c.getSystemService(LocationManager::class.java)
+    private var running = false
 
-/** Where the picker's map was last left, this session; else the middle of Europe at country scale. */
-private var lastPicked = GeoPoint(48.0, 12.0) to 5.0
-
-/** "Send a location" (MSG-53): the person moves the map under a fixed pin, then sends that place. */
-@Composable
-internal fun LocationPicker(chatId: ByteArray, done: () -> Unit) {
-    val t = sb
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var center by remember { mutableStateOf(lastPicked.first) }
-    var zoom by remember { mutableDoubleStateOf(lastPicked.second) }
-    var locating by remember { mutableStateOf(false) }
-    val kept by rememberUpdatedState(center to zoom)
-    DisposableEffect(Unit) { onDispose { lastPicked = kept } }
-
-    fun locate() {
-        locating = true
-        scope.launch {
-            when (val a = LocationFix.locate(context)) {
-                is LocationFix.Answer.Found -> { center = GeoPoint(a.lat, a.lon); zoom = 16.0 }
-                LocationFix.Answer.Denied -> toast("Songbird isn't allowed to use your location. Allow it in your device's settings.")
-                LocationFix.Answer.Failed -> toast("Your location isn't available right now. Move the map instead.")
-            }
-            locating = false
-        }
-    }
-    // Asked once, when the person taps "Use my location"; precise or approximate, as they choose.
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted.values.any { it }) locate()
-        else toast("Songbird isn't allowed to use your location. Allow it in your device's settings.")
+    // Every method spelled out: before Android 11 the framework's interface has no defaults.
+    private val listener = object : LocationListener {
+        override fun onLocationChanged(l: Location) = onFix(l)
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(p: String?, s: Int, e: android.os.Bundle?) {}
+        override fun onProviderEnabled(p: String) {}
+        override fun onProviderDisabled(p: String) {}
     }
 
-    Column(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(Modifier.fillMaxWidth().height(380.dp).clip(t.controlShape)) {
-            SongbirdMap(center, zoom, Modifier.fillMaxSize(), interactive = true, onCenter = { center = it }, onZoom = { zoom = it })
-            Box(Modifier.align(Alignment.Center).padding(bottom = 34.dp).clearAndSetSemantics {}) {
-                Glyph(Icon.MapPin, 34.dp, t.primary)
-            }
+    /** Starts following; answers whether any provider could be asked. */
+    @SuppressLint("MissingPermission")
+    fun start(): Boolean {
+        if (running) return true
+        val lm = lm ?: return false
+        if (!LocationFix.allowed(c)) return false
+        val enabled = runCatching { lm.getProviders(true) }.getOrDefault(emptyList())
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter { it in enabled }
+        // A recent fix the device already has, so the map needn't wait for the first new one.
+        providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+            .filter { System.currentTimeMillis() - it.time < 120_000 }
+            .minByOrNull { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE }
+            ?.let { onFix(it) }
+        for (p in providers) {
+            runCatching { lm.requestLocationUpdates(p, minMs, minMeters, listener, Looper.getMainLooper()) }
+                .onSuccess { running = true }
         }
-        SBButton(
-            "Use my location",
-            {
-                if (LocationFix.allowed(context)) locate()
-                else ask.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-            },
-            kind = ButtonKind.Secondary,
-            size = ButtonSize.Medium,
-            busy = locating,
-        )
-        Text(
-            "Move the map so the pin marks the place. Only the person you send it to sees it.",
-            style = sbStyle(SBText.Small),
-            color = t.mutedFg,
-        )
-        SBButton("Send this location", {
-            val at = center
-            lastPicked = at to zoom
-            done()
-            AppModel.launch { it.sendLocation(chatId, at.lat, at.lon, String.format(Locale.US, "%.5f, %.5f", at.lat, at.lon)) }
-        })
+        return running
+    }
+
+    fun stop() {
+        if (!running) return
+        running = false
+        runCatching { lm?.removeUpdates(listener) }
     }
 }

@@ -104,7 +104,7 @@ pub struct DataMessage {
     pub expire_timer_s: u32,
     #[prost(
         oneof = "data_message::Kind",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23"
     )]
     pub kind: Option<data_message::Kind>,
 }
@@ -139,6 +139,8 @@ pub mod data_message {
         GroupUpdate(super::GroupUpdate),
         #[prost(message, tag = "22")]
         ChatPolicy(super::ChatPolicy),
+        #[prost(message, tag = "23")]
+        LiveLocation(super::LiveLocation),
     }
 }
 
@@ -316,6 +318,27 @@ pub struct LocationPin {
     pub name: String,
     #[prost(string, tag = "4")]
     pub address: String,
+    #[prost(uint32, tag = "5")]
+    pub live_s: u32,
+    #[prost(uint32, tag = "6")]
+    pub accuracy_m: u32,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct LiveLocation {
+    #[prost(bytes = "vec", tag = "1")]
+    pub target_message_id: Vec<u8>,
+    #[prost(sint32, tag = "2")]
+    pub latitude_e7: i32,
+    #[prost(sint32, tag = "3")]
+    pub longitude_e7: i32,
+    #[prost(uint32, tag = "4")]
+    pub accuracy_m: u32,
+    #[prost(uint32, tag = "5")]
+    pub counter: u32,
+    #[prost(bool, tag = "6")]
+    pub stop: bool,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -865,6 +888,7 @@ redacted_debug!(
     AttachmentPointer,
     ContactCard,
     LocationPin,
+    LiveLocation,
     StickerRef,
     LinkPreview,
     Reaction,

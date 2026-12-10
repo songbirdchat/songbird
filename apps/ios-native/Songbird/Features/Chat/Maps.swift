@@ -257,6 +257,8 @@ struct SongbirdMap: View {
     @Binding var zoom: Double
     var interactive: Bool
     var pin: GeoPoint?
+    /// People and this device drawn on the map (live locations, the "you" dot).
+    var marks: [MapMark] = []
     @State private var drag: CGSize = .zero
     @Environment(\.sb) private var sb
 
@@ -269,6 +271,9 @@ struct SongbirdMap: View {
             ZStack(alignment: .bottomTrailing) {
                 Canvas { ctx, size in scene.paint(&ctx, size: size) }
                     .accessibilityHidden(true)
+                ForEach(marks) { mark in
+                    MarkView(mark: mark, at: scene.point(mark.at, in: geo.size), halo: halo(mark, zoom: zoom))
+                }
                 if let pin {
                     PinMark(at: scene.point(pin, in: geo.size))
                 }
@@ -299,6 +304,72 @@ struct SongbirdMap: View {
                 },
             including: interactive ? .all : .subviews
         )
+    }
+}
+
+/// How many points an accuracy circle of `mark` spans at `zoom` (0: none drawn).
+private func halo(_ mark: MapMark, zoom: Double) -> CGFloat {
+    guard mark.accuracyM > (mark.isYou ? 0 : 30) else { return 0 }
+    // Web Mercator: 156,543 m per 256-point tile's point at zoom 0 on the equator.
+    let metresPerPoint = 156_543.033_92 * cos(mark.at.lat * .pi / 180) / pow(2, zoom)
+    return CGFloat(min(mark.accuracyM / max(metresPerPoint, 0.001), 2_000))
+}
+
+/// Something drawn at a place on a map: this device, or a person sharing where they are.
+struct MapMark: Identifiable {
+    enum Kind {
+        case you
+        case person(name: String, account: Data, photo: UIImage?, ended: Bool)
+    }
+
+    let id: String
+    let at: GeoPoint
+    var accuracyM: Double = 0
+    let kind: Kind
+
+    var isYou: Bool { if case .you = kind { true } else { false } }
+}
+
+/// A mark: the blue "you" dot, or a person's round photo on a stem (grey once their live
+/// location has ended), each in its accuracy circle.
+private struct MarkView: View {
+    let mark: MapMark
+    let at: CGPoint
+    let halo: CGFloat
+    @Environment(\.sb) private var sb
+
+    private static let you = Color(red: 0.0, green: 0.48, blue: 1.0)
+
+    var body: some View {
+        ZStack {
+            switch mark.kind {
+            case .you:
+                if halo > 8 {
+                    Circle().fill(Self.you.opacity(0.14)).frame(width: halo * 2, height: halo * 2).position(at)
+                }
+                Circle()
+                    .fill(Self.you)
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().strokeBorder(.white, lineWidth: 3))
+                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                    .position(at)
+            case .person(let name, let account, let photo, let ended):
+                if halo > 22, !ended {
+                    Circle().fill(sb.primary.opacity(0.14)).frame(width: halo * 2, height: halo * 2).position(at)
+                }
+                VStack(spacing: 0) {
+                    Avatar(name: name, id: account, size: 40, photo: photo)
+                        .grayscale(ended ? 1 : 0)
+                        .padding(3)
+                        .background(ended ? sb.mutedFg : sb.primary, in: Circle())
+                        .shadow(color: .black.opacity(0.22), radius: 4, y: 2)
+                    Capsule().fill(ended ? sb.mutedFg : sb.primary).frame(width: 3, height: 8)
+                }
+                // The stem's end (54 points down) on the place.
+                .position(x: at.x, y: at.y - 54 / 2 + 1)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -335,11 +406,95 @@ struct StillMap: View {
     }
 }
 
-/// Hands a place to the maps app, only when the person chooses it.
-@MainActor func openInMaps(_ place: GeoPoint, label: String) {
-    let item = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: place.lat, longitude: place.lon)))
-    item.name = label.isEmpty ? nil : label
-    item.openInMaps()
+/// A maps app a place can be handed to: Apple Maps always, the others when installed.
+enum MapApp: CaseIterable, Identifiable {
+    case apple, google, waze, organic
+
+    var id: Self { self }
+
+    var name: String {
+        switch self {
+        case .apple: "Apple Maps"
+        case .google: "Google Maps"
+        case .waze: "Waze"
+        case .organic: "Organic Maps"
+        }
+    }
+
+    /// The app's scheme, asked of iOS to see whether it's installed (project.yml names each in
+    /// LSApplicationQueriesSchemes).
+    private var probe: URL? {
+        switch self {
+        case .apple: nil
+        case .google: URL(string: "comgooglemaps://")
+        case .waze: URL(string: "waze://")
+        case .organic: URL(string: "om://")
+        }
+    }
+
+    /// The link that shows `place` in the app (no route is started).
+    private func link(_ place: GeoPoint, label: String) -> URL? {
+        let ll = String(format: "%.6f,%.6f", place.lat, place.lon)
+        var c: URLComponents
+        switch self {
+        case .apple: return nil
+        case .google:
+            c = URLComponents(string: "comgooglemaps://")!
+            c.queryItems = [.init(name: "q", value: ll), .init(name: "center", value: ll), .init(name: "zoom", value: "16")]
+        case .waze:
+            c = URLComponents(string: "waze://")!
+            c.queryItems = [.init(name: "ll", value: ll)]
+        case .organic:
+            c = URLComponents(string: "om://map")!
+            c.queryItems = [.init(name: "v", value: "1"), .init(name: "ll", value: ll)]
+                + (label.isEmpty ? [] : [.init(name: "n", value: label)])
+        }
+        return c.url
+    }
+
+    /// The ones on this phone, Apple Maps first.
+    @MainActor static var installed: [MapApp] {
+        allCases.filter { app in app.probe.map { UIApplication.shared.canOpenURL($0) } ?? true }
+    }
+
+    /// Hands the place over: the app learns it, and only because the person chose it.
+    @MainActor func open(_ place: GeoPoint, label: String) {
+        guard self != .apple else {
+            let item = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: place.lat, longitude: place.lon)))
+            item.name = label.isEmpty ? nil : label
+            item.openInMaps()
+            return
+        }
+        if let url = link(place, label: label) { UIApplication.shared.open(url) }
+    }
+}
+
+/// "Open in Maps": with one maps app on the phone it opens there; with more, the person picks
+/// (Apple Maps, Google Maps, Waze, Organic Maps, those installed).
+struct OpenInMapsButton: View {
+    let place: GeoPoint
+    let label: String
+    var size: SBButtonSize = .large
+    @State private var apps: [MapApp] = []
+    @State private var choosing = false
+
+    var body: some View {
+        Button("Open in Maps") {
+            let found = MapApp.installed
+            if found.count == 1 {
+                found[0].open(place, label: label)
+            } else {
+                apps = found
+                choosing = true
+            }
+        }
+        .buttonStyle(.sb(.secondary, size))
+        .confirmationDialog("Open in", isPresented: $choosing, titleVisibility: .visible) {
+            ForEach(apps) { app in Button(app.name) { app.open(place, label: label) } }
+        } message: {
+            Text("The app you choose will see this place.")
+        }
+    }
 }
 
 /// A place's map, full screen (MSG-98): pan and zoom around its pin; "Open in Maps" hands it to
@@ -363,8 +518,7 @@ struct PlaceMap: View {
             SongbirdMap(center: $center, zoom: $zoom, interactive: true, pin: place)
                 .ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .bottom) {
-                    Button("Open in Maps") { openInMaps(place, label: label) }
-                        .buttonStyle(.sb(.secondary))
+                    OpenInMapsButton(place: place, label: label)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                 }
@@ -375,74 +529,3 @@ struct PlaceMap: View {
     }
 }
 
-// MARK: - The picker
-
-/// "Send a location" (MSG-53): the person moves the map under a fixed pin, then sends that place.
-struct LocationPicker: View {
-    let chatId: Data
-    let done: () -> Void
-    /// Where the map was last left, this session; else the middle of Europe at country scale.
-    @MainActor private static var last = (center: GeoPoint(lat: 48, lon: 12), zoom: 5.0)
-    @State private var center = LocationPicker.last.center
-    @State private var zoom = LocationPicker.last.zoom
-    @State private var finder = LocationFinder(accuracy: kCLLocationAccuracyHundredMeters)
-    @State private var locating = false
-    @Environment(\.sb) private var sb
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ZStack {
-                SongbirdMap(center: $center, zoom: $zoom, interactive: true)
-                Glyph(.mapPin, size: 34)
-                    .foregroundStyle(sb.primary)
-                    .padding(.bottom, 34)
-                    .allowsHitTesting(false)
-            }
-            .frame(height: 380)
-            .clipShape(RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
-            Button("Use my location") { Task { await locate() } }
-                .buttonStyle(.sb(.secondary, .medium))
-                .disabled(locating)
-            Text("Move the map so the pin marks the place. Only the person you send it to sees it.")
-                .sbFont(.small)
-                .foregroundStyle(sb.mutedFg)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Send this location") { send() }
-                .buttonStyle(.sb(.primary, .large))
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 16)
-        .padding(.top, 8)
-        .background(sb.bg.ignoresSafeArea())
-        .navigationTitle("Send a location")
-        .navigationBarTitleDisplayMode(.inline)
-        .onDisappear { Self.last = (center, zoom) }
-    }
-
-    /// Centres the map on where the device is: one fix, about a hundred metres precise.
-    private func locate() async {
-        locating = true
-        defer { locating = false }
-        switch await finder.locate() {
-        case .found(let lat, let lon, _):
-            center = GeoPoint(lat: lat, lon: lon)
-            zoom = 16
-        case .denied:
-            toast("Songbird isn't allowed to use your location. Allow it in your device's settings.")
-        default:
-            toast("Your location isn't available right now. Move the map instead.")
-        }
-    }
-
-    private func send() {
-        let (id, at) = (chatId, center)
-        Self.last = (at, zoom)
-        done()
-        Task {
-            await AppModel.shared.run {
-                _ = try await $0.sendLocation(chat: id, lat: at.lat, lon: at.lon, name: String(format: "%.5f, %.5f", at.lat, at.lon))
-            }
-        }
-    }
-}

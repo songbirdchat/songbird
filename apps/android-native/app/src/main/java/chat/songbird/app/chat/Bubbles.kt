@@ -131,10 +131,15 @@ val MessageEntry.copyWords: String
         is MessageBody.Poll -> (listOf(b.question) + b.options.map { "• ${it.text}" }).joinToString("\n")
         is MessageBody.Event -> listOf(b.title, b.place).filter { it.isNotEmpty() }.joinToString(" · ")
         is MessageBody.Contact -> if (b.username.isEmpty()) b.name else "${b.name} (@${b.username})"
-        is MessageBody.Location -> "${b.label} ${b.lat}, ${b.lon}"
+        is MessageBody.Location -> b.words
         is MessageBody.Sticker -> b.emoji
         else -> ""
     }
+
+/** A place's words to copy: its name, street and town, and where it is; a live one says so. */
+internal val MessageBody.Location.words: String
+    get() = if (liveSeconds > 0u) "Live location"
+    else (listOf(label, address).filter { it.isNotEmpty() } + coordinates(lat, lon)).joinToString(", ")
 
 val MessageEntry.isTextBody: Boolean get() = body is MessageBody.Text
 val MessageEntry.isVideoBody: Boolean get() = body is MessageBody.Video
@@ -430,7 +435,8 @@ fun MessageContent(item: MessageItem, ink: Color) {
             if (room.isNotEmpty()) EndMarks(m, ink)
         }
         is MessageBody.Location -> Column {
-            LocationCard(b.label, b.lat, b.lon, ink, Modifier.padding(12.dp))
+            if (b.liveSeconds > 0u) LiveLocationCard(m, b, ink, Modifier.padding(12.dp))
+            else LocationCard(b.label, b.address, b.lat, b.lon, ink, Modifier.padding(12.dp))
             if (room.isNotEmpty()) EndMarks(m, ink)
         }
         is MessageBody.Sticker -> Column(horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {

@@ -432,7 +432,7 @@ enum StarredBook {
         case .poll(let question, _, _, _, _): return "Poll: \(question)"
         case .event(let title, _, _, _, _, _, _, _, _): return "Event: \(title)"
         case .contact(let name, _, _): return "Contact: \(name)"
-        case .location(let label, _, _): return label.isEmpty ? "Location" : label
+        case .location(let label, _, _, _, let liveSeconds, _, _, _, _): return liveSeconds > 0 ? "Live location" : (label.isEmpty ? "Location" : label)
         case .sticker(let emoji, _, _): return "\(emoji) Sticker"
         case .viewOnce(let photo, _): return photo ? "View-once photo" : "View-once video"
         case .deleted: return "Deleted message"

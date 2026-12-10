@@ -325,7 +325,7 @@ async fn the_services_work_end_to_end_with_no_ui() {
     assert_eq!(info.title, "Weekend");
     assert_eq!(info.members.len(), 3);
     ana.core
-        .send_location(gid, 44.4268, 26.1025, "Old Town".into())
+        .send_location(gid, 44.4268, 26.1025, "Old Town".into(), String::new())
         .await
         .unwrap();
     ana.core

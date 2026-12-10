@@ -180,6 +180,13 @@ object Notices {
     /** The launcher badge: Android counts the notifications showing; nothing else to keep. */
     fun updateBadge() {}
 
+    /** An intent that opens `chat`, for this app's own notifications (it bears the secret). */
+    fun openChatIntent(c: Context, chat: ByteArray): Intent =
+        Intent(c, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_CHAT, chat.hex())
+            .putExtra(EXTRA_TOKEN, token)
+
     /** The chat a tapped notification of this app named, if any; another app's intent names none. */
     fun chatOf(intent: Intent?): ByteArray? {
         val given = intent?.getStringExtra(EXTRA_TOKEN) ?: return null

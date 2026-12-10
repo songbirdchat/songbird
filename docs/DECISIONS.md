@@ -199,6 +199,102 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0318 — Maps, place search and live location, all self-hosted
+
+- Date: 2026-12-10
+- Status: accepted for the beta (owner, 2026-12-10: Europe tiles built on the test server;
+  "Yes, host Photon"; WhatsApp-like sharing with a profile photo on live locations, groups
+  included); the threat-model rows below are proposed, for the owner's approval
+- Decided by: owner (scope, hosting); agent (the design)
+- Context: the native apps had a map that drew nothing: the test server held no tiles (every
+  tile answered 204), D-0142's import wrote one RustFS object per tile, and the apps could send
+  only a point picked by hand. The owner wants maps from Songbird's own server, the current
+  location, nearby places, search, and live location for a chosen time, with no half-done part.
+- Options considered:
+  - **Tile storage:** one object per tile (D-0142: Europe at z14 is ~60 million tiles, past the
+    test server's 19.5 million ext4 inodes); a tile server (Martin, TileServer GL: another
+    service to run and expose); one PMTiles archive read by range (chosen: one object, no new
+    service).
+  - **Search:** none (move the map by hand); Nominatim (a 1 TB PostgreSQL import for Europe);
+    Photon on GraphHopper's prebuilt Europe index (chosen: 32 GB download, one Java process);
+    a third-party geocoder (it would see every search with the IP address: refused).
+  - **Naming a point and nearby places:** reverse geocoding on the server (every pinned point
+    would reach it); from the map tiles already on the device (chosen: the server learns nothing
+    a map view didn't tell it).
+  - **Live location transport:** a server-side location service (the server would hold
+    positions); end-to-end encrypted updates on the existing message paths (chosen).
+- Decision:
+  1. **Tiles** (replaces D-0142 §1): Planetiler 0.11.2 builds the OpenMapTiles schema to one
+     PMTiles v3 archive (`--storage=mmap --nodemap-type=sparsearray`, Europe on the 15 GB test
+     server); `tools/maps-import` checks its header (v3, MVT, gzip or none, z ≤ 14) and uploads
+     it as `maps/v2/tiles.pmtiles` in 256 MiB parts. `api` (`services/api/src/pmtiles.rs`, ~300
+     lines, no new dependency) reads the header and directories by S3 range requests, bounded
+     (4 MiB per directory and tile, three levels), caches the root and 256 leaves, and reloads
+     the root every 10 minutes so a new archive goes live without a restart. Tiles stay gzip on
+     the wire when the client accepts it (`Vary: Accept-Encoding`); the server inflates for one
+     that doesn't. 204 still means no archive or no tile; 503 a damaged archive.
+  2. **Search:** Photon 1.3.0 (pinned by SHA-256 in `deploy/dev-vps/photon/Dockerfile`, runs as
+     an unprivileged user, 4 GB heap, on the private network only) with GraphHopper's Europe 1.0
+     index. `api` proxies it at `GET /v1/places/search?q=…&lat=…&lon=…&lang=…`: unsigned, its own
+     per-IP budget (kind `g`: 1,200 an hour, bursts of 120), the query at most 128 bytes with no
+     control characters, the bias point rounded to 0.1° (~10 km) before it leaves `api`, the
+     languages en/de/fr/it, ten results reduced to name, detail, kind and point. Nothing is
+     logged or cached (`Cache-Control: no-store`).
+  3. **On the device** (`songbird_app_core::maps::spots`, `songbird_session::maps`): the z14 tile
+     under a point and its neighbours name it (a POI within 15 m, else street and number, else a
+     POI within 40 m, else the neighbourhood or town within 3 km) and list up to 40 places within
+     1 km, nearest first. Clients ask for gzip and inflate (bounded to 4 MiB). New dependency for
+     `api` and `app-core`: `flate2` with its pure-Rust backend (already in the tree for
+     `tools/maps-import`, D-0142).
+  4. **Live location** (PROTOCOL §5.4): a `LocationPin` gains `live_s` (900, 3,600 or 28,800
+     only) and `accuracy_m`; a new kind `LiveLocation` (tag 23) carries the starting message's
+     id, the new point, its accuracy, a counter and `stop`. Receivers apply an update only from
+     the share's author, in the same chat, while it lasts (until `min(sent, stored) + live_s`),
+     with a counter above every one applied; a stop ends it at once. Updates go the way every
+     message goes (1:1 outbox, MLS for groups), so a group's members each see everyone sharing.
+     Only the device that started a share sends its moves: at least 15 m and 10 s apart, or the
+     same point every 60 s so the others see it's live. iOS follows the location in the
+     background (`location` background mode, the blue indicator) only while a share runs;
+     Android runs a foreground service of type `location` with a Stop action; the desktop app
+     shows live locations but doesn't start them.
+  5. **The apps:** a location sheet with search, the map around the device's fix, "Share live
+     location", "Send your current location", "Send this location" for a moved map, and nearby
+     places; a live bubble with the sharer's profile photo as its pin and "until 14:35"; a live
+     map for the chat with everyone sharing; a banner over a chat this device shares with.
+  6. **Threat-model rows (proposed):** (a) the server sees the search text and a ~10 km area per
+     IP address, never which account, and which 2×2 tile blocks an IP address views (§7); (b) live positions are end-to-end encrypted like any
+     message, and their rate (one update a minute to one every 10 s while moving) is visible to
+     the server as message timing in that chat for the share's length.
+  7. **What a map view tells the server** (owner, 2026-12-10: "add both"): from zoom 12 a client
+     never asks for one tile alone. It asks for the tile's aligned 2×2 block, the four at once,
+     and keeps them (`songbird_session::maps::block_of`; concurrent asks for one block fetch it
+     once). So opening a location card tells the server an area about 3 km across at zoom 14 in
+     Europe, not the street, at the cost of up to four tiles for the first look at a place
+     (later looks, and panning into the block, are served from the device). Tiles, search and
+     every other request to Songbird's own hosts go through the device's proxy when one is set
+     (SET-21, D-0164), so the server then sees the proxy's address, not the person's. Tor for
+     these requests is not built: it's a separate decision (a Tor client in the core).
+  8. **Opening a place elsewhere:** "Open in Maps" hands the point to a maps app only when the
+     person taps it. iOS lists the installed ones (Apple Maps, Google Maps, Waze, Organic Maps,
+     by `LSApplicationQueriesSchemes`), says the chosen app will see the place, and opens Apple
+     Maps directly when it's the only one; Android always shows the system chooser for `geo:`;
+     the desktop app opens the system's maps app.
+- Consequences:
+  - **Beta (this server):** Europe tiles (one archive of tens of GB) and the Europe search index
+    (32 GB compressed) fit beside the stack; Photon takes up to 6 GB of the 15 GB. Live location costs
+    nothing on the server beyond messages.
+  - **Production (more servers, the owner's plan):** the planet is ~110 GB of PMTiles built on a
+    64 GB machine; tiles are public and identical for everyone, so a cache (Varnish, or a CDN
+    that sees only IP addresses and areas, as `api` does) in front of `api` takes the load. For
+    10,000 users one `api` serves tiles directly; for 1,000,000 a tile cache plus 2–3 `api`
+    nodes. Photon for the planet wants its own server (32–64 GB RAM, ~200 GB disk); `api`
+    already reaches it by URL. Live location at 1 % of a million users sharing is ~170 updates
+    a second, small next to message traffic.
+  - The search index and tiles are updated by rebuilding and re-uploading (runbook); a new
+    archive goes live within 10 minutes.
+  - A device that doesn't know kind 23 ignores the updates and shows the first point (its
+    pin) as a place.
+
 ## D-0317 — Photos sent together form one album; a photo alone has no bubble
 
 - Date: 2026-12-09
@@ -4402,8 +4498,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 ## D-0142 — Maps from self-hosted OpenStreetMap vector tiles
 
 - Date: 2026-11-19
-- Status: accepted (owner, 2026-11-19: "Self-hosted OSM tiles"); the threat-model row below is
-  proposed, for the owner's approval
+- Status: accepted (owner, 2026-11-19: "Self-hosted OSM tiles"), its storage (§1) superseded by
+  D-0318; the threat-model row below is proposed, for the owner's approval
 - Decided by: owner (the source); agent (the design)
 - Context: sharing a location needs a map. Public OSM tile servers forbid app traffic and would
   learn where every user looks; Apple's and Google's map SDKs would too.

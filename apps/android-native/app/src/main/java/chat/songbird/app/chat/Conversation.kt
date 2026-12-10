@@ -258,6 +258,7 @@ fun ConversationScreen(chatId: ByteArray) {
                 Header(chatId, chat, state, verified, callable, ::call, onSearch = { state.searching = true }, onNudge = {
                     if (AppModel.prefs.getBoolean("nudge.asked", false)) sendNudge() else askNudge = true
                 })
+                LiveBanner(chatId)
                 if (state.searching) {
                     ChatSearchBar(state)
                 } else {

@@ -151,6 +151,8 @@ secret = { file = "/run/songbird/profiles.hex" }
 secret = { file = "/run/songbird/storage.hex" }
 [api.media]
 secret = { file = "/run/songbird/media.hex" }
+[api.media.places]
+base_url = "http://photon:2322"
 [api.requests]
 secret = { file = "/run/songbird/requests.hex" }
 [api.reports]

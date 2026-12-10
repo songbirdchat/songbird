@@ -43,7 +43,7 @@ pub fn menu(chat: [u8; 16], at: Point<Pixels>, window: &mut Window, cx: &mut App
         })
         .icon(Icon::Eye),
         overlay::item("Location", move |window, cx| {
-            super::map::open_picker(chat, window, cx)
+            super::locate::open(chat, window, cx)
         })
         .icon(Icon::MapPin)
         .rule(),

@@ -1005,7 +1005,25 @@ pub fn open_media(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx
         MessageBody::Video { .. } | MessageBody::File { .. } | MessageBody::Voice { .. } => {
             super::files::open_with_system(message, 0, cx);
         }
-        MessageBody::Location { label, lat, lon } => {
+        MessageBody::Location {
+            lat,
+            lon,
+            live: Some(live),
+            ..
+        } => {
+            let place = super::map::Geo {
+                lat: *lat,
+                lon: *lon,
+            };
+            if super::live::running(live, crate::design::time::now_ms()) {
+                super::live::open(chat, Some(message.author), window, cx);
+            } else {
+                super::map::open_place("Live location ended", place, window, cx);
+            }
+        }
+        MessageBody::Location {
+            label, lat, lon, ..
+        } => {
             super::map::open_place(
                 label,
                 super::map::Geo {

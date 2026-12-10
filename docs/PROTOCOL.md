@@ -1007,6 +1007,7 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 | `CallEvent` | A call's outcome in the chat (Prompt 7). |
 | `GroupUpdate` | A group or channel system message written by a client from what changed (Prompt 5 orders the changes themselves). |
 | `ChatPolicy` | Restricted chat (§5.9). |
+| `LiveLocation` | A live location's new point, or its stop (D-0318), below. |
 
 **Albums** (D-0186). Photos and videos sent together go one message each, so each can be
 answered, reacted to, forwarded or deleted on its own, and each carries the same `Album`: a
@@ -1015,6 +1016,17 @@ album from the first item that arrives, with a place for each one still to come,
 order whatever order they arrive in. An item may never arrive (its sender deleted it before it
 was sent): apps show the album with what they have. The `Album` of a view-once message, or of a
 message with no attachment, is invalid.
+
+**Live location** (D-0318). A `Message` whose `LocationPin` has `live_s` (900, 3,600 or 28,800;
+any other value is invalid) starts a live location at its point, with `accuracy_m` (0 to
+100,000; 0 unknown). Its author then sends `LiveLocation` events (kind tag 23) naming that
+message's ID, each with the new point, its accuracy, a `counter` from 1 and `stop`. A receiver
+applies one only if it comes from the pin's author, in the pin's chat, before the share's end
+(`min(sent, stored) + live_s` on the receiver's clock), with a `counter` above every one
+applied; a `stop` ends it at once. Authors send a move of 15 m or more at least 10 s after the
+last, and the same point again every 60 s while still. Only the device that started a share
+sends its updates. A device that doesn't know kind 23 drops the events and shows the pin as a
+place.
 
 **Forwarding.** Forwarding a message sets `forward_count` to the original's plus one (a message
 first forwarded has 1). From 5 the app shows "forwarded many times" and lets it be forwarded to
@@ -1860,12 +1872,23 @@ travels only inside end-to-end encrypted content, is the capability.
 - **Forwarding** encrypts again under a fresh key and uploads a new object (§7.1). The server
   never copies an object, so two messages never share an ID.
 
-### 7.3a Map tiles (D-0142)
+### 7.3a Map tiles and place search (D-0142, D-0318)
 
 `GET /v1/maps/v1/<z>/<x>/<y>` (z 0–14, x and y within the grid): the OpenStreetMap vector tile
-(Mapbox Vector Tile 2.1, OpenMapTiles schema), 200 `application/vnd.mapbox-vector-tile`; 204 for
-an empty tile; 404 outside the grid; 429 past the IP range's serving budget. Unsigned: no account
-or device is named. Clients over-zoom beyond 14 and show "© OpenStreetMap contributors".
+(Mapbox Vector Tile 2.1, OpenMapTiles schema), 200 `application/vnd.mapbox-vector-tile`, gzip
+(`Content-Encoding: gzip`) when the request accepts it, else plain; 204 for an empty tile or
+while no tiles are loaded; 404 outside the grid; 429 past the IP range's serving budget; 503 if
+the archive is damaged. Unsigned: no account or device is named. Clients over-zoom beyond 14 and
+show "© OpenStreetMap contributors". From zoom 12 a client asks for a tile only with the rest of
+its aligned 2×2 block (x and y with their lowest bit cleared, then +1 each way), all four at once,
+so a request reveals the block, not the tile; through the device's proxy when one is set (§1.1).
+
+`GET /v1/places/search?q=<text>[&lat=<deg>&lon=<deg>][&lang=en|de|fr|it]`: places by name or
+address, at most ten, 200 `application/json` `{"places":[{"name","detail","kind","lat","lon"}]}`.
+`q` is 1 to 128 bytes, no control characters; `lat` and `lon` together or neither, rounded by
+the server to 0.1° before they leave it. 400 for a bad query, 429 past the IP range's search
+budget, 503 when search isn't set up or doesn't answer. Unsigned, `Cache-Control: no-store`.
+Naming a point and listing nearby places are done on the device from the z14 tile.
 
 ### 7.4 Packs (M4, D-0083)
 

@@ -140,3 +140,189 @@ impl SongbirdCore {
         .await
     }
 }
+
+/// A place near a point, or found by a search (D-0318).
+#[data]
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoundPlace {
+    pub name: String,
+    /// Its street and town, or what it is.
+    pub detail: String,
+    /// `OpenStreetMap`'s kind (`cafe`, `supermarket`, `city`, …).
+    pub kind: String,
+    pub lat: f64,
+    pub lon: f64,
+    /// Metres from the point asked about (0 for a search).
+    pub distance_m: u32,
+}
+
+impl From<core::Place> for FoundPlace {
+    fn from(p: core::Place) -> Self {
+        Self {
+            name: p.name,
+            detail: p.detail,
+            kind: p.kind,
+            lat: p.lat,
+            lon: p.lon,
+            distance_m: p.distance_m,
+        }
+    }
+}
+
+/// A running live location (D-0318).
+#[data]
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveShare {
+    pub chat: Vec<u8>,
+    /// The sharer.
+    pub author: Vec<u8>,
+    /// The message that started it.
+    pub id: Vec<u8>,
+    pub lat: f64,
+    pub lon: f64,
+    /// Metres (0 unknown).
+    pub accuracy_m: u32,
+    /// When it ends (this device's clock).
+    pub ends_ms: u64,
+    /// When it last moved.
+    pub updated_ms: u64,
+    /// This device sends its moves (it can stop it).
+    pub here: bool,
+}
+
+impl From<core::LiveShare> for LiveShare {
+    fn from(s: core::LiveShare) -> Self {
+        Self {
+            chat: s.chat.to_vec(),
+            author: s.author.to_vec(),
+            id: s.id.to_vec(),
+            lat: s.lat,
+            lon: s.lon,
+            accuracy_m: s.accuracy_m,
+            ends_ms: s.ends_ms,
+            updated_ms: s.updated_ms,
+            here: s.here,
+        }
+    }
+}
+
+#[export]
+impl SongbirdCore {
+    /// Places near a point, nearest first, named from the map tiles on the device (the server
+    /// learns nothing a map view of the area didn't tell it).
+    pub async fn nearby_places(&self, lat: f64, lon: f64) -> Result<Vec<FoundPlace>, CoreFailure> {
+        self.on_core(move |core| async move {
+            Ok(core
+                .nearby_places(lat, lon)
+                .await?
+                .into_iter()
+                .map(FoundPlace::from)
+                .collect())
+        })
+        .await
+    }
+
+    /// A pinned point's name from the map tiles ("Strada Lipscani 5", a café, the
+    /// neighbourhood); empty when the tiles name nothing near.
+    pub async fn describe_place(&self, lat: f64, lon: f64) -> Result<String, CoreFailure> {
+        self.on_core(move |core| async move {
+            Ok(core.describe_place(lat, lon).await?.unwrap_or_default())
+        })
+        .await
+    }
+
+    /// Searches places by name or address on Songbird's own geocoder, preferring those near
+    /// `(near_lat, near_lon)` when `near` (rounded to ~10 km before it leaves the device's
+    /// server); `lang` a two-letter language for names.
+    pub async fn search_places(
+        &self,
+        query: String,
+        near: bool,
+        near_lat: f64,
+        near_lon: f64,
+        lang: String,
+    ) -> Result<Vec<FoundPlace>, CoreFailure> {
+        self.on_core(move |core| async move {
+            Ok(core
+                .search_places(query, near.then_some((near_lat, near_lon)), lang)
+                .await?
+                .into_iter()
+                .map(FoundPlace::from)
+                .collect())
+        })
+        .await
+    }
+
+    /// Starts sharing this device's location with `chat` for `seconds` (900, 3,600 or
+    /// 28,800): its message id. Hand every fix to [`Self::live_location_moved`] after.
+    pub async fn start_live_location(
+        &self,
+        chat: Vec<u8>,
+        lat: f64,
+        lon: f64,
+        accuracy_m: f64,
+        seconds: u32,
+    ) -> Result<Vec<u8>, CoreFailure> {
+        let chat = crate::id16(&chat, "the chat")?;
+        self.on_core(move |core| async move {
+            core.start_live_location(chat, lat, lon, accuracy_m, seconds)
+                .await
+        })
+        .await
+        .map(|id| id.to_vec())
+    }
+
+    /// A new position fix: sent to the shares that are due one. Answers how many shares are
+    /// still running here; at 0 the app stops following the location.
+    pub async fn live_location_moved(
+        &self,
+        lat: f64,
+        lon: f64,
+        accuracy_m: f64,
+    ) -> Result<u32, CoreFailure> {
+        self.on_core(
+            move |core| async move { core.live_location_moved(lat, lon, accuracy_m).await },
+        )
+        .await
+    }
+
+    /// Stops one of this device's live locations now.
+    pub async fn stop_live_location(&self, id: Vec<u8>) -> Result<(), CoreFailure> {
+        let id = crate::id16(&id, "the live location")?;
+        self.on_core(move |core| async move { core.stop_live_location(id).await })
+            .await
+    }
+
+    /// Stops every live location this device is sharing.
+    pub async fn stop_all_live_locations(&self) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.stop_all_live_locations().await })
+            .await
+    }
+
+    /// The live locations this device is sharing, soonest to end first.
+    pub async fn live_shares_here(&self) -> Result<Vec<LiveShare>, CoreFailure> {
+        self.on_core(move |core| async move {
+            Ok(core
+                .live_shares_here()
+                .await?
+                .into_iter()
+                .map(LiveShare::from)
+                .collect())
+        })
+        .await
+    }
+
+    /// Everyone sharing their live location in `chat` now, this account included.
+    pub async fn live_shares_in(&self, chat: Vec<u8>) -> Result<Vec<LiveShare>, CoreFailure> {
+        let chat = crate::id16(&chat, "the chat")?;
+        self.on_core(move |core| async move {
+            Ok(core
+                .live_shares_in(chat)
+                .await?
+                .into_iter()
+                .map(LiveShare::from)
+                .collect())
+        })
+        .await
+    }
+}

@@ -64,9 +64,33 @@ pub fn card(
             account,
             username,
         } => contact(message, name, *account, username, ink, l, cx),
-        MessageBody::Location { label, lat, lon } => location(
+        MessageBody::Location {
+            lat,
+            lon,
+            live: Some(live),
+            ..
+        } => super::live::bubble(
+            chat,
+            message,
+            Geo {
+                lat: *lat,
+                lon: *lon,
+            },
+            live,
+            ink,
+            l,
+            cx,
+        ),
+        MessageBody::Location {
+            label,
+            address,
+            lat,
+            lon,
+            live: None,
+        } => location(
             message,
             label,
+            address,
             Geo {
                 lat: *lat,
                 lon: *lon,
@@ -606,6 +630,7 @@ fn contact(
 fn location(
     message: &MessageItem,
     label: &str,
+    address: &str,
     place: Geo,
     ink: dt::Rgba,
     l: Look,
@@ -646,7 +671,16 @@ fn location(
                     crate::design::said(name.clone(), dt::font::SMALL, 18., ink)
                         .font_weight(FontWeight::MEDIUM),
                 )
-                .when(label != coordinates, |el| {
+                // The street and town the sender gave, else the coordinates under a name.
+                .when(!address.is_empty(), |el| {
+                    el.child(text(
+                        address.to_owned(),
+                        dt::font::CAPTION,
+                        16.,
+                        ink.opacity(0.7),
+                    ))
+                })
+                .when(address.is_empty() && label != coordinates, |el| {
                     el.child(text(coordinates, dt::font::CAPTION, 16., ink.opacity(0.7)))
                 }),
         )
