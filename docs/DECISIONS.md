@@ -234,6 +234,12 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   - Android: CI's Gradle resolves five metadata files the owner's doesn't (bc-jdk18on-bom,
     junit-bom ×2 `.module`, guava-parent 33.4.0-jre and 33.3.1-android); their hashes, checked
     against Maven Central's, are in `verification-metadata.xml`.
+  - Both desktop builds (Linux job, and macOS in the iOS job) fetch the pinned libwebrtc the
+    calls' media crate links; the cold-cache Gradle run added groovy-bom, kotlinx-coroutines-bom
+    1.8.0 and junit-bom 5.13.3 `.pom` hashes too.
+  - `gate_a2`'s `pump` counts `OwnDevicesChanged` (the server's device-list notice, as the app
+    hears it since D-0319) as a system message; the desktop's pause test runs at midday so it
+    never crosses midnight.
   - `keyed_lookups_take_the_same_time…` compares medians of interleaved lookups instead of
     two sequential means (a shared runner gave 0.64); the 1.5× bound is unchanged.
   - Runners: webrtc-sys 0.3.55 refuses clang below 21 (libwebrtc's hermetic libc++). The core

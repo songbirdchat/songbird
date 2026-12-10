@@ -318,7 +318,8 @@ mod tests {
 
     #[test]
     fn a_long_pause_gets_a_time_label_and_ends_the_run() {
-        let now = now_ms();
+        // Midday today (UTC), so the pause never crosses midnight into a day label.
+        let now = now_ms() / 86_400_000 * 86_400_000 + 12 * 3_600_000;
         let messages = vec![
             message(1, 1, false, now),
             message(2, 1, false, now + PAUSE_MS),

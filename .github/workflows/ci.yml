@@ -108,6 +108,7 @@ jobs:
         working-directory: apps/desktop
         run: |
           rustup toolchain install
+          eval "$(../../scripts/fetch-libwebrtc.sh mac-arm64-release)"
           cargo build --locked --examples
 
   android:

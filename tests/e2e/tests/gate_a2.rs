@@ -327,6 +327,11 @@ async fn pump(p: &mut Person) -> Received {
         if let Event::Deliver { seq, envelope } = ev {
             let r = p.core.receive(&envelope).await.unwrap();
             p.core.net().ws.ack(seq).await.unwrap();
+            // The server's notice that this account's devices changed is a system message
+            // here; the app hears it as `OwnDevicesChanged` (D-0319).
+            if r == Received::OwnDevicesChanged {
+                return Received::System;
+            }
             return r;
         }
     }
