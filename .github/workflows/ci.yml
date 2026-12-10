@@ -193,6 +193,11 @@ jobs:
         with:
           tool: cargo-deny@0.20.2
       - run: cargo fmt --check
+      # The calls' media crate links the pinned libwebrtc (D-0151), fetched and hash-checked.
+      - name: libwebrtc (linux-x64-release, pinned by hash)
+        run: |
+          eval "$(../../scripts/fetch-libwebrtc.sh linux-x64-release)"
+          echo "LK_CUSTOM_WEBRTC=$LK_CUSTOM_WEBRTC" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       # The desktop's own policy: the root's, with the GPUI tree's licence exceptions (D-0192).
@@ -226,7 +231,8 @@ jobs:
   compose:
     name: integration environment (docker compose)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Building the test binaries alone took most of the old 20 minutes.
+    timeout-minutes: 35
     steps:
       # The test binaries outgrew the image's free disk (ld died with a bus error): drop the
       # toolchains this job never uses.
