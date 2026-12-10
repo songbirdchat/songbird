@@ -592,7 +592,7 @@ private struct RecoveryStep: View {
                 Button("Copy") { copyText(OnboardingRules.keySymbols(flow.recoveryKey), done: "Recovery key copied. Keep it somewhere safe.") }
                     .buttonStyle(.sb(.secondary, .medium))
                 ShareLink(item: RecoverySheet(key: flow.recoveryKey), preview: SharePreview("songbird-recovery-key.txt")) {
-                    Text("Save printable sheet")
+                    Text("Save or print")
                 }
                 .buttonStyle(.sb(.secondary, .medium))
             }

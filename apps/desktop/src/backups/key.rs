@@ -245,7 +245,7 @@ impl Render for KeyCheck {
                             .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                     )
                     .child(
-                        button("key-save", "Save printable sheet")
+                        button("key-save", "Save as file")
                             .outline()
                             .icon(Icon::Download)
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),

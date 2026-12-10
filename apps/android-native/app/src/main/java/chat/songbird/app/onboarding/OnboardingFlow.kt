@@ -629,7 +629,7 @@ fun recoverySheet(key: String) =
     "SONGBIRD RECOVERY KEY\n\n${OnboardingRules.formatKeyInput(key)}\n\nThis key restores your Songbird backups and your account.\nKeep it somewhere safe and offline. Anyone with it can read your backups.\nSongbird can't recover it for you.\n"
 
 /**
- * "Save printable sheet": Android's own save dialog (the Storage Access Framework), so the key
+ * "Save as file": Android's own save dialog (the Storage Access Framework), so the key
  * is written once, straight to where the person chose, never to a shared cache.
  */
 @Composable
@@ -664,7 +664,7 @@ private fun RecoveryStep(flow: Onboarding) {
                 { copySecret(OnboardingRules.keySymbols(flow.recoveryKey), "Recovery key copied. Keep it somewhere safe.") },
                 kind = ButtonKind.Secondary, size = ButtonSize.Medium, fill = false,
             )
-            SBButton("Save printable sheet", save, kind = ButtonKind.Secondary, size = ButtonSize.Medium, fill = false)
+            SBButton("Save as file", save, kind = ButtonKind.Secondary, size = ButtonSize.Medium, fill = false)
         }
         Text(
             "Write it down or print it, and keep it somewhere safe and offline. Anyone with this key can read your backups.",
