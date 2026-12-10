@@ -221,7 +221,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     job installs clang 21 from apt.llvm.org (key pinned by hash) and sets `CC`/`CXX`; the
     Android job installs the stable NDK r30 (30.0.16248370) and points `ANDROID_NDK_HOME` at
     it. The iOS job installs `bindgen-cli` 0.73.2, which aws-lc-sys needs for the iOS targets.
-    The integration job frees the image's unused toolchains first (`ld` died of a full disk).
+    The Android job also gets clang 21 for BoltFFI's host build, and the desktop's Linux job
+    gets clang 21 with GLib and libva (libwebrtc links them there). The quality-bar, core and
+    integration jobs free the image's unused toolchains first (`ld` died of a full disk).
 - Consequences: the image's NDK and clang no longer decide the build; bump the NDK and clang
   here when libwebrtc's floor moves.
 

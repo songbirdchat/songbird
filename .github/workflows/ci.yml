@@ -38,6 +38,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The image's unused toolchains go first: the build outgrew its free disk.
+      - name: free disk (Android SDK, .NET, GHC, CodeQL)
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -127,6 +132,17 @@ jobs:
       # The image's Android SDK has the NDK; AGP fetches the compileSdk platform it lacks.
       # libwebrtc's hermetic libc++ needs clang 21 or later (webrtc-sys checks): the image's
       # newest NDK has clang 18, so the stable NDK r30 is installed and used.
+      # BoltFFI also builds the core for this machine, which webrtc-sys checks the same way.
+      - name: clang 21 for the host build of webrtc-sys
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/llvm.asc" https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $RUNNER_TEMP/llvm.asc" | sha256sum -c -
+          sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg "$RUNNER_TEMP/llvm.asc"
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang-21 libglib2.0-dev libva-dev
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
       - name: NDK r30 (30.0.16248370, stable channel)
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" > /dev/null
@@ -154,12 +170,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: GPUI's system libraries (X11, Wayland, Vulkan, fonts)
+      - name: GPUI's system libraries (X11, Wayland, Vulkan, fonts), libwebrtc's (GLib, libva), clang 21
+        # libwebrtc's hermetic libc++ needs clang 21 or later (D-0320).
         run: |
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/llvm.asc" https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $RUNNER_TEMP/llvm.asc" | sha256sum -c -
+          sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg "$RUNNER_TEMP/llvm.asc"
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
           sudo apt-get update -q
           sudo apt-get install -y -q pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev \
-            libfreetype-dev libasound2-dev libzstd-dev
+            libfreetype-dev libasound2-dev libzstd-dev libglib2.0-dev libva-dev clang-21
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
       - name: toolchain (apps/desktop/rust-toolchain.toml, 1.100.0)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -285,6 +308,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The image's unused toolchains go first: the build outgrew its free disk.
+      - name: free disk (Android SDK, .NET, GHC, CodeQL)
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: libwebrtc's build headers (GLib, libva) and clang 21 for webrtc-sys
         # libwebrtc's hermetic libc++ needs clang 21 or later; Ubuntu 24.04 has 18. clang 21
         # comes from apt.llvm.org, its signing key pinned by hash (fingerprint 6084F3CF…AF4F7421).
