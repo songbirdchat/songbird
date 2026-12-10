@@ -78,6 +78,7 @@ mod imp {
             return Err("Open at login needs macOS 13 or later.".to_owned());
         };
         // SAFETY: `mainAppService` is a class property of SMAppService returning an object.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let service: Option<Retained<AnyObject>> = unsafe { msg_send![class, mainAppService] };
         service.ok_or_else(|| "macOS has no login item for Songbird.".to_owned())
     }
@@ -85,6 +86,7 @@ mod imp {
     pub fn status() -> Status {
         match service() {
             // SAFETY: `status` is an NSInteger property (SMAppServiceStatus).
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             Ok(service) => match unsafe { msg_send![&*service, status] } {
                 1_isize => Status::On,
                 2 => Status::NeedsApproval,
@@ -97,6 +99,7 @@ mod imp {
     pub fn set(on: bool) -> Result<Status, String> {
         let service = service()?;
         // SAFETY: both are `- (BOOL)…AndReturnError:(NSError **)` methods of SMAppService.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let done: Result<(), Retained<NSError>> = unsafe {
             if on {
                 msg_send![&*service, registerAndReturnError: _]
@@ -119,6 +122,7 @@ mod imp {
         };
         if class.responds_to(sel!(openSystemSettingsLoginItems)) {
             // SAFETY: a class method taking nothing and returning nothing (macOS 13).
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let () = unsafe { msg_send![class, openSystemSettingsLoginItems] };
         }
     }
@@ -146,6 +150,7 @@ mod imp {
 
     pub fn set(on: bool) -> Result<Status, String> {
         let out = if on {
+            // nosemgrep: rust.lang.security.current-exe.current-exe
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let data = format!("\"{}\"", exe.display());
             Command::new("reg")
@@ -199,6 +204,7 @@ mod imp {
     pub fn set(on: bool) -> Result<Status, String> {
         let path = entry().ok_or("There is no home folder to start from.")?;
         if on {
+            // nosemgrep: rust.lang.security.current-exe.current-exe
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let text = format!(
                 "[Desktop Entry]\nType=Application\nName=Songbird\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",

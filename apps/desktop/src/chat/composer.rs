@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use gpui_kit::component::input::Textarea;
 use gpui_kit::{
-    AnyElement, App, ClipboardEntry, ClipboardItem, Context, ImageFormat, Focusable as _, FontWeight, Role, SharedString, Window, div, prelude::*,
-    px,
+    AnyElement, App, ClipboardEntry, ClipboardItem, Context, Focusable as _, FontWeight,
+    ImageFormat, Role, SharedString, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{

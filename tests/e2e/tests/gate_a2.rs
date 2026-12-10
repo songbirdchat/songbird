@@ -1970,18 +1970,21 @@ async fn calls_ring_answer_and_agree_on_keys() {
     // Bob answers: his own ticket for the same room; Alice hears the answer.
     let bt = bob
         .core
-        .answer_call(&alice.account, &call, None)
+        .answer_call(&alice.account, &call, None, "Bob's phone")
         .await
         .unwrap();
     assert_eq!(bt.call, ticket.call);
     assert_ne!(bt.identity, ticket.identity, "one identity per device");
-    assert!(matches!(
-        pump_app(&mut alice).await,
-        Received::Call {
-            signal: Signal::Answer,
-            ..
-        }
-    ));
+    assert!(
+        matches!(
+            pump_app(&mut alice).await,
+            Received::Call {
+                signal: Signal::Answer { device_name },
+                ..
+            } if device_name.is_empty()
+        ),
+        "the caller hears the answer, never the answering device's name"
+    );
     // Both derive the same media key for each sender, and different keys for different senders.
     let a_on_a = one_to_one_key(&call, &secret[..], &ticket.identity).unwrap();
     let a_on_b = one_to_one_key(&call, &got, &ticket.identity).unwrap();
@@ -2053,7 +2056,7 @@ async fn calls_ring_answer_and_agree_on_keys() {
     assert_eq!((g, call), (gid, gt.call));
     let bt = bob
         .core
-        .answer_call(&alice.account, &call, Some(&gid))
+        .answer_call(&alice.account, &call, Some(&gid), "Bob's phone")
         .await
         .unwrap();
     assert_eq!(bt.call, gt.call);

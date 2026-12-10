@@ -451,9 +451,15 @@ mod tests {
 
     #[test]
     fn an_ended_call_says_why() {
-        assert_eq!(ended_line(EndReason::Hangup, 151, None), "Call ended · 2:31");
+        assert_eq!(
+            ended_line(EndReason::Hangup, 151, None),
+            "Call ended · 2:31"
+        );
         assert_eq!(ended_line(EndReason::Hangup, 0, None), "Call ended");
-        assert_eq!(ended_line(EndReason::Failed, 0, None), "Call couldn't connect");
+        assert_eq!(
+            ended_line(EndReason::Failed, 0, None),
+            "Call couldn't connect"
+        );
         assert_eq!(ended_line(EndReason::Failed, 151, None), "Call lost · 2:31");
         assert_eq!(
             ended_line(EndReason::AnsweredElsewhere, 0, Some("Radu's MacBook")),

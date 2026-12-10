@@ -499,6 +499,7 @@ mod platform {
         let o: &AnyObject = &object;
         // SAFETY: every receiver is an NSView or an NSAccessibilityElement, which answer
         // these NSAccessibility getters (nil or NO where an element has none).
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let (role, label, title, value, selected, can_press, frame, children) = unsafe {
             let value: Option<Retained<AnyObject>> = msg_send![o, accessibilityValue];
             let value = value.map(|v| {
@@ -613,6 +614,7 @@ mod platform {
         };
         // SAFETY: an NSAccessibility element answers this setter (it ignores it when it
         // can't take the focus).
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let () = unsafe { msg_send![&*node.object, setAccessibilityFocused: true] };
         format!("focused {}", node.role)
     }
@@ -624,6 +626,7 @@ mod platform {
             return format!("nothing pressable is named {name}");
         };
         // SAFETY: the element answered that it allows accessibilityPerformPress.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let pressed: bool = unsafe { msg_send![&*node.object, accessibilityPerformPress] };
         format!("pressed={pressed} {}", node.role)
     }

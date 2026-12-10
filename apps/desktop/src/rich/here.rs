@@ -130,6 +130,7 @@ mod mac {
                 asked: Cell::new(false),
             });
             // SAFETY: NSObject's `init` on a freshly allocated object.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { msg_send![super(this), init] }
         }
 
@@ -142,9 +143,11 @@ mod mac {
         /// Asks permission when it was never asked; asks for the fix once it is given.
         fn proceed(&self, manager: &CLLocationManager) {
             // SAFETY: the manager's own state, on the main thread.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let status = unsafe { manager.authorizationStatus() };
             if status == CLAuthorizationStatus::NotDetermined {
                 // SAFETY: as above; the answer comes to `did_change`.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe { manager.requestWhenInUseAuthorization() };
             } else if status == CLAuthorizationStatus::Denied
                 || status == CLAuthorizationStatus::Restricted
@@ -152,6 +155,7 @@ mod mac {
                 self.answer(Err(Failure::Denied));
             } else if !self.ivars().asked.replace(true) {
                 // SAFETY: as above; the answer comes to `did_update` or `did_fail`.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe { manager.requestLocation() };
             }
         }
@@ -170,19 +174,23 @@ mod mac {
             return;
         };
         // SAFETY: a class method with no arguments.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if !unsafe { CLLocationManager::locationServicesEnabled_class() } {
             done(Err(Failure::Unavailable));
             return;
         }
         let delegate = OneFix::new(done, mtm);
         // SAFETY: a new manager on the main thread, whose delegate stays alive in `ASKING`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let manager = unsafe { CLLocationManager::new() };
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { manager.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
         delegate.proceed(&manager);
         ASKING.with(|asking| {
             // The previous ask's pair, if any, is let go: its answer was given or abandoned.
             if let Some((old, _)) = asking.replace(Some((manager, delegate))) {
                 // SAFETY: as above.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe {
                     old.stopUpdatingLocation();
                     old.setDelegate(None);

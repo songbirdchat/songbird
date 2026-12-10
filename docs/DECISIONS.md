@@ -199,6 +199,32 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0320 — CI green again for the native-app stack
+
+- Date: 2026-12-10
+- Status: accepted by the agent (the owner asked for every PR's CI fixed and merged)
+- Decided by: agent
+- Context: PRs #76–#81 (the native apps, M2–M6, call handoff, maps) failed CI on format,
+  Semgrep, a stale test, a yanked crate and three runner toolchains.
+- Decision:
+  - `serde`, `serde_core`, `serde_derive` 1.0.229 were yanked: 1.0.230 in all three lockfiles
+    (workspace, `crates/songbird-ffi`, `apps/desktop`). Published by dtolnay, already trusted in
+    `supply-chain/config.toml`; `imports.lock` refreshed.
+  - Semgrep: the desktop's reviewed platform `unsafe` (each module's `allow(unsafe_code)`
+    already carries its reason) gets `// nosemgrep: …unsafe-usage` per block, as D-0118 did for
+    the camera; `current-exe` in the login-item writer (the path written is this app's own),
+    `temp-dir` as the last fallback folder for a save dialog, and `gen-tokens`' `--check` flag
+    are marked the same way. No rule changed.
+  - `gate_a2` calls `answer_call` with a device name (D-0319) and now asserts the caller's
+    answer never carries it.
+  - Runners: webrtc-sys 0.3.55 refuses clang below 21 (libwebrtc's hermetic libc++). The core
+    job installs clang 21 from apt.llvm.org (key pinned by hash) and sets `CC`/`CXX`; the
+    Android job installs the stable NDK r30 (30.0.16248370) and points `ANDROID_NDK_HOME` at
+    it. The iOS job installs `bindgen-cli` 0.73.2, which aws-lc-sys needs for the iOS targets.
+    The integration job frees the image's unused toolchains first (`ld` died of a full disk).
+- Consequences: the image's NDK and clang no longer decide the build; bump the NDK and clang
+  here when libwebrtc's floor moves.
+
 ## D-0319 — A live call moves between this account's devices
 
 - Date: 2026-12-10

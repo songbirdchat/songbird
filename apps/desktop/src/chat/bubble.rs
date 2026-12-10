@@ -1165,7 +1165,9 @@ fn call_words(call: &CallRecord) -> (String, String) {
         }
     });
     let detail = match (call.direction, device) {
-        (CallDirection::Incoming, Some(device)) if call.secs == 0 => format!("Answered on {device}"),
+        (CallDirection::Incoming, Some(device)) if call.secs == 0 => {
+            format!("Answered on {device}")
+        }
         (CallDirection::Incoming | CallDirection::Outgoing, Some(device)) => {
             format!("On {device} · {}", crate::calls::length(call.secs))
         }

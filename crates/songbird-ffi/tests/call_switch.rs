@@ -143,7 +143,10 @@ async fn a_live_call_moves_between_this_accounts_devices_and_back() {
     let mut named = false;
     for _ in 0..30 {
         let devices = desk.core.devices().await.unwrap();
-        if devices.iter().any(|d| !d.this_device && d.name == "Ana's iPhone") {
+        if devices
+            .iter()
+            .any(|d| !d.this_device && d.name == "Ana's iPhone")
+        {
             named = true;
             break;
         }

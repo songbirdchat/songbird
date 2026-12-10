@@ -266,6 +266,7 @@ mod imp {
             let mtm = MainThreadMarker::new()?;
             let target = mtm.alloc::<MenuTarget>().set_ivars(Ivars { picks });
             // SAFETY: NSObject's `init` is its designated initializer.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let target: Retained<MenuTarget> = unsafe { msg_send![super(target), init] };
             let item =
                 NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
@@ -290,6 +291,7 @@ mod imp {
             let entry = |title: &str, action| {
                 // SAFETY: the action names a method `MenuTarget` defines, and the target
                 // lives as long as the item (both are kept in `Icon`).
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe {
                     let entry = NSMenuItem::initWithTitle_action_keyEquivalent(
                         mtm.alloc::<NSMenuItem>(),

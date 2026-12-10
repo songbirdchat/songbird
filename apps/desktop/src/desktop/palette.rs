@@ -243,7 +243,10 @@ pub fn actions() -> Vec<Entry> {
 
 /// What the palette offers about calls just now: "Switch call here" while a call goes on on
 /// another of this account's devices, "Move call to…" while one is connected here.
-fn call_entries(elsewhere: Option<&songbird_session::LiveElsewhere>, connected: bool) -> Vec<Entry> {
+fn call_entries(
+    elsewhere: Option<&songbird_session::LiveElsewhere>,
+    connected: bool,
+) -> Vec<Entry> {
     let mut out = Vec::new();
     if let Some(live) = elsewhere.filter(|_| !connected) {
         let title = if live.device_name.is_empty() {

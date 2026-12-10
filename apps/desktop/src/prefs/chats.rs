@@ -500,6 +500,7 @@ pub(super) fn downloads() -> PathBuf {
             let downloads = home.join("Downloads");
             if downloads.is_dir() { downloads } else { home }
         }
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         None => std::env::temp_dir(),
     }
 }

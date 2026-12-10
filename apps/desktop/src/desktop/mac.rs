@@ -21,6 +21,7 @@ fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
     };
     // SAFETY: GPUI hands out the content view of a window that is alive while `window` is
     // borrowed, and this runs on the main thread (checked above).
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
     view.window()
 }

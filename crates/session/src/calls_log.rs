@@ -332,12 +332,20 @@ impl Core {
                     list.retain(|r| !ids.contains(&r.id));
                     let mut removed: Vec<[u8; 16]> =
                         kv::get_or_default(&m.store, kv::key::CALL_HISTORY_REMOVED);
-                    removed.extend(ids.iter().filter(|id| !removed.contains(id)).collect::<Vec<_>>());
+                    removed.extend(
+                        ids.iter()
+                            .filter(|id| !removed.contains(id))
+                            .collect::<Vec<_>>(),
+                    );
                     let over = removed.len().saturating_sub(MAX_HISTORY);
                     removed.drain(..over);
                     kv::put(&m.store, kv::key::CALL_HISTORY_REMOVED, &removed)?;
                 } else {
-                    kv::put(&m.store, kv::key::CALL_HISTORY_CLEARED, &mark.cleared_before_ms)?;
+                    kv::put(
+                        &m.store,
+                        kv::key::CALL_HISTORY_CLEARED,
+                        &mark.cleared_before_ms,
+                    )?;
                 }
                 kv::put(&m.store, kv::key::CALL_HISTORY, &list).map(|()| list)
             })

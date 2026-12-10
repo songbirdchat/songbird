@@ -580,7 +580,11 @@ impl Core {
                     .cloned()
                     // Else the name it gave itself in a call note (D-0319), as "Move to…"
                     // lists it.
-                    .or_else(|| (!this_device).then(|| s.calls.heard_name(d.device)).flatten())
+                    .or_else(|| {
+                        (!this_device)
+                            .then(|| s.calls.heard_name(d.device))
+                            .flatten()
+                    })
                     .unwrap_or_else(|| {
                         if this_device {
                             "This device".to_owned()

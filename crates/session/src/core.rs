@@ -485,7 +485,8 @@ impl Core {
         // tells them as it starts).
         if let Ok(s) = self.session() {
             let calls = s.calls.clone();
-            self.handle().spawn(async move { calls.share_name(false).await });
+            self.handle()
+                .spawn(async move { calls.share_name(false).await });
         }
     }
 

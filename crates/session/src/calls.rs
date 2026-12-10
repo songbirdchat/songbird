@@ -1386,7 +1386,9 @@ impl Calls {
                 tokio::time::sleep(HELLO_WAIT).await;
                 let unproven = this
                     .with_live(|l| {
-                        if l.call == call && l.hidden.get(&identity).is_some_and(|p| p.account.is_none()) {
+                        if l.call == call
+                            && l.hidden.get(&identity).is_some_and(|p| p.account.is_none())
+                        {
                             l.hidden.remove(&identity)
                         } else {
                             None

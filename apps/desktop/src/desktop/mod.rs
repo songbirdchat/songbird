@@ -85,9 +85,9 @@ mod announce;
 mod dev;
 mod keys;
 mod login;
-mod name;
 #[cfg(target_os = "macos")]
 mod mac;
+mod name;
 mod notify;
 mod palette;
 mod settings;

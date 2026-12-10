@@ -249,8 +249,7 @@ pub fn install(cx: &mut App) {
 
 /// The call over the window's content, when there is one.
 pub fn layer(_window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    if center(cx).read(cx).surface() == Surface::Nothing && model(cx).read(cx).elsewhere.is_none()
-    {
+    if center(cx).read(cx).surface() == Surface::Nothing && model(cx).read(cx).elsewhere.is_none() {
         return None;
     }
     Some(cx.global::<Shared>().0.clone().into_any_element())
@@ -574,24 +573,19 @@ fn asked(
         .flex_col()
         .gap_4()
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(picture)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            text(title, dt::font::BODY_DESKTOP, 20., l.p.foreground)
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(text(under, dt::font::SMALL, 18., l.p.muted_foreground).truncate()),
-                ),
+            div().flex().items_center().gap_3().child(picture).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        text(title, dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(text(under, dt::font::SMALL, 18., l.p.muted_foreground).truncate()),
+            ),
         )
         .child(
             div()

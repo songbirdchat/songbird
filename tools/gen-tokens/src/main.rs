@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use songbird_gen_tokens::{generate, repo_root};
 
 fn main() -> Result<ExitCode> {
+    // nosemgrep: rust.lang.security.args.args
     let check = std::env::args().any(|a| a == "--check");
     let root = repo_root();
     let mut stale = Vec::new();

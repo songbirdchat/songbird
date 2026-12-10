@@ -80,6 +80,7 @@ mod uia {
         out: &mut Vec<Node>,
     ) {
         // SAFETY: COM calls on live UIA interfaces from this thread's multithreaded apartment.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             let int =
                 |v: windows::core::Result<VARIANT>| v.ok().and_then(|v| i32::try_from(&v).ok());
@@ -137,6 +138,7 @@ mod uia {
 
     pub fn run() -> i32 {
         // SAFETY: COM set up once on this thread, then UIA calls through its interfaces.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
                 println!("== UIA CHECK FAILED: COM");

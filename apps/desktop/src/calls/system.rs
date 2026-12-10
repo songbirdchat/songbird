@@ -134,6 +134,7 @@ mod mac {
         };
         // SAFETY: `+[AVCaptureDevice authorizationStatusForMediaType:]` takes a media type and
         // answers an `NSInteger`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let status: isize = unsafe { msg_send![device, authorizationStatusForMediaType: media] };
         match status {
             0 => Access::NotAsked,
@@ -147,6 +148,7 @@ mod mac {
     #[must_use]
     pub fn mic_access() -> Access {
         // SAFETY: a constant of AVFoundation, which is linked.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         access(unsafe { AVMediaTypeAudio })
     }
 
@@ -154,6 +156,7 @@ mod mac {
     #[must_use]
     pub fn camera_access() -> Access {
         // SAFETY: a constant of AVFoundation, which is linked.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         access(unsafe { AVMediaTypeVideo })
     }
 
@@ -166,6 +169,7 @@ mod mac {
         let info = |d: &AnyObject| {
             // SAFETY: an `AVCaptureDevice`'s `uniqueID` and `localizedName` are strings.
             let (id, name): (Retained<NSString>, Retained<NSString>) =
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe { (msg_send![d, uniqueID], msg_send![d, localizedName]) };
             CameraInfo {
                 id: id.to_string(),
@@ -174,6 +178,7 @@ mod mac {
         };
         // SAFETY: both class methods take a media type; one answers an array of devices, the
         // other a device or nil.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let (all, first): (Retained<NSArray<AnyObject>>, Option<Retained<AnyObject>>) = unsafe {
             (
                 msg_send![device, devicesWithMediaType: AVMediaTypeVideo],
@@ -238,6 +243,7 @@ mod mac {
         fn new(frames: Frames) -> Retained<Self> {
             let this = Self::alloc().set_ivars(Ivars { frames });
             // SAFETY: `NSObject`'s `init`.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { msg_send![super(this), init] }
         }
     }
@@ -264,6 +270,7 @@ mod mac {
             let device_class = AnyClass::get(c"AVCaptureDevice")?;
             // SAFETY: every message below is AVFoundation's documented capture set-up, sent
             // to the class or object it belongs to with the argument types it declares.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe {
                 let device: Option<Retained<AnyObject>> = match id {
                     Some(id) => {
@@ -309,6 +316,7 @@ mod mac {
                 let stopping = stopping;
                 // SAFETY: `-[AVCaptureSession stopRunning]`, which blocks until the camera is
                 // off.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 let () = unsafe { msg_send![&*stopping.0, stopRunning] };
             });
         }
@@ -323,6 +331,7 @@ mod mac {
         frames: Frames,
     ) -> Option<(Retained<AnyObject>, Retained<AnyObject>, Retained<Receiver>)> {
         // SAFETY: AVFoundation's documented set-up of a session and a video data output.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             let session: Retained<AnyObject> = msg_send![AnyClass::get(c"AVCaptureSession")?, new];
             let fits: bool =
@@ -428,6 +437,7 @@ mod mac {
             };
             // SAFETY: the session, output and receiver are built as the capture builds them;
             // the frame is a real pixel buffer in a real sample buffer, released after use.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe {
                 let (_session, _output, receiver) = pipeline(frames).expect("AVFoundation");
                 let mut image = std::ptr::null_mut();

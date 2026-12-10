@@ -162,6 +162,7 @@ mod ax {
         let o: &AnyObject = &object;
         // SAFETY: every receiver is an NSView or an NSAccessibilityElement, which answer
         // these NSAccessibility getters (nil or NO where an element has none).
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let (role, role_description, label, title, value, selected, actions, children) = unsafe {
             let value: Option<Retained<AnyObject>> = msg_send![o, accessibilityValue];
             let value = value.map(|v| {
@@ -273,6 +274,7 @@ mod ax {
                 Some(row) => {
                     // SAFETY: an AccessKit element; AXPress maps to GPUI's Click action.
                     let pressed: bool =
+                        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                         unsafe { msg_send![&*row.object, accessibilityPerformPress] };
                     println!(
                         "== pressed {:?} through accessibility: {pressed}",

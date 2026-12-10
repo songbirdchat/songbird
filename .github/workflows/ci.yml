@@ -82,6 +82,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: BoltFFI 0.32.1 (the version crates/songbird-ffi pins)
         run: cargo install --locked boltffi_cli --version 0.32.1
+      # aws-lc-sys ships no pregenerated bindings for the iOS targets: it runs bindgen-cli.
+      - name: bindgen-cli 0.73.2 (aws-lc-sys's bindings for aarch64-apple-ios*)
+        run: cargo install --locked bindgen-cli --version 0.73.2
       - name: XcodeGen 2.49.0 (pinned by hash)
         run: |
           curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/xcodegen.zip" \
@@ -122,6 +125,12 @@ jobs:
           distribution: temurin
           java-version: "21"
       # The image's Android SDK has the NDK; AGP fetches the compileSdk platform it lacks.
+      # libwebrtc's hermetic libc++ needs clang 21 or later (webrtc-sys checks): the image's
+      # newest NDK has clang 18, so the stable NDK r30 is installed and used.
+      - name: NDK r30 (30.0.16248370, stable channel)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
       - name: BoltFFI 0.32.1 (the version crates/songbird-ffi pins)
         run: cargo install --locked boltffi_cli --version 0.32.1
       - name: the core for Android (arm64) and its Kotlin bindings
@@ -196,6 +205,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
+      # The test binaries outgrew the image's free disk (ld died with a bus error): drop the
+      # toolchains this job never uses.
+      - name: free disk (Android SDK, .NET, GHC, CodeQL)
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -270,10 +285,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: libwebrtc's build headers (GLib, libva) for webrtc-sys
+      - name: libwebrtc's build headers (GLib, libva) and clang 21 for webrtc-sys
+        # libwebrtc's hermetic libc++ needs clang 21 or later; Ubuntu 24.04 has 18. clang 21
+        # comes from apt.llvm.org, its signing key pinned by hash (fingerprint 6084F3CF…AF4F7421).
         run: |
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/llvm.asc" https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $RUNNER_TEMP/llvm.asc" | sha256sum -c -
+          sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg "$RUNNER_TEMP/llvm.asc"
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
           sudo apt-get update -q
-          sudo apt-get install -y -q pkg-config libglib2.0-dev libva-dev
+          sudo apt-get install -y -q pkg-config libglib2.0-dev libva-dev clang-21
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

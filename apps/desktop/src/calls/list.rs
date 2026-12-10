@@ -92,13 +92,25 @@ fn direction(record: &CallRecord) -> (Icon, String, bool) {
         CallDirection::Missed => (Icon::PhoneMissed, "Missed", true),
         CallDirection::Failed => (Icon::PhoneOff, "Couldn't connect", true),
         CallDirection::Incoming if record.elsewhere.is_some() && record.secs == 0 => {
-            return (Icon::PhoneIncoming, format!("Answered on {}", device()), false);
+            return (
+                Icon::PhoneIncoming,
+                format!("Answered on {}", device()),
+                false,
+            );
         }
         CallDirection::Incoming if record.elsewhere.is_some() => {
-            return (Icon::PhoneIncoming, format!("Incoming on {}", device()), false);
+            return (
+                Icon::PhoneIncoming,
+                format!("Incoming on {}", device()),
+                false,
+            );
         }
         CallDirection::Outgoing if record.elsewhere.is_some() => {
-            return (Icon::PhoneOutgoing, format!("Outgoing on {}", device()), false);
+            return (
+                Icon::PhoneOutgoing,
+                format!("Outgoing on {}", device()),
+                false,
+            );
         }
         // Never connected: as the phones say it (CL-16).
         CallDirection::Incoming if record.secs == 0 => (Icon::PhoneIncoming, "Declined", false),
@@ -337,9 +349,14 @@ fn record_row(
                         .gap(px(6.))
                         .child(icon(glyph, 14., ink))
                         .child(
-                            text(row_word(record_word.as_ref(), &word), dt::font::BODY_DESKTOP, 18., ink)
-                                .when(problem, |t| t.font_weight(FontWeight::MEDIUM))
-                                .whitespace_nowrap(),
+                            text(
+                                row_word(record_word.as_ref(), &word),
+                                dt::font::BODY_DESKTOP,
+                                18.,
+                                ink,
+                            )
+                            .when(problem, |t| t.font_weight(FontWeight::MEDIUM))
+                            .whitespace_nowrap(),
                         )
                         .child(
                             text(rest, dt::font::BODY_DESKTOP, 18., l.p.muted_foreground)
