@@ -39,7 +39,7 @@ struct ProxyPage: View {
                     if busy {
                         ProgressView()
                     } else {
-                        Toggle("Use proxy", isOn: Binding(get: { current != nil }, set: turn))
+                        Toggle("Use proxy", isOn: Binding(get: { current != nil }, set: { turn($0) }))
                             .labelsHidden()
                             .tint(sb.primary)
                             .disabled(AppModel.devBackend)

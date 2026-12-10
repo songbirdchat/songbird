@@ -547,21 +547,24 @@ secret = {{ file = "{tokens}" }}
 }
 
 /// The first state `pick` takes, within `secs` (the current state counts).
-pub async fn until<T: Clone, R>(
+pub async fn until<T: Clone + std::fmt::Debug, R>(
     changes: &mut Changes<T>,
     secs: u64,
     mut pick: impl FnMut(&T) -> Option<R>,
 ) -> R {
-    timeout(Duration::from_secs(secs), async {
+    // The last state seen, for the failure message: what was there instead.
+    let mut last = None;
+    let found = timeout(Duration::from_secs(secs), async {
         loop {
             let v = changes.next().await.expect("the core stopped");
             if let Some(r) = pick(&v) {
                 return r;
             }
+            last = Some(v);
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("waited {secs} s for a state"))
+    .await;
+    found.unwrap_or_else(|_| panic!("waited {secs} s for a state; the last was {last:#?}"))
 }
 
 /// A vault key kept in memory, as the Keychain keeps one.

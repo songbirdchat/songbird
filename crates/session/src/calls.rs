@@ -1936,6 +1936,14 @@ impl Calls {
                 self.name_participant(&call, &identity);
                 if fresh {
                     self.send_key(call, identity.clone(), (card.account, card.device));
+                    // Their first card answered with this device's own (and, from the admin,
+                    // the link's name): what went to them as they joined may have gone before
+                    // they could take it, and nothing else would send it again (D-0320). Only
+                    // a first card is answered, so two devices never echo each other.
+                    if let Some(room) = self.room_of(&call) {
+                        self.send_card(call, Arc::clone(&room), Some(identity.clone()));
+                        self.send_link_name(call, &room, &identity);
+                    }
                 }
                 let early = self
                     .with_live(|l| l.link.as_mut().and_then(|k| k.pending.remove(&identity)))

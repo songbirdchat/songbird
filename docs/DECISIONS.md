@@ -224,6 +224,18 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     3 s, then 6 s, 12 s, … up to the usual 120 s.
   - The desktop's tray picks Open and New chat are marked unused on Linux, as Switch and Quit
     already were (Linux shows no tray).
+  - A call link's card and name went to a newcomer only as they joined; on a slow machine that
+    could arrive before they could take it, and was never sent again, so the newcomer never
+    learnt who was there (`call_links` timed out on CI). A participant's first card is now
+    answered with this device's own card and, from the admin, the link's name. Only a first
+    card is answered, so two devices never echo each other.
+  - iOS: Xcode 26.6's Swift 6.3.3 (CI's) crashes building the isolation thunk for a method
+    passed as a `Binding` setter (`Proxy.swift`, `ChatInfo.swift`); each is a closure now.
+  - Android: CI's Gradle resolves five metadata files the owner's doesn't (bc-jdk18on-bom,
+    junit-bom ×2 `.module`, guava-parent 33.4.0-jre and 33.3.1-android); their hashes, checked
+    against Maven Central's, are in `verification-metadata.xml`.
+  - `keyed_lookups_take_the_same_time…` compares medians of interleaved lookups instead of
+    two sequential means (a shared runner gave 0.64); the 1.5× bound is unchanged.
   - Runners: webrtc-sys 0.3.55 refuses clang below 21 (libwebrtc's hermetic libc++). The core
     job installs clang 21 from apt.llvm.org (key pinned by hash) and sets `CC`/`CXX`; the
     Android job installs the stable NDK r30 (30.0.16248370) and points `ANDROID_NDK_HOME` at
