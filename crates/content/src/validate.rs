@@ -462,11 +462,22 @@ fn sync(s: &SyncMessage) -> R {
         }
         SyncKind::CallHistory(h) => {
             check(h.calls.len() <= 256, "call_history.calls")?;
-            h.calls.iter().try_for_each(call)
+            ids(&h.removed, 256, "call_history.removed")?;
+            h.calls.iter().try_for_each(|c| {
+                call(c)?;
+                check(
+                    c.peer.is_empty() != c.group_id.is_empty(),
+                    "call_history.calls.chat",
+                )
+            })
         }
         SyncKind::RequestResponse(r) => request_response(r),
         SyncKind::Storage(st) => check(st.key.is_empty() || st.key.len() == KEY_LEN, "storage.key"),
         SyncKind::CallLive(l) => call_live(l),
+        SyncKind::DeviceName(n) => {
+            check(!n.name.trim().is_empty(), "device_name.name")?;
+            len(&n.name, MAX_DEVICE_NAME, "device_name.name")
+        }
     }
 }
 

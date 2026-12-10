@@ -118,7 +118,7 @@ struct MoveCallSheet: View {
                             }
                         }
                         .padding(.top, 8)
-                        Footnote("The device you pick rings. Pick up there and the call moves without a gap.")
+                        Footnote("The device you pick rings while Songbird is open or running there. Pick up there and the call moves without a gap.")
                     }
                 } else if failed {
                     Footnote("Your devices couldn't be listed.")

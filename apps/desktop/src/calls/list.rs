@@ -80,8 +80,9 @@ fn title_of(record: &CallRecord, cx: &mut App) -> String {
 }
 
 /// What kind of call a record was, in a word, with its glyph and whether it is a problem.
-/// A call another of this account's devices answered, or that moved to one, names it
-/// (D-0319).
+/// A call that went on on another of this account's devices names it (D-0319): "Answered on
+/// Radu's MacBook" while only that device knows how it went, "Incoming on Radu's MacBook" once
+/// the history across the devices says.
 fn direction(record: &CallRecord) -> (Icon, String, bool) {
     let device = || match record.elsewhere.as_deref() {
         Some(name) if !name.is_empty() => name.to_owned(),
@@ -93,13 +94,11 @@ fn direction(record: &CallRecord) -> (Icon, String, bool) {
         CallDirection::Incoming if record.elsewhere.is_some() && record.secs == 0 => {
             return (Icon::PhoneIncoming, format!("Answered on {}", device()), false);
         }
-        CallDirection::Incoming | CallDirection::Outgoing if record.elsewhere.is_some() => {
-            let glyph = if record.direction == CallDirection::Incoming {
-                Icon::PhoneIncoming
-            } else {
-                Icon::PhoneOutgoing
-            };
-            return (glyph, format!("Moved to {}", device()), false);
+        CallDirection::Incoming if record.elsewhere.is_some() => {
+            return (Icon::PhoneIncoming, format!("Incoming on {}", device()), false);
+        }
+        CallDirection::Outgoing if record.elsewhere.is_some() => {
+            return (Icon::PhoneOutgoing, format!("Outgoing on {}", device()), false);
         }
         // Never connected: as the phones say it (CL-16).
         CallDirection::Incoming if record.secs == 0 => (Icon::PhoneIncoming, "Declined", false),
@@ -108,6 +107,23 @@ fn direction(record: &CallRecord) -> (Icon, String, bool) {
         CallDirection::Outgoing => (Icon::PhoneOutgoing, "Outgoing", false),
     };
     (glyph, word.to_owned(), problem)
+}
+
+/// A row's word for a call that connected on another device: the device alone ("Ana's iPhone",
+/// beside the arrow that says which way), so the time and length still fit; the call's page
+/// and the spoken label say "Incoming on Ana's iPhone" (D-0319).
+fn short_device(record: &CallRecord) -> Option<String> {
+    let device = record.elsewhere.as_deref().filter(|d| !d.is_empty())?;
+    (record.secs > 0
+        && matches!(
+            record.direction,
+            CallDirection::Incoming | CallDirection::Outgoing
+        ))
+    .then(|| device.to_owned())
+}
+
+fn row_word(short: Option<&String>, word: &str) -> String {
+    short.cloned().unwrap_or_else(|| word.to_owned())
 }
 
 fn copy_link(url: &str, cx: &mut App) {
@@ -239,15 +255,24 @@ fn record_row(
 ) -> AnyElement {
     let title = title_of(record, cx);
     let (glyph, word, problem) = direction(record);
+    let record_word = short_device(record);
     let when = when_label(record.at_ms);
     let mut rest = format!("· {when}");
     if record.secs > 0 {
         rest.push_str(&format!(" · {}", length(record.secs)));
     }
-    let mut spoken = format!(
-        "{title}, {word} {} call, {when}",
-        if record.video { "video" } else { "voice" }
-    );
+    let media = if record.video { "video" } else { "voice" };
+    // "Incoming voice call", or with a device: "Voice call, Incoming on Ana's iPhone" (D-0319).
+    let mut spoken = if record.elsewhere.is_some()
+        && matches!(
+            record.direction,
+            CallDirection::Incoming | CallDirection::Outgoing
+        ) {
+        let media = if record.video { "Video" } else { "Voice" };
+        format!("{title}, {media} call, {word}, {when}")
+    } else {
+        format!("{title}, {word} {media} call, {when}")
+    };
     if record.secs > 0 {
         spoken.push_str(&format!(", {}", length(record.secs)));
     }
@@ -312,7 +337,7 @@ fn record_row(
                         .gap(px(6.))
                         .child(icon(glyph, 14., ink))
                         .child(
-                            text(word, dt::font::BODY_DESKTOP, 18., ink)
+                            text(row_word(record_word.as_ref(), &word), dt::font::BODY_DESKTOP, 18., ink)
                                 .when(problem, |t| t.font_weight(FontWeight::MEDIUM))
                                 .whitespace_nowrap(),
                         )
@@ -521,7 +546,7 @@ impl Render for List {
         }
         content = content.child(
             footnote(
-                "Your call history is end-to-end encrypted and kept on this device.",
+                "Your call history is end-to-end encrypted and synced across your devices.",
                 l,
             )
             .mt_4()

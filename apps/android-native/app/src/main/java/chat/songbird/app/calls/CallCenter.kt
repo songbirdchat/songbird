@@ -280,6 +280,7 @@ object CallCenter {
     /** "Not now" on a call another device asked this one to carry on: the soft ring stops. */
     fun notNow() {
         Ringer.stopSoft()
+        ElsewhereNotice.cancel(context)
         AppModel.now { it.dismissMove() }
     }
 
@@ -300,8 +301,11 @@ object CallCenter {
      * call is on here. Read again whenever either changes.
      */
     fun softRing() {
-        val asked = AppModel.elsewhere?.asked == true
-        if (asked && AppModel.call?.live != true) Ringer.startSoft() else Ringer.stopSoft()
+        val live = AppModel.elsewhere
+        val asked = live?.asked == true && AppModel.call?.live != true
+        if (asked) Ringer.startSoft() else Ringer.stopSoft()
+        // Away from Songbird, the ask is a notification; in front, the card is enough.
+        if (asked && live != null && !AppModel.inFront) ElsewhereNotice.show(context, live) else ElsewhereNotice.cancel(context)
     }
 
     /** Who a call on another device is with: the person, the group, or the call link's name. */

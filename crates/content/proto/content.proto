@@ -439,7 +439,16 @@ message SyncMessage {
     RequestResponse request_response = 9;
     StorageSync storage = 10;
     CallLive call_live = 11;
+    DeviceNameSync device_name = 12;
   }
+}
+
+// What a device calls itself (D-0319), so this account's other devices name it in "Move to…",
+// "Answered on …" and the call history: sent to own devices only when it changes, and again
+// when the account's device list changes. The name is the system's (the computer's or the
+// phone's); a device's own label for another always wins over it.
+message DeviceNameSync {
+  string name = 1;  // 1 to 64 bytes
 }
 
 // A call going on on one of this account's devices (D-0319), so the others can offer to carry
@@ -526,8 +535,13 @@ message BlockListSync {
   repeated bytes group_ids = 2; // at most 1,024, 16 bytes each
 }
 
+// One call history across this account's devices (D-0319): a device that held a call to its
+// end sends it to the others as it ends; a device that removes calls from its history says
+// which. Calls from before a device was linked never reach it, as messages don't.
 message CallHistorySync {
-  repeated CallEvent calls = 1; // at most 256
+  repeated CallEvent calls = 1;      // at most 256; each names exactly one of peer or group_id
+  repeated bytes removed = 2;        // call ids taken out of the history, at most 256, 16 bytes
+  uint64 cleared_before_ms = 3;      // the whole history up to then was cleared; 0 when not
 }
 
 // Packs (Prompt 6, PROTOCOL §7.4): the manifest is object 0 of a pack, encrypted in the

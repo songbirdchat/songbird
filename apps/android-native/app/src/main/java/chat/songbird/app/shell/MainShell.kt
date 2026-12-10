@@ -37,6 +37,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import chat.songbird.app.calls.CallBarSlot
+import chat.songbird.app.calls.CallCenter
+import kotlinx.coroutines.launch
 import chat.songbird.app.calls.CallLayer
 import chat.songbird.app.calls.CallsTab
 import chat.songbird.app.calls.ElsewhereSlot
@@ -135,6 +137,14 @@ fun MainShell() {
     }
     LaunchedEffect(AppModel.pendingLink) {
         AppModel.pendingLink?.let { Nav.follow(it); AppModel.pendingLink = null }
+    }
+    // "Pick up" from the notification: the call moves here only once the app lock is open, so
+    // whoever holds a locked phone can't pull the call onto it (D-0319).
+    LaunchedEffect(AppModel.pendingSwitch, chat.songbird.app.you.Shield.locked) {
+        if (AppModel.pendingSwitch && !chat.songbird.app.you.Shield.locked) {
+            AppModel.pendingSwitch = false
+            if (AppModel.elsewhere != null) AppModel.scope.launch { CallCenter.switchHere() }
+        }
     }
 }
 

@@ -202,14 +202,89 @@ internal object CallNotices {
     }
 }
 
-/** Decline and Hang up from the call's notification. */
+/** Decline and Hang up from the call's notification; Not now from a call asked to move here. */
 class CallActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == END) CallCenter.end()
+        when (intent.action) {
+            END -> CallCenter.end()
+            NOT_NOW -> CallCenter.notNow()
+        }
     }
 
     companion object {
         const val END = "chat.songbird.call.END"
+        const val NOT_NOW = "chat.songbird.call.NOT_NOW"
+    }
+}
+
+/**
+ * A call another of this account's devices asks this one to carry on, while Songbird is away
+ * (D-0319): "Continue the call from Radu's MacBook", Not now and Pick up, for as long as it
+ * asks (30 s). The soft ring is Songbird's own, so the channel is silent. On the lock screen it
+ * names the device only, never who the call is with; Pick up opens Songbird and moves the call
+ * once the phone and the app lock are open.
+ */
+internal object ElsewhereNotice {
+    const val SWITCH = "chat.songbird.call.SWITCH"
+    private const val ID = 0x5B12
+    private const val CHANNEL = "songbird.calls.elsewhere"
+    private const val ASK_MS = 30_000L
+
+    fun show(c: Context, live: chat.songbird.core.CallElsewhere) {
+        val nm = c.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Calls from your other devices", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "When another of your devices asks this one to carry on its call"
+                    setSound(null, null)
+                    enableVibration(false)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                },
+            )
+        }
+        val device = CallCenter.elsewhereDevice(live)
+        val who = CallCenter.elsewhereTitle(live)
+        val pickUp = PendingIntent.getActivity(
+            c, 5, Intent(c, chat.songbird.app.MainActivity::class.java).setAction(SWITCH)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val open = PendingIntent.getActivity(
+            c, 6, Intent(c, chat.songbird.app.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notNow = PendingIntent.getBroadcast(
+            c, 7, Intent(c, CallActionReceiver::class.java).setAction(CallActionReceiver.NOT_NOW),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val title = "Continue the call from $device"
+        // What the lock screen shows: the device, never the person.
+        val public = NotificationCompat.Builder(c, CHANNEL)
+            .setSmallIcon(R.drawable.icon_feather_songbird)
+            .setContentTitle(title)
+            .setContentText("Unlock to pick up")
+            .build()
+        val n = NotificationCompat.Builder(c, CHANNEL)
+            .setSmallIcon(R.drawable.icon_feather_songbird)
+            .setContentTitle(title)
+            .setContentText(listOfNotNull(who?.let { "With $it" }, "End-to-end encrypted").joinToString(" · "))
+            .setContentIntent(open)
+            .addAction(0, "Not now", notNow)
+            .addAction(0, "Pick up", pickUp)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setTimeoutAfter(ASK_MS)
+            .build()
+        runCatching { nm.notify(ID, n) }
+    }
+
+    fun cancel(c: Context) {
+        c.getSystemService(NotificationManager::class.java)?.cancel(ID)
     }
 }
 

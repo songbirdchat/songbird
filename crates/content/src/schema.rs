@@ -621,7 +621,7 @@ pub mod request_response {
 pub struct SyncMessage {
     #[prost(
         oneof = "sync_message::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12"
     )]
     pub kind: Option<sync_message::Kind>,
 }
@@ -652,6 +652,8 @@ pub mod sync_message {
         Storage(super::StorageSync),
         #[prost(message, tag = "11")]
         CallLive(super::CallLive),
+        #[prost(message, tag = "12")]
+        DeviceName(super::DeviceNameSync),
     }
 }
 
@@ -798,6 +800,20 @@ pub struct BlockListSync {
 pub struct CallHistorySync {
     #[prost(message, repeated, tag = "1")]
     pub calls: Vec<CallEvent>,
+    /// Call ids taken out of the history (D-0319).
+    #[prost(bytes = "vec", repeated, tag = "2")]
+    pub removed: Vec<Vec<u8>>,
+    /// The whole history up to then was cleared; 0 when not.
+    #[prost(uint64, tag = "3")]
+    pub cleared_before_ms: u64,
+}
+
+/// What a device calls itself, for this account's other devices (D-0319).
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct DeviceNameSync {
+    #[prost(string, tag = "1")]
+    pub name: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -940,6 +956,7 @@ redacted_debug!(
     SyncMessage,
     sync_message::Kind,
     CallLive,
+    DeviceNameSync,
     CallLinkGrant,
     SentTranscript,
     ReadSync,

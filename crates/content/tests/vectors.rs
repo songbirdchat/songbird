@@ -16,7 +16,7 @@
 
 use prost::Message as _;
 use songbird_content::schema::{
-    AttachmentPointer, BlockListSync, CallAnswer, CallEvent, CallHangup, CallHistorySync,
+    AttachmentPointer, BlockListSync, CallAnswer, CallEvent, CallHangup, CallHistorySync, DeviceNameSync,
     CallLinkGrant, CallLive, CallMessage, CallOffer, CallSenderKey, ChatPolicy, ChatRef, ChatState,
     ChatStateSync, ContactCard, Content, DataMessage, Delete, Edit, EventCreate, GroupUpdate,
     LinkPreview, LocationPin, Message, MessageRef, Nudge, Pin, Plaintext, PollClose, PollCreate,
@@ -472,6 +472,21 @@ fn vectors() -> Vec<(&'static str, Content)> {
                     peer: b(0x22, 16),
                     group_id: Vec::new(),
                 }],
+                ..CallHistorySync::default()
+            })),
+        ),
+        (
+            "sync_call_history_removed",
+            sync(sync_message::Kind::CallHistory(CallHistorySync {
+                removed: vec![b(0x07, 16), b(0x08, 16)],
+                cleared_before_ms: 1_800_000_000_000,
+                ..CallHistorySync::default()
+            })),
+        ),
+        (
+            "sync_device_name",
+            sync(sync_message::Kind::DeviceName(DeviceNameSync {
+                name: "Radu's ThinkPad".into(),
             })),
         ),
         (

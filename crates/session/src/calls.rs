@@ -323,6 +323,10 @@ const NOTE_EVERY: Duration = Duration::from_secs(120);
 const NOTE_LASTS: Duration = Duration::from_secs(300);
 /// How long "Move to…" rings the device asked.
 const ASK_LASTS: Duration = Duration::from_secs(30);
+/// How long a newcomer stays out of sight waiting for its hello (D-0319): long enough for a
+/// device carrying the call on to be recognised and swapped in place, short enough that no one
+/// unverified is ever in a call unseen. Then it shows as it is, unverified.
+const HELLO_WAIT: Duration = Duration::from_secs(3);
 
 /// A note heard from another of this account's devices.
 struct Heard {
@@ -1347,9 +1351,10 @@ impl Calls {
             muted: true,
             hand: false,
         };
-        // In a 1:1 call with the other person shown, anyone new is another device of
-        // theirs (or of this account) carrying the call on: it stays out of sight until
-        // its hello says whose it is, so no one appears twice (D-0319).
+        // A newcomer may be another device of someone shown (or of this account) carrying
+        // the call on: in a 1:1 call with the other person shown, and in any group or link
+        // call, it stays out of sight until its hello says whose it is, so no one appears
+        // twice or flickers (D-0319). Never for long: see `HELLO_WAIT`.
         let mut shown_already = false;
         let mut stand_by = None;
         self.update(&call, |s| {
@@ -1357,8 +1362,9 @@ impl Calls {
             let peer_shown = s
                 .peer
                 .is_some_and(|peer| s.participants.iter().any(|p| p.account == Some(peer)));
+            let many = s.group.is_some() || s.link.is_some();
             if !shown_already {
-                if peer_shown {
+                if peer_shown || many {
                     stand_by = Some(newcomer);
                 } else {
                     s.participants.push(newcomer);
@@ -1370,6 +1376,29 @@ impl Calls {
             self.with_live(|l| {
                 if l.call == call {
                     l.hidden.insert(identity.to_owned(), p);
+                }
+            });
+            // No hello in time: shown as it is, unverified. A device held back because its
+            // hello proved it a twin (it has an account) stays held back.
+            let this = self.clone();
+            let identity = identity.to_owned();
+            self.inner.handle.spawn(async move {
+                tokio::time::sleep(HELLO_WAIT).await;
+                let unproven = this
+                    .with_live(|l| {
+                        if l.call == call && l.hidden.get(&identity).is_some_and(|p| p.account.is_none()) {
+                            l.hidden.remove(&identity)
+                        } else {
+                            None
+                        }
+                    })
+                    .flatten();
+                if let Some(p) = unproven {
+                    this.update(&call, |s| {
+                        if !s.participants.iter().any(|q| q.identity == p.identity) {
+                            s.participants.push(p);
+                        }
+                    });
                 }
             });
         }
@@ -2214,6 +2243,14 @@ impl Calls {
     /// shown already; and a device carrying the call on tells the one it takes it from.
     fn verified(&self, call: [u8; 16], identity: &str, account: [u8; 16], device: [u8; 16]) {
         let me = self.inner.me;
+        // Held back on arrival: now known, so `HELLO_WAIT` won't show it as unverified.
+        self.with_live(|l| {
+            if l.call == call
+                && let Some(p) = l.hidden.get_mut(identity)
+            {
+                p.account = Some(account);
+            }
+        });
         let mut removed = None;
         self.inner.state.update(|s| {
             let Some(s) = s
@@ -2385,6 +2422,97 @@ impl Calls {
 
     /// The name one of this account's devices last gave itself in a call note, if one did
     /// while this device ran (kept in memory only).
+    /// Keeps the name another of this account's devices gave itself (D-0319), here and in the
+    /// store, so "Move to…" and the history name it before it has been in a call.
+    pub(crate) async fn remember_name(&self, device: [u8; 16], name: &str) {
+        let name = songbird_app_core::calls::bounded_name(name);
+        if name.is_empty() || device == self.inner.device {
+            return;
+        }
+        let changed = self
+            .inner
+            .names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(device, name.clone())
+            .as_ref()
+            != Some(&name);
+        if changed {
+            let key = crate::wire::hex(&device);
+            let _ = self
+                .inner
+                .actor
+                .with(move |m| {
+                    let mut heard: HashMap<String, String> =
+                        crate::kv::get_or_default(&m.store, crate::kv::key::HEARD_NAMES);
+                    heard.insert(key, name);
+                    crate::kv::put(&m.store, crate::kv::key::HEARD_NAMES, &heard)
+                })
+                .await;
+        }
+    }
+
+    /// Loads the names this account's devices gave themselves (`remember_name`).
+    pub(crate) async fn load_names(&self) {
+        let heard: HashMap<String, String> = self
+            .inner
+            .actor
+            .with(|m| crate::kv::get_or_default(&m.store, crate::kv::key::HEARD_NAMES))
+            .await
+            .unwrap_or_default();
+        let mut names = self
+            .inner
+            .names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (k, v) in heard {
+            if let Some(d) = crate::wire::unhex_array::<16>(&k) {
+                names.entry(d).or_insert(v);
+            }
+        }
+    }
+
+    /// Tells this account's other devices what this one calls itself (D-0319): when it
+    /// changed since it was last told, or (`again`) because the device list changed. Tried
+    /// again a few times when it doesn't go (a device just linked may not be listed yet).
+    pub(crate) async fn share_name(&self, again: bool) {
+        let name = self.own_name();
+        if name.is_empty() {
+            return;
+        }
+        for wait in [0u64, 10, 60, 300] {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            if self.own_name() != name {
+                return;
+            }
+            let told = self
+                .inner
+                .actor
+                .with(|m| crate::kv::get::<String>(&m.store, crate::kv::key::NAME_TOLD))
+                .await
+                .ok()
+                .flatten();
+            if !again && told.as_deref() == Some(name.as_str()) {
+                return;
+            }
+            let n = name.clone();
+            let sent = self
+                .inner
+                .actor
+                .run(move |m| Box::pin(async move { m.send_device_name(&n).await }))
+                .await;
+            if matches!(sent, Ok(Ok(()))) {
+                let n = name.clone();
+                let _ = self
+                    .inner
+                    .actor
+                    .with(move |m| crate::kv::put(&m.store, crate::kv::key::NAME_TOLD, &n))
+                    .await;
+                return;
+            }
+        }
+    }
+
     pub(crate) fn heard_name(&self, device: [u8; 16]) -> Option<String> {
         self.inner
             .names
@@ -2397,7 +2525,7 @@ impl Calls {
 
     /// How this device names one of the account's devices: its own label for it, else the
     /// name it gave itself.
-    async fn device_label(&self, device: [u8; 16], given: &str) -> String {
+    pub(crate) async fn device_label(&self, device: [u8; 16], given: &str) -> String {
         let key = crate::wire::hex(&device);
         let names: HashMap<String, String> = self
             .inner
@@ -2406,14 +2534,14 @@ impl Calls {
             .await
             .unwrap_or_default();
         let given = songbird_app_core::calls::bounded_name(given);
-        let mut heard = self
+        if !given.is_empty() {
+            self.remember_name(device, &given).await;
+        }
+        let heard = self
             .inner
             .names
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if !given.is_empty() {
-            heard.insert(device, given.clone());
-        }
         names
             .get(&key)
             .cloned()

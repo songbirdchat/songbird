@@ -146,6 +146,9 @@ object AppModel {
     var openRequest by mutableStateOf<ByteArray?>(null)
     /** A Songbird link to follow (a scanned code, a tapped link): the shell opens what it names. */
     var pendingLink by mutableStateOf<String?>(null)
+    /** "Pick up" on the notification of a call another device asks this one to carry on
+     *  (D-0319): the shell switches it here once the app is open and unlocked. */
+    var pendingSwitch by mutableStateOf(false)
     /** Photos opened, by account, with the object they came from. */
     val photos = mutableStateMapOf<Id, Pair<String, Bitmap>>()
     /** Accounts this device has looked up, by id. */
@@ -397,6 +400,8 @@ object AppModel {
     /** The app came to the front or left it (notices for the open chat go silent; NT-1). */
     fun setFocused(focused: Boolean) {
         inFront = focused
+        // In front, the card asks; away, the notification does (D-0319).
+        chat.songbird.app.calls.CallCenter.softRing()
         runCatching { core?.setAppFocused(focused) }
         if (focused) runCatching { core?.reconnect() }
     }

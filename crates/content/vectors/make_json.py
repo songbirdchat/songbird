@@ -101,6 +101,9 @@ vec("sync_blocked", sync("blocked", {"accounts": [b(0x66, 16)], "groupIds": [b(0
 vec("sync_call_history", sync("callHistory", {"calls": [{
     "callId": b(0x07, 16), "kind": "KIND_AUDIO", "outcome": "OUTCOME_ACCEPTED", "outgoing": True,
     "startedAtMs": "1800000000000", "durationS": 61, "peer": b(0x22, 16)}]}))
+vec("sync_call_history_removed", sync("callHistory", {
+    "removed": [b(0x07, 16), b(0x08, 16)], "clearedBeforeMs": "1800000000000"}))
+vec("sync_device_name", sync("deviceName", {"name": "Radu's ThinkPad"}))
 vec("sync_call_live_1to1", sync("callLive", {
     "callId": b(0x07, 16), "media": "KIND_VIDEO", "peer": b(0x22, 16), "callSecret": b(0x42, 32),
     "deviceName": "Radu's MacBook", "moveTo": b(0x0d, 16), "sinceMs": "1800000000000",

@@ -481,6 +481,12 @@ impl Core {
             .device_name
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = songbird_app_core::calls::bounded_name(name);
+        // Told to this account's other devices when it changed (a session that opens later
+        // tells them as it starts).
+        if let Ok(s) = self.session() {
+            let calls = s.calls.clone();
+            self.handle().spawn(async move { calls.share_name(false).await });
+        }
     }
 
     /// Carries on here the call going on on another of this account's devices: joins it with
@@ -869,6 +875,15 @@ pub(crate) async fn open_session(
             publish(&shared2, &vault2, &actor2, identity_seed, recovered).await;
         });
     }
+    // The names this account's devices gave themselves, and this one's, told to them if it
+    // changed (D-0319).
+    {
+        let calls = calls.clone();
+        shared.handle.spawn(async move {
+            calls.load_names().await;
+            calls.share_name(false).await;
+        });
+    }
     let inbox = Arc::new(CoreInbox {
         actor: actor.clone(),
         calls,
@@ -1116,6 +1131,16 @@ impl CoreInbox {
                 signal,
             } => calls.on_signal(account, group, call, signal).await,
             Received::CallLive { device, live } => calls.on_call_live(device, live).await,
+            // One history and the devices' names across this account's devices (D-0319).
+            Received::DeviceName { device, name } => calls.remember_name(device, &name).await,
+            Received::OwnDevicesChanged => {
+                let calls = calls.clone();
+                tokio::spawn(async move { calls.share_name(true).await });
+            }
+            Received::CallHistory { device, sync } => {
+                let label = calls.device_label(device, "").await;
+                crate::calls_log::merge(&hooks.actor, &hooks.views.calls, label, sync).await;
+            }
             Received::Nothing => {}
             other => {
                 match &other {

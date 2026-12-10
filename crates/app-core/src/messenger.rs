@@ -168,6 +168,24 @@ pub enum Received {
         /// The note.
         live: crate::calls::CallNote,
     },
+    /// Calls that ended on another of this account's devices, or calls it took out of its
+    /// history (D-0319): merged into this device's history by the session.
+    CallHistory {
+        /// The device that sent it.
+        device: [u8; 16],
+        /// What it sent.
+        sync: crate::calls::HistorySync,
+    },
+    /// What another of this account's devices calls itself (D-0319).
+    DeviceName {
+        /// The device.
+        device: [u8; 16],
+        /// Its name, 1 to 64 bytes.
+        name: String,
+    },
+    /// The account's device list changed (a device was linked or removed): this device
+    /// tells the others its name again (D-0319).
+    OwnDevicesChanged,
     /// Someone started or stopped typing (an ephemeral event, never stored).
     Typing {
         /// Who.
@@ -1785,7 +1803,7 @@ impl<N: Net> Messenger<N> {
     /// Sends `body` to this account's other devices. The list is fetched when none is kept (a
     /// device just linked), and fetched again once when the server says it changed (another
     /// device was linked or removed since): the device then knows, and notices, its new devices.
-    async fn send_own(&mut self, body: Body) -> Result<()> {
+    pub(crate) async fn send_own(&mut self, body: Body) -> Result<()> {
         let me = self.local.account;
         let this = self.local.device;
         let mut force = false;
@@ -1806,14 +1824,9 @@ impl<N: Net> Messenger<N> {
         }
     }
 
-    /// Sends `body` to this account's other devices, kept by the server at most `expire_s`
-    /// undelivered; `wake` pushes to the offline ones (a move asks one of them to ring).
-    pub(crate) async fn send_own_with(
-        &mut self,
-        body: Body,
-        wake: bool,
-        expire_s: u32,
-    ) -> Result<()> {
+    /// Sends `body` to this account's other devices, silent, kept by the server at most
+    /// `expire_s` undelivered.
+    pub(crate) async fn send_own_expiring(&mut self, body: Body, expire_s: u32) -> Result<()> {
         let me = self.local.account;
         let this = self.local.device;
         let mut force = false;
@@ -1822,9 +1835,8 @@ impl<N: Net> Messenger<N> {
                 .devices_of(&me, force)
                 .await?
                 .into_iter()
-                // Every other device, also when one is to wake: a send to this account must
-                // reach all its devices, and the server isn't told which one is asked (the
-                // sealed note names it; the others only refresh what they show).
+                // Every other device: a send to this account must reach all its devices, and
+                // the server isn't told which one a note is for (the sealed note names it).
                 .filter(|(d, _)| *d != this)
                 .collect();
             if mine.is_empty() {
@@ -1847,7 +1859,7 @@ impl<N: Net> Messenger<N> {
             self.save_sessions_of(&me, &mine)?;
             let hints = SendHints {
                 expire_after_s: Some(expire_s),
-                silent: !wake,
+                silent: true,
                 ..SendHints::default()
             };
             match self.net.send(*random::<16>()?, hints, recipients).await? {
@@ -2818,6 +2830,23 @@ impl<N: Net> Messenger<N> {
                     }
                 }),
             ),
+            // The call history across this account's devices, and their names (D-0319).
+            Some(Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::CallHistory(h)),
+            })) if account == self.local.account && dec.device != self.local.device => {
+                Ok(Received::CallHistory {
+                    device: dec.device,
+                    sync: crate::calls::HistorySync::from_proto(h),
+                })
+            }
+            Some(Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::DeviceName(n)),
+            })) if account == self.local.account && dec.device != self.local.device => {
+                Ok(Received::DeviceName {
+                    device: dec.device,
+                    name: n.name.trim().to_owned(),
+                })
+            }
             Some(Body::Sync(SyncMessage {
                 kind: Some(sync_message::Kind::RequestResponse(rr)),
             })) if account == self.local.account && dec.device != self.local.device => {
@@ -2878,6 +2907,7 @@ impl<N: Net> Messenger<N> {
             songbird_proto::system::Kind::DeviceListChanged => {
                 let me = self.local.account;
                 let _ = self.devices_of(&me, true).await;
+                return Ok(Received::OwnDevicesChanged);
             }
             // A kind this version does not know: verified, then ignored.
             songbird_proto::system::Kind::Other(_) => {}

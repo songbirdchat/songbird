@@ -664,6 +664,40 @@
       "type": "Content"
     },
     {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1346a2d422b1210070707070707070707070707070707071210080808080808080808080808080808081880a0f1c2b134",
+      "message": {
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "sync": {
+          "callHistory": {
+            "clearedBeforeMs": "1800000000000",
+            "removed": [
+              "BwcHBwcHBwcHBwcHBwcHBw==",
+              "CAgICAgICAgICAgICAgICA=="
+            ]
+          }
+        },
+        "version": 1
+      },
+      "name": "sync_call_history_removed",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1346a1362110a0f526164752773205468696e6b506164",
+      "message": {
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "sync": {
+          "deviceName": {
+            "name": "Radu's ThinkPad"
+          }
+        },
+        "version": 1
+      },
+      "name": "sync_device_name",
+      "type": "Content"
+    },
+    {
       "hex": "08011a10010101010101010101010101010101012080a0f1c2b1346a755a730a100707070707070707070707070707070710021a1022222222222222222222222222222222222042424242424242424242424242424242424242424242424242424242424242423a0e526164752773204d6163426f6f6b4a100d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d5080a0f1c2b1345801",
       "message": {
         "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",

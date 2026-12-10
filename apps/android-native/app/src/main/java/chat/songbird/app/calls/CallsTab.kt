@@ -105,15 +105,16 @@ data class Direction(val icon: Icon, val word: String, val missed: Boolean)
 
 /**
  * A call another of this account's devices answered, or that moved to one, names it (D-0319):
- * "Answered on Radu's MacBook", "Moved to another device".
+ * "Answered on Radu's MacBook" while only that device knows how it went, "Incoming on Radu's
+ * MacBook" once the history across the devices says.
  */
 fun callDirection(c: CallEntry): Direction {
     val elsewhere = c.elsewhere ?: return plainDirection(c)
     val device = elsewhere.ifEmpty { "another device" }
     return when (c.direction) {
         CallDirection.INCOMING ->
-            Direction(Icon.PhoneIncoming, if (c.secs == 0u) "Answered on $device" else "Moved to $device", false)
-        CallDirection.OUTGOING -> Direction(Icon.PhoneOutgoing, "Moved to $device", false)
+            Direction(Icon.PhoneIncoming, if (c.secs == 0u) "Answered on $device" else "Incoming on $device", false)
+        CallDirection.OUTGOING -> Direction(Icon.PhoneOutgoing, "Outgoing on $device", false)
         else -> plainDirection(c)
     }
 }
@@ -123,6 +124,16 @@ private fun plainDirection(c: CallEntry): Direction = when (c.direction) {
     CallDirection.FAILED -> Direction(Icon.PhoneOff, "Couldn't connect", true)
     CallDirection.INCOMING -> Direction(Icon.PhoneIncoming, if (c.secs == 0u) "Declined" else "Incoming", false)
     CallDirection.OUTGOING -> Direction(Icon.PhoneOutgoing, if (c.secs == 0u) "No answer" else "Outgoing", false)
+}
+
+/**
+ * A row's word: for a call that connected on another device, the device alone ("Ana's iPhone",
+ * beside the arrow that says which way), so the time and length still fit; the call's page and
+ * TalkBack say "Incoming on Ana's iPhone" (D-0319).
+ */
+fun callRowWord(c: CallEntry, word: String): String {
+    val device = c.elsewhere
+    return if (!device.isNullOrEmpty() && c.secs > 0u && (c.direction == CallDirection.INCOMING || c.direction == CallDirection.OUTGOING)) device else word
 }
 
 /** "Outgoing video call", "Missed voice call"; "Voice call · Answered on Radu's MacBook". */
@@ -254,7 +265,7 @@ fun CallsTab() {
                 }
                 items(calls, key = { Id.of(it.id).hex }) { c -> SwipeRow(c) }
                 item {
-                    Footnote("Your call history is end-to-end encrypted and kept on this device.", Modifier.padding(top = 8.dp, bottom = 24.dp))
+                    Footnote("Your call history is end-to-end encrypted and synced across your devices.", Modifier.padding(top = 8.dp, bottom = 24.dp))
                 }
             }
         }
@@ -389,7 +400,7 @@ private fun CallRow(call: CallEntry) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     val tone = if (d.missed) t.destructive else t.mutedFg
                     Glyph(d.icon, 14.dp, tone)
-                    Text(d.word, style = sbStyle(SBText.Preview, if (d.missed) FontWeight.Medium else FontWeight.Normal), color = tone)
+                    Text(callRowWord(call, d.word), style = sbStyle(SBText.Preview, if (d.missed) FontWeight.Medium else FontWeight.Normal), color = tone)
                     Text(
                         if (call.secs > 0u) "· $whenText · ${callLength(call.secs)}" else "· $whenText",
                         style = sbStyle(SBText.Preview).copy(fontFeatureSettings = "tnum"),

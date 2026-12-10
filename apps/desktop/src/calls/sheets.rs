@@ -375,7 +375,7 @@ fn move_to(seen: &Seen, l: Look) -> Div {
                 })
                 .collect();
             body.child(sheet_group(rows, l)).child(sheet_note(
-                "The device you pick rings. Pick up there and the call moves without a gap.",
+                "The device you pick rings while Songbird is open or running there. Pick up there and the call moves without a gap.",
                 l,
             ))
         }

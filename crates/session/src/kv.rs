@@ -28,6 +28,14 @@ pub(crate) mod key {
     pub(crate) const LOCKED: &str = "app.locked";
     /// Names this device gave the account's devices.
     pub(crate) const DEVICE_NAMES: &str = "app.device_names";
+    /// Names the account's other devices gave themselves (D-0319), by device (hex).
+    pub(crate) const HEARD_NAMES: &str = "app.heard_device_names";
+    /// The name this device last told the others (D-0319).
+    pub(crate) const NAME_TOLD: &str = "app.device_name_told";
+    /// When the call history was last cleared, on any of this account's devices (D-0319).
+    pub(crate) const CALL_HISTORY_CLEARED: &str = "app.call_history_cleared";
+    /// Calls taken out of the history (the latest 300), so a late copy doesn't bring one back.
+    pub(crate) const CALL_HISTORY_REMOVED: &str = "app.call_history_removed";
     /// The invite codes this account made (the server keeps no per-inviter list, D-0038).
     pub(crate) const MY_INVITES: &str = "app.my_invites";
     /// The username link (PROTOCOL §4.3).

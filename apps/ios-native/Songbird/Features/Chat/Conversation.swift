@@ -1056,7 +1056,7 @@ struct CallRecord: View {
             let device = elsewhere.isEmpty ? "another device" : elsewhere
             return call.secs == 0 && call.direction == .incoming
                 ? "Answered on \(device)"
-                : "Moved to \(device) · \(callLength(call.secs))"
+                : "On \(device) · \(callLength(call.secs))"
         }
         let what: String = switch call.direction {
         case .missed: "Tap to call back"

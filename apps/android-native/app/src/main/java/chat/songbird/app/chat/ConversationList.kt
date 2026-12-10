@@ -667,9 +667,12 @@ fun CallRecord(call: CallEntry, ink: BubbleInk, onCallBack: ((Boolean) -> Unit)?
         CallDirection.OUTGOING -> "Outgoing $media call"
         CallDirection.INCOMING -> "Incoming $media call"
     }
-    // Answered on, or moved to, another of this account's devices (D-0319).
-    val elsewhere = call.elsewhere != null && (call.direction == CallDirection.INCOMING || call.direction == CallDirection.OUTGOING)
-    val detail = if (elsewhere) callDirection(call).word else when (call.direction) {
+    // On another of this account's devices: named (D-0319), as on the desktop and iPhone.
+    val device = call.elsewhere?.ifEmpty { "another device" }
+    val elsewhere = device != null && (call.direction == CallDirection.INCOMING || call.direction == CallDirection.OUTGOING)
+    val detail = if (elsewhere) {
+        if (call.direction == CallDirection.INCOMING && call.secs == 0u) "Answered on $device" else "On $device · ${callLength(call.secs)}"
+    } else when (call.direction) {
         CallDirection.MISSED -> "Tap to call back"
         CallDirection.FAILED -> "Couldn't connect"
         CallDirection.INCOMING -> if (call.secs == 0u) "Declined" else callLength(call.secs)

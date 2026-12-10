@@ -124,6 +124,115 @@ impl std::fmt::Debug for NoteCall {
     }
 }
 
+/// How a call went, as one history across this account's devices carries it (D-0319).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryOutcome {
+    /// It connected.
+    Accepted,
+    /// It rang and nobody answered.
+    Missed,
+    /// Turned down.
+    Declined,
+    /// It never connected (the server refused it, or the connection failed).
+    Failed,
+}
+
+/// A call that ended on one of this account's devices (`CallEvent` in a `CallHistorySync`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCall {
+    pub call: [u8; 16],
+    pub video: bool,
+    pub outcome: HistoryOutcome,
+    /// This account placed (or joined) it.
+    pub outgoing: bool,
+    /// When it started ringing or connecting (the sending device's clock).
+    pub started_at_ms: u64,
+    /// How long it was connected.
+    pub secs: u32,
+    /// The other person of a 1:1 call, else the group.
+    pub peer: Option<[u8; 16]>,
+    pub group: Option<[u8; 16]>,
+}
+
+/// One history across this account's devices (D-0319): calls that ended on the sending
+/// device, and calls it took out of its history.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistorySync {
+    pub calls: Vec<HistoryCall>,
+    pub removed: Vec<[u8; 16]>,
+    /// The whole history up to then was cleared (0: not).
+    pub cleared_before_ms: u64,
+}
+
+impl HistorySync {
+    /// What a validated `CallHistorySync` says; calls it can't read are left out.
+    #[must_use]
+    pub fn from_proto(h: &songbird_content::schema::CallHistorySync) -> Self {
+        use songbird_content::schema::call_event::{Kind, Outcome};
+        let id = |b: &[u8]| <[u8; 16]>::try_from(b).ok();
+        let calls = h
+            .calls
+            .iter()
+            .filter_map(|c| {
+                Some(HistoryCall {
+                    call: id(&c.call_id)?,
+                    video: Kind::try_from(c.kind).ok()? == Kind::Video,
+                    outcome: match Outcome::try_from(c.outcome).ok()? {
+                        Outcome::Accepted => HistoryOutcome::Accepted,
+                        Outcome::Missed => HistoryOutcome::Missed,
+                        Outcome::Declined => HistoryOutcome::Declined,
+                        Outcome::Cancelled => HistoryOutcome::Failed,
+                        Outcome::Unspecified => return None,
+                    },
+                    outgoing: c.outgoing,
+                    started_at_ms: c.started_at_ms,
+                    secs: c.duration_s,
+                    peer: id(&c.peer),
+                    group: id(&c.group_id),
+                })
+            })
+            .collect();
+        Self {
+            calls,
+            removed: h.removed.iter().filter_map(|r| id(r)).collect(),
+            cleared_before_ms: h.cleared_before_ms,
+        }
+    }
+
+    /// The `CallHistorySync` this is.
+    #[must_use]
+    pub fn to_proto(&self) -> songbird_content::schema::CallHistorySync {
+        use songbird_content::schema::{
+            CallEvent, CallHistorySync,
+            call_event::{Kind, Outcome},
+        };
+        CallHistorySync {
+            calls: self
+                .calls
+                .iter()
+                .map(|c| CallEvent {
+                    call_id: c.call.to_vec(),
+                    kind: if c.video { Kind::Video } else { Kind::Audio }.into(),
+                    outcome: match c.outcome {
+                        HistoryOutcome::Accepted => Outcome::Accepted,
+                        HistoryOutcome::Missed => Outcome::Missed,
+                        HistoryOutcome::Declined => Outcome::Declined,
+                        HistoryOutcome::Failed => Outcome::Cancelled,
+                    }
+                    .into(),
+                    outgoing: c.outgoing,
+                    started_at_ms: c.started_at_ms,
+                    duration_s: c.secs,
+                    peer: c.peer.map(|p| p.to_vec()).unwrap_or_default(),
+                    group_id: c.group.map(|g| g.to_vec()).unwrap_or_default(),
+                })
+                .collect(),
+            removed: self.removed.iter().map(|r| r.to_vec()).collect(),
+            cleared_before_ms: self.cleared_before_ms,
+        }
+    }
+}
+
 /// A call going on on one of this account's devices, or its end there (D-0319, the
 /// `CallLive` sync message): only ever between this account's own devices.
 #[derive(Clone, PartialEq, Eq)]
@@ -372,17 +481,41 @@ impl<N: Net> Messenger<N> {
         self.call_api("/v1/calls/join", body).await
     }
 
-    /// Tells this account's other devices about a call going on here, or that it ended here
-    /// (D-0319): sealed to each like any sync message, kept by the server at most 60 s
-    /// undelivered. It wakes nobody, except when it asks a device to pick the call up ("Move
-    /// to…", `note.move_to`): then it wakes them all, so the server can't tell which one is
-    /// asked, and only that one rings.
+    /// Tells this account's other devices about a call going on here, that it ended here, or
+    /// asks one to pick it up ("Move to…", `note.move_to`) (D-0319): sealed to each like any
+    /// sync message, to all of them, silent, kept by the server at most 60 s undelivered. Every
+    /// note looks the same to the server, so it can't tell an ask from the rest, nor which
+    /// device is asked. It wakes nobody: a push to an iPhone shows as a message there (its
+    /// extension can't read what a push is for), so the asked device rings when Songbird runs
+    /// there, or when it next connects within the minute.
     pub async fn send_call_live(&mut self, note: &CallNote) -> Result<()> {
         use songbird_content::schema::{SyncMessage, content::Body, sync_message};
         let body = Body::Sync(SyncMessage {
             kind: Some(sync_message::Kind::CallLive(note.to_proto())),
         });
-        self.send_own_with(body, note.move_to.is_some(), 60).await
+        self.send_own_expiring(body, 60).await
+    }
+
+    /// Tells this account's other devices about calls that ended here, or that this device
+    /// took calls out of its history (D-0319): one history across them. Sealed to each like
+    /// any sync message, silent; the server sees an own-device send, as for any sync.
+    pub async fn send_call_history(&mut self, sync: &HistorySync) -> Result<()> {
+        use songbird_content::schema::{SyncMessage, content::Body, sync_message};
+        self.send_own(Body::Sync(SyncMessage {
+            kind: Some(sync_message::Kind::CallHistory(sync.to_proto())),
+        }))
+        .await
+    }
+
+    /// Tells this account's other devices what this one calls itself (D-0319).
+    pub async fn send_device_name(&mut self, name: &str) -> Result<()> {
+        use songbird_content::schema::{DeviceNameSync, SyncMessage, content::Body, sync_message};
+        self.send_own(Body::Sync(SyncMessage {
+            kind: Some(sync_message::Kind::DeviceName(DeviceNameSync {
+                name: bounded_name(name),
+            })),
+        }))
+        .await
     }
 
     /// Declines a 1:1 call.

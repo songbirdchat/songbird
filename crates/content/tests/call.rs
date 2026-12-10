@@ -500,3 +500,72 @@ fn verification_codes_agree_only_on_the_same_secret() {
         EpochSecret::group([8; 32], 4).verification_code()
     );
 }
+
+fn sync(kind: sync_message::Kind) -> Content {
+    Content {
+        version: 1,
+        message_id: vec![1; 16],
+        body: Some(Body::Sync(SyncMessage { kind: Some(kind) })),
+        ..Content::default()
+    }
+}
+
+/// The call history across this account's devices (D-0319): each call names one chat, and
+/// removals are call ids.
+#[test]
+fn a_call_history_sync_is_bounded() {
+    use songbird_content::schema::{CallEvent, CallHistorySync};
+    let ev = |peer: Vec<u8>, group_id: Vec<u8>| CallEvent {
+        call_id: vec![7; 16],
+        kind: call_event::Kind::Audio.into(),
+        outcome: call_event::Outcome::Accepted.into(),
+        outgoing: false,
+        started_at_ms: 1,
+        duration_s: 61,
+        peer,
+        group_id,
+    };
+    let check = |h: CallHistorySync| validate::content(&sync(sync_message::Kind::CallHistory(h)));
+    assert!(
+        check(CallHistorySync {
+            calls: vec![ev(vec![2; 16], Vec::new()), ev(Vec::new(), vec![3; 16])],
+            removed: vec![vec![9; 16]],
+            cleared_before_ms: 5,
+        })
+        .is_ok()
+    );
+    for (peer, group) in [(Vec::new(), Vec::new()), (vec![2; 16], vec![3; 16])] {
+        assert_eq!(
+            check(CallHistorySync {
+                calls: vec![ev(peer, group)],
+                ..CallHistorySync::default()
+            })
+            .unwrap_err(),
+            Error::Invalid("call_history.calls.chat")
+        );
+    }
+    for removed in [vec![vec![9; 15]], vec![vec![9; 16]; 257]] {
+        assert_eq!(
+            check(CallHistorySync {
+                removed,
+                ..CallHistorySync::default()
+            })
+            .unwrap_err(),
+            Error::Invalid("call_history.removed")
+        );
+    }
+}
+
+/// What a device calls itself (D-0319): 1 to 64 bytes, not blank.
+#[test]
+fn a_device_name_is_bounded() {
+    use songbird_content::schema::DeviceNameSync;
+    let check =
+        |name: &str| validate::content(&sync(sync_message::Kind::DeviceName(DeviceNameSync {
+            name: name.into(),
+        })));
+    assert!(check("Radu's ThinkPad").is_ok());
+    for bad in ["", "   ", &"x".repeat(65)] {
+        assert_eq!(check(bad).unwrap_err(), Error::Invalid("device_name.name"));
+    }
+}

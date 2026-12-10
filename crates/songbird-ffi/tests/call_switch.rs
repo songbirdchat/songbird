@@ -138,6 +138,18 @@ async fn a_live_call_moves_between_this_accounts_devices_and_back() {
     assert!(landed, "ana's desktop never got her chat with ben");
     ana.core.set_device_name("Ana's iPhone");
     desk.core.set_device_name("Ana's MacBook");
+    // Each names the other before any call: the name goes to this account's devices as it's
+    // set (D-0319).
+    let mut named = false;
+    for _ in 0..30 {
+        let devices = desk.core.devices().await.unwrap();
+        if devices.iter().any(|d| !d.this_device && d.name == "Ana's iPhone") {
+            named = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(named, "the desktop never learned the phone's name");
 
     // Ben's view of the call, all along: it never ends, and Ana is never shown twice.
     let ended_at_ben = Arc::new(AtomicBool::new(false));
@@ -316,11 +328,16 @@ async fn a_live_call_moves_between_this_accounts_devices_and_back() {
             .count(),
         1
     );
-    let on_desk = until(&mut desk.core.call_history().changes(), 10, |h| {
-        h.iter().find(|r| r.id == call).cloned()
+    // One history across the devices: the phone held the call to its end, so the desktop's
+    // entry becomes the phone's, with the whole call's length (not the desktop's share).
+    let on_desk = until(&mut desk.core.call_history().changes(), 20, |h| {
+        h.iter()
+            .find(|r| r.id == call && r.secs >= on_phone.secs.saturating_sub(1))
+            .cloned()
     })
     .await;
     assert_eq!(on_desk.elsewhere.as_deref(), Some("Ana's iPhone"));
+    assert_eq!(on_desk.direction, on_phone.direction);
     assert_eq!(
         desk.core
             .call_history()
@@ -330,6 +347,141 @@ async fn a_live_call_moves_between_this_accounts_devices_and_back() {
             .count(),
         1
     );
+
+    // Clearing it on one device clears it on the other.
+    ana.core.clear_call_history(Some(vec![call])).await.unwrap();
+    until(&mut desk.core.call_history().changes(), 20, |h| {
+        (!h.iter().any(|r| r.id == call)).then_some(())
+    })
+    .await;
+    for t in tones {
+        t.abort();
+    }
+}
+
+/// A call link's call moves too (D-0319): Ana's phone made the link and is in its call with
+/// Ben; her linked desktop carries it on with the link's grant and its own keys. Ben sees Ana
+/// once throughout, never an unidentified tile for a moment (a newcomer waits for its hello),
+/// and the phone leaves by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_call_moves_in_place_with_no_one_shown_twice() {
+    let Some(stack) = servers().await else {
+        eprintln!("call_switch: no stack, skipped");
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let ep = &stack.endpoint;
+    let (mut ana, ana_media) = Phone::with_media("ana", data.path().join("ana"), ep).await;
+    let (mut desk, desk_media) =
+        Phone::with_media("ana's desktop", data.path().join("desk"), ep).await;
+    let (mut ben, ben_media) = Phone::with_media("ben", data.path().join("ben"), ep).await;
+    let suffix = format!(
+        "{:x}",
+        u32::from_le_bytes(random_key()[..4].try_into().unwrap())
+    );
+    let a = ana.register(&format!("lana{suffix}")).await;
+    ben.register(&format!("lben{suffix}")).await;
+    ana.core
+        .set_profile("Ana".into(), String::new())
+        .await
+        .unwrap();
+    ben.core
+        .set_profile("Ben".into(), String::new())
+        .await
+        .unwrap();
+    let code = desk.core.link_code().await.unwrap();
+    let (accepted, linked) = tokio::join!(desk.core.accept_link(), ana.core.link_device(code));
+    linked.unwrap();
+    let LinkStep::Linked(_) = accepted.unwrap() else {
+        panic!("the desktop wasn't linked");
+    };
+    desk.event(30, |e| (*e == CoreEvent::Published).then_some(()))
+        .await;
+    until(&mut desk.core.link().changes(), 60, |l| {
+        (*l == Link::Connected).then_some(())
+    })
+    .await;
+    ana.core.set_device_name("Ana's iPhone");
+    desk.core.set_device_name("Ana's ThinkPad");
+    let tones = [tone(&ana_media), tone(&desk_media), tone(&ben_media)];
+
+    // Ana's phone opens its link's call; Ben comes in from the lobby.
+    let link = ana
+        .core
+        .create_call_link("Standup".into(), false, true)
+        .await
+        .unwrap();
+    let call = ana.core.join_call_link(link.url.clone()).await.unwrap();
+    ana.call_until(30, |s| s.id == call && s.phase == CallPhase::Connected)
+        .await;
+    ben.core.join_call_link(link.url.clone()).await.unwrap();
+    let guest = ana
+        .call_until(30, |s| {
+            s.link.as_ref().is_some_and(|l| !l.waiting.is_empty())
+        })
+        .await
+        .link
+        .unwrap()
+        .waiting
+        .remove(0);
+    ana.core.admit(guest.handle, true).await.unwrap();
+    ben.call_until(30, |s| {
+        s.id == call && s.participants.iter().any(|p| p.account == Some(a.id))
+    })
+    .await;
+
+    // From here on, Ben's view: Ana at most once, and no one unidentified.
+    let most_anas = Arc::new(AtomicUsize::new(0));
+    let unknown = Arc::new(AtomicBool::new(false));
+    {
+        let (most, unknown) = (Arc::clone(&most_anas), Arc::clone(&unknown));
+        let mut changes = ben.core.call().changes();
+        tokio::spawn(async move {
+            while let Some(s) = changes.next().await {
+                let Some(s) = s else { continue };
+                let anas = s
+                    .participants
+                    .iter()
+                    .filter(|p| p.account == Some(a.id))
+                    .count();
+                most.fetch_max(anas, Ordering::SeqCst);
+                if s.participants.iter().any(|p| p.account.is_none()) {
+                    unknown.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+    }
+
+    // The desktop is offered the link's call and carries it on; the phone leaves by itself.
+    let offer = elsewhere_until(&desk, 30, Option::is_some).await.unwrap();
+    assert_eq!(offer.device_name, "Ana's iPhone");
+    desk.core.switch_here().await.unwrap();
+    desk.call_until(30, |s| s.id == call && s.phase == CallPhase::Connected)
+        .await;
+    let moved = ana
+        .call_until(30, |s| matches!(s.phase, CallPhase::Ended(_)))
+        .await;
+    assert_eq!(moved.phase, CallPhase::Ended(EndReason::Moved));
+    assert_eq!(moved.elsewhere.as_deref(), Some("Ana's ThinkPad"));
+    // Ben still has his call, with Ana (now her desktop) in it once.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let at_ben = ben.core.call().get().unwrap();
+    assert_eq!(at_ben.phase, CallPhase::Connected);
+    assert_eq!(
+        at_ben
+            .participants
+            .iter()
+            .filter(|p| p.account == Some(a.id))
+            .count(),
+        1
+    );
+    assert_eq!(most_anas.load(Ordering::SeqCst), 1, "ben saw ana twice");
+    assert!(
+        !unknown.load(Ordering::SeqCst),
+        "ben saw an unidentified tile while the call moved"
+    );
+    ben.core.hang_up().unwrap();
+    desk.core.hang_up().unwrap();
     for t in tones {
         t.abort();
     }

@@ -201,7 +201,7 @@ internal fun MoveToSheet(onDismiss: () -> Unit) {
                             }
                         }
                     }
-                    Footnote("The device you pick rings. Pick up there and the call moves without a gap.")
+                    Footnote("The device you pick rings while Songbird is open or running there. Pick up there and the call moves without a gap.")
                 }
             }
         }
