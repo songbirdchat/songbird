@@ -82,15 +82,30 @@ enum Notices {
 final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = NotificationRouter()
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+    // The completion-handler forms, not the async ones: Swift runs a nonisolated async delegate
+    // method on a background thread and calls UIKit's handler from there, and UIKit asserts it's
+    // on the main thread as it snapshots the app. A tapped notice aborted the app (TestFlight
+    // build 3, SIGABRT in `_performBlockAfterCATransactionCommitSynchronizes`).
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
         // The core already decided: an open, focused chat's notices never reach here.
-        [.banner, .list, .sound]
+        // UIKit's handler isn't marked Sendable, but it's made to be called on the main thread.
+        nonisolated(unsafe) let done = completionHandler
+        DispatchQueue.main.async { done([.banner, .list, .sound]) }
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let hex = response.notification.request.content.userInfo["chat"] as? String,
-              let chat = Data(hex: hex) else { return }
-        await MainActor.run { AppModel.shared.openRequest = chat }
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let chat = (response.notification.request.content.userInfo["chat"] as? String).flatMap { Data(hex: $0) }
+        nonisolated(unsafe) let done = completionHandler
+        DispatchQueue.main.async {
+            if let chat { AppModel.shared.openRequest = chat }
+            done()
+        }
     }
 }
 
