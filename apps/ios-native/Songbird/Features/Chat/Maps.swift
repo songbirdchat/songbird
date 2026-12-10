@@ -264,8 +264,11 @@ struct SongbirdMap: View {
 
     var body: some View {
         let tiles = MapTiles.shared
-        let _ = tiles.revision
         GeometryReader { geo in
+            // Read here, where the tiles are drawn: SwiftUI can update this view's body
+            // without running the reader's content again, so a map already on screen (a
+            // location bubble) stayed empty once its tiles had come.
+            let _ = tiles.revision
             let shown = drag == .zero ? center : WebMercator.moved(center, by: drag, zoom: zoom)
             let scene = tiles.scene(center: shown, zoom: zoom, size: geo.size, dark: sb.dark)
             ZStack(alignment: .bottomTrailing) {
