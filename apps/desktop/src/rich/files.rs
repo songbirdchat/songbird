@@ -18,6 +18,7 @@ use songbird_session::{MAX_FILE, MessageBody, MessageItem, OutgoingFile, blurhas
 use super::store::{FileRef, redraw, store};
 use crate::core::config::data_dir;
 use crate::core::model::core;
+use crate::design::time::now_ms;
 use crate::design::toast;
 
 /// The longest side of a photo sent at Standard quality (MSG-49).
@@ -248,6 +249,33 @@ pub fn name_of(message: &MessageItem, idx: u32) -> String {
 /// The folder files are written to for the system to open.
 fn opened_dir() -> PathBuf {
     data_dir().join("opened")
+}
+
+/// Writes images pasted into the composer where the send sheet can read them, as the files a
+/// drop would bring: in the folder [`sweep`] empties at the next launch, so no pasted picture
+/// outlives the run. Returns their paths, in the clipboard's order; an image that couldn't be
+/// written is left out.
+pub fn write_pasted(images: &[(&'static str, &[u8])]) -> Vec<PathBuf> {
+    let dir = opened_dir().join("pasted");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        log::warn!("couldn't make the pasted images' folder: {e}");
+        return Vec::new();
+    }
+    let stamp = now_ms();
+    images
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (ext, bytes))| {
+            let path = dir.join(format!("pasted-{stamp}-{idx}.{ext}"));
+            match std::fs::write(&path, bytes) {
+                Ok(()) => Some(path),
+                Err(e) => {
+                    log::warn!("couldn't keep a pasted image: {e}");
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 /// Removes what earlier runs wrote for the system to open.

@@ -33,6 +33,11 @@ pub fn send_files(chat: [u8; 16], paths: Vec<PathBuf>, window: &mut Window, cx: 
     attach::send_files(chat, paths, window, cx);
 }
 
+/// Writes images pasted into the composer to files the send sheet reads.
+pub fn write_pasted(images: &[(&'static str, &[u8])]) -> Vec<std::path::PathBuf> {
+    files::write_pasted(images)
+}
+
 /// Opens the sticker, GIF and emoji picker for `chat` at the composer's button.
 pub fn picker(
     chat: [u8; 16],

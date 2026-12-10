@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.builder.item
@@ -158,6 +159,8 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     // The draft as it was left, the cursor at its start.
     val field = remember(Id.of(chatId)) { TextFieldState(chat?.draft ?: "", TextRange.Zero) }
     var attaching by remember { mutableStateOf(false) }
+    /** Images pasted into the field, shown before they're sent. */
+    var pasted by remember { mutableStateOf<List<chat.songbird.core.FileToSend>?>(null) }
     var choosingEmoji by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<LinkPreview?>(null) }
     var focused by remember { mutableStateOf(false) }
@@ -214,6 +217,30 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         state.replyTo = null
         AppModel.scope.launch {
             AppModel.ask { it.sendText(chatId, body, to?.author, to?.id) }?.let { watch(listOf(it)) }
+            runCatching { AppModel.core?.setDraft(chatId, "") }
+        }
+    }
+
+    /** Pasted images, made ready as picked photos are (scaled, re-encoded without metadata), then shown for a look before they go. */
+    fun pastedImages(uris: List<android.net.Uri>) {
+        val hd = AppModel.settings?.hdUploads ?: false
+        scope.launch {
+            val files = uris.mapNotNull { Outgoing.photo(context, it, hd) }
+            if (files.isEmpty()) { toast("That image couldn't be read."); return@launch }
+            if (files.size < uris.size) toast("Some images couldn't be read.")
+            pasted = files
+        }
+    }
+
+    /** Sends pasted images with what's typed as their caption, which then leaves the field. */
+    fun sendPasted(files: List<chat.songbird.core.FileToSend>) {
+        val caption = text.trim()
+        field.clearText()
+        preview = null
+        stopTyping()
+        state.replyTo = null
+        AppModel.scope.launch {
+            AppModel.ask { it.sendFiles(chatId, files, caption) }?.let { watch(it) }
             runCatching { AppModel.core?.setDraft(chatId, "") }
         }
     }
@@ -423,6 +450,8 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                         focus = focus,
                         onFocus = { focused = it },
                         onSend = { send() },
+                        // While a message is being edited, as Attach is off then.
+                        onImages = if (editing == null) ({ pastedImages(it) }) else null,
                         modifier = Modifier.weight(1f),
                     )
                     CapsuleButton(Icon.Smile, "Emoji") { choosingEmoji = true }
@@ -446,6 +475,12 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         }, onDismiss = { choosingEmoji = false })
     }
     if (attaching) ComposerAttachSheet(chatId) { attaching = false }
+    pasted?.let { files ->
+        PastedPhotosSheet(files, text.trim(), onCancel = { pasted = null }) {
+            pasted = null
+            sendPasted(files)
+        }
+    }
 }
 
 /** Milliseconds since `at` (uptime). */
@@ -539,13 +574,19 @@ private fun MessageField(
     focus: FocusRequester,
     onFocus: (Boolean) -> Unit,
     onSend: () -> Unit,
+    onImages: ((List<android.net.Uri>) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val t = sb
     val pad = (CapsuleHeight - 22.dp) / 2
+    val receive = if (onImages != null) {
+        @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+        Modifier.contentReceiver { takePastedImages(it, onImages) }
+    } else Modifier
     BasicTextField(
         state = state,
         modifier = modifier
+            .then(receive)
             .focusRequester(focus)
             .onFocusChanged { onFocus(it.isFocused) }
             .onPreviewKeyEvent { e ->

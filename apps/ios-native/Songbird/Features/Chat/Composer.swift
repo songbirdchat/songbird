@@ -28,6 +28,8 @@ struct Composer: View {
     @State private var handles: [Data: String] = [:]
     /// Messages sent from here still sending: "Sent" is said once each leaves that state (SH-12).
     @State private var awaiting: Set<Data> = []
+    /// Images pasted into the field, shown before they're sent.
+    @State private var pastedPhotos: PastedPhotos?
     @Environment(\.sb) private var sb
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -91,7 +93,8 @@ struct Composer: View {
                         ink: UIColor(sb.fg),
                         muted: UIColor(sb.mutedFg),
                         tint: UIColor(sb.primary),
-                        submit: send
+                        submit: send,
+                        pasteImages: pasteHandler
                     )
                     Button { choosingEmoji = true } label: {
                         Glyph(.smile, size: 22).foregroundStyle(sb.mutedFg).frame(width: 44, height: 44)
@@ -149,10 +152,25 @@ struct Composer: View {
             EmojiSheet { text += $0 }
                 .presentationDetents([.height(300)])
         }
+        .sheet(item: $pastedPhotos) { photos in
+            PastedPhotosSheet(photos: photos, caption: text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                pastedPhotos = nil
+            } send: {
+                pastedPhotos = nil
+                sendPasted(photos.files)
+            }
+            .presentationDetents([.large])
+        }
         .sheet(isPresented: $attaching) {
             AttachSheet(chatId: chatId) { attaching = false }
                 .presentationDetents([.medium, .large])
         }
+    }
+
+    /// Where pasted images go: nowhere while a message is being edited, as Attach is off then.
+    private var pasteHandler: (([Data]) -> Void)? {
+        guard state.editing == nil else { return nil }
+        return { pasted($0) }
     }
 
     private var sendable: Bool {
@@ -254,6 +272,30 @@ struct Composer: View {
             if let sent = await model.ask({ try await $0.sendText(chat: id, text: body, replyAuthor: reply?.author, replyId: reply?.id) }) {
                 watch([sent])
             }
+            try? await model.core?.setDraft(chat: id, draft: "")
+        }
+    }
+
+    /// Pasted images, made ready as picked photos are (scaled, re-encoded without metadata),
+    /// then shown for a look before they go.
+    private func pasted(_ images: [Data]) {
+        let hd = model.settings?.hdUploads ?? false
+        let files = images.compactMap { Outgoing.photo($0, hd: hd) }
+        guard !files.isEmpty else { toast("That image couldn't be read."); return }
+        if files.count < images.count { toast("Some images couldn't be read.") }
+        pastedPhotos = PastedPhotos(files: files)
+    }
+
+    /// Sends pasted images with what's typed as their caption, which then leaves the field.
+    private func sendPasted(_ files: [FileToSend]) {
+        let caption = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = ""
+        preview = nil
+        stopTyping()
+        state.replyTo = nil
+        let id = chatId
+        Task {
+            if let sent = await model.ask({ try await $0.sendFiles(chat: id, files: files, caption: caption) }) { watch(sent) }
             try? await model.core?.setDraft(chat: id, draft: "")
         }
     }
@@ -413,6 +455,9 @@ struct ComposerField: UIViewRepresentable {
     let muted: UIColor
     let tint: UIColor
     let submit: () -> Void
+    /// Images pasted into the field (a screenshot, an image copied from an app), in the
+    /// pasteboard's order, as their bytes. A text view holds text, so they come here instead.
+    var pasteImages: (([Data]) -> Void)?
 
     static let maxLines: CGFloat = 6
     static let inset: CGFloat = 11.5
@@ -422,8 +467,9 @@ struct ComposerField: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let v = UITextView()
+        let v = PastingTextView()
         v.delegate = context.coordinator
+        v.pasteImages = pasteImages
         v.font = Self.font
         v.adjustsFontForContentSizeCategory = true
         v.backgroundColor = .clear
@@ -451,6 +497,7 @@ struct ComposerField: UIViewRepresentable {
     func updateUIView(_ v: UITextView, context: Context) {
         let c = context.coordinator
         c.parent = self
+        (v as? PastingTextView)?.pasteImages = pasteImages
         v.textColor = ink
         v.tintColor = tint
         c.placeholder?.textColor = muted
@@ -486,6 +533,41 @@ struct ComposerField: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    /// A text view whose Paste (the edit menu, or ⌘V on a keyboard) takes images too: with an
+    /// image on the pasteboard it hands the images on and inserts nothing; with text only it
+    /// pastes as any field does.
+    final class PastingTextView: UITextView {
+        var pasteImages: (([Data]) -> Void)?
+
+        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if action == #selector(paste(_:)), pasteImages != nil, UIPasteboard.general.hasImages { return true }
+            return super.canPerformAction(action, withSender: sender)
+        }
+
+        override func paste(_ sender: Any?) {
+            let board = UIPasteboard.general
+            guard let pasteImages, board.hasImages else { return super.paste(sender) }
+            let images = Self.images(on: board)
+            guard !images.isEmpty else { return super.paste(sender) }
+            pasteImages(images)
+        }
+
+        /// Each item's image as the app that copied it encoded it (a GIF stays animated), else
+        /// as PNG; at most 30, as the photo picker allows.
+        static func images(on board: UIPasteboard) -> [Data] {
+            let types = [UTType.gif, .png, .jpeg, .heic, .webP, .tiff, .image].map(\.identifier)
+            var out: [Data] = []
+            for i in 0..<board.numberOfItems where out.count < 30 {
+                let item = IndexSet(integer: i)
+                if let data = types.lazy.compactMap({ board.data(forPasteboardType: $0, inItemSet: item)?.first }).first {
+                    out.append(data)
+                }
+            }
+            if out.isEmpty { out = (board.images ?? []).prefix(30).compactMap { $0.pngData() } }
+            return out
+        }
+    }
 
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -744,6 +826,68 @@ private struct RecordingBar: View {
             .glass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
+        }
+    }
+}
+
+// MARK: - Pasted images
+
+/// Images pasted into the composer, waiting to be sent.
+struct PastedPhotos: Identifiable {
+    let id = UUID()
+    let files: [FileToSend]
+}
+
+/// A look at pasted images before they go, with the caption they'll carry: a paste is easy to
+/// make by mistake, and a sent screenshot can't be taken back from the other phone.
+struct PastedPhotosSheet: View {
+    let photos: PastedPhotos
+    let caption: String
+    let cancel: () -> Void
+    let send: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                // Centred in the space, as WhatsApp and Instagram show what's about to go;
+                // several page from one to the next.
+                TabView {
+                    ForEach(Array(photos.files.enumerated()), id: \.offset) { i, file in
+                        Group {
+                            if let image = UIImage(data: file.bytes) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .clipShape(RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+                                    .accessibilityLabel(photos.files.count == 1 ? "Pasted image" : "Pasted image \(i + 1) of \(photos.files.count)")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.horizontal, 20)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: photos.files.count > 1 ? .always : .never))
+                .indexViewStyle(.page(backgroundDisplayMode: .always))
+                .frame(maxHeight: .infinity)
+                if !caption.isEmpty {
+                    Text(caption)
+                        .sbFont(.small)
+                        .foregroundStyle(sb.mutedFg)
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                        .accessibilityLabel("Caption: \(caption)")
+                }
+            }
+            .padding(.vertical, 12)
+            .navigationTitle(photos.files.count == 1 ? "Send image" : "Send \(photos.files.count) images")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
+                ToolbarItem(placement: .confirmationAction) { Button("Send", action: send).bold() }
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui_kit::component::input::Textarea;
 use gpui_kit::{
-    AnyElement, Context, Focusable as _, FontWeight, Role, SharedString, Window, div, prelude::*,
+    AnyElement, App, ClipboardEntry, ClipboardItem, Context, ImageFormat, Focusable as _, FontWeight, Role, SharedString, Window, div, prelude::*,
     px,
 };
 use songbird_design_tokens as dt;
@@ -36,6 +36,39 @@ const DRAFT_AFTER: Duration = Duration::from_millis(1500);
 const QUIET_AFTER: Duration = Duration::from_secs(5);
 /// How many people a mention offers at once.
 const MENTION_ROWS: usize = 5;
+
+/// Images and files pasted into the composer go to the send sheet, as a drop's do, with a
+/// look before they go and a caption; text is left to the field. Returns whether it took the
+/// paste.
+fn pasted(chat: [u8; 16], item: &ClipboardItem, window: &mut Window, cx: &mut App) -> bool {
+    let mut images: Vec<(&'static str, &[u8])> = Vec::new();
+    let mut paths = Vec::new();
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::Image(image) => {
+                let ext = match image.format {
+                    ImageFormat::Png => "png",
+                    ImageFormat::Jpeg => "jpg",
+                    ImageFormat::Webp => "webp",
+                    ImageFormat::Gif => "gif",
+                    ImageFormat::Bmp => "bmp",
+                    ImageFormat::Tiff => "tiff",
+                    // Not photos the send sheet can make ready.
+                    ImageFormat::Svg | ImageFormat::Ico | ImageFormat::Pnm => continue,
+                };
+                images.push((ext, &image.bytes));
+            }
+            ClipboardEntry::ExternalPaths(copied) => paths.extend(copied.paths().iter().cloned()),
+            ClipboardEntry::String(_) => {}
+        }
+    }
+    paths.extend(crate::rich::write_pasted(&images));
+    if paths.is_empty() {
+        return false;
+    }
+    crate::rich::send_files(chat, paths, window, cx);
+    true
+}
 
 /// Whether `message` is one this account can still edit.
 pub(super) fn editable(message: &MessageItem) -> bool {
@@ -599,7 +632,11 @@ impl Conversation {
                     .child(
                         Textarea::new(&self.composer)
                             .appearance(false)
-                            .aria_label("Message"),
+                            .aria_label("Message")
+                            .on_paste(move |item, window, cx| {
+                                // While a message is being edited, as Attach is off then.
+                                !editing && pasted(id, item, window, cx)
+                            }),
                     ),
             )
             .child(icon_btn("composer-emoji", Icon::Smile, "Emoji").on_click(
