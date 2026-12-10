@@ -560,10 +560,11 @@ fn a_call_history_sync_is_bounded() {
 #[test]
 fn a_device_name_is_bounded() {
     use songbird_content::schema::DeviceNameSync;
-    let check =
-        |name: &str| validate::content(&sync(sync_message::Kind::DeviceName(DeviceNameSync {
+    let check = |name: &str| {
+        validate::content(&sync(sync_message::Kind::DeviceName(DeviceNameSync {
             name: name.into(),
-        })));
+        })))
+    };
     assert!(check("Radu's ThinkPad").is_ok());
     for bad in ["", "   ", &"x".repeat(65)] {
         assert_eq!(check(bad).unwrap_err(), Error::Invalid("device_name.name"));

@@ -43,6 +43,16 @@ pub enum Icon {
     Image,
     File,
     MapPin,
+    // A place's kind in the location sheet (D-0318).
+    PlaceBed,
+    PlaceBus,
+    PlaceCart,
+    PlaceCoffee,
+    PlaceCross,
+    PlaceLandmark,
+    PlaceNavigation,
+    PlaceTree,
+    PlaceUtensils,
     Contact,
     Poll,
     Calendar,
@@ -206,6 +216,33 @@ impl Icon {
             }
             MapPin => {
                 r#"<path d="M20 10c0 5-5.54 10.19-7.4 11.8a1 1 0 0 1-1.2 0C9.54 20.19 4 15 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>"#
+            }
+            PlaceBed => {
+                r#"<path d="M 2 4 v 16"/><path d="M 2 8 h 18 a 2 2 0 0 1 2 2 v 10"/><path d="M 2 17 h 20"/><path d="M 6 8 v 9"/>"#
+            }
+            PlaceBus => {
+                r#"<path d="M 8 6 v 6"/><path d="M 15 6 v 6"/><path d="M 2 12 h 19.6"/><path d="M 18 18 h 3 s 0.5 -1.7 0.8 -2.8 c 0.1 -0.4 0.2 -0.8 0.2 -1.2 c 0 -0.4 -0.1 -0.8 -0.2 -1.2 l -1.4 -5 C 20.1 6.8 19.1 6 18 6 H 4 a 2 2 0 0 0 -2 2 v 10 h 3"/><path d="M 5 18 A 2 2 0 1 0 9 18 A 2 2 0 1 0 5 18 Z"/><path d="M 9 18 h 5"/><path d="M 14 18 A 2 2 0 1 0 18 18 A 2 2 0 1 0 14 18 Z"/>"#
+            }
+            PlaceCart => {
+                r#"<path d="M 7 21 A 1 1 0 1 0 9 21 A 1 1 0 1 0 7 21 Z"/><path d="M 18 21 A 1 1 0 1 0 20 21 A 1 1 0 1 0 18 21 Z"/><path d="M 2.05 2.05 h 2 l 2.66 12.42 a 2 2 0 0 0 2 1.58 h 9.78 a 2 2 0 0 0 1.95 -1.57 l 1.65 -7.43 H 5.12"/>"#
+            }
+            PlaceCoffee => {
+                r#"<path d="M 10 2 v 2"/><path d="M 14 2 v 2"/><path d="M 6 2 v 2"/><path d="M 16 8 a 1 1 0 0 1 1 1 v 8 a 4 4 0 0 1 -4 4 H 7 a 4 4 0 0 1 -4 -4 V 9 a 1 1 0 0 1 1 -1 h 14 a 4 4 0 1 1 0 8 h -1"/>"#
+            }
+            PlaceCross => {
+                r#"<path d="M 4 9 a 2 2 0 0 0 -2 2 v 2 a 2 2 0 0 0 2 2 h 4 a 1 1 0 0 1 1 1 v 4 a 2 2 0 0 0 2 2 h 2 a 2 2 0 0 0 2 -2 v -4 a 1 1 0 0 1 1 -1 h 4 a 2 2 0 0 0 2 -2 v -2 a 2 2 0 0 0 -2 -2 h -4 a 1 1 0 0 1 -1 -1 V 4 a 2 2 0 0 0 -2 -2 h -2 a 2 2 0 0 0 -2 2 v 4 a 1 1 0 0 1 -1 1 Z"/>"#
+            }
+            PlaceLandmark => {
+                r#"<path d="M 10 18 v -7"/><path d="M 14 18 v -7"/><path d="M 18 18 v -7"/><path d="M 6 18 v -7"/><path d="M 3 22 h 18"/><path d="M 11.12 2.198 a 2 2 0 0 1 1.76 0.006 l 7.866 3.847 c 0.476 0.233 0.31 0.949 -0.22 0.949 H 3.474 c -0.53 0 -0.695 -0.716 -0.22 -0.949 Z"/>"#
+            }
+            PlaceNavigation => {
+                r#"<path d="M 3 11 L 22 2 L 13 21 L 11 13 Z"/>"#
+            }
+            PlaceTree => {
+                r#"<path d="M 17 14 l 3 3.3 a 1 1 0 0 1 -0.7 1.7 H 4.7 a 1 1 0 0 1 -0.7 -1.7 L 7 14 h -0.3 a 1 1 0 0 1 -0.7 -1.7 L 9 9 h -0.2 A 1 1 0 0 1 8 7.3 L 12 3 l 4 4.3 a 1 1 0 0 1 -0.8 1.7 H 15 l 3 3.3 a 1 1 0 0 1 -0.7 1.7 H 17 Z"/><path d="M 12 22 v -3"/>"#
+            }
+            PlaceUtensils => {
+                r#"<path d="M 3 2 v 7 c 0 1.1 0.9 2 2 2 h 4 a 2 2 0 0 0 2 -2 V 2"/><path d="M 7 2 v 20"/><path d="M 21 15 V 2 a 5 5 0 0 0 -5 5 v 6 c 0 1.1 0.9 2 2 2 h 3 Z m 0 0 v 7"/>"#
             }
             Contact => {
                 r#"<rect x="3" y="4" width="18" height="18" rx="2"/><circle cx="12" cy="11" r="3"/><path d="M7 21v-1a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1"/><path d="M8 2v2"/><path d="M16 2v2"/>"#

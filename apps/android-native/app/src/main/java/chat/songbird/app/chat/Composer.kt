@@ -789,7 +789,7 @@ private fun MessageEntry.composerText(): String = when (val b = body) {
     is MessageBody.Poll -> (listOf(b.question) + b.options.map { "• ${it.text}" }).joinToString("\n")
     is MessageBody.Event -> listOf(b.title, b.place).filter { it.isNotEmpty() }.joinToString(" · ")
     is MessageBody.Contact -> if (b.username.isEmpty()) b.name else "${b.name} (@${b.username})"
-    is MessageBody.Location -> "${b.label} ${b.lat}, ${b.lon}"
+    is MessageBody.Location -> b.words
     is MessageBody.Sticker -> b.emoji
     else -> ""
 }

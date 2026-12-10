@@ -485,7 +485,7 @@ private fun starPreview(m: MessageEntry): String {
         is MessageBody.Poll -> "Poll: ${b.question}"
         is MessageBody.Event -> "Event: ${b.title}"
         is MessageBody.Contact -> "Contact: ${b.name}"
-        is MessageBody.Location -> b.label.ifEmpty { "Location" }
+        is MessageBody.Location -> if (b.liveSeconds > 0u) "Live location" else b.label.ifEmpty { "Location" }
         is MessageBody.Sticker -> "${b.emoji} Sticker"
         is MessageBody.ViewOnce -> if (b.photo) "View-once photo" else "View-once video"
         MessageBody.Deleted -> "Deleted message"

@@ -34,6 +34,7 @@ mod http;
 mod kv;
 mod leaving;
 mod link;
+mod live;
 mod maps;
 mod media;
 mod net;
@@ -82,7 +83,7 @@ pub use crate::codes::{Scanned as ScannedCode, parse as parse_code, safety_code,
 pub use crate::contacts::{DEFAULT_GROUPS, Safety, SavedContact};
 pub use crate::contacts::{MAX_NAME_CHARS as MAX_CONTACT_NAME_CHARS, MAX_NOTES_CHARS};
 pub use crate::conversation::{
-    AlbumPlace, Conversation, LinkCard, MessageBody, MessageItem, PollOption, QuoteItem,
+    AlbumPlace, Conversation, LinkCard, LiveState, MessageBody, MessageItem, PollOption, QuoteItem,
     ReactionItem, Rsvp, preview,
 };
 pub use crate::conversation::{MAX_OPTIONS, MAX_PAGE, MAX_QUESTION_CHARS, MAX_TEXT_CHARS};
@@ -103,7 +104,8 @@ pub use crate::link::{
     DeviceInfo, LINK_SCHEME, LinkStep, MAX_DEVICE_NAME_CHARS, PasskeyAssertion, PasskeyChallenge,
     link_code, parse_link_code,
 };
-pub use crate::maps::{MAP_MAX_ZOOM, MapClass, MapShape};
+pub use crate::live::{HEARTBEAT_MS, LiveShare, MIN_GAP_MS, MIN_MOVE_M};
+pub use crate::maps::{MAP_MAX_ZOOM, MAX_NEARBY, MapClass, MapShape, Place, distance_m};
 pub use crate::media::{MAX_ALBUM, MAX_FILE, OutgoingFile, blurhash_of_pixels, blurhash_pixels};
 pub use crate::notify::{Notice, NoticeKind, PRIVATE_TITLE};
 pub use crate::observable::{Changes, Observable};

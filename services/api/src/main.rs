@@ -241,7 +241,10 @@ fn media(s: &ApiSettings) -> Result<Option<songbird_api::media::Media>, BoxError
         return Ok(None);
     };
     let secret = m.secret.resolve_key32()?;
-    let media = songbird_api::media::Media::new(m.budgets, m.downloads, &secret);
+    let mut media = songbird_api::media::Media::new(m.budgets, m.downloads, &secret);
+    if let Some(p) = &m.places {
+        media = media.with_places(songbird_api::places::Places::new(p.clone())?);
+    }
     let Some(g) = &m.gifs else {
         return Ok(Some(media));
     };

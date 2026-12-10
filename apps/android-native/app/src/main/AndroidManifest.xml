@@ -35,9 +35,12 @@
     <!-- Songbird works without a camera (tablets, Chromebooks): the screens say so. -->
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
-    <!-- Sharing where you are, once, when you ask (D-0174); never in the background. -->
+    <!-- Sharing where you are when you ask (D-0174): once, or as a live location for the time
+         chosen (D-0318), followed by a foreground service of type location the person started
+         in front and can stop from its notification. Never ACCESS_BACKGROUND_LOCATION. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <!-- Saving photos and videos on Android 8 and 9 (10+ uses MediaStore without it; D-0174). -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
@@ -47,6 +50,15 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- The background backup's job outlives a restart of the phone (BK-8). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- "Open in Maps" checks some app opens places before offering the chooser (Android 11+
+         shows only the apps a manifest asks about). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+    </queries>
 
     <application
         android:name=".SongbirdApplication"
@@ -175,6 +187,12 @@
             android:name=".calls.ScreenShareService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+        <!-- A live location (D-0318): follows where the phone is while a share runs, its ongoing
+             notification saying until when, with Stop sharing. -->
+        <service
+            android:name=".location.LiveLocationService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
         <activity
             android:name=".calls.CallActivity"
             android:exported="false"

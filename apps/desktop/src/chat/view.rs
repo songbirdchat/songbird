@@ -381,6 +381,7 @@ impl Conversation {
         };
         this.load_group(cx);
         this.load_pinned(cx);
+        this.tick_live(cx);
         if locked {
             this.ask_unlock(window, cx);
         } else {
@@ -913,7 +914,8 @@ impl Conversation {
             Received::Reaction { author, id, .. }
             | Received::Edited { author, id, .. }
             | Received::Deleted { author, id }
-            | Received::PollChanged { author, id } => {
+            | Received::PollChanged { author, id }
+            | Received::LiveLocation { author, id, .. } => {
                 self.refresh_one((*author, *id), cx);
                 if self.paged {
                     self.read_latest(cx);
@@ -945,6 +947,33 @@ impl Conversation {
             }
             _ => {}
         }
+    }
+
+    /// Every 30 seconds while the view is open, a live location on screen is drawn again: its
+    /// "updated 2 min ago", and its end, which passes on this clock too.
+    fn tick_live(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(crate::rich::LIVE_REFRESH)
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    let live = this.items.iter().any(|m| {
+                        matches!(
+                            m.body,
+                            songbird_session::MessageBody::Location { live: Some(_), .. }
+                        )
+                    });
+                    if live {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Someone started or stopped typing. A sign that isn't followed by another, or by their

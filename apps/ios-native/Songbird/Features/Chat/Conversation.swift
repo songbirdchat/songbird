@@ -140,6 +140,9 @@ struct ConversationScreen: View {
             } else if let first = state.pinned.first {
                 PinnedBar(message: first, count: state.pinned.count, jump: { Task { await state.reveal(first.id) } }, list: { pinnedList = true })
             }
+            if let share = LiveLocationService.shared.share(in: chatId) {
+                LiveBanner(share: share)
+            }
             MessageList(
                 state: state,
                 messages: all,
@@ -519,7 +522,7 @@ extension MessageEntry {
         case .poll(let question, let options, _, _, _): ([question] + options.map { "• \($0.text)" }).joined(separator: "\n")
         case .event(let title, _, _, _, let place, _, _, _, _): [title, place].filter { !$0.isEmpty }.joined(separator: " · ")
         case .contact(let name, _, let username): username.isEmpty ? name : "\(name) (@\(username))"
-        case .location(let label, let lat, let lon): "\(label) \(lat), \(lon)"
+        case .location(let label, let address, let lat, let lon, _, _, _, _, _): [label, address, "\(lat), \(lon)"].filter { !$0.isEmpty }.joined(separator: "\n")
         case .sticker(let emoji, _, _): emoji
         default: ""
         }

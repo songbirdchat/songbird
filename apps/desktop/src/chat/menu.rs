@@ -54,9 +54,20 @@ pub(super) fn copy_text(message: &MessageItem) -> String {
     match &message.body {
         MessageBody::Text { text, .. } => text.clone(),
         MessageBody::Image { caption, .. } | MessageBody::Video { caption, .. } => caption.clone(),
+        // A live location's words are only "Live location".
+        MessageBody::Location { live: Some(_), .. } => String::new(),
         MessageBody::Location { label, .. } => label.clone(),
         _ => String::new(),
     }
+}
+
+/// Whether `message` can be forwarded: not a view-once photo or video, nor a live location
+/// (it moves only in its own chat, as WhatsApp has it).
+fn forwardable(message: &MessageItem) -> bool {
+    !matches!(
+        message.body,
+        MessageBody::ViewOnce { .. } | MessageBody::Location { live: Some(_), .. }
+    )
 }
 
 impl Conversation {
@@ -156,7 +167,7 @@ impl Conversation {
             if !copy_text(m).is_empty() {
                 rows.push((Action::Copy, Icon::Copy, "Copy".to_owned(), false));
             }
-            if !matches!(m.body, MessageBody::ViewOnce { .. }) {
+            if forwardable(m) {
                 rows.push((Action::Forward, Icon::Forward, "Forward".to_owned(), false));
             }
             rows.push((
@@ -516,7 +527,7 @@ impl Conversation {
         let chosen: Vec<MessageItem> = self
             .chosen()
             .into_iter()
-            .filter(|m| !matches!(m.body, MessageBody::Deleted | MessageBody::ViewOnce { .. }))
+            .filter(|m| !matches!(m.body, MessageBody::Deleted) && forwardable(m))
             .collect();
         if chosen.is_empty() {
             toast::show("These messages can't be forwarded.", cx);

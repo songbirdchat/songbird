@@ -295,8 +295,12 @@ struct MessageContent: View {
                 .padding(12)
         case .contact(let name, let account, let username):
             ContactCard(name: name, account: account, username: username, ink: ink).padding(12)
-        case .location(let label, let lat, let lon):
-            LocationCard(label: label, lat: lat, lon: lon, ink: ink).padding(12)
+        case .location(let label, let address, let lat, let lon, let liveSeconds, let endsMs, let updatedMs, let accuracyM, let running):
+            if liveSeconds > 0 {
+                LiveLocationCard(m: m, lat: lat, lon: lon, endsMs: endsMs, updatedMs: updatedMs, accuracyM: accuracyM, running: running, ink: ink).padding(12)
+            } else {
+                LocationCard(label: label, address: address, lat: lat, lon: lon, ink: ink).padding(12)
+            }
         case .sticker(let emoji, _, let art):
             StickerBubble(m: m, emoji: emoji, art: art)
                 .popIn(Times.nowMs &- m.storedMs < 8_000)

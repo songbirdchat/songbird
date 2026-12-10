@@ -49,7 +49,9 @@ pub mod maps;
 pub mod media;
 pub mod messages;
 pub mod packs;
+pub mod places;
 pub mod plans;
+pub mod pmtiles;
 pub mod profiles;
 pub mod registration;
 pub mod reports;
@@ -369,6 +371,9 @@ impl App {
         }
         if path.starts_with("/v1/maps/") {
             return maps::route(self, req).await;
+        }
+        if path.starts_with("/v1/places/") {
+            return places::route(self, req).await;
         }
         if path == "/v1/family" || path.starts_with("/v1/family/") {
             return self.family(req).await;

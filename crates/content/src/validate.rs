@@ -9,9 +9,10 @@
 
 use crate::schema::{
     AttachmentPointer, CallEvent, CallLive, ChatRef, ContactCard, Content, DataMessage,
-    EventCreate, GroupUpdate, LinkPreview, LocationPin, Message, MessageRef, PollClose, PollCreate,
-    PollVote, Quote, ReceiptMessage, RequestResponse, SentTranscript, StickerRef, SyncMessage,
-    Text, content::Body, data_message::Kind as DataKind, span, sync_message::Kind as SyncKind,
+    EventCreate, GroupUpdate, LinkPreview, LiveLocation, LocationPin, Message, MessageRef,
+    PollClose, PollCreate, PollVote, Quote, ReceiptMessage, RequestResponse, SentTranscript,
+    StickerRef, SyncMessage, Text, content::Body, data_message::Kind as DataKind, span,
+    sync_message::Kind as SyncKind,
 };
 use crate::{Error, ID_LEN, KEY_LEN, MAX_CONTENT};
 
@@ -176,6 +177,7 @@ fn data(d: &DataMessage) -> R {
         }
         DataKind::TimerChange(t) => timer(t.expire_timer_s, "timer.expire_timer_s"),
         DataKind::Nudge(_) | DataKind::ChatPolicy(_) => Ok(()),
+        DataKind::LiveLocation(l) => live_location(l),
         DataKind::CallEvent(c) => call(c),
         DataKind::GroupUpdate(g) => group_update(g),
     }
@@ -318,14 +320,35 @@ fn contact(c: &ContactCard) -> R {
     c.avatar.as_ref().map_or(Ok(()), attachment)
 }
 
+/// How long a live location may be shared (D-0318): 15 minutes, an hour, 8 hours.
+pub const LIVE_DURATIONS_S: [u32; 3] = [900, 3_600, 28_800];
+/// The least precise accuracy carried, metres.
+pub const MAX_ACCURACY_M: u32 = 100_000;
+
 fn location(l: &LocationPin) -> R {
     check(
         l.latitude_e7.unsigned_abs() <= 900_000_000
             && l.longitude_e7.unsigned_abs() <= 1_800_000_000,
         "location.coordinates",
     )?;
+    check(
+        l.live_s == 0 || LIVE_DURATIONS_S.contains(&l.live_s),
+        "location.live_s",
+    )?;
+    check(l.accuracy_m <= MAX_ACCURACY_M, "location.accuracy_m")?;
     len(&l.name, 256, "location.name")?;
     len(&l.address, 1_024, "location.address")
+}
+
+fn live_location(l: &LiveLocation) -> R {
+    id(&l.target_message_id, "live_location.target_message_id")?;
+    check(
+        l.latitude_e7.unsigned_abs() <= 900_000_000
+            && l.longitude_e7.unsigned_abs() <= 1_800_000_000,
+        "live_location.coordinates",
+    )?;
+    check(l.accuracy_m <= MAX_ACCURACY_M, "live_location.accuracy_m")?;
+    check(l.counter >= 1, "live_location.counter")
 }
 
 fn sticker(s: &StickerRef) -> R {

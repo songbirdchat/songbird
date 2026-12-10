@@ -142,6 +142,15 @@ pub enum Received {
         /// Its new text.
         text: String,
     },
+    /// A live location moved or ended (D-0318).
+    LiveLocation {
+        /// Its chat.
+        chat: [u8; 16],
+        /// The sharer.
+        author: [u8; 16],
+        /// The message that started it.
+        id: [u8; 16],
+    },
     /// A message was deleted for everyone.
     Deleted {
         /// The author.
@@ -1353,6 +1362,67 @@ impl<N: Net> Messenger<N> {
         self.send_event(chat, data_message::Kind::Edit(e)).await
     }
 
+    /// This device's live locations still running: the ones it started (another device of the
+    /// account sees them too, but only the one that started a share sends its moves).
+    pub fn live_here(&self) -> Result<Vec<crate::store::LiveRow>> {
+        let me = self.local.account;
+        let here = self
+            .store
+            .secret("live_here")?
+            .map(|v| v.to_vec())
+            .unwrap_or_default();
+        let ids: Vec<[u8; 16]> = here.as_chunks::<16>().0.to_vec();
+        Ok(self
+            .store
+            .live_locations_by(&me, now_ms())?
+            .into_iter()
+            .filter(|r| ids.contains(&r.id))
+            .collect())
+    }
+
+    /// Notes that this device started live location `id` (it sends its moves).
+    pub fn mark_live_here(&self, id: &[u8; 16]) -> Result<()> {
+        let mut keep: Vec<u8> = self.live_here()?.iter().flat_map(|r| r.id).collect();
+        keep.extend_from_slice(id);
+        self.store.put_secret("live_here", &keep)
+    }
+
+    /// Moves (or, with `stop`, ends) one of this account's live locations and tells the chat
+    /// (D-0318). `Ok(false)` when the share has already ended: nothing is sent.
+    pub async fn update_live_location(
+        &mut self,
+        id: &[u8; 16],
+        lat: f64,
+        lon: f64,
+        accuracy_m: u32,
+        stop: bool,
+    ) -> Result<bool> {
+        let me = self.local.account;
+        let Some(row) = self.store.live_location(&me, id)? else {
+            return Ok(false);
+        };
+        let now = now_ms();
+        if row.ends_ms <= now {
+            return Ok(false);
+        }
+        let counter = row.counter.saturating_add(1);
+        let (lat_e7, lon_e7) = (crate::maps::e7(lat, 90.0), crate::maps::e7(lon, 180.0));
+        let accuracy_m = accuracy_m.min(songbird_content::validate::MAX_ACCURACY_M);
+        self.store
+            .update_live_location(&me, id, lat_e7, lon_e7, accuracy_m, counter, stop, now)?;
+        let l = schema::LiveLocation {
+            target_message_id: id.to_vec(),
+            latitude_e7: lat_e7,
+            longitude_e7: lon_e7,
+            accuracy_m,
+            counter,
+            stop,
+        };
+        self.send_event(&row.chat, data_message::Kind::LiveLocation(l))
+            .await?;
+        Ok(true)
+    }
+
     /// Deletes one of this account's messages for everyone.
     pub async fn delete_for_everyone(&mut self, chat: &[u8; 16], id: &[u8; 16]) -> Result<()> {
         let me = self.local.account;
@@ -1620,7 +1690,7 @@ impl<N: Net> Messenger<N> {
                 latitude_e7: crate::maps::e7(lat, 90.0),
                 longitude_e7: crate::maps::e7(lon, 180.0),
                 name: name.into(),
-                address: String::new(),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -2131,6 +2201,7 @@ impl<N: Net> Messenger<N> {
                 nothing
             }
             Some(data_message::Kind::Delete(d)) => self.apply_delete(chat, account, d),
+            Some(data_message::Kind::LiveLocation(l)) => self.apply_live(chat, account, l),
             Some(data_message::Kind::TimerChange(t)) => {
                 self.store.set_timer(chat, t.expire_timer_s)?;
                 Ok(Some(Received::TimerChanged {
@@ -2179,6 +2250,44 @@ impl<N: Net> Messenger<N> {
             // Kinds with no behaviour on this device yet are not shown as messages.
             Some(_) => nothing,
         }
+    }
+
+    /// A live location's update (see [`Self::apply_event`]): only the sharer moves their own
+    /// share, in its own chat, while it lasts; an update older than one applied changes nothing
+    /// (the store checks both).
+    fn apply_live(
+        &mut self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        l: &schema::LiveLocation,
+    ) -> Result<Option<Received>> {
+        let nothing = Ok(Some(Received::Nothing));
+        let Ok(id) = <[u8; 16]>::try_from(l.target_message_id.as_slice()) else {
+            return nothing;
+        };
+        let in_chat = self
+            .store
+            .live_location(account, &id)?
+            .is_some_and(|r| r.chat == *chat);
+        if in_chat
+            && self.store.update_live_location(
+                account,
+                &id,
+                l.latitude_e7,
+                l.longitude_e7,
+                l.accuracy_m.min(songbird_content::validate::MAX_ACCURACY_M),
+                l.counter,
+                l.stop,
+                now_ms(),
+            )?
+        {
+            return Ok(Some(Received::LiveLocation {
+                chat: *chat,
+                author: *account,
+                id,
+            }));
+        }
+        nothing
     }
 
     /// A vote or a poll's closing (see [`Self::apply_event`]).

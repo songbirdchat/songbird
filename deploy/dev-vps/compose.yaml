@@ -128,6 +128,27 @@ services:
       valkey-jobs: { condition: service_healthy }
       rustfs: { condition: service_healthy }
 
+  # Place search (D-0318): Photon on the private network only, reached by api alone. Its index
+  # (Europe) is in /opt/songbird/photon, loaded by deploy.sh's `photon` step; without it the
+  # service isn't started and search answers 503.
+  photon:
+    <<: *defaults
+    image: songbird-photon:dev
+    container_name: songbird-photon
+    profiles: [places]
+    command: [serve, -data-dir, /photon/data, -listen-ip, 0.0.0.0, -max-results, "10",
+              -max-reverse-results, "1", -query-timeout, "5", -j, "2"]
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: [/opt/songbird/photon:/photon/data]
+    mem_limit: 6g
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/2322"]
+      interval: 10s
+      retries: 60
+
   # A fixed address: its cluster link is advertised by IP and its internal link (the worker's)
   # must listen on a private one.
   delivery:

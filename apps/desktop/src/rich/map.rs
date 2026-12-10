@@ -4,28 +4,25 @@
 //!
 //! - [`still`]: a place's map in its bubble, zoom 15, its pin at the centre;
 //! - [`open_place`]: a place's map over the window, to pan and zoom around its pin;
-//! - [`open_picker`]: "Send a location": the map moves under a fixed pin.
+//! - [`moving_map`]: the map a person moves, which the location sheet (`locate.rs`) and the
+//!   live map (`live.rs`) hold, with their own marks over it ([`spot`] says where).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Font, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    Point, Role, ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div, fill, point,
-    prelude::*, px, rgb,
+    AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, Font, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Role,
+    ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div, fill, point, prelude::*,
+    px, rgb,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{MAP_MAX_ZOOM, MapClass, MapShape};
 
 use super::store::{Store, redraw, store};
-use crate::core::model::{attempt, core};
-use crate::design::parts::Spoken as _;
-#[cfg(not(target_os = "macos"))]
-use crate::design::toast;
-use crate::design::{Icon, Look, button, c, field, icon, icon_btn, look, overlay, small};
+use crate::core::model::core;
+use crate::design::{Icon, Look, button, c, icon, icon_btn, look, overlay, small};
 
 /// A tile's side in points at its own zoom.
 const TILE: f64 = 256.;
@@ -93,8 +90,11 @@ enum Slot {
 #[derive(Default)]
 pub struct Tiles {
     slots: HashMap<Key, Slot>,
-    /// Where the location picker was last left, this session.
-    last: Option<(Geo, f64)>,
+    /// Where the location sheet was last left, this session.
+    pub(super) last: Option<(Geo, f64)>,
+    /// This computer's last fix this session, with its accuracy in metres and when it came:
+    /// the live map measures how far people are from it.
+    pub(super) fix: Option<(Geo, f64, Instant)>,
 }
 
 impl Tiles {
@@ -140,6 +140,8 @@ impl Tiles {
 /// One frame of a map, ready to paint.
 struct Scene {
     dark: bool,
+    /// Drawn without colour (a live location that ended).
+    muted: bool,
     zoom: f64,
     /// How many points a tile spans at the shown zoom.
     scale: f64,
@@ -157,7 +159,7 @@ struct Scene {
     clippy::cast_sign_loss,
     reason = "tile numbers, clamped to the grid"
 )]
-fn scene(center: Geo, zoom: f64, w: f64, h: f64, dark: bool, cx: &mut App) -> Scene {
+fn scene(center: Geo, zoom: f64, w: f64, h: f64, dark: bool, muted: bool, cx: &mut App) -> Scene {
     let iz = zoom.floor().clamp(0., f64::from(MAP_MAX_ZOOM));
     let scale = TILE * 2_f64.powf(zoom - iz);
     let (x, y) = project(center, iz);
@@ -186,6 +188,7 @@ fn scene(center: Geo, zoom: f64, w: f64, h: f64, dark: bool, cx: &mut App) -> Sc
     }
     Scene {
         dark,
+        muted,
         zoom,
         scale,
         iz,
@@ -212,6 +215,73 @@ fn colour(class: MapClass, dark: bool) -> gpui_kit::Rgba {
     rgb(if dark { night } else { light })
 }
 
+/// `colour` without its hue: its luminance as grey.
+fn grey(colour: gpui_kit::Rgba) -> gpui_kit::Rgba {
+    let y = 0.299 * colour.r + 0.587 * colour.g + 0.114 * colour.b;
+    gpui_kit::Rgba {
+        r: y,
+        g: y,
+        b: y,
+        a: colour.a,
+    }
+}
+
+/// Where `p` falls, in points from the top left, in a map `w` by `h` points centred on
+/// `center` at `zoom`.
+pub(super) fn spot(center: Geo, zoom: f64, w: f64, h: f64, p: Geo) -> (f64, f64) {
+    let iz = zoom.floor().clamp(0., f64::from(MAP_MAX_ZOOM));
+    let scale = TILE * 2_f64.powf(zoom - iz);
+    let (cx, cy) = project(center, iz);
+    let (x, y) = project(p, iz);
+    ((x - cx) * scale + w / 2., (y - cy) * scale + h / 2.)
+}
+
+/// How many metres one point spans at latitude `lat` and `zoom`.
+pub(super) fn metres_per_point(lat: f64, zoom: f64) -> f64 {
+    40_075_016.686 * lat.clamp(-85., 85.).to_radians().cos() / (TILE * 2_f64.powf(zoom))
+}
+
+/// The centre and zoom that show every one of `points` in a map `w` by `h` points, with
+/// `margin` points to spare at each side; zoom 15 at most (one point, or several close
+/// together).
+pub(super) fn fit(points: &[Geo], w: f64, h: f64, margin: f64) -> Option<(Geo, f64)> {
+    let first = points.first()?;
+    let (mut lo_lat, mut hi_lat, mut lo_lon, mut hi_lon) =
+        (first.lat, first.lat, first.lon, first.lon);
+    for p in points {
+        lo_lat = lo_lat.min(p.lat);
+        hi_lat = hi_lat.max(p.lat);
+        lo_lon = lo_lon.min(p.lon);
+        hi_lon = hi_lon.max(p.lon);
+    }
+    let (x0, y0) = project(
+        Geo {
+            lat: hi_lat,
+            lon: lo_lon,
+        },
+        0.,
+    );
+    let (x1, y1) = project(
+        Geo {
+            lat: lo_lat,
+            lon: hi_lon,
+        },
+        0.,
+    );
+    let center = unproject(f64::midpoint(x0, x1), f64::midpoint(y0, y1), 0.);
+    let room_w = (w - 2. * margin).max(1.);
+    let room_h = (h - 2. * margin).max(1.);
+    let mut zoom = 15.;
+    while zoom > MIN_ZOOM {
+        let scale = TILE * 2_f64.powf(zoom);
+        if (x1 - x0) * scale <= room_w && (y1 - y0) * scale <= room_h {
+            break;
+        }
+        zoom -= 1.;
+    }
+    Some((center, zoom))
+}
+
 impl Scene {
     /// Where `p` falls in a map `w` by `h` points.
     fn place(&self, p: Geo, w: f64, h: f64) -> (f64, f64) {
@@ -222,11 +292,18 @@ impl Scene {
         )
     }
 
+    /// A class's colour in this scene.
+    fn ink(&self, class: MapClass) -> gpui_kit::Rgba {
+        let colour = colour(class, self.dark);
+        if self.muted { grey(colour) } else { colour }
+    }
+
     /// Fills first, then lines with their class's width, then place names: the most important
     /// first, none within 90 by 22 points of one already placed.
     #[allow(clippy::cast_possible_truncation, reason = "points on a screen")]
     fn paint(&self, bounds: Bounds<Pixels>, font: &Font, window: &mut Window, cx: &mut App) {
         let ground = rgb(if self.dark { 0x001B_1B1F } else { 0x00F3_EFE8 });
+        let ground = if self.muted { grey(ground) } else { ground };
         window.paint_quad(fill(bounds, ground));
         let (w, h) = (f64::from(bounds.size.width), f64::from(bounds.size.height));
         let (left, top) = (f64::from(bounds.origin.x), f64::from(bounds.origin.y));
@@ -300,14 +377,14 @@ impl Scene {
                         any = true;
                     }
                     if any && let Ok(path) = path.build() {
-                        window.paint_path(path, colour(shape.class, self.dark));
+                        window.paint_path(path, self.ink(shape.class));
                     }
                 }
             }
         }
         labels.sort_by_key(|l| (l.0, l.1));
         let mut placed: Vec<(f64, f64)> = Vec::new();
-        let ink: gpui_kit::Hsla = colour(MapClass::Place, self.dark).into();
+        let ink: gpui_kit::Hsla = self.ink(MapClass::Place).into();
         for (_, _, text, x, y) in labels {
             if placed
                 .iter()
@@ -335,20 +412,25 @@ impl Scene {
     }
 }
 
-/// A map `w` by `h` points centred on `center` at `zoom`, with `pin` marked when it is on it.
-/// Decorative by itself: what holds it says what it is.
+/// A map `w` by `h` points centred on `center` at `zoom`, with `pin` marked when it is on it,
+/// without colour when `muted`. Decorative by itself: what holds it says what it is.
 #[allow(clippy::cast_possible_truncation, reason = "points on a screen")]
-fn map(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "where, how near, how big, its pin, and how it looks: each distinct"
+)]
+pub(super) fn map(
     center: Geo,
     zoom: f64,
     w: f32,
     h: f32,
     pin: Option<Geo>,
+    muted: bool,
     l: Look,
     cx: &mut App,
 ) -> gpui_kit::Div {
     let dark = l.mode == dt::Mode::Dark;
-    let scene = scene(center, zoom, f64::from(w), f64::from(h), dark, cx);
+    let scene = scene(center, zoom, f64::from(w), f64::from(h), dark, muted, cx);
     let pin = pin.map(|p| scene.place(p, f64::from(w), f64::from(h)));
     let painted = canvas(
         |_, _, _| {},
@@ -411,7 +493,7 @@ fn pin_mark(x: f32, y: f32, l: Look) -> gpui_kit::Div {
 
 /// A place's still map (MSG-37): zoom 15, its pin at the centre.
 pub fn still(place: Geo, w: f32, h: f32, l: Look, cx: &mut App) -> gpui_kit::Div {
-    map(place, 15., w, h, Some(place), l, cx)
+    map(place, 15., w, h, Some(place), false, l, cx)
 }
 
 /// What the map's keys and wheel do to a centre and a zoom; answers whether it took the key.
@@ -431,16 +513,16 @@ fn key_moves(key: &str, center: &mut Geo, zoom: &mut f64) -> bool {
 
 /// A map a person moves: drag it, turn the wheel, or with the keyboard on it use the arrows
 /// and plus and minus.
-struct Moving {
-    center: Geo,
-    zoom: f64,
+pub(super) struct Moving {
+    pub(super) center: Geo,
+    pub(super) zoom: f64,
     /// Where a drag began, and the centre then.
-    drag: Option<(Point<Pixels>, Geo)>,
-    focus: FocusHandle,
+    pub(super) drag: Option<(Point<Pixels>, Geo)>,
+    pub(super) focus: FocusHandle,
 }
 
 impl Moving {
-    fn new(center: Geo, zoom: f64, cx: &mut App) -> Self {
+    pub(super) fn new(center: Geo, zoom: f64, cx: &mut App) -> Self {
         Self {
             center,
             zoom,
@@ -459,7 +541,7 @@ impl Moving {
     clippy::too_many_arguments,
     reason = "the map's width, height, pin and name, and its view's state: each distinct"
 )]
-fn moving_map<V: 'static>(
+pub(super) fn moving_map<V: 'static>(
     w: f32,
     h: f32,
     pin: Option<Geo>,
@@ -469,7 +551,7 @@ fn moving_map<V: 'static>(
     l: Look,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let picture = map(state.center, state.zoom, w, h, pin, l, cx);
+    let picture = map(state.center, state.zoom, w, h, pin, false, l, cx);
     div()
         .id("map")
         .role(Role::Group)
@@ -557,7 +639,7 @@ fn moving_map<V: 'static>(
 }
 
 /// The size a map gets in a sheet `sheet_w` wide in this window.
-fn map_size(sheet_w: f32, window: &Window) -> (f32, f32) {
+pub(super) fn map_size(sheet_w: f32, window: &Window) -> (f32, f32) {
     let viewport = window.viewport_size();
     let w = (sheet_w.min(f32::from(viewport.width) - 48.) - 32.).max(200.);
     let h = (f32::from(viewport.height) - 330.).clamp(180., 420.);
@@ -565,7 +647,7 @@ fn map_size(sheet_w: f32, window: &Window) -> (f32, f32) {
 }
 
 /// The width of the sheets that hold a map.
-const SHEET_W: f32 = 640.;
+pub(super) const SHEET_W: f32 = 640.;
 
 /// A place's map over the window (MSG-98, GAP-19).
 struct PlaceMap {
@@ -651,57 +733,8 @@ impl Render for PlaceMap {
     }
 }
 
-/// "Send a location" (MSG-53): the person moves the map under a fixed pin, then sends that
-/// place.
-struct Picker {
-    chat: [u8; 16],
-    moving: Moving,
-    /// Coordinates typed to go to.
-    typed: Entity<InputState>,
-    problem: Option<SharedString>,
-    /// A fix is being asked of the system (not offered on macOS, see `locate`).
-    #[cfg_attr(
-        target_os = "macos",
-        expect(dead_code, reason = "no one-shot location on macOS yet")
-    )]
-    locating: bool,
-}
-
-/// Opens "Send a location" for `chat`.
-pub fn open_picker(chat: [u8; 16], window: &mut Window, cx: &mut App) {
-    // Where the map was last left, this session; else the middle of Europe at country scale.
-    let (center, zoom) = store(cx)
-        .read(cx)
-        .tiles
-        .last
-        .unwrap_or((Geo { lat: 48., lon: 12. }, 5.));
-    let view = cx.new(|cx| {
-        let typed = cx.new(|cx| InputState::new(window, cx).placeholder("48.2082, 16.3738"));
-        cx.subscribe_in(
-            &typed,
-            window,
-            |this: &mut Picker, _, event: &InputEvent, _, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.go(cx);
-                }
-            },
-        )
-        .detach();
-        Picker {
-            chat,
-            moving: Moving::new(center, zoom, cx),
-            typed,
-            problem: None,
-            locating: false,
-        }
-    });
-    let focus = view.read(cx).moving.focus.clone();
-    overlay::sheet_wide("Send a location", view.into(), SHEET_W, window, cx);
-    window.focus(&focus, cx);
-}
-
 /// "48.2082, 16.3738" (or with a space or a semicolon between) as a place.
-fn typed_place(text: &str) -> Option<Geo> {
+pub(super) fn typed_place(text: &str) -> Option<Geo> {
     let mut parts = text.split([',', ';', ' ']).filter(|p| !p.trim().is_empty());
     let lat: f64 = parts.next()?.trim().parse().ok()?;
     let lon: f64 = parts.next()?.trim().parse().ok()?;
@@ -709,133 +742,6 @@ fn typed_place(text: &str) -> Option<Geo> {
         return None;
     }
     Some(Geo { lat, lon })
-}
-
-impl Picker {
-    fn go(&mut self, cx: &mut Context<Self>) {
-        let text = self.typed.read(cx).value().to_string();
-        match typed_place(&text) {
-            Some(place) => {
-                self.moving.center = place;
-                self.moving.zoom = self.moving.zoom.max(14.);
-                self.problem = None;
-            }
-            None => {
-                self.problem =
-                    Some("Write a latitude and a longitude, like 48.2082, 16.3738.".into());
-            }
-        }
-        cx.notify();
-    }
-
-    /// Centres the map on where this computer is: one fix, asked of the system.
-    #[cfg(not(target_os = "macos"))]
-    fn locate(&mut self, cx: &mut Context<Self>) {
-        self.locating = true;
-        cx.notify();
-        let (tell, told) = tokio::sync::oneshot::channel();
-        songbird_device::location::current(Box::new(move |found| {
-            let _gone = tell.send(found);
-        }));
-        cx.spawn(async move |this, cx| {
-            let found = told.await;
-            let _gone = this.update(cx, |this, cx| {
-                this.locating = false;
-                match found {
-                    Ok(Ok(position)) => {
-                        this.moving.center = Geo { lat: position.latitude, lon: position.longitude };
-                        this.moving.zoom = 16.;
-                    }
-                    Ok(Err(songbird_device::location::Failure::Denied)) => toast::show(
-                        "Songbird isn't allowed to use your location. Allow it in your device's settings.",
-                        cx,
-                    ),
-                    _ => toast::show("Your location isn't available right now. Move the map instead.", cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (chat, at, zoom) = (self.chat, self.moving.center, self.moving.zoom);
-        store(cx).update(cx, |s, _| s.tiles.last = Some((at, zoom)));
-        overlay::close_sheet(window, cx);
-        let name = format!("{:.5}, {:.5}", at.lat, at.lon);
-        attempt(cx, "Couldn't send the location", move |core| async move {
-            core.send_location(chat, at.lat, at.lon, name).await
-        });
-    }
-}
-
-impl Render for Picker {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = look(window, cx);
-        let (w, h) = map_size(SHEET_W, window);
-        let at = self.moving.center;
-        let label = format!("Map. The pin is at {:.5}, {:.5}", at.lat, at.lon);
-        let map = moving_map(
-            w,
-            h,
-            None,
-            &label,
-            |v: &mut Self| &mut v.moving,
-            &self.moving,
-            l,
-            cx,
-        );
-        // The pin stays in the middle; the map moves under it.
-        let fixed = div()
-            .absolute()
-            .left(px(w / 2. - 17.))
-            .top(px(h / 2. - 34.))
-            .child(icon(Icon::MapPin, 34., l.p.primary));
-        let mut actions = div().flex().items_center().gap_2();
-        #[cfg(not(target_os = "macos"))]
-        {
-            actions = actions.child(
-                button("location-mine", "Use my location")
-                    .disabled(self.locating)
-                    .on_click(cx.listener(|this, _, _, cx| this.locate(cx))),
-            );
-        }
-        actions = actions.child(div().flex_1()).child(
-            button("location-send", "Send this location")
-                .primary()
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-        );
-        div()
-            .px_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().relative().child(map).child(fixed))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(field(&self.typed, "Go to coordinates: latitude, longitude", l).flex_1())
-                    .child(
-                        button("location-go", "Go")
-                            .on_click(cx.listener(|this, _, _, cx| this.go(cx))),
-                    ),
-            )
-            .children(self.problem.clone().map(|problem| {
-                div()
-                    .id("location-problem")
-                    .spoken(problem.clone())
-                    .text_size(px(dt::font::SMALL))
-                    .text_color(c(l.p.destructive))
-                    .child(problem)
-            }))
-            .child(small(
-                "Move the map so the pin marks the place. Only the people in this chat see it.",
-                l,
-            ))
-            .child(actions)
-    }
 }
 
 #[cfg(test)]
@@ -875,6 +781,55 @@ mod tests {
             3.,
         );
         assert!(edge.lon >= -180.);
+    }
+
+    #[test]
+    fn a_spot_is_placed_around_the_centre() {
+        let centre = Geo {
+            lat: 44.4268,
+            lon: 26.1025,
+        };
+        let (x, y) = spot(centre, 15., 300., 200., centre);
+        assert!((x - 150.).abs() < 1e-6 && (y - 100.).abs() < 1e-6);
+        let (east, _) = spot(
+            centre,
+            15.,
+            300.,
+            200.,
+            Geo {
+                lat: 44.4268,
+                lon: 26.11,
+            },
+        );
+        assert!(east > 150., "east is to the right");
+        // About 3.4 m a point at zoom 15 in Bucharest.
+        let m = metres_per_point(44.4268, 15.);
+        assert!((3.0..4.0).contains(&m), "{m}");
+    }
+
+    #[test]
+    fn fitting_shows_every_point() {
+        assert_eq!(fit(&[], 400., 300., 40.), None);
+        let one = Geo {
+            lat: 44.4268,
+            lon: 26.1025,
+        };
+        let (centre, zoom) = fit(&[one], 400., 300., 40.).expect("one point");
+        assert!((centre.lat - one.lat).abs() < 1e-9 && (centre.lon - one.lon).abs() < 1e-9);
+        assert!((zoom - 15.).abs() < f64::EPSILON);
+        let two = Geo {
+            lat: 44.45,
+            lon: 26.15,
+        };
+        let (centre, zoom) = fit(&[one, two], 400., 300., 40.).expect("two points");
+        assert!((11. ..15.).contains(&zoom), "{zoom}");
+        for p in [one, two] {
+            let (x, y) = spot(centre, zoom, 400., 300., p);
+            assert!(
+                (40. ..=360.).contains(&x) && (40. ..=260.).contains(&y),
+                "{x}, {y}"
+            );
+        }
     }
 
     #[test]

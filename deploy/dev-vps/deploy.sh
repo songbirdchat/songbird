@@ -7,6 +7,9 @@
 # and never leave it. Push providers' credentials are the exception, sent only when given:
 #   SONGBIRD_APNS_KEY=<.p8> SONGBIRD_APNS_KEY_ID=… SONGBIRD_APNS_TEAM_ID=… [SONGBIRD_APNS_BUNDLE_ID=chat.songbird.app]
 #   [SONGBIRD_APNS_SANDBOX=true]   SONGBIRD_FCM_SERVICE_ACCOUNT=<.json>
+# Maps and places (D-0318), after the first `up`, each once and then about yearly:
+#   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> maps <archive.pmtiles on the server>
+#   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> photon   # Europe's search index, ~32 GB down
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 target=${1:?ssh target}; domain=${2:?domain}; ip=${3:?ipv4}; cmd=${4:-up}
@@ -30,8 +33,41 @@ invite)
      --confirm songbird/songbird --audit-log /var/lib/songbird-admin/audit.jsonl"
   exit 0 ;;
 status)
-  r "$compose ps --format 'table {{.Name}}\t{{.Status}}'"
+  r "$compose --profile places ps --format 'table {{.Name}}\t{{.Status}}'"
   r "$ready; ready api 9102; ready delivery 9101; ready calls 9105; ready worker 9104; ready push 9103; ready billing 9107"
+  exit 0 ;;
+maps)
+  # Loads a PMTiles archive (built as docs/RUNBOOKS/maps.md says) into RustFS as one object;
+  # the api serves it within ten minutes, no restart.
+  archive=${5:?the .pmtiles archive, a path on the server}
+  r "cd $remote/src && DOCKER_BUILDKIT=1 docker build -q -f deploy/docker/Dockerfile \
+     --build-arg BIN=songbird-maps-import -t songbird-maps-import:dev ." >/dev/null
+  r "set -a; . $remote/secrets/env; set +a
+     docker run --rm --network songbird_songbird --user 65532:65532 \
+       -e SONGBIRD_S3_ACCESS_KEY=\"\$RUSTFS_ACCESS_KEY\" -e SONGBIRD_S3_SECRET_KEY=\"\$RUSTFS_SECRET_KEY\" \
+       -v \"$archive\":/tiles.pmtiles:ro songbird-maps-import:dev \
+       --pmtiles /tiles.pmtiles --s3 rustfs:9000 --bucket songbird-attachments"
+  exit 0 ;;
+photon)
+  # GraphHopper's Photon 1.x database for Europe (OpenStreetMap, ODbL), streamed and unpacked
+  # (no archive kept on disk), checked against its published MD5 by a second read of the
+  # stream; then the service starts.
+  r "cd $remote/deploy && docker build -q -t songbird-photon:dev photon" >/dev/null
+  r "set -eu
+     url=https://download1.graphhopper.com/public/europe/photon-db-europe-1.0-latest.tar.bz2
+     want=\$(curl -fsSL \$url.md5 | cut -d' ' -f1)
+     rm -rf $remote/photon.new && install -d -m 0755 $remote/photon.new
+     curl -fsSL --retry 5 \$url | tee >(md5sum | cut -d' ' -f1 > $remote/photon.new.md5) \
+       | bzip2 -dc | tar -x -C $remote/photon.new
+     for _ in \$(seq 1 120); do [ -s $remote/photon.new.md5 ] && break; sleep 1; done
+     got=\$(cat $remote/photon.new.md5); rm -f $remote/photon.new.md5
+     [ \"\$got\" = \"\$want\" ] || { echo \"photon: MD5 \$got, want \$want\" >&2; rm -rf $remote/photon.new; exit 1; }
+     [ -d $remote/photon.new/photon_data ] || { echo 'photon: no photon_data in the archive' >&2; exit 1; }
+     chown -R 65532:65532 $remote/photon.new
+     $compose --profile places stop photon 2>/dev/null || true
+     rm -rf $remote/photon && mv $remote/photon.new $remote/photon
+     echo '  photon index loaded'"
+  r "$compose --profile places up -d --wait photon"
   exit 0 ;;
 up) ;;
 *) echo "unknown command $cmd" >&2; exit 1 ;;
@@ -46,6 +82,8 @@ rsync -az --delete --exclude target --exclude .git --exclude '.env*' --exclude /
 rsync -az deploy/dev-vps/ deploy/compose/iggy-seccomp.json "$target:$remote/deploy/"
 
 echo "== images (built on the server)"
+r "cd $remote/deploy && docker build -q -t songbird-photon:dev photon" >/dev/null
+echo "  songbird-photon:dev"
 for bin in songbird-api songbird-delivery songbird-calls songbird-worker songbird-push \
            songbird-billing songbird-proxy songbird-admin; do
   r "cd $remote/src && DOCKER_BUILDKIT=1 docker build -q -f deploy/docker/Dockerfile \
@@ -112,4 +150,6 @@ r "$compose up -d --force-recreate api && $ready && ready api 9102"
 r "$compose up -d --force-recreate delivery && $ready && ready delivery 9101"
 r "$compose up -d --force-recreate --remove-orphans calls worker push billing content livekit \
    && $ready && ready calls 9105 && ready worker 9104 && ready push 9103 && ready billing 9107"
+# Place search runs once its index is loaded (the `photon` command).
+r "[ -d $remote/photon ] && $compose --profile places up -d --wait photon || echo '  photon: no index yet'"
 r "$compose ps --format 'table {{.Name}}\t{{.Status}}'"

@@ -57,6 +57,15 @@ vec("contact_location_sticker_preview", data("message", {
     "sticker": {"packId": b(0x05, 16), "packKey": b(0x06, 32), "stickerId": 7,
                 "emoji": "\U0001F426"},
     "previews": [{"url": "https://example.org", "title": "Example"}]}))
+vec("live_location_start", data("message", {
+    "location": {"latitudeE7": 444268000, "longitudeE7": 261025000, "liveS": 3600,
+                 "accuracyM": 12}}, groupId=b(0x99, 16)))
+vec("live_location_update", data("liveLocation", {
+    "targetMessageId": b(0x33, 16), "latitudeE7": 444270500, "longitudeE7": 261031000,
+    "accuracyM": 8, "counter": 4}, groupId=b(0x99, 16)))
+vec("live_location_stop", data("liveLocation", {
+    "targetMessageId": b(0x33, 16), "latitudeE7": 444270500, "longitudeE7": 261031000,
+    "counter": 5, "stop": True}))
 vec("poll", data("message", {"poll": {
     "question": "Lunch?", "options": ["Pizza", "Sushi", "Salad"], "multipleChoice": True}}))
 vec("poll_vote", data("pollVote", {"poll": ref(0x22, 0x33), "options": [0, 2], "counter": "3"}))

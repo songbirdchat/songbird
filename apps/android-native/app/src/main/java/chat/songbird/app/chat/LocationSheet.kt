@@ -1,0 +1,414 @@
+package chat.songbird.app.chat
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.location.Location
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import chat.songbird.app.R
+import chat.songbird.app.core.AppModel
+import chat.songbird.app.location.LiveLocation
+import chat.songbird.core.FoundPlace
+import chat.songbird.design.Icon
+import chat.songbird.design.RadioRow
+import chat.songbird.design.SBButton
+import chat.songbird.design.SBRow
+import chat.songbird.design.SBSearchField
+import chat.songbird.design.SBText
+import chat.songbird.design.SectionTitle
+import chat.songbird.design.Spinner
+import chat.songbird.design.sb
+import chat.songbird.design.sbStyle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+// The location sheet (D-0318, MSG-53), as WhatsApp has it: search places, a map on this device's
+// fix ("you" and, once moved, a centre pin), Share live location, Send your current location,
+// Send this location (the pinned point, named from the map's tiles), and the places nearby.
+// Nearby places and names come from the map tiles on the device; only a search asks Songbird's
+// own geocoder, with the area rounded to ~10 km by the core.
+
+/** Where the sheet's map was last left, this session; else the middle of Europe at country scale. */
+private var lastPlace = GeoPoint(48.0, 12.0) to 5.0
+
+/** Where the device's location stands for the sheet. */
+private enum class Fix { Finding, Found, NotAllowed, SwitchedOff }
+
+/** A point counts as the fix within this many metres (the map moved off it otherwise). */
+private const val ON_FIX_METERS = 15.0
+
+@Composable
+internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Unit) {
+    val t = sb
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var allowed by remember { mutableStateOf(LocationFix.allowed(context)) }
+    var asked by remember { mutableStateOf(false) }
+    var switchedOff by remember { mutableStateOf(false) }
+    var fix by remember { mutableStateOf<Location?>(null) }
+
+    var center by remember { mutableStateOf(lastPlace.first) }
+    var zoom by remember { mutableDoubleStateOf(lastPlace.second) }
+    /** The person moved the map themselves (it stops following the fix). */
+    var moved by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<FoundPlace>?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var searchFailed by remember { mutableStateOf(false) }
+    var nearby by remember { mutableStateOf<List<FoundPlace>?>(null) }
+    var nearbyFailed by remember { mutableStateOf(false) }
+    var described by remember { mutableStateOf<Pair<GeoPoint, String>?>(null) }
+
+    var choosingLive by remember { mutableStateOf(false) }
+    var liveSeconds by remember { mutableStateOf(3_600u) }
+    var startingLive by remember { mutableStateOf(false) }
+
+    val kept by rememberUpdatedState(center to zoom)
+    DisposableEffect(Unit) { onDispose { lastPlace = kept } }
+
+    val here = fix?.let { GeoPoint(it.latitude, it.longitude) }
+    val state = when {
+        !allowed -> if (asked) Fix.NotAllowed else Fix.Finding
+        switchedOff -> Fix.SwitchedOff
+        here == null -> Fix.Finding
+        else -> Fix.Found
+    }
+    /** The map shows somewhere other than the fix: the pinned point can be sent. */
+    val offFix = here == null && (moved || state != Fix.Finding) ||
+        here != null && moved && WebMercator.distance(center, here) > ON_FIX_METERS
+
+    // "When in use", asked the moment the sheet opens (precise or approximate, as they choose).
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        asked = true
+        allowed = granted.values.any { it } || LocationFix.allowed(context)
+    }
+    LaunchedEffect(Unit) { if (!allowed) ask.launch(LocationFix.permissions) }
+    // Allowed later in the settings, or location switched on there: picked up on return.
+    LaunchedEffect(allowed, switchedOff) {
+        while (!allowed || switchedOff) {
+            delay(1_000)
+            if (!allowed && LocationFix.allowed(context)) allowed = true
+            if (switchedOff && LocationFix.switchedOn(context)) switchedOff = false
+        }
+    }
+    // Follows the fix while the sheet is open, the better fix kept; the map follows it until moved.
+    DisposableEffect(allowed, switchedOff) {
+        val watch = if (allowed && !switchedOff) LocationWatch(context, 2_000L, 0f) { f ->
+            if (!LocationFix.better(f, fix)) return@LocationWatch
+            fix = f
+            val p = GeoPoint(f.latitude, f.longitude)
+            if (!moved && (zoom < 15.0 || WebMercator.distance(center, p) > 25.0)) {
+                center = p
+                zoom = maxOf(zoom, 16.0)
+            }
+        } else null
+        if (watch != null && !watch.start()) switchedOff = !LocationFix.switchedOn(context)
+        onDispose { watch?.stop() }
+    }
+
+    // Search (at least 2 characters, ~350 ms after the last one typed), near the fix if known.
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.length < 2) {
+            results = null
+            searching = false
+            return@LaunchedEffect
+        }
+        delay(350)
+        searching = true
+        searchFailed = false
+        val core = AppModel.core
+        val near = here ?: if (moved && zoom >= 8) center else null
+        val lang = Locale.getDefault().language.take(2).ifEmpty { "en" }
+        val found = runCatching {
+            core?.searchPlaces(q, near != null, near?.lat ?: 0.0, near?.lon ?: 0.0, lang)
+        }.getOrNull()
+        searchFailed = found == null
+        results = found.orEmpty()
+        searching = false
+    }
+    // The places near the map's centre, from the tiles, once the map settles.
+    val known = here != null || moved
+    LaunchedEffect(center, known) {
+        if (!known) return@LaunchedEffect
+        delay(350)
+        nearbyFailed = false
+        val at = center
+        val found = runCatching { AppModel.core?.nearbyPlaces(at.lat, at.lon) }.getOrNull()
+        nearbyFailed = found == null
+        nearby = found.orEmpty()
+    }
+    // The pinned point's name, once the map settles off the fix.
+    LaunchedEffect(center, offFix) {
+        if (!offFix) return@LaunchedEffect
+        delay(400)
+        val at = center
+        val name = runCatching { AppModel.core?.describePlace(at.lat, at.lon) }.getOrNull() ?: ""
+        described = at to name
+    }
+
+    fun sendPlace(p: FoundPlace) {
+        done()
+        AppModel.launch { it.sendLocation(chatId, p.lat, p.lon, p.name, p.detail) }
+    }
+
+    /** A point: named from the map's tiles ("" when they name nothing near). */
+    fun sendPoint(at: GeoPoint, name: String?) {
+        done()
+        AppModel.launch { core ->
+            val label = name ?: runCatching { core.describePlace(at.lat, at.lon) }.getOrDefault("")
+            core.sendLocation(chatId, at.lat, at.lon, label, "")
+        }
+    }
+
+    /** A row needing the location while it's off: ask again, or the settings once Android won't. */
+    fun turnOn() {
+        when (state) {
+            Fix.NotAllowed -> if (asked) LocationFix.openSettings(context) else ask.launch(LocationFix.permissions)
+            Fix.SwitchedOff -> LocationFix.openLocationSettings(context)
+            else -> {}
+        }
+    }
+
+    fun startLive() {
+        val f = fix ?: return
+        startingLive = true
+        scope.launch {
+            val ok = LiveLocation.start(context, chatId, f.latitude, f.longitude, if (f.hasAccuracy()) f.accuracy else 0f, liveSeconds)
+            startingLive = false
+            if (ok) done()
+        }
+    }
+    // Android 13+: the live location's notification (with Stop) needs notifications allowed; asked
+    // as it starts. Declined, it still starts: the notification is then in the drawer only.
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { startLive() }
+
+    BackHandler(choosingLive) { choosingLive = false }
+
+    Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
+        ComposerTopBar(
+            if (choosingLive) "Share live location" else "Send a location",
+            onBack = if (choosingLive) ({ choosingLive = false }) else onBack,
+            insets = WindowInsets(0),
+        )
+        if (choosingLive) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Only people in this chat see where you are. Updates stop at the end.",
+                    style = sbStyle(SBText.Small),
+                    color = t.mutedFg,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                for ((secs, title) in LiveLocation.lengths) RadioRow(title, liveSeconds == secs, { liveSeconds = secs })
+                SBButton(
+                    "Share",
+                    {
+                        val needs = Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        if (needs) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else startLive()
+                    },
+                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    busy = startingLive,
+                    enabled = fix != null,
+                )
+            }
+            return@Column
+        }
+        SBSearchField(query, { query = it }, "Search places", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        val list = results
+        if (query.trim().length >= 2) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                when {
+                    list == null || searching && list.isEmpty() -> item { Waiting() }
+                    searchFailed -> item { Note("Songbird couldn't search right now. Check your connection and try again.") }
+                    list.isEmpty() -> item { Note("No places found for “${query.trim()}”.") }
+                    else -> items(list, key = { "${it.lat},${it.lon},${it.name}" }) { p ->
+                        PlaceRow(p, here?.let { WebMercator.distance(it, GeoPoint(p.lat, p.lon)) }) { sendPlace(p) }
+                    }
+                }
+            }
+            return@Column
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            val mapHeight = maxHeight * 0.45f
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(mapHeight).clip(t.controlShape)) {
+                    SongbirdMap(
+                        center, zoom, Modifier.fillMaxSize(), interactive = true,
+                        onCenter = { center = it; moved = true },
+                        onZoom = { zoom = it },
+                        onMoving = { dragging = it },
+                        overlay = { view ->
+                            here?.let { p ->
+                                val (x, y) = view.at(p)
+                                val accuracy = fix?.takeIf { it.hasAccuracy() }?.accuracy?.toDouble() ?: 0.0
+                                YouDot(x, y, accuracy / view.metersPerDp)
+                            }
+                            if (dragging || offFix) PinMark(view.width / 2, view.height / 2)
+                        },
+                    )
+                    if (here != null && moved) {
+                        Box(
+                            Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 14.dp).size(40.dp)
+                                .shadow(3.dp, CircleShape).clip(CircleShape).background(t.card)
+                                .clickable(role = Role.Button) {
+                                    center = here
+                                    zoom = maxOf(zoom, 16.0)
+                                    moved = false
+                                }
+                                .semantics { contentDescription = "Back to your location" },
+                            contentAlignment = Alignment.Center,
+                        ) { DrawableGlyph(R.drawable.sb_icon_place_navigation, 18.dp, t.link) }
+                    }
+                }
+                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                    item {
+                        ActionRow(
+                            "Share live location",
+                            when (state) {
+                                Fix.NotAllowed -> "Location is off for Songbird. Tap to allow it."
+                                Fix.SwitchedOff -> "Your device's location is off. Tap to turn it on."
+                                Fix.Finding -> "Finding your location…"
+                                Fix.Found -> null
+                            },
+                            filled = true,
+                            glyph = R.drawable.sb_icon_place_navigation,
+                            enabled = state != Fix.Finding,
+                        ) { if (state == Fix.Found) choosingLive = true else turnOn() }
+                    }
+                    item {
+                        val f = fix
+                        ActionRow(
+                            "Send your current location",
+                            when (state) {
+                                Fix.NotAllowed -> "Location is off for Songbird. Tap to allow it."
+                                Fix.SwitchedOff -> "Your device's location is off. Tap to turn it on."
+                                Fix.Finding -> "Finding your location…"
+                                Fix.Found -> if (f != null && f.hasAccuracy()) "Accurate to ${f.accuracy.toInt().coerceAtLeast(1)} m" else null
+                            },
+                            filled = false,
+                            glyph = Icon.MapPin.res,
+                            enabled = state != Fix.Finding,
+                        ) { if (here != null) sendPoint(here, null) else turnOn() }
+                    }
+                    if (offFix) {
+                        item {
+                            val at = center
+                            val name = described?.takeIf { it.first == at }?.second
+                            ActionRow(
+                                "Send this location",
+                                when {
+                                    name == null -> "Finding this place's name…"
+                                    name.isEmpty() -> coordinates(at.lat, at.lon)
+                                    else -> name
+                                },
+                                filled = false,
+                                glyph = Icon.MapPin.res,
+                            ) { sendPoint(at, name) }
+                        }
+                    }
+                    if (known) {
+                        item { SectionTitle("Nearby places", inset = 16.dp) }
+                        val places = nearby
+                        when {
+                            places == null -> item { Waiting() }
+                            nearbyFailed -> item { Note("Places nearby couldn't be loaded. Move the map to try again.") }
+                            places.isEmpty() -> item { Note("The map names no places near here.") }
+                            else -> items(places, key = { "${it.lat},${it.lon},${it.name}" }) { p ->
+                                PlaceRow(p, p.distanceM.toDouble()) { sendPlace(p) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** One of the sheet's actions: a round mark (the accent's for live location), a title, a line. */
+@Composable
+private fun ActionRow(title: String, subtitle: String?, filled: Boolean, glyph: Int, enabled: Boolean = true, onClick: () -> Unit) {
+    val t = sb
+    SBRow(
+        title,
+        subtitle = subtitle,
+        enabled = enabled,
+        leading = {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).background(if (filled) t.primary else t.accent),
+                contentAlignment = Alignment.Center,
+            ) { DrawableGlyph(glyph, 20.dp, if (filled) t.onPrimary else t.primary) }
+        },
+        onClick = onClick,
+    )
+}
+
+/** A found or nearby place: its kind's glyph, its name, its street and town · how far. */
+@Composable
+private fun PlaceRow(p: FoundPlace, meters: Double?, onClick: () -> Unit) {
+    val t = sb
+    val far = meters?.takeIf { it > 0 }?.let { distanceText(it) }
+    SBRow(
+        p.name.ifEmpty { coordinates(p.lat, p.lon) },
+        subtitle = listOfNotNull(p.detail.ifEmpty { null }, far).joinToString(" · ").ifEmpty { null },
+        leading = {
+            Box(Modifier.size(40.dp).clip(CircleShape).background(t.secondary), contentAlignment = Alignment.Center) {
+                DrawableGlyph(placeGlyph(p.kind), 20.dp, t.mutedFg)
+            }
+        },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun Waiting() {
+    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Spinner() }
+}
+
+@Composable
+private fun Note(text: String) {
+    Text(text, style = sbStyle(SBText.Small), color = sb.mutedFg, modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp))
+}

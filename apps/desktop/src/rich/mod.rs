@@ -95,11 +95,17 @@ pub fn on_insert(insert: impl Fn([u8; 16], &str, &mut Window, &mut App) + 'stati
     store::store(cx).update(cx, |s, _| s.insert = Some(std::rc::Rc::new(insert)));
 }
 
+/// How often a live location on screen is drawn again (D-0318).
+pub use live::REFRESH as LIVE_REFRESH;
+
 mod attach;
 mod bubbles;
 mod cards;
 mod compose;
 mod files;
+mod here;
+mod live;
+mod locate;
 mod map;
 mod packs;
 mod picker;

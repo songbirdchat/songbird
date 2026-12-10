@@ -243,6 +243,109 @@ pub fn shapes(bytes: &[u8], z: u8) -> Option<Vec<Shape>> {
     Some(out)
 }
 
+/// A tile's bytes as the server sent them, inflated when gzip-encoded (D-0318), at most
+/// [`MAX_TILE`] either way. `None` for a stream that doesn't inflate or is too large.
+#[must_use]
+pub fn inflate(body: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    if !body.starts_with(&[0x1f, 0x8b]) {
+        return (body.len() <= MAX_TILE).then(|| body.to_vec());
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(body)
+        .take(u64::try_from(MAX_TILE).ok()? + 1)
+        .read_to_end(&mut out)
+        .ok()?;
+    (out.len() <= MAX_TILE).then_some(out)
+}
+
+/// What a named thing on the map is (D-0318: naming a pinned place, nearby places).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpotKind {
+    /// A point of interest: a café, a shop, a station (`poi` layer).
+    Poi,
+    /// A street, by its line (`transportation_name`).
+    Street,
+    /// A house number (`housenumber`).
+    Number,
+    /// A town, a suburb, a neighbourhood (`place`).
+    Place,
+}
+
+/// A named thing in a tile, in tile coordinates (0 to 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spot {
+    /// What it is.
+    pub kind: SpotKind,
+    /// Its name (for a number, the number).
+    pub name: String,
+    /// `OpenMapTiles`' class (`cafe`, `shop`, `primary`, `suburb`, …).
+    pub class: String,
+    /// A point, or a street's line.
+    pub points: Vec<(f32, f32)>,
+}
+
+/// The named things of a tile: points of interest, streets, house numbers and places. `None` for
+/// a tile that does not parse or breaks the bounds.
+#[must_use]
+pub fn spots(bytes: &[u8]) -> Option<Vec<Spot>> {
+    if bytes.len() > MAX_TILE {
+        return None;
+    }
+    let tile = Tile::decode(bytes).ok()?;
+    let mut out = Vec::new();
+    let mut points = 0usize;
+    let mut features = 0usize;
+    for layer in &tile.layers {
+        let kind = match layer.name.as_str() {
+            "poi" => SpotKind::Poi,
+            "transportation_name" => SpotKind::Street,
+            "housenumber" => SpotKind::Number,
+            "place" => SpotKind::Place,
+            _ => continue,
+        };
+        let extent = f32::from(u16::try_from(layer.extent.unwrap_or(4096)).ok()?.max(1));
+        for f in &layer.features {
+            features += 1;
+            if features > MAX_FEATURES {
+                return None;
+            }
+            let text = |k: &str| -> Option<String> {
+                f.tags.as_chunks::<2>().0.iter().find_map(|[ki, vi]| {
+                    let key = layer.keys.get(usize::try_from(*ki).ok()?)?;
+                    (key == k)
+                        .then(|| layer.values.get(usize::try_from(*vi).ok()?))
+                        .flatten()
+                        .and_then(|v| v.string_value.clone())
+                })
+            };
+            let name = match kind {
+                SpotKind::Number => text("housenumber"),
+                _ => text("name:latin").or_else(|| text("name")),
+            };
+            let Some(name) = name.filter(|n| !n.trim().is_empty()) else {
+                continue;
+            };
+            let class = text("subclass")
+                .filter(|c| kind == SpotKind::Poi && !c.is_empty())
+                .or_else(|| text("class"))
+                .unwrap_or_default();
+            let parts = geometry(&f.geometry, extent, &mut points)?;
+            let line: Vec<(f32, f32)> = parts.into_iter().flatten().collect();
+            if line.is_empty() {
+                continue;
+            }
+            out.push(Spot {
+                kind,
+                name: name.chars().take(256).collect(),
+                class: class.chars().take(64).collect(),
+                points: line,
+            });
+        }
+    }
+    Some(out)
+}
+
 fn zigzag(v: u32) -> i32 {
     // (v >> 1) ^ -(v & 1), without casts.
     let half = i32::try_from(v >> 1).unwrap_or(i32::MAX);

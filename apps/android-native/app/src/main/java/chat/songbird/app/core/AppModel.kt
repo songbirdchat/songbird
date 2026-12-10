@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import chat.songbird.app.KeystoreVault
 import chat.songbird.app.calls.CallCenter
 import chat.songbird.app.calls.CallVideo
+import chat.songbird.app.location.LiveLocation
 import chat.songbird.app.you.Shield
 import chat.songbird.core.AccountInfo
 import chat.songbird.core.AppSettings
@@ -252,6 +253,7 @@ object AppModel {
                     Shield.coreReady()
                     DeviceName.of(app)?.let { name -> runCatching { core.setDeviceName(name) } }
                     sendUtcOffset()
+                    LiveLocation.resume()
                     if (!crashesHandedOver) {
                         crashesHandedOver = true
                         scope.launch(kotlinx.coroutines.Dispatchers.IO) { CrashReports.deliver(app, core) }
@@ -374,7 +376,9 @@ object AppModel {
             is CoreEvent.Message -> {
                 val chat = Id.of(event.message.chat)
                 if (typists[chat] == Id.of(event.message.author)) typing.remove(chat)
+                LiveLocation.changed()
             }
+            is CoreEvent.ChatChanged, CoreEvent.Changed, CoreEvent.Lagged -> LiveLocation.changed()
             is CoreEvent.Notice -> Notices.show(event.notice)
             is CoreEvent.Security -> securityAlert = event.alert
             is CoreEvent.SaveToPhotos -> scope.launch {
@@ -404,6 +408,7 @@ object AppModel {
         chat.songbird.app.calls.CallCenter.softRing()
         runCatching { core?.setAppFocused(focused) }
         if (focused) runCatching { core?.reconnect() }
+        if (focused) LiveLocation.resume()
     }
 
     // MARK: - People

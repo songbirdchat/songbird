@@ -16,14 +16,15 @@
 
 use prost::Message as _;
 use songbird_content::schema::{
-    AttachmentPointer, BlockListSync, CallAnswer, CallEvent, CallHangup, CallHistorySync, DeviceNameSync,
+    AttachmentPointer, BlockListSync, CallAnswer, CallEvent, CallHangup, CallHistorySync,
     CallLinkGrant, CallLive, CallMessage, CallOffer, CallSenderKey, ChatPolicy, ChatRef, ChatState,
-    ChatStateSync, ContactCard, Content, DataMessage, Delete, Edit, EventCreate, GroupUpdate,
-    LinkPreview, LocationPin, Message, MessageRef, Nudge, Pin, Plaintext, PollClose, PollCreate,
-    PollVote, Quote, ReadMark, ReadSync, ReceiptMessage, RequestResponse, Rsvp, SentTranscript,
-    SettingsSync, Span, StarredSync, StickerRef, SyncMessage, Text, TimerChange, TypingMessage,
-    VoteHead, call_event, call_hangup, call_message, content::Body, data_message::Kind,
-    group_update, receipt_message, request_response, rsvp, span, sync_message,
+    ChatStateSync, ContactCard, Content, DataMessage, Delete, DeviceNameSync, Edit, EventCreate,
+    GroupUpdate, LinkPreview, LiveLocation, LocationPin, Message, MessageRef, Nudge, Pin,
+    Plaintext, PollClose, PollCreate, PollVote, Quote, ReadMark, ReadSync, ReceiptMessage,
+    RequestResponse, Rsvp, SentTranscript, SettingsSync, Span, StarredSync, StickerRef,
+    SyncMessage, Text, TimerChange, TypingMessage, VoteHead, call_event, call_hangup, call_message,
+    content::Body, data_message::Kind, group_update, receipt_message, request_response, rsvp, span,
+    sync_message,
 };
 
 fn b(byte: u8, n: usize) -> Vec<u8> {
@@ -176,7 +177,7 @@ fn vectors() -> Vec<(&'static str, Content)> {
                     latitude_e7: 525_200_066,
                     longitude_e7: -1_234_567,
                     name: "Berlin".into(),
-                    address: String::new(),
+                    ..LocationPin::default()
                 }),
                 sticker: Some(StickerRef {
                     pack_id: b(0x05, 16),
@@ -226,6 +227,49 @@ fn vectors() -> Vec<(&'static str, Content)> {
                         counter: 1,
                     },
                 ],
+            })),
+        ),
+        (
+            "live_location_start",
+            data_in(
+                Kind::Message(Message {
+                    location: Some(LocationPin {
+                        latitude_e7: 444_268_000,
+                        longitude_e7: 261_025_000,
+                        live_s: 3_600,
+                        accuracy_m: 12,
+                        ..LocationPin::default()
+                    }),
+                    ..Message::default()
+                }),
+                b(0x99, 16),
+                0,
+            ),
+        ),
+        (
+            "live_location_update",
+            data_in(
+                Kind::LiveLocation(LiveLocation {
+                    target_message_id: b(0x33, 16),
+                    latitude_e7: 444_270_500,
+                    longitude_e7: 261_031_000,
+                    accuracy_m: 8,
+                    counter: 4,
+                    stop: false,
+                }),
+                b(0x99, 16),
+                0,
+            ),
+        ),
+        (
+            "live_location_stop",
+            data(Kind::LiveLocation(LiveLocation {
+                target_message_id: b(0x33, 16),
+                latitude_e7: 444_270_500,
+                longitude_e7: 261_031_000,
+                accuracy_m: 0,
+                counter: 5,
+                stop: true,
             })),
         ),
         (
