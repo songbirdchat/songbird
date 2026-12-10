@@ -7,7 +7,8 @@
 //!   PEER_INVITE=<code> cargo run --features dev-tls --example test_peer
 //! ```
 //!
-//! `PEER_SHOWN` is the name people see (the username with a capital, when unset).
+//! `PEER_SHOWN` is the name people see (the username with a capital, when unset);
+//! `PEER_DEVICE` what this account's other devices call this one ("Ana's iPhone").
 //!
 //! It registers once (`PEER_DIR` keeps the account), answers a first message with a text,
 //! answers calls, and follows commands appended as lines to `PEER_DIR/commands`:
@@ -33,6 +34,11 @@
 //!                             starts it off)
 //! pickup                      answer the call ringing now
 //! decline                     decline the call ringing now
+//! switch                      carry on here the call going on on another of this
+//!                             account's devices (D-0319)
+//! move [name]                 ask another of this account's devices (the first whose name
+//!                             starts with [name]) to carry the call on
+//! devices                     this account's devices
 //! member <username>           someone else in the next group made
 //! groupcall voice|video       start or join the last group's call
 //! calllink <name>             make a call link with a lobby; its address goes to the log
@@ -178,6 +184,11 @@ async fn run() {
     let mut at = std::fs::metadata(&commands).map(|m| m.len()).unwrap_or(0);
     let mut poll = tokio::time::interval(Duration::from_millis(400));
     let mut calls = core.call().changes();
+    let mut away = core.live_elsewhere().changes();
+    // What the account's other devices show when a call moves to or from this one (D-0319).
+    if let Ok(device) = std::env::var("PEER_DEVICE") {
+        core.set_device_name(&device);
+    }
     let mut greeted: HashSet<[u8; 16]> = HashSet::new();
     let mut chat: Option<[u8; 16]> = None;
     let mut last: Option<([u8; 16], [u8; 16], [u8; 16])> = None;
@@ -203,14 +214,27 @@ async fn run() {
                     }
                 }
             }
+            a = away.next() => {
+                let Some(a) = a else { continue };
+                match a {
+                    Some(live) => println!(
+                        "PEER AWAY on {:?} asked={} video={}",
+                        live.device_name, live.asked, live.video
+                    ),
+                    None => println!("PEER AWAY none"),
+                }
+            }
             c = calls.next() => {
                 let Some(Some(s)) = c else { continue };
                 println!(
-                    "PEER CALL {:?} video={} participants={} waiting={}",
+                    "PEER CALL {:?} video={} participants={} waiting={} elsewhere={:?} moving_to={:?} carried_from={:?}",
                     s.phase,
                     s.video,
                     s.participants.len(),
                     s.link.as_ref().map_or(0, |l| l.waiting.len()),
+                    s.elsewhere,
+                    s.moving_to,
+                    s.carried_from,
                 );
                 if s.phase == CallPhase::Incoming && answers {
                     match core.answer_call().await {
@@ -267,6 +291,26 @@ async fn run() {
                             answers = rest != "off";
                             Ok(format!("answers calls: {answers}"))
                         }
+                        ("switch", _) => core.switch_here().await
+                            .map(|_| "switched the call here".to_owned()).map_err(|e| e.to_string()),
+                        ("move", _) => match core.devices().await {
+                            Ok(devices) => {
+                                let to = devices.iter().find(|d| {
+                                    !d.this_device && (rest.is_empty() || d.name.starts_with(rest))
+                                });
+                                match to {
+                                    Some(d) => core.move_call_to(d.id).await
+                                        .map(|()| format!("asked {} to carry the call on", d.name))
+                                        .map_err(|e| e.to_string()),
+                                    None => Err(format!("no other device named {rest:?}")),
+                                }
+                            }
+                            Err(e) => Err(e.to_string()),
+                        },
+                        ("devices", _) => core.devices().await
+                            .map(|all| all.iter().map(|d| format!("{}{}", d.name, if d.this_device { " (this)" } else { "" }))
+                                .collect::<Vec<_>>().join(", "))
+                            .map_err(|e| e.to_string()),
                         ("pickup", _) => core.answer_call().await
                             .map(|()| "answered".to_owned()).map_err(|e| e.to_string()),
                         ("decline", _) => core.decline_call()

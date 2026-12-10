@@ -20,10 +20,12 @@ import chat.songbird.app.core.Id
 import chat.songbird.app.core.displayTitle
 import chat.songbird.app.core.isGroup
 import chat.songbird.app.core.sameAs
+import chat.songbird.core.CallElsewhere
 import chat.songbird.core.CallEnd
 import chat.songbird.core.CallInfo
 import chat.songbird.core.CallStage
 import chat.songbird.core.ChatEntry
+import chat.songbird.design.toast
 import kotlinx.coroutines.launch
 
 /** A call waiting for the microphone (CL-1's Permission phase): what to do once it's allowed. */
@@ -165,6 +167,7 @@ object CallCenter {
 
     /** The core's call changed (AppModel reads the stream and hands each one here). */
     fun observe(call: CallInfo?) {
+        softRing()
         if (call == null) {
             if (bound != null || connection != null) finish(DisconnectCause(DisconnectCause.LOCAL))
             lastId = null
@@ -187,7 +190,12 @@ object CallCenter {
                 CallService.show()
             }
             CallStage.Connected -> {
-                if (connectedAtMs == null || fresh) connectedAtMs = System.currentTimeMillis()
+                if (connectedAtMs == null || fresh) {
+                    // A call carried on from another device keeps the clock it had there.
+                    val now = System.currentTimeMillis()
+                    connectedAtMs = call.sinceMs?.toLong()?.takeIf { it in 1..now } ?: now
+                    call.carriedFrom?.let { from -> toast("Moved here from ${from.ifEmpty { "another device" }}") }
+                }
                 Ringer.stop()
                 val conn = connection
                 if (conn != null) conn.active() else CallAudio.begin(call.video)
@@ -249,6 +257,62 @@ object CallCenter {
         CallAudio.begin(video)
         CallService.show()
     }
+
+    // MARK: - A call on another of this account's devices (D-0319)
+
+    /**
+     * "Switch here", or "Pick up" on a call another device asked this one to carry on: this
+     * device joins the call with its own keys and the other leaves by itself. Through the
+     * microphone's Permission phase, as a call placed here.
+     */
+    suspend fun switchHere() {
+        val live = AppModel.elsewhere ?: return
+        if (!micAllowed()) {
+            permission = MicPermission(null) { switchHere() }
+            return
+        }
+        Ringer.stopSoft()
+        val id = AppModel.ask { it.switchHere() } ?: return
+        minimised = false
+        outgoing(Id.of(id), elsewhereTitle(live) ?: "Songbird call", live.video)
+    }
+
+    /** "Not now" on a call another device asked this one to carry on: the soft ring stops. */
+    fun notNow() {
+        Ringer.stopSoft()
+        AppModel.now { it.dismissMove() }
+    }
+
+    /** "Move to…": asks this account's `device` to carry the call on; it rings there softly. */
+    suspend fun moveTo(device: ByteArray) {
+        val core = AppModel.core ?: return
+        try {
+            core.moveCallTo(device)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            toast("The call couldn't be moved")
+        }
+    }
+
+    /**
+     * The soft ring of a call another device asked this one to carry on: while it asks and no
+     * call is on here. Read again whenever either changes.
+     */
+    fun softRing() {
+        val asked = AppModel.elsewhere?.asked == true
+        if (asked && AppModel.call?.live != true) Ringer.startSoft() else Ringer.stopSoft()
+    }
+
+    /** Who a call on another device is with: the person, the group, or the call link's name. */
+    fun elsewhereTitle(live: CallElsewhere): String? {
+        live.group?.let { g -> return AppModel.chat(g)?.displayTitle ?: "a group" }
+        live.peer?.let { p -> return AppModel.chat(p)?.displayTitle ?: AppModel.name(p) }
+        return live.linkName?.ifEmpty { null }
+    }
+
+    /** The device a call on another device goes on on, in words. */
+    fun elsewhereDevice(live: CallElsewhere): String = live.deviceName.ifEmpty { "another device" }
 
     // MARK: - From Telecom
 
@@ -351,7 +415,8 @@ object CallCenter {
         CallEnd.BUSY -> DisconnectCause(DisconnectCause.BUSY)
         CallEnd.DECLINED -> DisconnectCause(DisconnectCause.REJECTED)
         CallEnd.MISSED, CallEnd.NO_ANSWER -> DisconnectCause(DisconnectCause.MISSED)
-        CallEnd.ANSWERED_ELSEWHERE -> DisconnectCause(DisconnectCause.ANSWERED_ELSEWHERE)
+        // Picked up, or carried on, on another of this account's devices: neither missed nor failed.
+        CallEnd.ANSWERED_ELSEWHERE, CallEnd.MOVED -> DisconnectCause(DisconnectCause.ANSWERED_ELSEWHERE)
         CallEnd.FAILED -> DisconnectCause(DisconnectCause.ERROR)
     }
 }

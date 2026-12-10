@@ -80,16 +80,34 @@ fn title_of(record: &CallRecord, cx: &mut App) -> String {
 }
 
 /// What kind of call a record was, in a word, with its glyph and whether it is a problem.
-fn direction(record: &CallRecord) -> (Icon, &'static str, bool) {
-    match record.direction {
+/// A call another of this account's devices answered, or that moved to one, names it
+/// (D-0319).
+fn direction(record: &CallRecord) -> (Icon, String, bool) {
+    let device = || match record.elsewhere.as_deref() {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => "another device".to_owned(),
+    };
+    let (glyph, word, problem) = match record.direction {
         CallDirection::Missed => (Icon::PhoneMissed, "Missed", true),
         CallDirection::Failed => (Icon::PhoneOff, "Couldn't connect", true),
+        CallDirection::Incoming if record.elsewhere.is_some() && record.secs == 0 => {
+            return (Icon::PhoneIncoming, format!("Answered on {}", device()), false);
+        }
+        CallDirection::Incoming | CallDirection::Outgoing if record.elsewhere.is_some() => {
+            let glyph = if record.direction == CallDirection::Incoming {
+                Icon::PhoneIncoming
+            } else {
+                Icon::PhoneOutgoing
+            };
+            return (glyph, format!("Moved to {}", device()), false);
+        }
         // Never connected: as the phones say it (CL-16).
         CallDirection::Incoming if record.secs == 0 => (Icon::PhoneIncoming, "Declined", false),
         CallDirection::Incoming => (Icon::PhoneIncoming, "Incoming", false),
         CallDirection::Outgoing if record.secs == 0 => (Icon::PhoneOutgoing, "No answer", false),
         CallDirection::Outgoing => (Icon::PhoneOutgoing, "Outgoing", false),
-    }
+    };
+    (glyph, word.to_owned(), problem)
 }
 
 fn copy_link(url: &str, cx: &mut App) {
@@ -503,7 +521,7 @@ impl Render for List {
         }
         content = content.child(
             footnote(
-                "Your call history is end-to-end encrypted and synced across your devices.",
+                "Your call history is end-to-end encrypted and kept on this device.",
                 l,
             )
             .mt_4()

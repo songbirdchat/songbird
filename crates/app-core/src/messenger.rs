@@ -160,7 +160,7 @@ pub enum Received {
         /// What.
         signal: crate::calls::Signal,
     },
-    /// A call going on (or ended) on another of this account's devices (D-0318): kept in
+    /// A call going on (or ended) on another of this account's devices (D-0319): kept in
     /// memory only.
     CallLive {
         /// The device it goes on on.
@@ -1806,12 +1806,12 @@ impl<N: Net> Messenger<N> {
         }
     }
 
-    /// Sends `body` to this account's other devices (or only `wake`, whom it wakes), kept by the
-    /// server at most `expire_s` undelivered.
+    /// Sends `body` to this account's other devices, kept by the server at most `expire_s`
+    /// undelivered; `wake` pushes to the offline ones (a move asks one of them to ring).
     pub(crate) async fn send_own_with(
         &mut self,
         body: Body,
-        wake: Option<[u8; 16]>,
+        wake: bool,
         expire_s: u32,
     ) -> Result<()> {
         let me = self.local.account;
@@ -1822,7 +1822,10 @@ impl<N: Net> Messenger<N> {
                 .devices_of(&me, force)
                 .await?
                 .into_iter()
-                .filter(|(d, _)| *d != this && wake.is_none_or(|w| w == *d))
+                // Every other device, also when one is to wake: a send to this account must
+                // reach all its devices, and the server isn't told which one is asked (the
+                // sealed note names it; the others only refresh what they show).
+                .filter(|(d, _)| *d != this)
                 .collect();
             if mine.is_empty() {
                 return Ok(());
@@ -1844,7 +1847,7 @@ impl<N: Net> Messenger<N> {
             self.save_sessions_of(&me, &mine)?;
             let hints = SendHints {
                 expire_after_s: Some(expire_s),
-                silent: wake.is_none(),
+                silent: !wake,
                 ..SendHints::default()
             };
             match self.net.send(*random::<16>()?, hints, recipients).await? {
@@ -2804,7 +2807,7 @@ impl<N: Net> Messenger<N> {
                     Ok(Received::Nothing)
                 }
             }
-            // A call going on on another of this account's devices (D-0318).
+            // A call going on on another of this account's devices (D-0319).
             Some(Body::Sync(SyncMessage {
                 kind: Some(sync_message::Kind::CallLive(live)),
             })) if account == self.local.account && dec.device != self.local.device => Ok(

@@ -39,6 +39,9 @@ final class AppModel {
     private(set) var account: AccountInfo?
     private(set) var link: LinkState = .off
     private(set) var call: CallInfo?
+    /// A call going on on another of this account's devices, which this phone may carry on
+    /// (D-0319): "On a call with Mara on Radu's MacBook · Switch here".
+    private(set) var elsewhere: CallElsewhere?
     private(set) var chats: [ChatEntry] = []
     private(set) var conversation = ConversationView(chat: nil, messages: [], security: [])
     private(set) var settings: AppSettings?
@@ -175,6 +178,12 @@ final class AppModel {
                 CallCenter.shared.observe(u.call)
                 CallVideo.shared.observe(u.call)
             }
+            read(core.elsewhereCalls()) { m, u in
+                m.elsewhere = u.call
+                CallCenter.shared.observeElsewhere(u.call)
+            }
+            // What this account's other devices call this phone ("Moved to Radu's iPhone").
+            try? core.setDeviceName(name: Self.deviceName())
             CallVideo.shared.start(core)
             read(core.chatLists()) { m, l in m.chats = l.chats; m.updateBadge() }
             read(core.conversations()) { $0.conversation = $1 }
@@ -204,6 +213,14 @@ final class AppModel {
             read(core.events()) { $0.handle($1) }
             watchNetwork(core)
         }
+    }
+
+    /// This phone's name as the person set it in Settings → General → About. Without Apple's
+    /// entitlement for it iOS answers only "iPhone": then "your iPhone", as the others show it.
+    static func deviceName() -> String {
+        let name = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = UIDevice.current.model
+        return name.isEmpty || name == model ? "your \(model)" : name
     }
 
     /// The settings as they now are, and what follows them outside the core.

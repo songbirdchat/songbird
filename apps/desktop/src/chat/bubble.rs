@@ -1156,6 +1156,24 @@ fn call_words(call: &CallRecord) -> (String, String) {
         CallDirection::Outgoing => format!("Outgoing {media} call"),
         CallDirection::Incoming => format!("Incoming {media} call"),
     };
+    // Answered on, or moved to, another of this account's devices: named (D-0319).
+    let device = call.elsewhere.as_deref().map(|name| {
+        if name.is_empty() {
+            "another device"
+        } else {
+            name
+        }
+    });
+    let detail = match (call.direction, device) {
+        (CallDirection::Incoming, Some(device)) if call.secs == 0 => format!("Answered on {device}"),
+        (CallDirection::Incoming | CallDirection::Outgoing, Some(device)) => {
+            format!("Moved to {device} · {}", crate::calls::length(call.secs))
+        }
+        _ => String::new(),
+    };
+    if !detail.is_empty() {
+        return (title, detail);
+    }
     let detail = match call.direction {
         CallDirection::Missed => "Tap to call back".to_owned(),
         CallDirection::Failed => "Couldn't connect".to_owned(),

@@ -4,7 +4,15 @@ import SwiftUI
 /// The glyph, the word and the danger of a call's direction (CL-7). Missed calls differ in
 /// glyph, word and colour, never colour alone.
 func callDirection(_ c: CallEntry) -> (icon: Icon, word: String, missed: Bool) {
-    switch c.direction {
+    // Answered on, or moved to, another of this account's devices: named (D-0319).
+    if let elsewhere = c.elsewhere, c.direction == .incoming || c.direction == .outgoing {
+        let device = elsewhere.isEmpty ? "another device" : elsewhere
+        let icon: Icon = c.direction == .incoming ? .phoneIncoming : .phoneOutgoing
+        return c.secs == 0 && c.direction == .incoming
+            ? (icon, "Answered on \(device)", false)
+            : (icon, "Moved to \(device)", false)
+    }
+    return switch c.direction {
     case .missed: (.phoneMissed, "Missed", true)
     case .failed: (.phoneOff, "Couldn't connect", true)
     case .incoming: c.secs == 0 ? (.phoneIncoming, "Declined", false) : (.phoneIncoming, "Incoming", false)
@@ -104,7 +112,7 @@ struct CallsTab: View {
                         } label: { Label("Delete", systemImage: "trash") }
                     }
             }
-            Footnote("Your call history is end-to-end encrypted and synced across your devices.")
+            Footnote("Your call history is end-to-end encrypted and kept on this device.")
                 .padding(.horizontal, -16)
                 .padding(.top, 8)
                 .padding(.bottom, 24)

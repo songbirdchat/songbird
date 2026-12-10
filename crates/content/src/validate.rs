@@ -470,10 +470,10 @@ fn sync(s: &SyncMessage) -> R {
     }
 }
 
-/// Longest device name a call note carries (D-0318).
+/// Longest device name a call note carries (D-0319).
 pub const MAX_DEVICE_NAME: usize = 64;
 
-/// A call going on on another of this account's devices (D-0318): while live, exactly one of a
+/// A call going on on another of this account's devices (D-0319): while live, exactly one of a
 /// 1:1 call (its peer and secret), a group call or a call link's grant.
 fn call_live(l: &CallLive) -> R {
     id(&l.call_id, "call_live.call_id")?;

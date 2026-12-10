@@ -24,6 +24,18 @@ pub fn start(peer: [u8; 16], video: bool, _window: &mut Window, cx: &mut App) {
     state::start(peer, video, cx);
 }
 
+/// "Switch here": carries on, on this device, the call going on on another of this account's
+/// devices (D-0319). Nothing when there is none.
+pub fn switch_here(cx: &mut App) {
+    state::switch_here(cx);
+}
+
+/// Opens the call screen's "Move to…": this account's other devices to carry the call on.
+pub fn move_menu(cx: &mut App) {
+    state::restore(cx);
+    state::show_sheet(Some(state::Sheet::MoveTo), cx);
+}
+
 /// Opens a call link (`https://songbird.chat/call#…`): joins its call after asking.
 pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
     list::open_link(url, window, cx);
@@ -38,6 +50,40 @@ pub fn new_call(window: &mut Window, cx: &mut App) {
 #[must_use]
 pub fn length(secs: u32) -> String {
     parts::length(secs)
+}
+
+/// What the development driver's `call` says: the call's phase and line, and the call going on
+/// on another of this account's devices.
+#[cfg(feature = "dev-tls")]
+pub fn describe(cx: &mut App) -> String {
+    let center = state::center(cx);
+    let (call, secs, surface, sheet) = {
+        let c = center.read(cx);
+        (c.call.clone(), c.secs(), c.surface(), c.sheet)
+    };
+    let here = call.map_or_else(
+        || "call=none".to_owned(),
+        |call| {
+            format!(
+                "call={:?} line={:?} elsewhere={:?} moving_to={:?} carried_from={:?} people={}",
+                call.phase,
+                parts::status_line(&call, secs),
+                call.elsewhere,
+                call.moving_to,
+                call.carried_from,
+                call.participants.len(),
+            )
+        },
+    );
+    let away = crate::core::model::model(cx)
+        .read(cx)
+        .elsewhere
+        .as_ref()
+        .map_or_else(
+            || "away=none".to_owned(),
+            |live| format!("away={:?} asked={}", live.device_name, live.asked),
+        );
+    format!("{here} surface={surface:?} sheet={sheet:?} {away}")
 }
 
 mod list;

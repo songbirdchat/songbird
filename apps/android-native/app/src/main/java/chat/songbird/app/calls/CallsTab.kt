@@ -103,15 +103,38 @@ import kotlinx.coroutines.launch
 /** The glyph, the word and the danger of a call's direction (CL-16): never colour alone. */
 data class Direction(val icon: Icon, val word: String, val missed: Boolean)
 
-fun callDirection(c: CallEntry): Direction = when (c.direction) {
+/**
+ * A call another of this account's devices answered, or that moved to one, names it (D-0319):
+ * "Answered on Radu's MacBook", "Moved to another device".
+ */
+fun callDirection(c: CallEntry): Direction {
+    val elsewhere = c.elsewhere ?: return plainDirection(c)
+    val device = elsewhere.ifEmpty { "another device" }
+    return when (c.direction) {
+        CallDirection.INCOMING ->
+            Direction(Icon.PhoneIncoming, if (c.secs == 0u) "Answered on $device" else "Moved to $device", false)
+        CallDirection.OUTGOING -> Direction(Icon.PhoneOutgoing, "Moved to $device", false)
+        else -> plainDirection(c)
+    }
+}
+
+private fun plainDirection(c: CallEntry): Direction = when (c.direction) {
     CallDirection.MISSED -> Direction(Icon.PhoneMissed, "Missed", true)
     CallDirection.FAILED -> Direction(Icon.PhoneOff, "Couldn't connect", true)
     CallDirection.INCOMING -> Direction(Icon.PhoneIncoming, if (c.secs == 0u) "Declined" else "Incoming", false)
     CallDirection.OUTGOING -> Direction(Icon.PhoneOutgoing, if (c.secs == 0u) "No answer" else "Outgoing", false)
 }
 
-/** "Outgoing video call", "Missed voice call". */
-fun callKindLine(c: CallEntry): String = "${callDirection(c).word} ${if (c.video) "video" else "voice"} call"
+/** "Outgoing video call", "Missed voice call"; "Voice call · Answered on Radu's MacBook". */
+fun callKindLine(c: CallEntry): String {
+    val word = callDirection(c).word
+    val kind = if (c.video) "video" else "voice"
+    return if (c.elsewhere != null && c.direction.let { it == CallDirection.INCOMING || it == CallDirection.OUTGOING }) {
+        "${kind.replaceFirstChar { it.uppercase() }} call · $word"
+    } else {
+        "$word $kind call"
+    }
+}
 
 /** "12 sec", "4 min", "1 hr 5 min". */
 fun callLength(secs: UInt): String {
@@ -231,7 +254,7 @@ fun CallsTab() {
                 }
                 items(calls, key = { Id.of(it.id).hex }) { c -> SwipeRow(c) }
                 item {
-                    Footnote("Your call history is end-to-end encrypted and synced across your devices.", Modifier.padding(top = 8.dp, bottom = 24.dp))
+                    Footnote("Your call history is end-to-end encrypted and kept on this device.", Modifier.padding(top = 8.dp, bottom = 24.dp))
                 }
             }
         }

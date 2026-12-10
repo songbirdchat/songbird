@@ -8,6 +8,14 @@ use gpui_kit::{AnyElement, AnyWindowHandle, App, SharedString, Window};
 /// Call once, after the core is installed and before the window opens.
 pub fn install(cx: &mut App) {
     shell::install(cx);
+    // This computer's name, for "Moved to …" on this account's other devices; read off the
+    // main thread, as the host's name can take a moment.
+    let core = crate::core::model::core(cx);
+    std::thread::spawn(move || {
+        if let Some(name) = name::this_computer() {
+            core.set_device_name(&name);
+        }
+    });
 }
 
 /// Opens the main window where it was left (1200 by 832 the first time). Call once, after
@@ -77,6 +85,7 @@ mod announce;
 mod dev;
 mod keys;
 mod login;
+mod name;
 #[cfg(target_os = "macos")]
 mod mac;
 mod notify;

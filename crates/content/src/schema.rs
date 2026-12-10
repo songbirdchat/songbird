@@ -655,7 +655,7 @@ pub mod sync_message {
     }
 }
 
-/// A call going on on another of this account's devices (D-0318).
+/// A call going on on another of this account's devices (D-0319).
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct CallLive {

@@ -37,14 +37,14 @@ pub struct CallRecord {
     /// How long it was connected.
     pub secs: u32,
     /// Where the call went on: the device of this account that answered it, or that it moved
-    /// to (D-0318), as this device names it (empty when it gave no name).
+    /// to (D-0319), as this device names it (empty when it gave no name).
     #[serde(default)]
     pub elsewhere: Option<String>,
 }
 
 /// What the history records for a call that ended for `reason`; `None` for a link's lobby
 /// nobody let this device out of. A call answered on, or moved to, another of this account's
-/// devices is recorded here too, saying so (D-0318).
+/// devices is recorded here too, saying so (D-0319).
 #[must_use]
 pub(crate) fn direction(
     reason: EndReason,
@@ -133,7 +133,7 @@ pub(crate) async fn keep(
         .with(move |m| {
             let mut list: Vec<CallRecord> = kv::get_or_default(&m.store, kv::key::CALL_HISTORY);
             // One entry a call: a call answered elsewhere and then carried on here is the one
-            // this device was in (D-0318).
+            // this device was in (D-0319).
             list.retain(|r| r.id != record.id);
             list.insert(0, record);
             list.truncate(MAX_HISTORY);
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(rec.direction, CallDirection::Missed);
         assert_eq!(rec.elsewhere, None);
         assert_eq!(r.see(None, 60_000), None);
-        // Answered on another device: recorded here, naming it (D-0318).
+        // Answered on another device: recorded here, naming it (D-0319).
         assert_eq!(r.see(Some(&state(3, CallPhase::Incoming)), 70_000), None);
         let rec = r
             .see(

@@ -204,9 +204,9 @@ pub(crate) struct Shared {
     account: Observable<Option<Account>>,
     pub(crate) link: Arc<Observable<Link>>,
     pub(crate) call: Arc<Observable<Option<CallState>>>,
-    /// A call going on on another of this account's devices (D-0318).
+    /// A call going on on another of this account's devices (D-0319).
     pub(crate) elsewhere: Arc<Observable<Option<crate::calls::LiveElsewhere>>>,
-    /// What this device calls itself, as the app says (D-0318).
+    /// What this device calls itself, as the app says (D-0319).
     pub(crate) device_name: Arc<Mutex<String>>,
     pub(crate) events: broadcast::Sender<CoreEvent>,
     vault: Mutex<Option<Arc<Vault>>>,
@@ -465,7 +465,7 @@ impl Core {
             .map_err(CoreError::from)
     }
 
-    /// A call going on on another of this account's devices, now and from now on (D-0318):
+    /// A call going on on another of this account's devices, now and from now on (D-0319):
     /// the "Switch here" bar, and (`asked`) the soft ring of "Move to…".
     #[must_use]
     pub fn live_elsewhere(&self) -> &Observable<Option<crate::calls::LiveElsewhere>> {
@@ -473,7 +473,7 @@ impl Core {
     }
 
     /// What this device calls itself, as this account's other devices will show it: "Moved to
-    /// …", "Answered on …", "On a call … on …" (D-0318). The app says it at every start, from
+    /// …", "Answered on …", "On a call … on …" (D-0319). The app says it at every start, from
     /// the system: the computer's name, or the phone's. At most 64 bytes are kept.
     pub fn set_device_name(&self, name: &str) {
         *self
@@ -484,7 +484,7 @@ impl Core {
     }
 
     /// Carries on here the call going on on another of this account's devices: joins it with
-    /// this device's own keys, and that device leaves by itself once this one is in (D-0318).
+    /// this device's own keys, and that device leaves by itself once this one is in (D-0319).
     ///
     /// # Errors
     /// [`CoreError`]: no call to carry on (it ended), no media here, the network's.
@@ -499,7 +499,7 @@ impl Core {
     }
 
     /// "Move to…": asks another of this account's devices (one of [`Core::devices`]) to pick up
-    /// the call going on here; it rings there softly (D-0318).
+    /// the call going on here; it rings there softly (D-0319).
     ///
     /// # Errors
     /// [`CoreError`]: no connected call here, the network's.

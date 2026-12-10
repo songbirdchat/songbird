@@ -1,4 +1,4 @@
-//! Call signalling, live-call notes (D-0318) and link cards (Prompt 7, M1, D-0086): the call
+//! Call signalling, live-call notes (D-0319) and link cards (Prompt 7, M1, D-0086): the call
 //! message and live-call note decoders and validators and the card opener never panic; a card
 //! that decodes and validates seals and opens back to itself, and nothing opens under the wrong
 //! key.
@@ -16,7 +16,7 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(m) = CallMessage::decode(data) {
         let _ = validate(&m);
     }
-    // A live call's note (D-0318), as a sync message's body.
+    // A live call's note (D-0319), as a sync message's body.
     if let Ok(l) = CallLive::decode(data) {
         let c = Content {
             version: 1,

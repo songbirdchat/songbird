@@ -295,7 +295,7 @@ fn grant() -> CallLinkGrant {
     }
 }
 
-/// A live call's note (D-0318) names exactly one kind of call, with what joining it needs.
+/// A live call's note (D-0319) names exactly one kind of call, with what joining it needs.
 #[test]
 #[allow(clippy::too_many_lines, reason = "every bound, one by one")]
 fn a_call_live_note_names_one_call_and_what_joining_it_needs() {

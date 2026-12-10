@@ -28,6 +28,8 @@
 //! - `desk <command>`: the menu bar, the menu bar icon, notifications and the windows
 //!   (`src/desktop/dev.rs` lists them);
 //! - `state`: says where the core and the window are;
+//! - `call`: says where the call is, as the call layer shows it, and the call going on on
+//!   another of this account's devices (D-0319);
 //! - `sleep <ms>`: waits.
 
 use std::io::Write as _;
@@ -329,6 +331,7 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
             };
             format!("{said} {}", crate::desktop::drive("state", "", cx))
         }
+        "call" => crate::calls::describe(cx),
         "desk" => {
             let (command, rest) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
             crate::desktop::drive(command, rest, cx)

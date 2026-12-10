@@ -1,5 +1,6 @@
 //! The menu bar icon (DT-5, NSH's tray): the feather, the unread count beside it, a tooltip,
-//! and a menu with Open Songbird, New chat and Quit. While it shows, closing the main window
+//! and a menu with Open Songbird, New chat and Quit; while a call goes on on another of this
+//! account's devices, "Switch call here" heads it (D-0319). While it shows, closing the main window
 //! keeps Songbird running there, so messages and calls still notify.
 //!
 //! macOS draws it with AppKit's NSStatusItem (GPUI has no tray); Windows puts Songbird's icon
@@ -17,6 +18,16 @@ pub enum Pick {
     Open,
     /// New chat: the main window, with New chat open.
     NewChat,
+    /// Switch call here: the call going on on another of this account's devices carries on
+    /// here, in the main window.
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows", feature = "dev-tls")),
+        expect(
+            dead_code,
+            reason = "Linux has no tray menu to switch from (see OFFERED)"
+        )
+    )]
+    Switch,
     /// Quit Songbird.
     #[cfg_attr(
         not(any(target_os = "macos", target_os = "windows")),
@@ -41,6 +52,8 @@ pub const OFFERED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 struct Tray {
     icon: Option<imp::Icon>,
     count: u32,
+    /// What the menu's "Switch call here" says, while it shows.
+    switch: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -49,12 +62,19 @@ impl Global for Tray {}
 pub fn install(cx: &mut App) {
     let model = model(cx);
     let subscriptions = vec![
-        cx.observe(&model, |_, cx| follow_count(cx)),
-        crate::lock::observe(cx, follow_count),
+        cx.observe(&model, |_, cx| {
+            follow_count(cx);
+            follow_switch(cx);
+        }),
+        crate::lock::observe(cx, |cx| {
+            follow_count(cx);
+            follow_switch(cx);
+        }),
     ];
     cx.set_global(Tray {
         icon: None,
         count: 0,
+        switch: None,
         _subscriptions: subscriptions,
     });
     let (picks, mut heard) = tokio::sync::mpsc::unbounded_channel();
@@ -83,7 +103,9 @@ pub fn apply(cx: &mut App) {
         let tray = cx.global_mut::<Tray>();
         tray.icon = icon;
         tray.count = u32::MAX;
+        tray.switch = Some(String::new());
         follow_count(cx);
+        follow_switch(cx);
     } else if !wanted && shown {
         cx.global_mut::<Tray>().icon = None;
     }
@@ -112,6 +134,30 @@ fn follow_count(cx: &mut App) {
     }
 }
 
+/// The menu's "Switch call here" follows the calls going on on this account's other devices.
+/// Not while the app is locked: that a call goes on is the app's to say.
+fn follow_switch(cx: &mut App) {
+    let words = if crate::lock::is_locked(cx) {
+        None
+    } else {
+        model(cx).read(cx).elsewhere.as_ref().map(|live| {
+            if live.device_name.is_empty() {
+                "Switch call here".to_owned()
+            } else {
+                format!("Switch call here from {}", live.device_name)
+            }
+        })
+    };
+    let tray = cx.global_mut::<Tray>();
+    if tray.switch == words {
+        return;
+    }
+    tray.switch.clone_from(&words);
+    if let Some(icon) = &tray.icon {
+        icon.show_switch(words.as_deref());
+    }
+}
+
 /// The icon's tooltip: "Songbird", with the unread count when there is one.
 #[must_use]
 pub fn tooltip(count: u32) -> String {
@@ -130,6 +176,10 @@ pub fn picked(pick: Pick, cx: &mut App) {
             cx.activate(true);
             crate::chats::new_chat(window, cx);
         }),
+        Pick::Switch => {
+            super::shell::show_main_window(cx);
+            crate::calls::switch_here(cx);
+        }
         Pick::Quit => cx.quit(),
     }
 }
@@ -140,9 +190,10 @@ pub fn describe(cx: &App) -> String {
     let tray = cx.global::<Tray>();
     match &tray.icon {
         Some(icon) => format!(
-            "tray=shown title={:?} tooltip={:?}",
+            "tray=shown title={:?} tooltip={:?} switch={:?}",
             icon.title(),
-            icon.tooltip()
+            icon.tooltip(),
+            tray.switch,
         ),
         None => "tray=hidden".to_owned(),
     }
@@ -191,6 +242,11 @@ mod imp {
                 let _sent = self.ivars().picks.send(Pick::NewChat);
             }
 
+            #[unsafe(method(switchCall:))]
+            fn switch(&self, _sender: Option<&AnyObject>) {
+                let _sent = self.ivars().picks.send(Pick::Switch);
+            }
+
             #[unsafe(method(quitSongbird:))]
             fn quit(&self, _sender: Option<&AnyObject>) {
                 let _sent = self.ivars().picks.send(Pick::Quit);
@@ -201,6 +257,7 @@ mod imp {
     /// The status item, while it shows; it leaves the menu bar when dropped.
     pub struct Icon {
         item: Retained<NSStatusItem>,
+        switch: Retained<NSMenuItem>,
         _target: Retained<MenuTarget>,
     }
 
@@ -244,6 +301,9 @@ mod imp {
                     entry
                 }
             };
+            let switch = entry("Switch call here", sel!(switchCall:));
+            switch.setHidden(true);
+            menu.addItem(&switch);
             menu.addItem(&entry("Open Songbird", sel!(openSongbird:)));
             menu.addItem(&entry("New chat", sel!(newChat:)));
             menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -251,8 +311,17 @@ mod imp {
             item.setMenu(Some(&menu));
             Some(Self {
                 item,
+                switch,
                 _target: target,
             })
+        }
+
+        /// Shows "Switch call here" atop the menu with `words`, or hides it.
+        pub fn show_switch(&self, words: Option<&str>) {
+            if let Some(words) = words {
+                self.switch.setTitle(&NSString::from_str(words));
+            }
+            self.switch.setHidden(words.is_none());
         }
 
         /// Shows `count` beside the feather (nothing at 0) and `tooltip`.
@@ -315,6 +384,7 @@ mod imp {
 
     const OPEN: &str = "open";
     const NEW_CHAT: &str = "new-chat";
+    const SWITCH: &str = "switch-call";
     const QUIT: &str = "quit";
 
     /// The notification-area icon, while it shows; it leaves the notification area when
@@ -322,6 +392,9 @@ mod imp {
     pub struct Icon {
         tray: TrayIcon,
         tooltip: RefCell<String>,
+        menu: Menu,
+        switch: MenuItem,
+        switch_shown: RefCell<bool>,
     }
 
     fn picture() -> Option<tray_icon::Icon> {
@@ -360,6 +433,8 @@ mod imp {
                     Pick::Open
                 } else if event.id == NEW_CHAT {
                     Pick::NewChat
+                } else if event.id == SWITCH {
+                    Pick::Switch
                 } else if event.id == QUIT {
                     Pick::Quit
                 } else {
@@ -382,7 +457,7 @@ mod imp {
             let tray = TrayIconBuilder::new()
                 .with_icon(picture()?)
                 .with_tooltip("Songbird")
-                .with_menu(Box::new(menu))
+                .with_menu(Box::new(menu.clone()))
                 .with_menu_on_left_click(false)
                 .build()
                 .map_err(|e| log::warn!("the tray icon: {e}"))
@@ -390,7 +465,27 @@ mod imp {
             Some(Self {
                 tray,
                 tooltip: RefCell::new("Songbird".to_owned()),
+                menu,
+                switch: MenuItem::with_id(SWITCH, "Switch call here", true, None),
+                switch_shown: RefCell::new(false),
             })
+        }
+
+        /// Puts "Switch call here" atop the menu with `words`, or takes it away.
+        pub fn show_switch(&self, words: Option<&str>) {
+            let shown = *self.switch_shown.borrow();
+            if let Some(words) = words {
+                self.switch.set_text(words);
+            }
+            let done = match (words.is_some(), shown) {
+                (true, false) => self.menu.prepend(&self.switch),
+                (false, true) => self.menu.remove(&self.switch),
+                _ => Ok(()),
+            };
+            match done {
+                Ok(()) => *self.switch_shown.borrow_mut() = words.is_some(),
+                Err(e) => log::warn!("the tray icon's menu: {e}"),
+            }
         }
 
         /// Windows shows no text beside a notification-area icon: the count is in `tooltip`.
@@ -428,6 +523,8 @@ mod imp {
         }
 
         pub fn show_count(&self, _count: u32, _tooltip: &str) {}
+
+        pub fn show_switch(&self, _words: Option<&str>) {}
 
         #[cfg(feature = "dev-tls")]
         pub fn title(&self) -> String {

@@ -215,11 +215,14 @@ class CallActionReceiver : BroadcastReceiver() {
 
 /**
  * The ring (SET-14): the ringtone the person chose, looping, with a buzz, as the phone's ringer
- * allows (silent: nothing; vibrate: the buzz alone).
+ * allows (silent: nothing; vibrate: the buzz alone). A call another of this account's devices
+ * asks this one to carry on rings softly: the same tone at 30%, no buzz, only when the ringer
+ * is on (D-0319).
  */
 internal object Ringer {
     private var player: MediaPlayer? = null
     private var buzzing = false
+    private var soft: MediaPlayer? = null
 
     fun start() {
         if (player != null || buzzing) return
@@ -243,10 +246,29 @@ internal object Ringer {
     }
 
     private fun play(c: Context) {
+        player = tone(c, 1f)
+    }
+
+    /** The soft ring of a call to carry on here; nothing while the ringer is silent or vibrating. */
+    fun startSoft() {
+        if (soft != null) return
+        val c = CallCenter.context
+        val mode = c.getSystemService(AudioManager::class.java)?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+        if (mode != AudioManager.RINGER_MODE_NORMAL) return
+        soft = tone(c, 0.3f)
+    }
+
+    fun stopSoft() {
+        soft?.runCatching { stop(); release() }
+        soft = null
+    }
+
+    /** The chosen ringtone, looping, at `volume` of the ring's loudness. */
+    private fun tone(c: Context, volume: Float): MediaPlayer? {
         val tone = AppModel.settings?.ringtone ?: "Songbird"
-        val res = Tones.res(tone) ?: Tones.res("Songbird") ?: return
-        val afd = c.resources.openRawResourceFd(res) ?: return
-        player = runCatching {
+        val res = Tones.res(tone) ?: Tones.res("Songbird") ?: return null
+        val afd = c.resources.openRawResourceFd(res) ?: return null
+        return runCatching {
             MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -257,6 +279,7 @@ internal object Ringer {
                 setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 afd.close()
                 isLooping = true
+                setVolume(volume, volume)
                 prepare()
                 start()
             }
@@ -265,6 +288,10 @@ internal object Ringer {
 
     /** Another ringtone was chosen: a ring going on plays it at once. */
     fun changed() {
+        if (soft != null) {
+            stopSoft()
+            startSoft()
+        }
         val p = player ?: return
         p.runCatching { stop(); release() }
         player = null

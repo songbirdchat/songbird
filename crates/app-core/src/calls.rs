@@ -62,7 +62,7 @@ pub enum Signal {
         ring_until_ms: u64,
     },
     /// Answered (by the callee, or on another of this account's devices: stop ringing). From
-    /// one of this account's devices, `device_name` is what that device calls itself (D-0318);
+    /// one of this account's devices, `device_name` is what that device calls itself (D-0319);
     /// empty otherwise.
     Answer {
         /// The answering device's own name, or empty.
@@ -124,7 +124,7 @@ impl std::fmt::Debug for NoteCall {
     }
 }
 
-/// A call going on on one of this account's devices, or its end there (D-0318, the
+/// A call going on on one of this account's devices, or its end there (D-0319, the
 /// `CallLive` sync message): only ever between this account's own devices.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CallNote {
@@ -328,7 +328,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Answers a call: a ticket for its room, and the answer to the caller and this account's
-    /// other devices (which stop ringing, and say it was answered on `device_name`, D-0318: the
+    /// other devices (which stop ringing, and say it was answered on `device_name`, D-0319: the
     /// name goes to this account's own devices only, never to the caller).
     pub async fn answer_call(
         &mut self,
@@ -357,7 +357,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// A ticket for a call's room and nothing else (no signal to anyone): how another of this
-    /// account's devices carries on a call that goes on (D-0318). The server admits this device
+    /// account's devices carries on a call that goes on (D-0319). The server admits this device
     /// as it would have the one in the call (`/v1/calls/join`: the two accounts' devices of a
     /// 1:1 call, a group call's roster).
     pub async fn call_ticket(
@@ -373,15 +373,16 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Tells this account's other devices about a call going on here, or that it ended here
-    /// (D-0318): sealed to each like any sync message, kept by the server at most 60 s
-    /// undelivered, and waking no one, except the one device `wake` names (asked to pick the
-    /// call up, "Move to…"), which alone gets this note, as a ring would.
-    pub async fn send_call_live(&mut self, note: &CallNote, wake: Option<[u8; 16]>) -> Result<()> {
+    /// (D-0319): sealed to each like any sync message, kept by the server at most 60 s
+    /// undelivered. It wakes nobody, except when it asks a device to pick the call up ("Move
+    /// to…", `note.move_to`): then it wakes them all, so the server can't tell which one is
+    /// asked, and only that one rings.
+    pub async fn send_call_live(&mut self, note: &CallNote) -> Result<()> {
         use songbird_content::schema::{SyncMessage, content::Body, sync_message};
         let body = Body::Sync(SyncMessage {
             kind: Some(sync_message::Kind::CallLive(note.to_proto())),
         });
-        self.send_own_with(body, wake, 60).await
+        self.send_own_with(body, note.move_to.is_some(), 60).await
     }
 
     /// Declines a 1:1 call.

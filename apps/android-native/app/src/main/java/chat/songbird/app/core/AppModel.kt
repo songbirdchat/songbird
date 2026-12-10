@@ -21,6 +21,7 @@ import chat.songbird.app.you.Shield
 import chat.songbird.core.AccountInfo
 import chat.songbird.core.AppSettings
 import chat.songbird.core.BackupState
+import chat.songbird.core.CallElsewhere
 import chat.songbird.core.CallEntry
 import chat.songbird.core.CallInfo
 import chat.songbird.core.ChatEntry
@@ -47,6 +48,7 @@ import chat.songbird.core.callHistories
 import chat.songbird.core.calls
 import chat.songbird.core.chatLists
 import chat.songbird.core.contactLists
+import chat.songbird.core.elsewhereCalls
 import chat.songbird.core.contactPresences
 import chat.songbird.core.conversations
 import chat.songbird.core.events
@@ -112,6 +114,8 @@ object AppModel {
     var account by mutableStateOf<AccountInfo?>(null); private set
     var link by mutableStateOf<LinkState>(LinkState.Off); private set
     var call by mutableStateOf<CallInfo?>(null); private set
+    /** A call going on on another of this account's devices, which this one may carry on (D-0319). */
+    var elsewhere by mutableStateOf<CallElsewhere?>(null); private set
     var chats by mutableStateOf<List<ChatEntry>>(emptyList()); private set
     var conversation by mutableStateOf(ConversationView(null, emptyList(), emptyList())); private set
     var settings by mutableStateOf<AppSettings?>(null); private set
@@ -233,6 +237,7 @@ object AppModel {
         val core = SongbirdCore(KeystoreVault(app), config())
         this.core = core
         state = core.state()
+        DeviceName.of(app)?.let { name -> runCatching { core.setDeviceName(name) } }
         val known = core.account()
         if (known != null || !restarting) account = known
         link = core.link()
@@ -242,6 +247,7 @@ object AppModel {
             when (s) {
                 is CoreState.Ready -> {
                     Shield.coreReady()
+                    DeviceName.of(app)?.let { name -> runCatching { core.setDeviceName(name) } }
                     sendUtcOffset()
                     if (!crashesHandedOver) {
                         crashesHandedOver = true
@@ -265,6 +271,11 @@ object AppModel {
             CallVideo.observe(u.call)
         }
         CallVideo.start(core)
+        elsewhere = core.liveElsewhere()
+        read(core.elsewhereCalls()) { u ->
+            elsewhere = u.call
+            CallCenter.softRing()
+        }
         read(core.chatLists()) { l ->
             chats = l.chats
             Notices.updateBadge()

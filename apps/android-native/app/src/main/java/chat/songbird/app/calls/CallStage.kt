@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import chat.songbird.app.core.AppModel
 import chat.songbird.core.CallInfo
 import chat.songbird.core.CallParticipant
+import chat.songbird.core.CallStage
 import chat.songbird.design.Avatar
 import chat.songbird.design.Footnote
 import chat.songbird.design.Glyph
@@ -325,9 +326,9 @@ internal fun CallNotices(call: CallInfo, ink: Color, modifier: Modifier = Modifi
     }
 }
 
-/** More (CL-11): voice or video, verify, share, hand, view, participants, devices. */
+/** More (CL-11): voice or video, verify, share, hand, view, move to another device, participants, devices. */
 @Composable
-internal fun CallMoreSheet(call: CallInfo, onDismiss: () -> Unit, verify: () -> Unit, people: () -> Unit, devices: () -> Unit) {
+internal fun CallMoreSheet(call: CallInfo, onDismiss: () -> Unit, verify: () -> Unit, people: () -> Unit, devices: () -> Unit, moveTo: () -> Unit) {
     val canVideo = !(call.isGroupCall && !call.video)
     val many = call.isGroupCall || call.isLink
     SBSheet(onDismiss) {
@@ -371,6 +372,12 @@ internal fun CallMoreSheet(call: CallInfo, onDismiss: () -> Unit, verify: () -> 
                             },
                         )
                     }
+                }
+                // Carry the call on on another of this account's devices (D-0319).
+                if (call.stage == CallStage.Connected) {
+                    item { SBRow("Move to…", icon = Icon.Forward, onClick = moveTo) }
+                }
+                if (many) {
                     item { SBRow("Participants", icon = Icon.Users, onClick = people) }
                 }
                 item { SBRow("Audio and video settings", icon = Icon.Sliders, onClick = devices) }

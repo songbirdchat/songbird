@@ -1286,7 +1286,7 @@ impl SongbirdCore {
             .await
     }
 
-    /// The call going on on another of this account's devices, now (D-0318).
+    /// The call going on on another of this account's devices, now (D-0319).
     pub fn live_elsewhere(&self) -> Option<CallElsewhere> {
         self.core()
             .ok()?

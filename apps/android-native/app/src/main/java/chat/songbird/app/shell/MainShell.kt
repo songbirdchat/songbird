@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import chat.songbird.app.calls.CallBarSlot
 import chat.songbird.app.calls.CallLayer
 import chat.songbird.app.calls.CallsTab
+import chat.songbird.app.calls.ElsewhereSlot
+import chat.songbird.app.calls.elsewhereShown
 import chat.songbird.app.calls.CallInfoPage
 import chat.songbird.app.calls.NewCallPage
 import chat.songbird.app.chat.ChatInfoScreen
@@ -93,8 +95,11 @@ fun MainShell() {
     Box(Modifier.fillMaxSize().background(t.bg)) {
         Column(Modifier.fillMaxSize()) {
             CallBarSlot()
+            // A call on another of this account's devices: Switch here (D-0319).
+            ElsewhereSlot()
             // The bar already sits in the status bar's place: the app under it doesn't pad for it again.
-            val barUp = AppModel.call.let { it != null && it.stage !is chat.songbird.core.CallStage.Ended } && chat.songbird.app.calls.CallCenter.minimised
+            val barUp = (AppModel.call.let { it != null && it.stage !is chat.songbird.core.CallStage.Ended } && chat.songbird.app.calls.CallCenter.minimised) ||
+                elsewhereShown
             Row(Modifier.weight(1f).then(if (barUp) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
                 if (wide) Rail()
                 Box(Modifier.weight(1f)) {

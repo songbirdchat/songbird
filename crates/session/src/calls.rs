@@ -190,7 +190,7 @@ pub enum EndReason {
     Failed,
     /// A call link's admin didn't let this device in from the lobby (or the link went).
     NotAdmitted,
-    /// Another of this account's devices took the call over (D-0318): this one left by itself,
+    /// Another of this account's devices took the call over (D-0319): this one left by itself,
     /// and the call goes on there ([`CallState::elsewhere`] names it).
     Moved,
 }
@@ -273,19 +273,19 @@ pub struct CallState {
     /// This account placed (or joined) the call; else it rang here.
     pub outgoing: bool,
     /// When the call connected (ms since the epoch); on a device that took it over, when it
-    /// connected on the first (D-0318).
+    /// connected on the first (D-0319).
     pub since_ms: Option<u64>,
     /// The device of this account the call went to: the one that answered
     /// ([`EndReason::AnsweredElsewhere`]) or took it over ([`EndReason::Moved`]), as this
     /// device names it; empty when it gave no name.
     pub elsewhere: Option<String>,
-    /// "Move to…": the device asked to pick the call up, while it may (D-0318).
+    /// "Move to…": the device asked to pick the call up, while it may (D-0319).
     pub moving_to: Option<String>,
-    /// The device this one took the call over from (D-0318).
+    /// The device this one took the call over from (D-0319).
     pub carried_from: Option<String>,
 }
 
-/// A call going on on another of this account's devices (D-0318), which this device may carry
+/// A call going on on another of this account's devices (D-0319), which this device may carry
 /// on: "On a call with Mara on your iPhone · Switch here". Known only from that device's sealed
 /// note; kept in memory for the call's life.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,7 +313,7 @@ pub struct LiveElsewhere {
 }
 
 /// The data-channel topic on which a device carrying a call on tells the device it takes the
-/// call over from (D-0318): the payload is its own name (in a call link's call, sealed under the
+/// call over from (D-0319): the payload is its own name (in a call link's call, sealed under the
 /// link key). Only a participant whose hello (or key) proves it is this account's device counts.
 pub(crate) const TAKEOVER_TOPIC: &str = "songbird.v1/call-takeover";
 /// How often the device in a call tells the others again that it goes on.
@@ -471,7 +471,7 @@ struct Live {
     others: bool,
     /// A call link's call.
     link: Option<LinkState>,
-    /// This device told its other devices the call goes on here (D-0318).
+    /// This device told its other devices the call goes on here (D-0319).
     announced: bool,
     /// Carrying on a call from another of this account's devices: which one.
     switch: Option<Switch>,
@@ -498,7 +498,7 @@ struct Inner {
     low_data: std::sync::atomic::AtomicBool,
     /// This device.
     device: [u8; 16],
-    /// What this device calls itself (the app says, D-0318).
+    /// What this device calls itself (the app says, D-0319).
     device_name: Arc<Mutex<String>>,
     /// The call going on on another of this account's devices, shown.
     elsewhere: Arc<Observable<Option<LiveElsewhere>>>,
@@ -581,7 +581,7 @@ impl Calls {
         }
     }
 
-    /// The call going on on another of this account's devices, now and from now on (D-0318).
+    /// The call going on on another of this account's devices, now and from now on (D-0319).
     #[must_use]
     pub fn elsewhere(&self) -> &Observable<Option<LiveElsewhere>> {
         &self.inner.elsewhere
@@ -1288,7 +1288,7 @@ impl Calls {
                 let me = self.inner.me;
                 let direct = self.with_live(|l| l.peer.is_some()).unwrap_or(false);
                 // The other person left a 1:1 call: it ends, unless another of their devices
-                // carries it on (D-0318). This account's own devices don't keep it going.
+                // carries it on (D-0319). This account's own devices don't keep it going.
                 let others = self
                     .inner
                     .state
@@ -1349,7 +1349,7 @@ impl Calls {
         };
         // In a 1:1 call with the other person shown, anyone new is another device of
         // theirs (or of this account) carrying the call on: it stays out of sight until
-        // its hello says whose it is, so no one appears twice (D-0318).
+        // its hello says whose it is, so no one appears twice (D-0319).
         let mut shown_already = false;
         let mut stand_by = None;
         self.update(&call, |s| {
@@ -2095,7 +2095,7 @@ impl Calls {
             .map_err(CallError::from)
     }
 
-    // ------------------------------------------------------------------ switching devices (D-0318)
+    // ------------------------------------------------------------------ switching devices (D-0319)
 
     /// The call connected here: this account's other devices are told, now and every
     /// [`NOTE_EVERY`] while it lasts, so they can offer to carry it on.
@@ -2122,7 +2122,7 @@ impl Calls {
                 let sent = this
                     .inner
                     .actor
-                    .run(move |m| Box::pin(async move { m.send_call_live(&note, None).await }))
+                    .run(move |m| Box::pin(async move { m.send_call_live(&note).await }))
                     .await;
                 if !matches!(sent, Ok(Ok(()))) {
                     log::info!("this account's other devices weren't told about the call");
@@ -2381,6 +2381,18 @@ impl Calls {
         let name = songbird_app_core::calls::bounded_name(&String::from_utf8_lossy(payload));
         self.update(&call, |s| s.elsewhere = Some(name));
         self.end(&call, EndReason::Moved, false);
+    }
+
+    /// The name one of this account's devices last gave itself in a call note, if one did
+    /// while this device ran (kept in memory only).
+    pub(crate) fn heard_name(&self, device: [u8; 16]) -> Option<String> {
+        self.inner
+            .names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&device)
+            .cloned()
+            .filter(|n| !n.is_empty())
     }
 
     /// How this device names one of the account's devices: its own label for it, else the
@@ -2676,7 +2688,7 @@ impl Calls {
             .ok_or(CallError::NoCall)?;
         self.inner
             .actor
-            .run(move |m| Box::pin(async move { m.send_call_live(&note, Some(device)).await }))
+            .run(move |m| Box::pin(async move { m.send_call_live(&note).await }))
             .await??;
         let label = self.device_label(device, "").await;
         self.update(&call, |s| s.moving_to = Some(label.clone()));
@@ -2734,7 +2746,7 @@ impl Calls {
                 .retain(|(c, _), _| *c != call);
         }
         if live.announced {
-            // This account's other devices stop offering it from here (D-0318).
+            // This account's other devices stop offering it from here (D-0319).
             let note = CallNote {
                 call,
                 video: false,
@@ -2748,7 +2760,7 @@ impl Calls {
             let actor = self.inner.actor.clone();
             self.inner.handle.spawn(async move {
                 let _ = actor
-                    .run(move |m| Box::pin(async move { m.send_call_live(&note, None).await }))
+                    .run(move |m| Box::pin(async move { m.send_call_live(&note).await }))
                     .await;
             });
         }

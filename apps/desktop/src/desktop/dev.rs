@@ -7,7 +7,7 @@
 //!   `search`, `fullscreen`, `next`, `previous`, `mark-read`, `minimize`, `zoom`, `help`,
 //!   `shortcuts`, `status`);
 //! - `desk menus`: lists the menu bar as it is now;
-//! - `desk tray <open|new-chat>`: chooses an item of the menu bar icon's menu;
+//! - `desk tray <open|new-chat|switch>`: chooses an item of the menu bar icon's menu;
 //! - `desk notice <title>` / `desk notice-read <title>`: presses the last notification shown
 //!   for that chat, or its Mark as read button;
 //! - `desk close`: the main window's close button (`desk close chat`: a chat window's);
@@ -39,6 +39,7 @@ pub fn run(command: &str, rest: &str, cx: &mut App) -> String {
             let pick = match rest {
                 "open" => tray::Pick::Open,
                 "new-chat" => tray::Pick::NewChat,
+                "switch" => tray::Pick::Switch,
                 other => return format!("no tray item {other}"),
             };
             if !tray::is_shown(cx) {

@@ -70,6 +70,16 @@ pub struct Ring {
 /// Plays the ringtone named `tone` in a loop, with a short rest between two rings. `None` when
 /// the tone isn't one of the bundled ones or the system has no output to play it on.
 pub fn ring(tone: &str) -> Option<Ring> {
+    play(tone, 1.)
+}
+
+/// Plays the ringtone named `tone` in a loop at a third of its loudness: a call this account
+/// asks this device to carry on ("Continue the call from …", D-0319) rings softly.
+pub fn soft(tone: &str) -> Option<Ring> {
+    play(tone, 0.3)
+}
+
+fn play(tone: &str, gain: f32) -> Option<Ring> {
     let wav = TONES.iter().find(|(name, _)| *name == tone)?.1;
     let (rate, mut samples) = decode(wav)?;
     // A rest of 1.2 s before the tone starts over.
@@ -105,7 +115,7 @@ pub fn ring(tone: &str) -> Option<Ring> {
             f32::from(samples[i]) / 32768.,
             f32::from(samples[j]) / 32768.,
         );
-        a + (b - a) * t
+        (a + (b - a) * t) * gain
     };
     let failed = |e: cpal::StreamError| log::warn!("the ringtone's output: {e}");
     #[allow(
