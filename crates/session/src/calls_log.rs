@@ -36,10 +36,15 @@ pub struct CallRecord {
     pub at_ms: u64,
     /// How long it was connected.
     pub secs: u32,
+    /// Where the call went on: the device of this account that answered it, or that it moved
+    /// to (D-0318), as this device names it (empty when it gave no name).
+    #[serde(default)]
+    pub elsewhere: Option<String>,
 }
 
-/// What the history records for a call that ended for `reason`; `None` when another device
-/// logs it (it was answered there).
+/// What the history records for a call that ended for `reason`; `None` for a link's lobby
+/// nobody let this device out of. A call answered on, or moved to, another of this account's
+/// devices is recorded here too, saying so (D-0318).
 #[must_use]
 pub(crate) fn direction(
     reason: EndReason,
@@ -53,17 +58,18 @@ pub(crate) fn direction(
     let reached = connected_ms.is_some();
     Some(match reason {
         EndReason::Missed => (CallDirection::Missed, 0),
-        // Another device's call, or a link's lobby nobody let this device out of.
-        EndReason::AnsweredElsewhere | EndReason::NotAdmitted => return None,
-        EndReason::Declined => (CallDirection::Incoming, 0),
+        EndReason::NotAdmitted => return None,
+        EndReason::Declined | EndReason::AnsweredElsewhere => (CallDirection::Incoming, 0),
         EndReason::TheyDeclined | EndReason::Busy | EndReason::NoAnswer => {
             (CallDirection::Outgoing, 0)
         }
         EndReason::Failed if !reached => (CallDirection::Failed, 0),
-        EndReason::Failed | EndReason::Hangup | EndReason::Removed if incoming => {
+        EndReason::Failed | EndReason::Hangup | EndReason::Removed | EndReason::Moved
+            if incoming =>
+        {
             (CallDirection::Incoming, secs)
         }
-        EndReason::Failed | EndReason::Hangup | EndReason::Removed => {
+        EndReason::Failed | EndReason::Hangup | EndReason::Removed | EndReason::Moved => {
             (CallDirection::Outgoing, secs)
         }
     })
@@ -84,7 +90,7 @@ impl Recorder {
         if self.call != Some(state.id) {
             *self = Self {
                 call: Some(state.id),
-                incoming: state.phase == CallPhase::Incoming,
+                incoming: !state.outgoing,
                 connected_ms: None,
             };
         }
@@ -94,8 +100,11 @@ impl Recorder {
                 None
             }
             CallPhase::Ended(reason) => {
-                let (direction, secs) =
-                    direction(reason, self.incoming, self.connected_ms, now_ms)?;
+                // A call carried on from another device counts from when it first connected.
+                let connected = state.since_ms.or(self.connected_ms);
+                let (direction, secs) = direction(reason, self.incoming, connected, now_ms)?;
+                let elsewhere = matches!(reason, EndReason::AnsweredElsewhere | EndReason::Moved)
+                    .then(|| state.elsewhere.clone().unwrap_or_default());
                 let chat = state.group.or(state.peer)?;
                 self.call = None;
                 Some(CallRecord {
@@ -106,6 +115,7 @@ impl Recorder {
                     direction,
                     at_ms: now_ms,
                     secs,
+                    elsewhere,
                 })
             }
             _ => None,
@@ -122,9 +132,9 @@ pub(crate) async fn keep(
     let list = actor
         .with(move |m| {
             let mut list: Vec<CallRecord> = kv::get_or_default(&m.store, kv::key::CALL_HISTORY);
-            if list.iter().any(|r| r.id == record.id) {
-                return list;
-            }
+            // One entry a call: a call answered elsewhere and then carried on here is the one
+            // this device was in (D-0318).
+            list.retain(|r| r.id != record.id);
             list.insert(0, record);
             list.truncate(MAX_HISTORY);
             if let Err(e) = kv::put(&m.store, kv::key::CALL_HISTORY, &list) {
@@ -294,6 +304,11 @@ mod tests {
             participants: Vec::new(),
             link: None,
             low_data: false,
+            outgoing: phase != CallPhase::Incoming,
+            since_ms: None,
+            elsewhere: Some("Radu's MacBook".into()),
+            moving_to: None,
+            carried_from: None,
         }
     }
 
@@ -303,7 +318,15 @@ mod tests {
             direction(EndReason::Missed, true, None, 9),
             Some((CallDirection::Missed, 0))
         );
-        assert_eq!(direction(EndReason::AnsweredElsewhere, true, None, 9), None);
+        assert_eq!(
+            direction(EndReason::AnsweredElsewhere, true, None, 9),
+            Some((CallDirection::Incoming, 0))
+        );
+        assert_eq!(
+            direction(EndReason::Moved, false, Some(1_000), 61_000),
+            Some((CallDirection::Outgoing, 60))
+        );
+        assert_eq!(direction(EndReason::NotAdmitted, false, None, 9), None);
         assert_eq!(
             direction(EndReason::Declined, true, None, 9),
             Some((CallDirection::Incoming, 0))
@@ -340,6 +363,26 @@ mod tests {
             .see(Some(&state(2, CallPhase::Ended(EndReason::Missed))), 50_000)
             .unwrap();
         assert_eq!(rec.direction, CallDirection::Missed);
+        assert_eq!(rec.elsewhere, None);
         assert_eq!(r.see(None, 60_000), None);
+        // Answered on another device: recorded here, naming it (D-0318).
+        assert_eq!(r.see(Some(&state(3, CallPhase::Incoming)), 70_000), None);
+        let rec = r
+            .see(
+                Some(&state(3, CallPhase::Ended(EndReason::AnsweredElsewhere))),
+                71_000,
+            )
+            .unwrap();
+        assert_eq!(
+            (rec.direction, rec.secs, rec.elsewhere.as_deref()),
+            (CallDirection::Incoming, 0, Some("Radu's MacBook"))
+        );
+        // Carried on here from another device: counted from when it first connected.
+        let mut carried = state(4, CallPhase::Connecting);
+        carried.since_ms = Some(100_000);
+        assert_eq!(r.see(Some(&carried), 130_000), None);
+        carried.phase = CallPhase::Ended(EndReason::Hangup);
+        let rec = r.see(Some(&carried), 160_000).unwrap();
+        assert_eq!((rec.direction, rec.secs), (CallDirection::Outgoing, 60));
     }
 }

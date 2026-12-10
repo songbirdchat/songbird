@@ -8,10 +8,10 @@
 //! "update to see this" when `required_version` asks for it, and otherwise ignore them.
 
 use crate::schema::{
-    AttachmentPointer, CallEvent, ChatRef, ContactCard, Content, DataMessage, EventCreate,
-    GroupUpdate, LinkPreview, LocationPin, Message, MessageRef, PollClose, PollCreate, PollVote,
-    Quote, ReceiptMessage, RequestResponse, SentTranscript, StickerRef, SyncMessage, Text,
-    content::Body, data_message::Kind as DataKind, span, sync_message::Kind as SyncKind,
+    AttachmentPointer, CallEvent, CallLive, ChatRef, ContactCard, Content, DataMessage,
+    EventCreate, GroupUpdate, LinkPreview, LocationPin, Message, MessageRef, PollClose, PollCreate,
+    PollVote, Quote, ReceiptMessage, RequestResponse, SentTranscript, StickerRef, SyncMessage,
+    Text, content::Body, data_message::Kind as DataKind, span, sync_message::Kind as SyncKind,
 };
 use crate::{Error, ID_LEN, KEY_LEN, MAX_CONTENT};
 
@@ -466,7 +466,45 @@ fn sync(s: &SyncMessage) -> R {
         }
         SyncKind::RequestResponse(r) => request_response(r),
         SyncKind::Storage(st) => check(st.key.is_empty() || st.key.len() == KEY_LEN, "storage.key"),
+        SyncKind::CallLive(l) => call_live(l),
     }
+}
+
+/// Longest device name a call note carries (D-0318).
+pub const MAX_DEVICE_NAME: usize = 64;
+
+/// A call going on on another of this account's devices (D-0318): while live, exactly one of a
+/// 1:1 call (its peer and secret), a group call or a call link's grant.
+fn call_live(l: &CallLive) -> R {
+    id(&l.call_id, "call_live.call_id")?;
+    len(&l.device_name, MAX_DEVICE_NAME, "call_live.device_name")?;
+    opt_id(&l.move_to, "call_live.move_to")?;
+    opt_id(&l.peer, "call_live.peer")?;
+    opt_id(&l.group_id, "call_live.group_id")?;
+    check(
+        l.call_secret.is_empty() || l.call_secret.len() == KEY_LEN,
+        "call_live.call_secret",
+    )?;
+    if let Some(g) = &l.link {
+        check(g.root.len() == KEY_LEN, "call_live.link.root")?;
+        check(
+            g.admin.is_empty() || g.admin.len() == KEY_LEN,
+            "call_live.link.admin",
+        )?;
+        len(&g.name, crate::call::MAX_NAME, "call_live.link.name")?;
+    }
+    if l.ended {
+        return check(l.move_to.is_empty(), "call_live.move_to");
+    }
+    check(l.media != 0, "call_live.media")?;
+    let one_to_one = !l.peer.is_empty() && !l.call_secret.is_empty();
+    let group = !l.group_id.is_empty();
+    let link = l.link.is_some();
+    check(
+        [one_to_one, group, link].iter().filter(|k| **k).count() == 1
+            && (one_to_one || (l.peer.is_empty() && l.call_secret.is_empty())),
+        "call_live.kind",
+    )
 }
 
 /// A sent transcript carries one chat message, never another sync message (so nesting stops at

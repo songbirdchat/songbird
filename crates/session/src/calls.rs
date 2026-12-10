@@ -32,7 +32,7 @@ use songbird_app_core::call_links::{
     CARD_TOPIC, Card, HAND_TOPIC, KEY_TOPIC, LINK_NAME_TOPIC, LinkJoin, open_link_card,
     open_link_data, seal_link_data,
 };
-use songbird_app_core::calls::{HELLO_TOPIC, RING_MS, Signal, Ticket};
+use songbird_app_core::calls::{CallNote, HELLO_TOPIC, NoteCall, RING_MS, Signal, Ticket};
 use songbird_app_core::messenger::Received;
 use songbird_content::call::EpochSecret;
 use tokio::runtime::Handle;
@@ -190,6 +190,9 @@ pub enum EndReason {
     Failed,
     /// A call link's admin didn't let this device in from the lobby (or the link went).
     NotAdmitted,
+    /// Another of this account's devices took the call over (D-0318): this one left by itself,
+    /// and the call goes on there ([`CallState::elsewhere`] names it).
+    Moved,
 }
 
 /// A participant of the call going on.
@@ -267,6 +270,76 @@ pub struct CallState {
     /// "Use less data for calls" is on: what's sent is smaller and others' video comes at its
     /// lowest layer (the call screen says so).
     pub low_data: bool,
+    /// This account placed (or joined) the call; else it rang here.
+    pub outgoing: bool,
+    /// When the call connected (ms since the epoch); on a device that took it over, when it
+    /// connected on the first (D-0318).
+    pub since_ms: Option<u64>,
+    /// The device of this account the call went to: the one that answered
+    /// ([`EndReason::AnsweredElsewhere`]) or took it over ([`EndReason::Moved`]), as this
+    /// device names it; empty when it gave no name.
+    pub elsewhere: Option<String>,
+    /// "Move to…": the device asked to pick the call up, while it may (D-0318).
+    pub moving_to: Option<String>,
+    /// The device this one took the call over from (D-0318).
+    pub carried_from: Option<String>,
+}
+
+/// A call going on on another of this account's devices (D-0318), which this device may carry
+/// on: "On a call with Mara on your iPhone · Switch here". Known only from that device's sealed
+/// note; kept in memory for the call's life.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveElsewhere {
+    /// The call.
+    pub call: [u8; 16],
+    /// The device it goes on on.
+    pub device: [u8; 16],
+    /// That device, as this one names it (its own label here, else the name it gave itself);
+    /// empty when neither says.
+    pub device_name: String,
+    /// The other person of a 1:1 call.
+    pub peer: Option<[u8; 16]>,
+    /// The group of a group call.
+    pub group: Option<[u8; 16]>,
+    /// The link's name, in a call link's call.
+    pub link_name: Option<String>,
+    /// Video.
+    pub video: bool,
+    /// When it connected (that device's clock).
+    pub since_ms: u64,
+    /// That device asked this one to pick it up ("Move to…"): ring softly, "Continue the call
+    /// from {device}".
+    pub asked: bool,
+}
+
+/// The data-channel topic on which a device carrying a call on tells the device it takes the
+/// call over from (D-0318): the payload is its own name (in a call link's call, sealed under the
+/// link key). Only a participant whose hello (or key) proves it is this account's device counts.
+pub(crate) const TAKEOVER_TOPIC: &str = "songbird.v1/call-takeover";
+/// How often the device in a call tells the others again that it goes on.
+const NOTE_EVERY: Duration = Duration::from_secs(120);
+/// How long another device trusts a note without hearing it again (a device that died mid-call
+/// sends no end).
+const NOTE_LASTS: Duration = Duration::from_secs(300);
+/// How long "Move to…" rings the device asked.
+const ASK_LASTS: Duration = Duration::from_secs(30);
+
+/// A note heard from another of this account's devices.
+struct Heard {
+    note: CallNote,
+    name: String,
+    at: tokio::time::Instant,
+    asked_until: Option<tokio::time::Instant>,
+}
+
+/// A note's place: the call, and the device it goes on on.
+type NoteKey = ([u8; 16], [u8; 16]);
+
+/// What a device carrying a call on remembers of the device it takes it over from.
+#[derive(Debug, Clone)]
+struct Switch {
+    from: [u8; 16],
+    since_ms: u64,
 }
 
 /// Why a call command failed.
@@ -373,6 +446,10 @@ fn key_source(keys: &Arc<Mutex<Keys>>) -> KeySource {
 }
 
 /// The call going on (or ringing) here.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one call, each set at its own moment"
+)]
 struct Live {
     call: [u8; 16],
     peer: Option<[u8; 16]>,
@@ -394,6 +471,18 @@ struct Live {
     others: bool,
     /// A call link's call.
     link: Option<LinkState>,
+    /// This device told its other devices the call goes on here (D-0318).
+    announced: bool,
+    /// Carrying on a call from another of this account's devices: which one.
+    switch: Option<Switch>,
+    /// Told that device it took over.
+    took_over: bool,
+    /// Participants not shown: this account's other device (leaving, or arriving to take the
+    /// call over), and a second device of someone already shown (swapped in place when the
+    /// first leaves, so no one appears twice or comes and goes).
+    hidden: HashMap<String, Participant>,
+    /// A takeover that came before its sender's hello checked out, by identity.
+    early_takeover: HashMap<String, Vec<u8>>,
 }
 
 struct Inner {
@@ -407,6 +496,16 @@ struct Inner {
     traffic: Arc<crate::usage::Traffic>,
     /// "Use less data for calls", as the settings say now.
     low_data: std::sync::atomic::AtomicBool,
+    /// This device.
+    device: [u8; 16],
+    /// What this device calls itself (the app says, D-0318).
+    device_name: Arc<Mutex<String>>,
+    /// The call going on on another of this account's devices, shown.
+    elsewhere: Arc<Observable<Option<LiveElsewhere>>>,
+    /// Every note heard, by call and device.
+    heard: Mutex<HashMap<NoteKey, Heard>>,
+    /// The name each of this account's devices last gave itself in a note (memory only).
+    names: Mutex<HashMap<[u8; 16], String>>,
 }
 
 /// A [`Calls`] handle that doesn't keep it alive.
@@ -449,13 +548,19 @@ impl Calls {
     /// without a screen), with its timers on `handle`, showing the call in `state`, counting
     /// each call's bytes into `traffic` as it ends.
     #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the controller's account, device and the views it writes"
+    )]
     pub fn new(
         actor: Actor,
         media: Option<Arc<dyn CallMedia>>,
         handle: Handle,
-        me: [u8; 16],
+        (me, device): ([u8; 16], [u8; 16]),
         state: Arc<Observable<Option<CallState>>>,
         traffic: Arc<crate::usage::Traffic>,
+        device_name: Arc<Mutex<String>>,
+        elsewhere: Arc<Observable<Option<LiveElsewhere>>>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -467,8 +572,27 @@ impl Calls {
                 live: Mutex::new(None),
                 traffic,
                 low_data: std::sync::atomic::AtomicBool::new(false),
+                device,
+                device_name,
+                elsewhere,
+                heard: Mutex::new(HashMap::new()),
+                names: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    /// The call going on on another of this account's devices, now and from now on (D-0318).
+    #[must_use]
+    pub fn elsewhere(&self) -> &Observable<Option<LiveElsewhere>> {
+        &self.inner.elsewhere
+    }
+
+    fn own_name(&self) -> String {
+        self.inner
+            .device_name
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The call, now and from now on (`None` before the first; an ended call stays until the
@@ -530,12 +654,25 @@ impl Calls {
         });
     }
 
+    /// Changes a participant, shown or hidden.
     fn participant(&self, call: &[u8; 16], identity: &str, f: impl FnOnce(&mut Participant)) {
+        let mut f = Some(f);
         self.update(call, |s| {
-            if let Some(p) = s.participants.iter_mut().find(|p| p.identity == identity) {
+            if let Some(p) = s.participants.iter_mut().find(|p| p.identity == identity)
+                && let Some(f) = f.take()
+            {
                 f(p);
             }
         });
+        if let Some(f) = f {
+            self.with_live(|l| {
+                if l.call == *call
+                    && let Some(p) = l.hidden.get_mut(identity)
+                {
+                    f(p);
+                }
+            });
+        }
     }
 
     /// Takes the one call slot for `live`, or says another call goes on.
@@ -551,6 +688,7 @@ impl Calls {
         *slot = Some(live);
         drop(slot);
         self.inner.state.set(Some(state));
+        self.refresh_elsewhere();
         Ok(())
     }
 
@@ -569,6 +707,11 @@ impl Calls {
             rang: false,
             others: false,
             link: None,
+            announced: false,
+            switch: None,
+            took_over: false,
+            hidden: HashMap::new(),
+            early_takeover: HashMap::new(),
         }
     }
 
@@ -591,6 +734,10 @@ impl Calls {
         self.start_any(None, Some(group), video).await
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one call's set-up, in the order it happens"
+    )]
     async fn start_any(
         &self,
         peer: Option<[u8; 16]>,
@@ -627,6 +774,11 @@ impl Calls {
                 participants: Vec::new(),
                 link: None,
                 low_data: self.low_data(),
+                outgoing: true,
+                since_ms: None,
+                elsewhere: None,
+                moving_to: None,
+                carried_from: None,
             },
         )?;
         let set_up = self
@@ -754,13 +906,14 @@ impl Calls {
                 self.on_offer(from, offered.or(group), call, video, secret, ring_until_ms)
                     .await;
             }
-            Signal::Answer => {
+            Signal::Answer { device_name } => {
                 let Some(state) = self.inner.state.get().filter(|s| s.id == call) else {
                     return;
                 };
                 if from == me {
-                    // Another of this account's devices answered: stop ringing here.
+                    // Another of this account's devices answered: stop ringing here, naming it.
                     if state.phase == CallPhase::Incoming {
+                        self.update(&call, |s| s.elsewhere = Some(device_name));
                         self.end(&call, EndReason::AnsweredElsewhere, false);
                     }
                 } else if state.peer == Some(from) && state.phase == CallPhase::Ringing {
@@ -864,6 +1017,11 @@ impl Calls {
             participants: Vec::new(),
             link: None,
             low_data: self.low_data(),
+            outgoing: false,
+            since_ms: None,
+            elsewhere: None,
+            moving_to: None,
+            carried_from: None,
         };
         if self.claim(live, state).is_err() {
             if group.is_none() && !self.is_live(&call) {
@@ -910,13 +1068,14 @@ impl Calls {
             return Err(CallError::NoCall);
         };
         self.update(&call, |s| s.phase = CallPhase::Connecting);
+        let own = self.own_name();
         let answered =
             self.inner
                 .actor
                 .run(move |m| {
                     Box::pin(async move {
                         let caller = peer.unwrap_or_default();
-                        let ticket = m.answer_call(&caller, &call, group.as_ref()).await?;
+                        let ticket = m.answer_call(&caller, &call, group.as_ref(), &own).await?;
                         let keys = match (group, offered) {
                             (Some(gid), _) => {
                                 let (secret, epoch) = m.group_call_secret(&gid, &call)?;
@@ -1068,6 +1227,7 @@ impl Calls {
         }
         if open {
             self.update(&call, |s| s.phase = CallPhase::Connected);
+            self.connected(call);
         }
         if self
             .inner
@@ -1098,19 +1258,8 @@ impl Calls {
     async fn on_room(&self, call: [u8; 16], ev: RoomEvent) {
         match ev {
             RoomEvent::Joined(identity) => {
-                self.update(&call, |s| {
-                    if !s.participants.iter().any(|p| p.identity == identity) {
-                        s.participants.push(Participant {
-                            identity: identity.clone(),
-                            account: None,
-                            name: None,
-                            decrypting: true,
-                            muted: true,
-                            hand: false,
-                        });
-                    }
-                    s.phase = CallPhase::Connected;
-                });
+                self.arrived(call, &identity);
+                self.connected(call);
                 let link = self
                     .with_live(|l| {
                         l.others = true;
@@ -1132,13 +1281,23 @@ impl Calls {
                 }
             }
             RoomEvent::Left(identity) => {
-                self.update(&call, |s| s.participants.retain(|p| p.identity != identity));
+                self.left(call, &identity);
                 if self.with_live(|l| l.link.is_some()).unwrap_or(false) {
                     self.link_left(call, &identity);
                 }
+                let me = self.inner.me;
                 let direct = self.with_live(|l| l.peer.is_some()).unwrap_or(false);
-                if direct {
-                    // The other person left a 1:1 call.
+                // The other person left a 1:1 call: it ends, unless another of their devices
+                // carries it on (D-0318). This account's own devices don't keep it going.
+                let others = self
+                    .inner
+                    .state
+                    .get()
+                    .is_some_and(|s| s.participants.iter().any(|p| p.account != Some(me)))
+                    || self
+                        .with_live(|l| l.hidden.values().any(|p| p.account != Some(me)))
+                        .unwrap_or(false);
+                if direct && !others {
                     self.end(&call, EndReason::Hangup, false);
                 }
             }
@@ -1157,6 +1316,8 @@ impl Calls {
                     self.link_data(call, identity, &topic, payload).await;
                 } else if topic == HELLO_TOPIC {
                     self.check_hello(call, identity, payload).await;
+                } else if topic == TAKEOVER_TOPIC {
+                    self.taken_over(call, &identity, &payload);
                 } else if topic == HAND_TOPIC {
                     let raised = payload.first() == Some(&1);
                     self.participant(&call, &identity, |p| p.hand = raised);
@@ -1173,6 +1334,44 @@ impl Calls {
                 },
                 false,
             ),
+        }
+    }
+
+    /// Someone entered the room: shown, or (another device of someone shown) held back.
+    fn arrived(&self, call: [u8; 16], identity: &str) {
+        let newcomer = Participant {
+            identity: identity.to_owned(),
+            account: None,
+            name: None,
+            decrypting: true,
+            muted: true,
+            hand: false,
+        };
+        // In a 1:1 call with the other person shown, anyone new is another device of
+        // theirs (or of this account) carrying the call on: it stays out of sight until
+        // its hello says whose it is, so no one appears twice (D-0318).
+        let mut shown_already = false;
+        let mut stand_by = None;
+        self.update(&call, |s| {
+            shown_already = s.participants.iter().any(|p| p.identity == identity);
+            let peer_shown = s
+                .peer
+                .is_some_and(|peer| s.participants.iter().any(|p| p.account == Some(peer)));
+            if !shown_already {
+                if peer_shown {
+                    stand_by = Some(newcomer);
+                } else {
+                    s.participants.push(newcomer);
+                }
+            }
+            s.phase = CallPhase::Connected;
+        });
+        if let Some(p) = stand_by {
+            self.with_live(|l| {
+                if l.call == call {
+                    l.hidden.insert(identity.to_owned(), p);
+                }
+            });
         }
     }
 
@@ -1208,6 +1407,7 @@ impl Calls {
             return;
         };
         let who = identity.clone();
+        let device: Option<[u8; 16]> = hello.get(16..32).and_then(|d| d.try_into().ok());
         let account = self
             .inner
             .actor
@@ -1226,6 +1426,9 @@ impl Calls {
             .with_live(|l| l.call == call && l.known.insert(identity.clone(), account).is_none())
             .unwrap_or(false);
         self.participant(&call, &identity, |p| p.account = Some(account));
+        if let Some(device) = device {
+            self.verified(call, &identity, account, device);
+        }
         // The first hello verified from a participant is answered with this device's own, even
         // if one went before: a newcomer's first hello goes before the others hold its key and
         // is dropped undecrypted (found on two iPhones). Each side answers only its first.
@@ -1334,12 +1537,26 @@ impl Calls {
     /// # Errors
     /// [`CallError::LinkGone`], [`CallError::LobbyFull`], or as [`Calls::start`].
     pub async fn join_link(&self, root: [u8; 32], name: String) -> Result<[u8; 16], CallError> {
+        self.join_link_as(root, name, None).await
+    }
+
+    async fn join_link_as(
+        &self,
+        root: [u8; 32],
+        name: String,
+        switch: Option<(Switch, String)>,
+    ) -> Result<[u8; 16], CallError> {
         if self.inner.media.is_none() {
             return Err(CallError::NoMedia);
         }
         let pending: [u8; 16] = crate::wire::random();
+        let mut live = Self::new_live(pending, None, None);
+        let (since_ms, carried_from) = switch
+            .as_ref()
+            .map_or((None, None), |(w, n)| (Some(w.since_ms), Some(n.clone())));
+        live.switch = switch.map(|(w, _)| w);
         self.claim(
-            Self::new_live(pending, None, None),
+            live,
             CallState {
                 id: pending,
                 peer: None,
@@ -1353,6 +1570,11 @@ impl Calls {
                 participants: Vec::new(),
                 link: Some(LinkCall::default()),
                 low_data: self.low_data(),
+                outgoing: true,
+                since_ms,
+                elsewhere: None,
+                moving_to: None,
+                carried_from,
             },
         )?;
         let root = Zeroizing::new(root);
@@ -1725,6 +1947,11 @@ impl Calls {
                     }
                 }
             }
+            TAKEOVER_TOPIC => {
+                if let Ok(b) = open_link_data(&root, &payload) {
+                    self.taken_over(call, &identity, &b);
+                }
+            }
             HAND_TOPIC => {
                 if let Ok(b) = open_link_data(&root, &payload) {
                     let raised = b.first() == Some(&1);
@@ -1798,6 +2025,9 @@ impl Calls {
                 p.account = Some(card.account);
             }
         });
+        if keyed {
+            self.verified(*call, identity, card.account, card.device);
+        }
     }
 
     /// The admin's view of the lobby, asked again every few seconds while the call lasts.
@@ -1865,6 +2095,603 @@ impl Calls {
             .map_err(CallError::from)
     }
 
+    // ------------------------------------------------------------------ switching devices (D-0318)
+
+    /// The call connected here: this account's other devices are told, now and every
+    /// [`NOTE_EVERY`] while it lasts, so they can offer to carry it on.
+    fn connected(&self, call: [u8; 16]) {
+        let first = self
+            .with_live(|l| {
+                let first = l.call == call && !l.announced;
+                l.announced |= first;
+                first
+            })
+            .unwrap_or(false);
+        if !first {
+            return;
+        }
+        let now = now_ms();
+        self.update(&call, |s| {
+            if s.since_ms.is_none() {
+                s.since_ms = Some(now);
+            }
+        });
+        let this = self.clone();
+        self.inner.handle.spawn(async move {
+            while let Some(note) = this.note(call, None).await {
+                let sent = this
+                    .inner
+                    .actor
+                    .run(move |m| Box::pin(async move { m.send_call_live(&note, None).await }))
+                    .await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    log::info!("this account's other devices weren't told about the call");
+                }
+                tokio::time::sleep(NOTE_EVERY).await;
+                if !this.is_live(&call) {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// The note telling this account's other devices that `call` goes on here, with what they
+    /// need to carry it on; `move_to` asks one of them to pick it up.
+    async fn note(&self, call: [u8; 16], move_to: Option<[u8; 16]>) -> Option<CallNote> {
+        enum Part {
+            One([u8; 16], Zeroizing<[u8; 32]>),
+            Group([u8; 16]),
+            Link(Zeroizing<[u8; 32]>, bool, Option<String>),
+        }
+        let part = self
+            .with_live(|l| {
+                if l.call != call {
+                    return None;
+                }
+                if let Some(k) = &l.link {
+                    return Some(Part::Link(k.root.clone(), k.lobby, k.title.clone()));
+                }
+                if let Some(g) = l.group {
+                    return Some(Part::Group(g));
+                }
+                let peer = l.peer?;
+                let keys = l.keys.as_ref()?.lock().ok()?;
+                match &*keys {
+                    Keys::OneToOne { secret, .. } => Some(Part::One(peer, secret.clone())),
+                    _ => None,
+                }
+            })
+            .flatten()?;
+        let state = self.inner.state.get().filter(|s| s.id == call)?;
+        if matches!(state.phase, CallPhase::Ended(_)) {
+            return None;
+        }
+        let kind = match part {
+            Part::One(peer, secret) => NoteCall::OneToOne { peer, secret },
+            Part::Group(g) => NoteCall::Group(g),
+            Part::Link(root, lobby, title) => {
+                let r = root.clone();
+                let stored = self
+                    .inner
+                    .actor
+                    .with(move |m| {
+                        m.call_links()
+                            .ok()?
+                            .into_iter()
+                            .find(|l| *l.root == *r)
+                            .map(|l| (l.admin, l.name, l.expires_ms))
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                let (admin, name, expires_ms) = match stored {
+                    Some((a, n, e)) => (Some(a), n, e),
+                    None => (None, title.unwrap_or_default(), 0),
+                };
+                NoteCall::Link {
+                    root,
+                    admin,
+                    name,
+                    lobby,
+                    expires_ms,
+                }
+            }
+        };
+        Some(CallNote {
+            call,
+            video: state.video,
+            kind: Some(kind),
+            device_name: self.own_name(),
+            ended: false,
+            move_to,
+            since_ms: state.since_ms.unwrap_or_else(now_ms),
+            outgoing: state.outgoing,
+        })
+    }
+
+    /// A participant proved who they are (a hello, or a link call's key from their card's
+    /// device). This account's other device is not shown, nor a second device of someone
+    /// shown already; and a device carrying the call on tells the one it takes it from.
+    fn verified(&self, call: [u8; 16], identity: &str, account: [u8; 16], device: [u8; 16]) {
+        let me = self.inner.me;
+        let mut removed = None;
+        self.inner.state.update(|s| {
+            let Some(s) = s
+                .as_mut()
+                .filter(|s| s.id == call && !matches!(s.phase, CallPhase::Ended(_)))
+            else {
+                return false;
+            };
+            let Some(i) = s.participants.iter().position(|p| p.identity == identity) else {
+                return false;
+            };
+            let twin = s
+                .participants
+                .iter()
+                .any(|p| p.identity != identity && p.account == Some(account));
+            if account == me || twin {
+                removed = Some(s.participants.remove(i));
+                true
+            } else {
+                false
+            }
+        });
+        if let Some(p) = removed {
+            self.with_live(|l| {
+                if l.call == call {
+                    l.hidden.insert(identity.to_owned(), p);
+                }
+            });
+        } else if account != me {
+            // Held back on arrival: shown now, unless that person is shown already.
+            let shown = self.inner.state.get().is_some_and(|s| {
+                s.participants
+                    .iter()
+                    .any(|p| p.identity != identity && p.account == Some(account))
+            });
+            let promote = if shown {
+                None
+            } else {
+                self.with_live(|l| l.hidden.remove(identity)).flatten()
+            };
+            if let Some(mut p) = promote {
+                p.account = Some(account);
+                self.update(&call, |s| s.participants.push(p));
+            }
+        }
+        let early = self
+            .with_live(|l| {
+                (l.call == call && account == me)
+                    .then(|| l.early_takeover.remove(identity))
+                    .flatten()
+            })
+            .flatten();
+        if let Some(payload) = early {
+            self.taken_over(call, identity, &payload);
+        }
+        let send = self
+            .with_live(|l| {
+                let take = l.call == call
+                    && account == me
+                    && !l.took_over
+                    && l.switch.as_ref().is_some_and(|w| w.from == device);
+                l.took_over |= take;
+                take.then(|| (l.room.clone(), l.link.as_ref().map(|k| k.root.clone())))
+            })
+            .flatten();
+        let Some((Some(room), sealed_under)) = send else {
+            return;
+        };
+        let name = self.own_name();
+        let payload = match sealed_under {
+            Some(link_root) => match seal_link_data(&link_root, name.as_bytes()) {
+                Ok(p) => p,
+                Err(_) => return,
+            },
+            None => name.into_bytes(),
+        };
+        let to = identity.to_owned();
+        self.inner.handle.spawn(async move {
+            let _ = room.send_data(TAKEOVER_TOPIC, payload, Some(to)).await;
+        });
+    }
+
+    /// A participant left: a hidden one goes quietly; a shown one's hidden twin (another of
+    /// that person's devices, carrying the call on) takes its place.
+    fn left(&self, call: [u8; 16], identity: &str) {
+        // A device that comes back (its identity is the same in the same room) is greeted and
+        // checked again.
+        self.with_live(|l| {
+            if l.call == call {
+                l.greeted.remove(identity);
+                l.known.remove(identity);
+                l.early_takeover.remove(identity);
+            }
+        });
+        if self
+            .with_live(|l| l.hidden.remove(identity))
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
+        let me = self.inner.me;
+        let account = self
+            .inner
+            .state
+            .get()
+            .filter(|s| s.id == call)
+            .and_then(|s| {
+                s.participants
+                    .iter()
+                    .find(|p| p.identity == identity)
+                    .and_then(|p| p.account)
+            });
+        let twin = account.filter(|a| *a != me).and_then(|a| {
+            self.with_live(|l| {
+                let k = l
+                    .hidden
+                    .iter()
+                    .find(|(_, p)| p.account == Some(a))
+                    .map(|(k, _)| k.clone())?;
+                l.hidden.remove(&k)
+            })
+            .flatten()
+        });
+        self.update(&call, |s| {
+            let at = s.participants.iter().position(|p| p.identity == identity);
+            match (at, twin) {
+                (Some(i), Some(p)) => {
+                    if let Some(slot) = s.participants.get_mut(i) {
+                        *slot = p;
+                    }
+                }
+                (Some(i), None) => {
+                    s.participants.remove(i);
+                }
+                (None, Some(p)) => s.participants.push(p),
+                (None, None) => {}
+            }
+        });
+    }
+
+    /// Another of this account's devices says it carries the call on: this one leaves by
+    /// itself, saying where it went. Only a participant proven to be this account's counts.
+    fn taken_over(&self, call: [u8; 16], identity: &str, payload: &[u8]) {
+        let me = self.inner.me;
+        let own = self
+            .with_live(|l| {
+                l.call == call
+                    && (l.known.get(identity) == Some(&me)
+                        || l.hidden
+                            .get(identity)
+                            .is_some_and(|p| p.account == Some(me)))
+            })
+            .unwrap_or(false);
+        if !own {
+            // Perhaps before its hello checked out: kept until it does (one per identity).
+            self.with_live(|l| {
+                if l.call == call && l.early_takeover.len() < 8 {
+                    l.early_takeover
+                        .insert(identity.to_owned(), payload.to_vec());
+                }
+            });
+            return;
+        }
+        let name = songbird_app_core::calls::bounded_name(&String::from_utf8_lossy(payload));
+        self.update(&call, |s| s.elsewhere = Some(name));
+        self.end(&call, EndReason::Moved, false);
+    }
+
+    /// How this device names one of the account's devices: its own label for it, else the
+    /// name it gave itself.
+    async fn device_label(&self, device: [u8; 16], given: &str) -> String {
+        let key = crate::wire::hex(&device);
+        let names: HashMap<String, String> = self
+            .inner
+            .actor
+            .with(|m| crate::kv::get_or_default(&m.store, crate::kv::key::DEVICE_NAMES))
+            .await
+            .unwrap_or_default();
+        let given = songbird_app_core::calls::bounded_name(given);
+        let mut heard = self
+            .inner
+            .names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !given.is_empty() {
+            heard.insert(device, given.clone());
+        }
+        names
+            .get(&key)
+            .cloned()
+            .or_else(|| (!given.is_empty()).then_some(given))
+            .or_else(|| heard.get(&device).cloned())
+            .unwrap_or_default()
+    }
+
+    /// A note from another of this account's devices: a call goes on there (kept in memory
+    /// while it's heard again), it ended there, or it asks this device to pick it up.
+    pub async fn on_call_live(&self, device: [u8; 16], note: CallNote) {
+        if device == self.inner.device {
+            return;
+        }
+        let name = self.device_label(device, &note.device_name).await;
+        let now = tokio::time::Instant::now();
+        let ended = note.ended;
+        {
+            let mut heard = self
+                .inner
+                .heard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if ended {
+                heard.remove(&(note.call, device));
+            } else {
+                let asked = note.move_to == Some(self.inner.device);
+                let key = (note.call, device);
+                let h = heard.entry(key).or_insert_with(|| Heard {
+                    note: note.clone(),
+                    name: name.clone(),
+                    at: now,
+                    asked_until: None,
+                });
+                h.note = note;
+                h.name = name;
+                h.at = now;
+                if asked {
+                    h.asked_until = Some(now + ASK_LASTS);
+                }
+            }
+            heard.retain(|_, h| now.duration_since(h.at) < NOTE_LASTS);
+        }
+        self.refresh_elsewhere();
+        if !ended {
+            // What it shows changes when the ask runs out and when the note gets old.
+            let this = self.clone();
+            self.inner.handle.spawn(async move {
+                tokio::time::sleep(ASK_LASTS).await;
+                this.refresh_elsewhere();
+                tokio::time::sleep(NOTE_LASTS.saturating_sub(ASK_LASTS)).await;
+                this.refresh_elsewhere();
+            });
+        }
+    }
+
+    /// Shows the newest call heard of, unless this device has a call of its own.
+    fn refresh_elsewhere(&self) {
+        let here = self.with_live(|l| l.call);
+        let now = tokio::time::Instant::now();
+        let shown = if here.is_some() {
+            None
+        } else {
+            let heard = self
+                .inner
+                .heard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            heard
+                .iter()
+                .filter(|(_, h)| now.duration_since(h.at) < NOTE_LASTS && h.note.kind.is_some())
+                .max_by_key(|(_, h)| h.at)
+                .map(|((call, device), h)| {
+                    let (peer, group, link_name) = match &h.note.kind {
+                        Some(NoteCall::OneToOne { peer, .. }) => (Some(*peer), None, None),
+                        Some(NoteCall::Group(g)) => (None, Some(*g), None),
+                        Some(NoteCall::Link { name, .. }) => (None, None, Some(name.clone())),
+                        None => (None, None, None),
+                    };
+                    LiveElsewhere {
+                        call: *call,
+                        device: *device,
+                        device_name: h.name.clone(),
+                        peer,
+                        group,
+                        link_name,
+                        video: h.note.video,
+                        since_ms: h.note.since_ms,
+                        asked: h.asked_until.is_some_and(|t| t > now),
+                    }
+                })
+        };
+        self.inner.elsewhere.update(|v| {
+            if *v == shown {
+                false
+            } else {
+                v.clone_from(&shown);
+                true
+            }
+        });
+    }
+
+    /// Forgets every note about `call` (it's over).
+    fn forget(&self, call: &[u8; 16]) {
+        self.inner
+            .heard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(c, _), _| c != call);
+        self.refresh_elsewhere();
+    }
+
+    /// Stops ringing for a "Move to…" here (the bar stays).
+    pub fn dismiss_ask(&self) {
+        self.inner
+            .heard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values_mut()
+            .for_each(|h| h.asked_until = None);
+        self.refresh_elsewhere();
+    }
+
+    /// Carries on here the call going on on another of this account's devices (the one shown):
+    /// this device joins the same room with its own keys and proves itself with its own hello;
+    /// once in, it tells that device, which leaves by itself. The other person hears no gap and
+    /// sees no one new. `card_name` is the name a call link's card gives.
+    ///
+    /// # Errors
+    /// [`CallError::NoCall`] when nothing is shown (or the call is over), else as
+    /// [`Calls::start`].
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one switch's set-up, in the order it happens, for each kind of call"
+    )]
+    pub async fn switch_here(&self, card_name: String) -> Result<[u8; 16], CallError> {
+        if self.inner.media.is_none() {
+            return Err(CallError::NoMedia);
+        }
+        let shown = self.inner.elsewhere.get().ok_or(CallError::NoCall)?;
+        let note = self
+            .inner
+            .heard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(shown.call, shown.device))
+            .map(|h| h.note.clone())
+            .ok_or(CallError::NoCall)?;
+        let kind = note.kind.clone().ok_or(CallError::NoCall)?;
+        let call = note.call;
+        let switch = Switch {
+            from: shown.device,
+            since_ms: note.since_ms,
+        };
+        let (peer, group) = match kind {
+            NoteCall::Link {
+                root,
+                admin,
+                name,
+                lobby,
+                expires_ms,
+            } => {
+                // The link this account made goes on being run from here: its lobby too.
+                if let Some(admin) = admin {
+                    let link = songbird_app_core::store::StoredCallLink {
+                        root: root.clone(),
+                        admin,
+                        name,
+                        video: note.video,
+                        lobby,
+                        expires_ms,
+                    };
+                    let _ = self
+                        .inner
+                        .actor
+                        .with(move |m| m.store.put_call_link(&link))
+                        .await;
+                }
+                return self
+                    .join_link_as(*root, card_name, Some((switch, shown.device_name)))
+                    .await;
+            }
+            NoteCall::OneToOne { peer, .. } => (Some(peer), None),
+            NoteCall::Group(g) => (None, Some(g)),
+        };
+        let mut live = Self::new_live(call, peer, group);
+        live.switch = Some(switch);
+        self.claim(
+            live,
+            CallState {
+                id: call,
+                peer,
+                group,
+                video: note.video,
+                phase: CallPhase::Connecting,
+                code: None,
+                muted: false,
+                reconnecting: false,
+                hand: false,
+                participants: Vec::new(),
+                link: None,
+                low_data: self.low_data(),
+                outgoing: note.outgoing,
+                since_ms: (note.since_ms != 0).then_some(note.since_ms),
+                elsewhere: None,
+                moving_to: None,
+                carried_from: Some(shown.device_name),
+            },
+        )?;
+        let set_up = self
+            .inner
+            .actor
+            .run(move |m| {
+                Box::pin(async move {
+                    let ticket = m.call_ticket(&call, group.as_ref()).await?;
+                    let keys = match kind {
+                        NoteCall::OneToOne { secret, .. } => Keys::OneToOne { call, secret },
+                        NoteCall::Group(gid) => {
+                            let (secret, epoch) = m.group_call_secret(&gid, &call)?;
+                            Keys::Group { secret, epoch }
+                        }
+                        NoteCall::Link { .. } => return Err(CallError::NoCall),
+                    };
+                    let hello = m.call_hello(&call, &ticket.identity)?;
+                    Ok::<_, CallError>((ticket, keys, hello))
+                })
+            })
+            .await
+            .map_err(CallError::from)
+            .and_then(|r| r);
+        let (ticket, keys, hello) = match set_up {
+            Ok(x) => x,
+            Err(e) => {
+                log::info!("a call couldn't be carried on here: {e}");
+                if matches!(e, CallError::Core(songbird_app_core::Error::Server(404))) {
+                    // The server has no such call any more: it's over.
+                    self.forget(&call);
+                }
+                self.end(&call, EndReason::Failed, false);
+                return Err(e);
+            }
+        };
+        let code = keys.code();
+        let keys = Arc::new(Mutex::new(keys));
+        self.with_live(|l| l.keys = Some(Arc::clone(&keys)));
+        self.update(&call, |s| s.code = code);
+        self.join(call, ticket, &keys, Some(hello), group.is_some())
+            .await;
+        Ok(call)
+    }
+
+    /// "Move to…": asks another of this account's devices to pick up the call going on here.
+    /// It rings softly there ("Continue the call from …"); picking it up carries it on as
+    /// [`Calls::switch_here`] does.
+    ///
+    /// # Errors
+    /// [`CallError::NoCall`] without a connected call (or for this device), else app-core's.
+    pub async fn move_to(&self, device: [u8; 16]) -> Result<(), CallError> {
+        let state = self
+            .inner
+            .state
+            .get()
+            .filter(|s| s.phase == CallPhase::Connected)
+            .ok_or(CallError::NoCall)?;
+        if device == self.inner.device {
+            return Err(CallError::NoCall);
+        }
+        let call = state.id;
+        let note = self
+            .note(call, Some(device))
+            .await
+            .ok_or(CallError::NoCall)?;
+        self.inner
+            .actor
+            .run(move |m| Box::pin(async move { m.send_call_live(&note, Some(device)).await }))
+            .await??;
+        let label = self.device_label(device, "").await;
+        self.update(&call, |s| s.moving_to = Some(label.clone()));
+        let this = self.clone();
+        self.inner.handle.spawn(async move {
+            tokio::time::sleep(ASK_LASTS).await;
+            this.update(&call, |s| {
+                if s.moving_to.as_ref() == Some(&label) {
+                    s.moving_to = None;
+                }
+            });
+        });
+        Ok(())
+    }
+
     // ------------------------------------------------------------------ ending
 
     /// Ends `call` with `reason`. `by_user`: this device ended it, so a 1:1 call's other side
@@ -1898,6 +2725,34 @@ impl Calls {
             room.set_muted(true);
         }
         let (peer, group, call) = (live.peer, live.group, live.call);
+        // A call this device was in is over everywhere, unless it went on elsewhere.
+        if (live.announced && reason != EndReason::Moved) || reason == EndReason::Failed {
+            self.inner
+                .heard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|(c, _), _| *c != call);
+        }
+        if live.announced {
+            // This account's other devices stop offering it from here (D-0318).
+            let note = CallNote {
+                call,
+                video: false,
+                kind: None,
+                device_name: self.own_name(),
+                ended: true,
+                move_to: None,
+                since_ms: 0,
+                outgoing: false,
+            };
+            let actor = self.inner.actor.clone();
+            self.inner.handle.spawn(async move {
+                let _ = actor
+                    .run(move |m| Box::pin(async move { m.send_call_live(&note, None).await }))
+                    .await;
+            });
+        }
+        self.refresh_elsewhere();
         let tell = by_user && peer.is_some();
         let cancel_ring = by_user && live.rang && !live.others;
         let actor = self.inner.actor.clone();

@@ -160,6 +160,14 @@ pub enum Received {
         /// What.
         signal: crate::calls::Signal,
     },
+    /// A call going on (or ended) on another of this account's devices (D-0318): kept in
+    /// memory only.
+    CallLive {
+        /// The device it goes on on.
+        device: [u8; 16],
+        /// The note.
+        live: crate::calls::CallNote,
+    },
     /// Someone started or stopped typing (an ephemeral event, never stored).
     Typing {
         /// Who.
@@ -1735,7 +1743,7 @@ impl<N: Net> Messenger<N> {
         self.store.outbox_done(&idem)
     }
 
-    fn on_mismatch(&mut self, to: &[u8; 16], m: &DeviceMismatch) -> Result<()> {
+    pub(crate) fn on_mismatch(&mut self, to: &[u8; 16], m: &DeviceMismatch) -> Result<()> {
         for d in m.stale.iter().chain(&m.extra) {
             if let Ok(d) = <[u8; 16]>::try_from(d.as_slice()) {
                 self.sessions.remove(&(*to, d));
@@ -1794,6 +1802,62 @@ impl<N: Net> Messenger<N> {
             match self.send_silent(&me, &mine, body.clone()).await {
                 Err(Error::Server(409)) if !force => force = true,
                 other => return other,
+            }
+        }
+    }
+
+    /// Sends `body` to this account's other devices (or only `wake`, whom it wakes), kept by the
+    /// server at most `expire_s` undelivered.
+    pub(crate) async fn send_own_with(
+        &mut self,
+        body: Body,
+        wake: Option<[u8; 16]>,
+        expire_s: u32,
+    ) -> Result<()> {
+        let me = self.local.account;
+        let this = self.local.device;
+        let mut force = false;
+        loop {
+            let mine: Vec<_> = self
+                .devices_of(&me, force)
+                .await?
+                .into_iter()
+                .filter(|(d, _)| *d != this && wake.is_none_or(|w| w == *d))
+                .collect();
+            if mine.is_empty() {
+                return Ok(());
+            }
+            let content = Content {
+                version: songbird_content::VERSION,
+                required_version: 1,
+                message_id: random::<16>()?.to_vec(),
+                sent_at_ms: now_ms(),
+                body: Some(body.clone()),
+            };
+            let (padded, _) =
+                songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
+            self.ensure_sessions(&me, &mine).await?;
+            let mut recipients = Vec::with_capacity(mine.len());
+            for (d, _) in &mine {
+                recipients.push((*d, self.sessions.encrypt(&self.local, &(me, *d), &padded)?));
+            }
+            self.save_sessions_of(&me, &mine)?;
+            let hints = SendHints {
+                expire_after_s: Some(expire_s),
+                silent: wake.is_none(),
+                ..SendHints::default()
+            };
+            match self.net.send(*random::<16>()?, hints, recipients).await? {
+                SendStatus::Accepted => return Ok(()),
+                SendStatus::DeviceMismatch(m) if !force => {
+                    self.on_mismatch(&me, &m)?;
+                    force = true;
+                }
+                SendStatus::DeviceMismatch(m) => {
+                    self.on_mismatch(&me, &m)?;
+                    return Err(Error::Server(409));
+                }
+                SendStatus::Rejected { .. } => return Err(Error::Server(0)),
             }
         }
     }
@@ -2740,6 +2804,17 @@ impl<N: Net> Messenger<N> {
                     Ok(Received::Nothing)
                 }
             }
+            // A call going on on another of this account's devices (D-0318).
+            Some(Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::CallLive(live)),
+            })) if account == self.local.account && dec.device != self.local.device => Ok(
+                crate::calls::CallNote::from_proto(live).map_or(Received::Nothing, |live| {
+                    Received::CallLive {
+                        device: dec.device,
+                        live,
+                    }
+                }),
+            ),
             Some(Body::Sync(SyncMessage {
                 kind: Some(sync_message::Kind::RequestResponse(rr)),
             })) if account == self.local.account && dec.device != self.local.device => {

@@ -17,8 +17,9 @@ use songbird_content::call::{
     seal_card_with_nonce,
 };
 use songbird_content::schema::{
-    CallAnswer, CallHangup, CallLinkCard, CallMessage, CallOffer, CallSenderKey, Content,
-    call_event, call_message::Kind, content::Body,
+    CallAnswer, CallHangup, CallLinkCard, CallLinkGrant, CallLive, CallMessage, CallOffer,
+    CallSenderKey, Content, SyncMessage, call_event, call_message::Kind, content::Body,
+    sync_message,
 };
 use songbird_content::{Error, validate};
 
@@ -227,7 +228,7 @@ fn signalling_is_bounded() {
         validate::content(&msg(Kind::Offer(o))).unwrap_err(),
         Error::Invalid("call.offer.media")
     );
-    assert!(validate::content(&msg(Kind::Answer(CallAnswer {}))).is_ok());
+    assert!(validate::content(&msg(Kind::Answer(CallAnswer::default()))).is_ok());
     assert_eq!(
         validate::content(&msg(Kind::Hangup(CallHangup { reason: 0 }))).unwrap_err(),
         Error::Invalid("call.hangup.reason")
@@ -252,13 +253,172 @@ fn signalling_is_bounded() {
         validate::content(&msg(sk("", 0, 32))).unwrap_err(),
         Error::Invalid("call.sender_key.identity")
     );
-    let mut c = msg(Kind::Answer(CallAnswer {}));
+    let mut c = msg(Kind::Answer(CallAnswer::default()));
     if let Some(Body::Call(m)) = &mut c.body {
         m.call_id = vec![2; 15];
     }
     assert_eq!(
         validate::content(&c).unwrap_err(),
         Error::Invalid("call.call_id")
+    );
+}
+
+fn live(l: CallLive) -> Content {
+    Content {
+        version: 1,
+        message_id: vec![1; 16],
+        body: Some(Body::Sync(SyncMessage {
+            kind: Some(sync_message::Kind::CallLive(l)),
+        })),
+        ..Content::default()
+    }
+}
+
+fn one_to_one() -> CallLive {
+    CallLive {
+        call_id: vec![7; 16],
+        media: call_event::Kind::Audio.into(),
+        peer: vec![2; 16],
+        call_secret: vec![4; 32],
+        device_name: "your iPhone".into(),
+        ..CallLive::default()
+    }
+}
+
+fn grant() -> CallLinkGrant {
+    CallLinkGrant {
+        root: vec![5; 32],
+        admin: Vec::new(),
+        name: "Standup".into(),
+        lobby: true,
+        expires_ms: 1,
+    }
+}
+
+/// A live call's note (D-0318) names exactly one kind of call, with what joining it needs.
+#[test]
+#[allow(clippy::too_many_lines, reason = "every bound, one by one")]
+fn a_call_live_note_names_one_call_and_what_joining_it_needs() {
+    let ok = |l: CallLive| validate::content(&live(l)).is_ok();
+    let bad = |l: CallLive| validate::content(&live(l)).unwrap_err();
+    assert!(ok(one_to_one()));
+    assert!(ok(CallLive {
+        peer: Vec::new(),
+        call_secret: Vec::new(),
+        group_id: vec![9; 16],
+        ..one_to_one()
+    }));
+    assert!(ok(CallLive {
+        peer: Vec::new(),
+        call_secret: Vec::new(),
+        link: Some(grant()),
+        ..one_to_one()
+    }));
+    // A 1:1 call without its secret, or with a group too: refused.
+    assert_eq!(
+        bad(CallLive {
+            call_secret: Vec::new(),
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.kind")
+    );
+    assert_eq!(
+        bad(CallLive {
+            group_id: vec![9; 16],
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.kind")
+    );
+    assert_eq!(
+        bad(CallLive {
+            peer: Vec::new(),
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.kind")
+    );
+    assert_eq!(
+        bad(CallLive {
+            call_secret: vec![4; 31],
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.call_secret")
+    );
+    assert_eq!(
+        bad(CallLive {
+            media: 0,
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.media")
+    );
+    assert_eq!(
+        bad(CallLive {
+            device_name: "x".repeat(validate::MAX_DEVICE_NAME + 1),
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.device_name")
+    );
+    assert_eq!(
+        bad(CallLive {
+            move_to: vec![1; 15],
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.move_to")
+    );
+    assert_eq!(
+        bad(CallLive {
+            peer: Vec::new(),
+            call_secret: Vec::new(),
+            link: Some(CallLinkGrant {
+                root: vec![5; 31],
+                ..grant()
+            }),
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.link.root")
+    );
+    assert_eq!(
+        bad(CallLive {
+            peer: Vec::new(),
+            call_secret: Vec::new(),
+            link: Some(CallLinkGrant {
+                admin: vec![6; 8],
+                ..grant()
+            }),
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.link.admin")
+    );
+    // The end needs only the call; it never asks a device to pick it up.
+    let end = CallLive {
+        call_id: vec![7; 16],
+        ended: true,
+        ..CallLive::default()
+    };
+    assert!(ok(end.clone()));
+    assert_eq!(
+        bad(CallLive {
+            move_to: vec![1; 16],
+            ..end
+        }),
+        Error::Invalid("call_live.move_to")
+    );
+    assert_eq!(
+        bad(CallLive {
+            call_id: vec![7; 15],
+            ..one_to_one()
+        }),
+        Error::Invalid("call_live.call_id")
+    );
+    // Who answered, to the callee's own devices: bounded.
+    let named = |n: usize| {
+        validate::content(&msg(Kind::Answer(CallAnswer {
+            device_name: "x".repeat(n),
+        })))
+    };
+    assert!(named(validate::MAX_DEVICE_NAME).is_ok());
+    assert_eq!(
+        named(validate::MAX_DEVICE_NAME + 1).unwrap_err(),
+        Error::Invalid("call.answer.device_name")
     );
 }
 

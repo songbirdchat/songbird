@@ -61,8 +61,13 @@ pub enum Signal {
         /// Ring until (this device's clock).
         ring_until_ms: u64,
     },
-    /// Answered (by the callee, or on another of this account's devices: stop ringing).
-    Answer,
+    /// Answered (by the callee, or on another of this account's devices: stop ringing). From
+    /// one of this account's devices, `device_name` is what that device calls itself (D-0318);
+    /// empty otherwise.
+    Answer {
+        /// The answering device's own name, or empty.
+        device_name: String,
+    },
     /// Declined.
     Decline,
     /// Busy.
@@ -80,6 +85,158 @@ pub enum Signal {
         /// The key.
         key: Zeroizing<[u8; 32]>,
     },
+}
+
+/// Which call a [`CallNote`] is about, and what carrying it on needs.
+#[derive(Clone, PartialEq, Eq)]
+pub enum NoteCall {
+    /// A 1:1 call with `peer`, keyed by its secret (§8.2).
+    OneToOne {
+        /// The other person.
+        peer: [u8; 16],
+        /// The call's secret.
+        secret: Zeroizing<[u8; 32]>,
+    },
+    /// A group's call (keys from MLS).
+    Group([u8; 16]),
+    /// A call link's call.
+    Link {
+        /// The link's root.
+        root: Zeroizing<[u8; 32]>,
+        /// Its admin token, when the device in the call made the link.
+        admin: Option<Zeroizing<[u8; 32]>>,
+        /// Its name.
+        name: String,
+        /// New people wait in its lobby.
+        lobby: bool,
+        /// When the server forgets it.
+        expires_ms: u64,
+    },
+}
+
+impl std::fmt::Debug for NoteCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OneToOne { .. } => "NoteCall::OneToOne",
+            Self::Group(_) => "NoteCall::Group",
+            Self::Link { .. } => "NoteCall::Link",
+        })
+    }
+}
+
+/// A call going on on one of this account's devices, or its end there (D-0318, the
+/// `CallLive` sync message): only ever between this account's own devices.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CallNote {
+    /// The call.
+    pub call: [u8; 16],
+    /// Video (else audio).
+    pub video: bool,
+    /// The call and what joining it needs; `None` in an end's note.
+    pub kind: Option<NoteCall>,
+    /// What the sending device calls itself.
+    pub device_name: String,
+    /// It ended (or moved away) on the sending device.
+    pub ended: bool,
+    /// "Move to…": the device asked to pick it up.
+    pub move_to: Option<[u8; 16]>,
+    /// When it connected on the sending device (its clock).
+    pub since_ms: u64,
+    /// This account placed (or joined) the call.
+    pub outgoing: bool,
+}
+
+impl std::fmt::Debug for CallNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallNote")
+            .field("ended", &self.ended)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CallNote {
+    /// The note a validated `CallLive` is; `None` when it names no call it can be.
+    #[must_use]
+    pub fn from_proto(l: &songbird_content::schema::CallLive) -> Option<Self> {
+        let id16 = |b: &[u8]| <[u8; 16]>::try_from(b).ok();
+        let key = |b: &[u8]| <[u8; 32]>::try_from(b).ok().map(Zeroizing::new);
+        let kind = if l.ended {
+            None
+        } else if let Some(g) = &l.link {
+            Some(NoteCall::Link {
+                root: key(&g.root)?,
+                admin: key(&g.admin),
+                name: g.name.clone(),
+                lobby: g.lobby,
+                expires_ms: g.expires_ms,
+            })
+        } else if let Some(gid) = id16(&l.group_id) {
+            Some(NoteCall::Group(gid))
+        } else {
+            Some(NoteCall::OneToOne {
+                peer: id16(&l.peer)?,
+                secret: key(&l.call_secret)?,
+            })
+        };
+        Some(Self {
+            call: id16(&l.call_id)?,
+            video: l.media == i32::from(call_event::Kind::Video),
+            kind,
+            device_name: l.device_name.clone(),
+            ended: l.ended,
+            move_to: id16(&l.move_to),
+            since_ms: l.since_ms,
+            outgoing: l.outgoing,
+        })
+    }
+
+    /// The `CallLive` this note is.
+    #[must_use]
+    pub fn to_proto(&self) -> songbird_content::schema::CallLive {
+        let mut l = songbird_content::schema::CallLive {
+            call_id: self.call.to_vec(),
+            device_name: bounded_name(&self.device_name),
+            ended: self.ended,
+            since_ms: self.since_ms,
+            outgoing: self.outgoing,
+            move_to: self.move_to.map(|d| d.to_vec()).unwrap_or_default(),
+            ..Default::default()
+        };
+        if self.ended {
+            l.move_to.clear();
+            return l;
+        }
+        l.media = if self.video {
+            call_event::Kind::Video
+        } else {
+            call_event::Kind::Audio
+        }
+        .into();
+        match &self.kind {
+            Some(NoteCall::OneToOne { peer, secret }) => {
+                l.peer = peer.to_vec();
+                l.call_secret = secret.to_vec();
+            }
+            Some(NoteCall::Group(gid)) => l.group_id = gid.to_vec(),
+            Some(NoteCall::Link {
+                root,
+                admin,
+                name,
+                lobby,
+                expires_ms,
+            }) => {
+                l.link = Some(songbird_content::schema::CallLinkGrant {
+                    root: root.to_vec(),
+                    admin: admin.as_ref().map(|a| a.to_vec()).unwrap_or_default(),
+                    name: cut(name, songbird_content::call::MAX_NAME),
+                    lobby: *lobby,
+                    expires_ms: *expires_ms,
+                });
+            }
+            None => {}
+        }
+        l
+    }
 }
 
 pub(crate) fn ticket(v: &serde_json::Value) -> Result<Ticket> {
@@ -171,10 +328,40 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Answers a call: a ticket for its room, and the answer to the caller and this account's
-    /// other devices (which stop ringing).
+    /// other devices (which stop ringing, and say it was answered on `device_name`, D-0318: the
+    /// name goes to this account's own devices only, never to the caller).
     pub async fn answer_call(
         &mut self,
         caller: &[u8; 16],
+        call: &[u8; 16],
+        group: Option<&[u8; 16]>,
+        device_name: &str,
+    ) -> Result<Ticket> {
+        let t = self.call_ticket(call, group).await?;
+        if group.is_none() {
+            self.signal(
+                caller,
+                call,
+                call_message::Kind::Answer(CallAnswer::default()),
+            )
+            .await?;
+            let me = self.local.account;
+            let own = CallAnswer {
+                device_name: bounded_name(device_name),
+            };
+            let _ = self
+                .signal(&me, call, call_message::Kind::Answer(own))
+                .await;
+        }
+        Ok(t)
+    }
+
+    /// A ticket for a call's room and nothing else (no signal to anyone): how another of this
+    /// account's devices carries on a call that goes on (D-0318). The server admits this device
+    /// as it would have the one in the call (`/v1/calls/join`: the two accounts' devices of a
+    /// 1:1 call, a group call's roster).
+    pub async fn call_ticket(
+        &mut self,
         call: &[u8; 16],
         group: Option<&[u8; 16]>,
     ) -> Result<Ticket> {
@@ -182,16 +369,19 @@ impl<N: Net> Messenger<N> {
         if let (Some(g), Some(o)) = (group, body.as_object_mut()) {
             o.insert("group".into(), serde_json::Value::String(hex(g)));
         }
-        let t = self.call_api("/v1/calls/join", body).await?;
-        if group.is_none() {
-            self.signal(caller, call, call_message::Kind::Answer(CallAnswer {}))
-                .await?;
-            let me = self.local.account;
-            let _ = self
-                .signal(&me, call, call_message::Kind::Answer(CallAnswer {}))
-                .await;
-        }
-        Ok(t)
+        self.call_api("/v1/calls/join", body).await
+    }
+
+    /// Tells this account's other devices about a call going on here, or that it ended here
+    /// (D-0318): sealed to each like any sync message, kept by the server at most 60 s
+    /// undelivered, and waking no one, except the one device `wake` names (asked to pick the
+    /// call up, "Move to…"), which alone gets this note, as a ring would.
+    pub async fn send_call_live(&mut self, note: &CallNote, wake: Option<[u8; 16]>) -> Result<()> {
+        use songbird_content::schema::{SyncMessage, content::Body, sync_message};
+        let body = Body::Sync(SyncMessage {
+            kind: Some(sync_message::Kind::CallLive(note.to_proto())),
+        });
+        self.send_own_with(body, wake, 60).await
     }
 
     /// Declines a 1:1 call.
@@ -328,6 +518,9 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Sends a call signal to every device of `to` (sealed, kept at most 60 s if undelivered).
+    /// When the server says their devices changed (one linked or removed since the list was
+    /// kept), the list is fetched again and the signal sent once more: a call to someone who
+    /// just linked a computer rings it too.
     async fn signal(
         &mut self,
         to: &[u8; 16],
@@ -336,36 +529,66 @@ impl<N: Net> Messenger<N> {
     ) -> Result<()> {
         let content = call_content(call, kind)?;
         let (padded, _) = songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
-        let mut devices = self.devices_of(to, false).await?;
-        if *to == self.local.account {
-            devices.retain(|(d, _)| *d != self.local.device);
-            if devices.is_empty() {
-                return Ok(());
+        let mut force = false;
+        loop {
+            let mut devices = self.devices_of(to, force).await?;
+            if *to == self.local.account {
+                devices.retain(|(d, _)| *d != self.local.device);
+                if devices.is_empty() {
+                    return Ok(());
+                }
+            }
+            self.ensure_sessions(to, &devices).await?;
+            let mut recipients = Vec::with_capacity(devices.len());
+            for (d, _) in &devices {
+                recipients.push((*d, self.sessions.encrypt(&self.local, &(*to, *d), &padded)?));
+            }
+            self.save_sessions_of(to, &devices)?;
+            let access = if *to == self.local.account {
+                None
+            } else {
+                self.store
+                    .profile_key(to)?
+                    .map(|k| songbird_keys::sealed::access_key(&k))
+            };
+            let hints = SendHints {
+                access,
+                expire_after_s: Some(60),
+                ..SendHints::default()
+            };
+            match self.net.send(*random::<16>()?, hints, recipients).await? {
+                SendStatus::Accepted => return Ok(()),
+                SendStatus::DeviceMismatch(m) if !force => {
+                    self.on_mismatch(to, &m)?;
+                    force = true;
+                }
+                SendStatus::DeviceMismatch(m) => {
+                    self.on_mismatch(to, &m)?;
+                    return Err(Error::Server(409));
+                }
+                SendStatus::Rejected { .. } => return Err(Error::Server(0)),
             }
         }
-        self.ensure_sessions(to, &devices).await?;
-        let mut recipients = Vec::with_capacity(devices.len());
-        for (d, _) in &devices {
-            recipients.push((*d, self.sessions.encrypt(&self.local, &(*to, *d), &padded)?));
-        }
-        self.save_sessions_of(to, &devices)?;
-        let access = if *to == self.local.account {
-            None
-        } else {
-            self.store
-                .profile_key(to)?
-                .map(|k| songbird_keys::sealed::access_key(&k))
-        };
-        let hints = SendHints {
-            access,
-            expire_after_s: Some(60),
-            ..SendHints::default()
-        };
-        match self.net.send(*random::<16>()?, hints, recipients).await? {
-            SendStatus::Accepted => Ok(()),
-            _ => Err(Error::Server(0)),
-        }
     }
+}
+
+/// A device name as a call note carries it: at most
+/// [`songbird_content::validate::MAX_DEVICE_NAME`] bytes, cut at a character.
+#[must_use]
+pub fn bounded_name(name: &str) -> String {
+    cut(name.trim(), songbird_content::validate::MAX_DEVICE_NAME)
+}
+
+/// `s`, at most `max` bytes, cut at a character.
+fn cut(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The data-channel topic of a participant's hello ([`Messenger::call_hello`]).
@@ -455,7 +678,9 @@ pub fn signal_of(msg: &CallMessage, sent_at_ms: u64, now: u64) -> Option<([u8; 1
                 ring_until_ms: now + left,
             }
         }
-        call_message::Kind::Answer(_) => Signal::Answer,
+        call_message::Kind::Answer(a) => Signal::Answer {
+            device_name: a.device_name.clone(),
+        },
         call_message::Kind::Decline(_) => Signal::Decline,
         call_message::Kind::Busy(_) => Signal::Busy,
         call_message::Kind::Hangup(_) => Signal::Hangup,
@@ -468,6 +693,81 @@ pub fn signal_of(msg: &CallMessage, sent_at_ms: u64, now: u64) -> Option<([u8; 1
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
     use super::*;
+
+    #[test]
+    fn a_call_note_goes_through_its_message_and_back_and_stays_in_bounds() {
+        let notes = [
+            CallNote {
+                call: [7; 16],
+                video: true,
+                kind: Some(NoteCall::OneToOne {
+                    peer: [2; 16],
+                    secret: Zeroizing::new([4; 32]),
+                }),
+                device_name: "Radu's MacBook".into(),
+                ended: false,
+                move_to: Some([9; 16]),
+                since_ms: 5,
+                outgoing: true,
+            },
+            CallNote {
+                call: [7; 16],
+                video: false,
+                kind: Some(NoteCall::Group([3; 16])),
+                device_name: String::new(),
+                ended: false,
+                move_to: None,
+                since_ms: 0,
+                outgoing: false,
+            },
+            CallNote {
+                call: [7; 16],
+                video: false,
+                kind: Some(NoteCall::Link {
+                    root: Zeroizing::new([5; 32]),
+                    admin: None,
+                    name: "Standup".into(),
+                    lobby: true,
+                    expires_ms: 9,
+                }),
+                device_name: "your iPhone".into(),
+                ended: false,
+                move_to: None,
+                since_ms: 1,
+                outgoing: false,
+            },
+            CallNote {
+                call: [7; 16],
+                video: false,
+                kind: None,
+                device_name: "your iPhone".into(),
+                ended: true,
+                move_to: None,
+                since_ms: 0,
+                outgoing: false,
+            },
+        ];
+        for n in notes {
+            let p = n.to_proto();
+            let c = Content {
+                version: 1,
+                message_id: vec![1; 16],
+                body: Some(Body::Sync(songbird_content::schema::SyncMessage {
+                    kind: Some(songbird_content::schema::sync_message::Kind::CallLive(
+                        p.clone(),
+                    )),
+                })),
+                ..Default::default()
+            };
+            songbird_content::validate::content(&c).unwrap();
+            assert_eq!(CallNote::from_proto(&p).unwrap(), n);
+        }
+        // A long name is cut at a character, within the bound.
+        let long = "é".repeat(100);
+        let cut = bounded_name(&long);
+        assert!(cut.len() <= songbird_content::validate::MAX_DEVICE_NAME);
+        assert!(long.starts_with(&cut));
+    }
 
     #[test]
     fn both_sides_of_a_one_to_one_call_derive_the_same_keys() {

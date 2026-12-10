@@ -438,7 +438,36 @@ message SyncMessage {
     CallHistorySync call_history = 8;
     RequestResponse request_response = 9;
     StorageSync storage = 10;
+    CallLive call_live = 11;
   }
+}
+
+// A call going on on one of this account's devices (D-0318), so the others can offer to carry
+// it on: sent when the call connects on the sending device, again every two minutes while it
+// lasts there, and once more (`ended`) when it ends or moves away. Own devices only, kept by the
+// server at most 60 s undelivered, and kept by apps in memory for the call's life only.
+// While live (`ended` false) exactly one of `peer` (with `call_secret`), `group_id` or `link`.
+message CallLive {
+  bytes call_id = 1;           // 16 bytes
+  CallEvent.Kind media = 2;    // audio or video; refused if unspecified while live
+  bytes peer = 3;              // a 1:1 call: the other account, 16 bytes; else empty
+  bytes call_secret = 4;       // a 1:1 call: its secret, 32 bytes (§8.2); else empty
+  bytes group_id = 5;          // a group call: 16 bytes (keys from MLS, §8.3); else empty
+  CallLinkGrant link = 6;      // a call link's call (§8.7); else unset
+  string device_name = 7;      // what the sending device calls itself, at most 64 bytes
+  bool ended = 8;              // the call ended or moved away on the sending device
+  bytes move_to = 9;           // "Move to…": the device asked to pick the call up, 16 bytes; else empty
+  uint64 since_ms = 10;        // when it connected on the sending device (its clock)
+  bool outgoing = 11;          // this account placed (or joined) the call, as its history says
+}
+
+// What another of this account's devices needs to carry on a call link's call.
+message CallLinkGrant {
+  bytes root = 1;        // 32 bytes: the link's root
+  bytes admin = 2;       // 32 bytes: its admin token, when the sending device made the link; else empty
+  string name = 3;       // the link's name, at most 128 bytes
+  bool lobby = 4;
+  uint64 expires_ms = 5;
 }
 
 // The account record store (Prompt 9, PROTOCOL §10.1).
@@ -554,7 +583,9 @@ message CallOffer {
   uint64 ring_until_ms = 4;  // the sender's clock; apps ring at most 2 minutes past sent_at_ms
 }
 
-message CallAnswer {}
+message CallAnswer {
+  string device_name = 1; // to the callee's own devices only: who answered, at most 64 bytes (D-0318)
+}
 message CallDecline {}
 message CallBusy {}
 

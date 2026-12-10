@@ -70,8 +70,8 @@ pub use crate::backup::{
     BackupProgress, BackupStatus, NextcloudAccount, RestoreSummary, S3Account, TransferState,
 };
 pub use crate::calls::{
-    CallError, CallMedia, CallPhase, CallState, Calls, EndReason, KeySource, LinkCall, LobbyGuest,
-    MediaError, Participant, Room, RoomEvent,
+    CallError, CallMedia, CallPhase, CallState, Calls, EndReason, KeySource, LinkCall,
+    LiveElsewhere, LobbyGuest, MediaError, Participant, Room, RoomEvent,
 };
 pub use crate::calls_log::{CallDirection, CallLinkInfo, CallRecord, MAX_HISTORY, MAX_LINK_NAME};
 pub use crate::chats::MAX_LIST_CHARS;

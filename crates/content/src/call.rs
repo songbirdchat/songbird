@@ -308,7 +308,11 @@ fn identity(s: &str, field: &'static str) -> Result<(), Error> {
 pub fn validate(c: &CallMessage) -> Result<(), Error> {
     check(c.call_id.len() == ID_LEN, "call.call_id")?;
     match &c.kind {
-        None | Some(Kind::Answer(_) | Kind::Decline(_) | Kind::Busy(_)) => Ok(()),
+        None | Some(Kind::Decline(_) | Kind::Busy(_)) => Ok(()),
+        Some(Kind::Answer(a)) => check(
+            a.device_name.len() <= crate::validate::MAX_DEVICE_NAME,
+            "call.answer.device_name",
+        ),
         Some(Kind::Offer(o)) => {
             check(o.media != 0, "call.offer.media")?;
             check(
