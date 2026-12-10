@@ -156,16 +156,30 @@ fun callStatus(call: CallInfo, connectedAtMs: Long?, nowMs: Long): String = when
     CallStage.Connected -> when {
         call.reconnecting -> "Reconnecting…"
         connectedAtMs == null -> "Connecting…"
-        else -> Times.duration(((nowMs - connectedAtMs) / 1000).coerceAtLeast(0).toULong())
+        else -> {
+            val clock = Times.duration(((nowMs - connectedAtMs) / 1000).coerceAtLeast(0).toULong())
+            // "Move to…" asked another of this account's devices: it rings there until it's
+            // picked up (D-0319).
+            when (val to = call.movingTo) {
+                null -> clock
+                "" -> "$clock · Ringing your other device"
+                else -> "$clock · Ringing $to"
+            }
+        }
     }
-    is CallStage.Ended -> callEndedLine(s.reason, CallCenter.lastLength)
+    is CallStage.Ended -> callEndedLine(s.reason, CallCenter.lastLength, call.elsewhere)
 }
 
-fun callEndedLine(reason: CallEnd, secs: UInt): String = when (reason) {
+/**
+ * What an ended call says, with how long it lasted once connected. `elsewhere` names the
+ * device of this account that answered it or that it moved to (D-0319); empty or none: unknown.
+ */
+fun callEndedLine(reason: CallEnd, secs: UInt, elsewhere: String? = null): String = when (reason) {
     CallEnd.HANGUP -> if (secs > 0u) "Call ended · ${Times.duration(secs.toULong())}" else "Call ended"
     CallEnd.DECLINED, CallEnd.THEY_DECLINED -> "Call declined"
     CallEnd.MISSED -> "Missed call"
-    CallEnd.ANSWERED_ELSEWHERE -> "Answered on your phone"
+    CallEnd.ANSWERED_ELSEWHERE -> "Answered on ${elsewhere?.ifEmpty { null } ?: "another device"}"
+    CallEnd.MOVED -> "Moved to ${elsewhere?.ifEmpty { null } ?: "another device"}"
     CallEnd.BUSY -> "On another call"
     CallEnd.NO_ANSWER -> "No answer"
     CallEnd.FAILED -> if (secs > 0u) "Call lost · ${Times.duration(secs.toULong())}" else "Call couldn't connect"
@@ -419,6 +433,7 @@ fun CallScreen(call: CallInfo, onMinimise: () -> Unit = { CallCenter.minimised =
         var people by rememberSaveable { mutableStateOf(false) }
         var more by rememberSaveable { mutableStateOf(false) }
         var devices by rememberSaveable { mutableStateOf(false) }
+        var moving by rememberSaveable { mutableStateOf(false) }
         val many = call.isGroupCall || call.isLink
         val canMinimise = call.live && call.stage != CallStage.Incoming
         val directVideo = call.stage == CallStage.Connected && !many &&
@@ -456,6 +471,7 @@ fun CallScreen(call: CallInfo, onMinimise: () -> Unit = { CallCenter.minimised =
         if (verifying) VerifyCallSheet(call) { verifying = false }
         if (people) CallPeopleSheet(call) { people = false }
         if (devices) CallDevicesSheet { devices = false }
+        if (moving && call.stage == CallStage.Connected) MoveToSheet { moving = false }
         if (more) {
             CallMoreSheet(
                 call,
@@ -463,6 +479,7 @@ fun CallScreen(call: CallInfo, onMinimise: () -> Unit = { CallCenter.minimised =
                 verify = { more = false; verifying = true },
                 people = { more = false; people = true },
                 devices = { more = false; devices = true },
+                moveTo = { more = false; moving = true },
             )
         }
     }

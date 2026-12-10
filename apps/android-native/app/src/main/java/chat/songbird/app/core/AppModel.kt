@@ -21,6 +21,7 @@ import chat.songbird.app.you.Shield
 import chat.songbird.core.AccountInfo
 import chat.songbird.core.AppSettings
 import chat.songbird.core.BackupState
+import chat.songbird.core.CallElsewhere
 import chat.songbird.core.CallEntry
 import chat.songbird.core.CallInfo
 import chat.songbird.core.ChatEntry
@@ -47,6 +48,7 @@ import chat.songbird.core.callHistories
 import chat.songbird.core.calls
 import chat.songbird.core.chatLists
 import chat.songbird.core.contactLists
+import chat.songbird.core.elsewhereCalls
 import chat.songbird.core.contactPresences
 import chat.songbird.core.conversations
 import chat.songbird.core.events
@@ -112,6 +114,8 @@ object AppModel {
     var account by mutableStateOf<AccountInfo?>(null); private set
     var link by mutableStateOf<LinkState>(LinkState.Off); private set
     var call by mutableStateOf<CallInfo?>(null); private set
+    /** A call going on on another of this account's devices, which this one may carry on (D-0319). */
+    var elsewhere by mutableStateOf<CallElsewhere?>(null); private set
     var chats by mutableStateOf<List<ChatEntry>>(emptyList()); private set
     var conversation by mutableStateOf(ConversationView(null, emptyList(), emptyList())); private set
     var settings by mutableStateOf<AppSettings?>(null); private set
@@ -142,6 +146,9 @@ object AppModel {
     var openRequest by mutableStateOf<ByteArray?>(null)
     /** A Songbird link to follow (a scanned code, a tapped link): the shell opens what it names. */
     var pendingLink by mutableStateOf<String?>(null)
+    /** "Pick up" on the notification of a call another device asks this one to carry on
+     *  (D-0319): the shell switches it here once the app is open and unlocked. */
+    var pendingSwitch by mutableStateOf(false)
     /** Photos opened, by account, with the object they came from. */
     val photos = mutableStateMapOf<Id, Pair<String, Bitmap>>()
     /** Accounts this device has looked up, by id. */
@@ -233,6 +240,7 @@ object AppModel {
         val core = SongbirdCore(KeystoreVault(app), config())
         this.core = core
         state = core.state()
+        DeviceName.of(app)?.let { name -> runCatching { core.setDeviceName(name) } }
         val known = core.account()
         if (known != null || !restarting) account = known
         link = core.link()
@@ -242,6 +250,7 @@ object AppModel {
             when (s) {
                 is CoreState.Ready -> {
                     Shield.coreReady()
+                    DeviceName.of(app)?.let { name -> runCatching { core.setDeviceName(name) } }
                     sendUtcOffset()
                     if (!crashesHandedOver) {
                         crashesHandedOver = true
@@ -265,6 +274,11 @@ object AppModel {
             CallVideo.observe(u.call)
         }
         CallVideo.start(core)
+        elsewhere = core.liveElsewhere()
+        read(core.elsewhereCalls()) { u ->
+            elsewhere = u.call
+            CallCenter.softRing()
+        }
         read(core.chatLists()) { l ->
             chats = l.chats
             Notices.updateBadge()
@@ -386,6 +400,8 @@ object AppModel {
     /** The app came to the front or left it (notices for the open chat go silent; NT-1). */
     fun setFocused(focused: Boolean) {
         inFront = focused
+        // In front, the card asks; away, the notification does (D-0319).
+        chat.songbird.app.calls.CallCenter.softRing()
         runCatching { core?.setAppFocused(focused) }
         if (focused) runCatching { core?.reconnect() }
     }

@@ -619,7 +619,10 @@ pub mod request_response {
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct SyncMessage {
-    #[prost(oneof = "sync_message::Kind", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10")]
+    #[prost(
+        oneof = "sync_message::Kind",
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12"
+    )]
     pub kind: Option<sync_message::Kind>,
 }
 
@@ -647,7 +650,55 @@ pub mod sync_message {
         RequestResponse(super::RequestResponse),
         #[prost(message, tag = "10")]
         Storage(super::StorageSync),
+        #[prost(message, tag = "11")]
+        CallLive(super::CallLive),
+        #[prost(message, tag = "12")]
+        DeviceName(super::DeviceNameSync),
     }
+}
+
+/// A call going on on another of this account's devices (D-0319).
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct CallLive {
+    #[prost(bytes = "vec", tag = "1")]
+    pub call_id: Vec<u8>,
+    #[prost(enumeration = "call_event::Kind", tag = "2")]
+    pub media: i32,
+    #[prost(bytes = "vec", tag = "3")]
+    pub peer: Vec<u8>,
+    #[prost(bytes = "vec", tag = "4")]
+    pub call_secret: Vec<u8>,
+    #[prost(bytes = "vec", tag = "5")]
+    pub group_id: Vec<u8>,
+    #[prost(message, optional, tag = "6")]
+    pub link: Option<CallLinkGrant>,
+    #[prost(string, tag = "7")]
+    pub device_name: String,
+    #[prost(bool, tag = "8")]
+    pub ended: bool,
+    #[prost(bytes = "vec", tag = "9")]
+    pub move_to: Vec<u8>,
+    #[prost(uint64, tag = "10")]
+    pub since_ms: u64,
+    #[prost(bool, tag = "11")]
+    pub outgoing: bool,
+}
+
+/// What another of this account's devices needs to carry on a call link's call.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct CallLinkGrant {
+    #[prost(bytes = "vec", tag = "1")]
+    pub root: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub admin: Vec<u8>,
+    #[prost(string, tag = "3")]
+    pub name: String,
+    #[prost(bool, tag = "4")]
+    pub lobby: bool,
+    #[prost(uint64, tag = "5")]
+    pub expires_ms: u64,
 }
 
 /// The account record store (Prompt 9): a new storage key after a rotation, or "fetch now".
@@ -749,6 +800,20 @@ pub struct BlockListSync {
 pub struct CallHistorySync {
     #[prost(message, repeated, tag = "1")]
     pub calls: Vec<CallEvent>,
+    /// Call ids taken out of the history (D-0319).
+    #[prost(bytes = "vec", repeated, tag = "2")]
+    pub removed: Vec<Vec<u8>>,
+    /// The whole history up to then was cleared; 0 when not.
+    #[prost(uint64, tag = "3")]
+    pub cleared_before_ms: u64,
+}
+
+/// What a device calls itself, for this account's other devices (D-0319).
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct DeviceNameSync {
+    #[prost(string, tag = "1")]
+    pub name: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -794,7 +859,10 @@ pub struct CallOffer {
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
-pub struct CallAnswer {}
+pub struct CallAnswer {
+    #[prost(string, tag = "1")]
+    pub device_name: String,
+}
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
@@ -887,6 +955,9 @@ redacted_debug!(
     RequestResponse,
     SyncMessage,
     sync_message::Kind,
+    CallLive,
+    DeviceNameSync,
+    CallLinkGrant,
     SentTranscript,
     ReadSync,
     ReadMark,

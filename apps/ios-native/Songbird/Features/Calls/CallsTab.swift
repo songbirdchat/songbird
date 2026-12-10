@@ -4,7 +4,16 @@ import SwiftUI
 /// The glyph, the word and the danger of a call's direction (CL-7). Missed calls differ in
 /// glyph, word and colour, never colour alone.
 func callDirection(_ c: CallEntry) -> (icon: Icon, word: String, missed: Bool) {
-    switch c.direction {
+    // On another of this account's devices: named (D-0319). "Answered on …" while only that
+    // device knows how it went; "Incoming on …" once the history across the devices says.
+    if let elsewhere = c.elsewhere, c.direction == .incoming || c.direction == .outgoing {
+        let device = elsewhere.isEmpty ? "another device" : elsewhere
+        if c.direction == .incoming {
+            return (.phoneIncoming, c.secs == 0 ? "Answered on \(device)" : "Incoming on \(device)", false)
+        }
+        return (.phoneOutgoing, "Outgoing on \(device)", false)
+    }
+    return switch c.direction {
     case .missed: (.phoneMissed, "Missed", true)
     case .failed: (.phoneOff, "Couldn't connect", true)
     case .incoming: c.secs == 0 ? (.phoneIncoming, "Declined", false) : (.phoneIncoming, "Incoming", false)
@@ -12,9 +21,21 @@ func callDirection(_ c: CallEntry) -> (icon: Icon, word: String, missed: Bool) {
     }
 }
 
+/// A row's word: for a call that connected on another device, the device alone ("Ana's
+/// iPhone", beside the arrow that says which way), so the time and length still fit; the call's
+/// page and VoiceOver say "Incoming on Ana's iPhone" (D-0319).
+func callRowWord(_ c: CallEntry, _ word: String) -> String {
+    if let device = c.elsewhere, !device.isEmpty, c.secs > 0, c.direction == .incoming || c.direction == .outgoing {
+        return device
+    }
+    return word
+}
+
 /// "Outgoing video call", "Missed voice call".
 func callKindLine(_ c: CallEntry) -> String {
-    "\(callDirection(c).word) \(c.video ? "video" : "voice") call"
+    c.elsewhere != nil && (c.direction == .incoming || c.direction == .outgoing)
+        ? "\(c.video ? "Video" : "Voice") call · \(callDirection(c).word)"
+        : "\(callDirection(c).word) \(c.video ? "video" : "voice") call"
 }
 
 /// "12 sec", "4 min", "1 hr 5 min".
@@ -216,7 +237,7 @@ private struct CallRow: View {
                         HStack(spacing: 4) {
                             HStack(spacing: 4) {
                                 Glyph(d.icon, size: 14)
-                                Text(d.word).fontWeight(d.missed ? .medium : .regular)
+                                Text(callRowWord(call, d.word)).fontWeight(d.missed ? .medium : .regular)
                             }
                             .foregroundStyle(d.missed ? sb.destructive : sb.mutedFg)
                             Text(call.secs > 0 ? "· \(when) · \(callLength(call.secs))" : "· \(when)")

@@ -12,7 +12,7 @@ use gpui_kit::{
     Subscription, Window, WindowControlArea, div, ease_out_quint, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{CallPhase, CallState, LobbyGuest};
+use songbird_session::{CallPhase, CallState, LiveElsewhere, LobbyGuest};
 
 use super::parts::{Fill, call_btn, call_icon_btn, call_pill, captioned, on_call, status_line};
 use super::state::{self, Center, Sheet, Surface, center};
@@ -90,6 +90,8 @@ pub struct Seen {
     pub still: bool,
     /// The window's top band (the traffic lights on macOS).
     pub top: f32,
+    /// This account's other devices, for "Move to…".
+    pub others: Option<Result<Vec<songbird_session::DeviceInfo>, String>>,
 }
 
 impl Seen {
@@ -209,6 +211,7 @@ impl Center {
             wide: is_wide(window),
             still,
             top: pane_top(window),
+            others: self.others.clone(),
             call,
         })
     }
@@ -231,7 +234,10 @@ pub fn install(cx: &mut App) {
     state::install(cx);
     let layer = cx.new(|cx| {
         let (center, model) = (center(cx), model(cx));
-        let follow = vec![cx.observe(&center, |_, _, cx| cx.notify())];
+        let follow = vec![
+            cx.observe(&center, |_, _, cx| cx.notify()),
+            cx.observe(&model, |_, _, cx| cx.notify()),
+        ];
         Layer {
             center,
             model,
@@ -243,7 +249,8 @@ pub fn install(cx: &mut App) {
 
 /// The call over the window's content, when there is one.
 pub fn layer(_window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    if center(cx).read(cx).surface() == Surface::Nothing {
+    if center(cx).read(cx).surface() == Surface::Nothing && model(cx).read(cx).elsewhere.is_none()
+    {
         return None;
     }
     Some(cx.global::<Shared>().0.clone().into_any_element())
@@ -472,6 +479,142 @@ fn ringing(seen: &Seen, l: Look, cx: &mut App) -> AnyElement {
         .bottom(px(20.))
         .occlude()
         .child(arrive(card, "call-ringing-in", 12., seen.still))
+        .into_any_element()
+}
+
+/// Who a call going on on another device is with: the person, the group, or the link's name.
+fn on_what(live: &LiveElsewhere, center: &mut Center, cx: &mut Context<Center>) -> Option<String> {
+    if let Some(name) = live.link_name.clone().filter(|n| !n.is_empty()) {
+        return Some(name);
+    }
+    live.group.or(live.peer).and_then(|id| center.name(id, cx))
+}
+
+/// What names the device a call goes on on: its name, or "another device".
+fn device_words(live: &LiveElsewhere) -> String {
+    if live.device_name.is_empty() {
+        "another device".to_owned()
+    } else {
+        live.device_name.clone()
+    }
+}
+
+/// The quiet bar of a call going on on another of this account's devices (D-0319): "On a call
+/// with Mara on your iPhone · Switch here".
+fn bar(live: &LiveElsewhere, who: &Option<String>, top: f32, still: bool, l: Look) -> AnyElement {
+    let device = device_words(live);
+    let words = match who {
+        Some(who) => format!("On a call with {who} on {device}"),
+        None => format!("On a call on {device}"),
+    };
+    let glyph = if live.video { Icon::Video } else { Icon::Phone };
+    let pill = popup(l, 999.)
+        .id("call-elsewhere")
+        .role(Role::Status)
+        .aria_label(SharedString::from(format!("{words}. Switch here")))
+        .occlude()
+        .flex()
+        .items_center()
+        .gap_3()
+        .pl_4()
+        .pr_1()
+        .py_1()
+        .max_w(px(560.))
+        .child(icon(glyph, 16., l.p.primary))
+        .child(
+            text(words, dt::font::SMALL, 18., l.p.foreground)
+                .truncate()
+                .min_w_0()
+                .flex_shrink(1.),
+        )
+        .child(
+            button("call-switch-here", "Switch here")
+                .primary()
+                .small()
+                .on_click(|_, _, cx| state::switch_here(cx)),
+        );
+    div()
+        .absolute()
+        .top(px(top + 8.))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .px_6()
+        .child(arrive(div().child(pill), "call-elsewhere-in", -8., still))
+        .into_any_element()
+}
+
+/// The card of a call another of this account's devices asks this one to carry on ("Move
+/// to…" there): it rings softly, "Continue the call from {device}".
+fn asked(
+    live: &LiveElsewhere,
+    who: &Option<String>,
+    still: bool,
+    l: Look,
+    cx: &mut App,
+) -> AnyElement {
+    let device = device_words(live);
+    let title = format!("Continue the call from {device}");
+    let under = match who {
+        Some(who) => format!("With {who} · End-to-end encrypted"),
+        None => "End-to-end encrypted".to_owned(),
+    };
+    let chat = live.group.or(live.peer).unwrap_or(live.call);
+    let picture = avatar(chat, who.as_deref().unwrap_or("Songbird call"), 40., l, cx);
+    let card = popup(l, l.r.card)
+        .id("call-continue")
+        .role(Role::Alert)
+        .aria_label(SharedString::from(format!("{title}. {under}")))
+        .occlude()
+        .w(px(360.))
+        .max_w_full()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(picture)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            text(title, dt::font::BODY_DESKTOP, 20., l.p.foreground)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(text(under, dt::font::SMALL, 18., l.p.muted_foreground).truncate()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    button("call-continue-not-now", "Not now")
+                        .ghost()
+                        .on_click(|_, _, cx| state::not_now(cx)),
+                )
+                .child(
+                    button("call-continue-pick-up", "Pick up")
+                        .primary()
+                        .icon(if live.video { Icon::Video } else { Icon::Phone })
+                        .on_click(|_, _, cx| state::switch_here(cx)),
+                ),
+        );
+    div()
+        .absolute()
+        .right(px(20.))
+        .bottom(px(20.))
+        .child(arrive(div().child(card), "call-continue-in", 12., still))
         .into_any_element()
 }
 
@@ -1140,7 +1283,8 @@ impl Render for Layer {
             let wants = takes && std::mem::take(&mut c.wants_focus);
             (surface, c.focus.clone(), wants)
         });
-        let _ = &self.model;
+        let elsewhere = self.model.read(cx).elsewhere.clone();
+        let still = !self.model.read(cx).settings.animations;
         let seen = self.center.update(cx, |c, cx| c.seen(window, cx));
         if wants_focus {
             window.focus(&focus, cx);
@@ -1150,6 +1294,14 @@ impl Render for Layer {
             (Surface::Ringing, Some(seen)) => Some(ringing(&seen, l, cx)),
             (Surface::Mini, Some(seen)) => Some(mini(&seen, l, cx)),
             (Surface::Panel, Some(seen)) => Some(panel(&seen, &focus, l, cx)),
+            (Surface::Nothing, _) => elsewhere.map(|live| {
+                let who = self.center.update(cx, |c, cx| on_what(&live, c, cx));
+                if live.asked {
+                    asked(&live, &who, still, l, cx)
+                } else {
+                    bar(&live, &who, pane_top(window), still, l)
+                }
+            }),
             _ => None,
         };
         div().absolute().inset_0().children(content)

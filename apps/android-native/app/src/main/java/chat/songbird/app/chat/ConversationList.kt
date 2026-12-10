@@ -99,6 +99,7 @@ import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
 import chat.songbird.app.core.Route
 import chat.songbird.app.core.Times
+import chat.songbird.app.calls.callDirection
 import chat.songbird.app.calls.callLength
 import chat.songbird.core.CallDirection
 import chat.songbird.core.CallEntry
@@ -666,7 +667,12 @@ fun CallRecord(call: CallEntry, ink: BubbleInk, onCallBack: ((Boolean) -> Unit)?
         CallDirection.OUTGOING -> "Outgoing $media call"
         CallDirection.INCOMING -> "Incoming $media call"
     }
-    val detail = when (call.direction) {
+    // On another of this account's devices: named (D-0319), as on the desktop and iPhone.
+    val device = call.elsewhere?.ifEmpty { "another device" }
+    val elsewhere = device != null && (call.direction == CallDirection.INCOMING || call.direction == CallDirection.OUTGOING)
+    val detail = if (elsewhere) {
+        if (call.direction == CallDirection.INCOMING && call.secs == 0u) "Answered on $device" else "On $device · ${callLength(call.secs)}"
+    } else when (call.direction) {
         CallDirection.MISSED -> "Tap to call back"
         CallDirection.FAILED -> "Couldn't connect"
         CallDirection.INCOMING -> if (call.secs == 0u) "Declined" else callLength(call.secs)

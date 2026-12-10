@@ -1785,6 +1785,8 @@ pub struct CallEntry {
     pub direction: CallDirection,
     pub at_ms: u64,
     pub secs: u32,
+    /// The device of this account that answered it, or that it moved to (empty: unnamed).
+    pub elsewhere: Option<String>,
 }
 
 /// The call history, newest first.
@@ -1813,6 +1815,7 @@ impl From<Vec<core::CallRecord>> for CallHistory {
                     },
                     at_ms: r.at_ms,
                     secs: r.secs,
+                    elsewhere: r.elsewhere,
                 })
                 .collect(),
         }

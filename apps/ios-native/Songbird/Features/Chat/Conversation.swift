@@ -1051,6 +1051,13 @@ struct CallRecord: View {
 
     /// The length, or why there is none, and when.
     private var detail: String {
+        // Answered on, or moved to, another of this account's devices: named (D-0319).
+        if let elsewhere = call.elsewhere, call.direction == .incoming || call.direction == .outgoing {
+            let device = elsewhere.isEmpty ? "another device" : elsewhere
+            return call.secs == 0 && call.direction == .incoming
+                ? "Answered on \(device)"
+                : "On \(device) · \(callLength(call.secs))"
+        }
         let what: String = switch call.direction {
         case .missed: "Tap to call back"
         case .failed: "Couldn't connect"

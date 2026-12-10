@@ -204,6 +204,10 @@ pub(crate) struct Shared {
     account: Observable<Option<Account>>,
     pub(crate) link: Arc<Observable<Link>>,
     pub(crate) call: Arc<Observable<Option<CallState>>>,
+    /// A call going on on another of this account's devices (D-0319).
+    pub(crate) elsewhere: Arc<Observable<Option<crate::calls::LiveElsewhere>>>,
+    /// What this device calls itself, as the app says (D-0319).
+    pub(crate) device_name: Arc<Mutex<String>>,
     pub(crate) events: broadcast::Sender<CoreEvent>,
     vault: Mutex<Option<Arc<Vault>>>,
     session: Mutex<Option<Arc<Session>>>,
@@ -273,6 +277,8 @@ impl Core {
             account: Observable::new(None),
             link: Arc::new(Observable::new(Link::Off)),
             call: Arc::new(Observable::new(None)),
+            elsewhere: Arc::new(Observable::new(None)),
+            device_name: Arc::new(Mutex::new(String::new())),
             events: broadcast::channel(EVENTS).0,
             vault: Mutex::new(None),
             session: Mutex::new(None),
@@ -457,6 +463,68 @@ impl Core {
             .await
             .map_err(|_| CoreError::Stopped(Stopped))?
             .map_err(CoreError::from)
+    }
+
+    /// A call going on on another of this account's devices, now and from now on (D-0319):
+    /// the "Switch here" bar, and (`asked`) the soft ring of "Move to…".
+    #[must_use]
+    pub fn live_elsewhere(&self) -> &Observable<Option<crate::calls::LiveElsewhere>> {
+        &self.shared().elsewhere
+    }
+
+    /// What this device calls itself, as this account's other devices will show it: "Moved to
+    /// …", "Answered on …", "On a call … on …" (D-0319). The app says it at every start, from
+    /// the system: the computer's name, or the phone's. At most 64 bytes are kept.
+    pub fn set_device_name(&self, name: &str) {
+        *self
+            .shared()
+            .device_name
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = songbird_app_core::calls::bounded_name(name);
+        // Told to this account's other devices when it changed (a session that opens later
+        // tells them as it starts).
+        if let Ok(s) = self.session() {
+            let calls = s.calls.clone();
+            self.handle().spawn(async move { calls.share_name(false).await });
+        }
+    }
+
+    /// Carries on here the call going on on another of this account's devices: joins it with
+    /// this device's own keys, and that device leaves by itself once this one is in (D-0319).
+    ///
+    /// # Errors
+    /// [`CoreError`]: no call to carry on (it ended), no media here, the network's.
+    pub async fn switch_here(&self) -> Result<[u8; 16], CoreError> {
+        let calls = self.session()?.calls.clone();
+        let name = self.shared().views.profile.get().name;
+        self.handle()
+            .spawn(async move { calls.switch_here(name).await })
+            .await
+            .map_err(|_| CoreError::Stopped(Stopped))?
+            .map_err(CoreError::from)
+    }
+
+    /// "Move to…": asks another of this account's devices (one of [`Core::devices`]) to pick up
+    /// the call going on here; it rings there softly (D-0319).
+    ///
+    /// # Errors
+    /// [`CoreError`]: no connected call here, the network's.
+    pub async fn move_call_to(&self, device: [u8; 16]) -> Result<(), CoreError> {
+        let calls = self.session()?.calls.clone();
+        self.handle()
+            .spawn(async move { calls.move_to(device).await })
+            .await
+            .map_err(|_| CoreError::Stopped(Stopped))?
+            .map_err(CoreError::from)
+    }
+
+    /// Stops the soft ring of a "Move to…" here; the call stays offered.
+    ///
+    /// # Errors
+    /// [`CoreError::NoAccount`] before an account.
+    pub fn dismiss_move(&self) -> Result<(), CoreError> {
+        self.session()?.calls.dismiss_ask();
+        Ok(())
     }
 
     /// Declines the call ringing here.
@@ -752,9 +820,11 @@ pub(crate) async fn open_session(
         actor.clone(),
         shared.media.clone(),
         shared.handle.clone(),
-        account.id,
+        (account.id, account.device),
         Arc::clone(&shared.call),
         Arc::clone(&shared.traffic),
+        Arc::clone(&shared.device_name),
+        Arc::clone(&shared.elsewhere),
     );
     // "Use less data for calls", followed as the settings change (here or by sync), for as
     // long as this session's call controller lives.
@@ -803,6 +873,15 @@ pub(crate) async fn open_session(
         let actor2 = actor.clone();
         shared.handle.spawn(async move {
             publish(&shared2, &vault2, &actor2, identity_seed, recovered).await;
+        });
+    }
+    // The names this account's devices gave themselves, and this one's, told to them if it
+    // changed (D-0319).
+    {
+        let calls = calls.clone();
+        shared.handle.spawn(async move {
+            calls.load_names().await;
+            calls.share_name(false).await;
         });
     }
     let inbox = Arc::new(CoreInbox {
@@ -1051,6 +1130,17 @@ impl CoreInbox {
                 call,
                 signal,
             } => calls.on_signal(account, group, call, signal).await,
+            Received::CallLive { device, live } => calls.on_call_live(device, live).await,
+            // One history and the devices' names across this account's devices (D-0319).
+            Received::DeviceName { device, name } => calls.remember_name(device, &name).await,
+            Received::OwnDevicesChanged => {
+                let calls = calls.clone();
+                tokio::spawn(async move { calls.share_name(true).await });
+            }
+            Received::CallHistory { device, sync } => {
+                let label = calls.device_label(device, "").await;
+                crate::calls_log::merge(&hooks.actor, &hooks.views.calls, label, sync).await;
+            }
             Received::Nothing => {}
             other => {
                 match &other {

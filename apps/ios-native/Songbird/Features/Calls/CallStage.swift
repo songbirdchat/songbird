@@ -327,6 +327,7 @@ struct CallMoreSheet: View {
     let verify: () -> Void
     let people: () -> Void
     let devices: () -> Void
+    let move: () -> Void
     @State private var video = CallVideo.shared
     @State private var model = AppModel.shared
     @Environment(\.dismiss) private var dismiss
@@ -359,6 +360,9 @@ struct CallMoreSheet: View {
                             video.speakerView.toggle()
                         }
                         row(.users, "Participants") { people() }
+                    }
+                    if call.stage == .connected {
+                        row(.forward, "Move to…") { move() }
                     }
                     row(.sliders, "Audio and video settings") { devices() }
                 }

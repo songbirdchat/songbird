@@ -16,7 +16,8 @@ use gpui_kit::{
     actions,
 };
 use songbird_session::{
-    CallError, CallPhase, CallState, ChatKind, CoreError, CoreEvent, EndReason, NoticeKind,
+    CallError, CallPhase, CallState, ChatKind, CoreError, CoreEvent, DeviceInfo, EndReason,
+    NoticeKind,
 };
 use tokio::sync::watch;
 
@@ -46,6 +47,8 @@ pub enum Sheet {
     Verify,
     /// "In this call".
     Participants,
+    /// "Move to…": this account's other devices, to carry the call on (D-0319).
+    MoveTo,
 }
 
 /// A call waiting for the person's word on the microphone.
@@ -60,6 +63,11 @@ pub enum Pending {
     },
     /// Joining a call link.
     Link(String),
+    /// Carrying on, here, the call going on on another of this account's devices (D-0319).
+    Switch {
+        /// With video.
+        video: bool,
+    },
 }
 
 /// Which of the call's surfaces shows.
@@ -114,6 +122,9 @@ pub struct Center {
     pub minimised: bool,
     /// The call waiting for the microphone explainer's answer.
     pub ask_mic: Option<Pending>,
+    /// This account's other devices, for "Move to…": `None` while the list is asked for, an
+    /// error's words when it couldn't be had.
+    pub others: Option<Result<Vec<DeviceInfo>, String>>,
     /// The sheet open over the call.
     pub sheet: Option<Sheet>,
     /// This device's camera is on.
@@ -148,6 +159,8 @@ pub struct Center {
     /// The ringtone the core named for the call ringing now.
     tone: Option<String>,
     ring: Option<Ring>,
+    /// The soft ring of a call another of this account's devices asks this one to carry on.
+    soft: Option<Ring>,
     camera: Option<Camera>,
     awake: Option<Task<()>>,
     shown: bool,
@@ -325,6 +338,7 @@ impl Center {
                 if call != this.call {
                     this.apply(call, cx);
                 }
+                this.ring_softly(cx);
             }),
             cx.subscribe(&model, |this, _, event: &CoreEvent, cx| {
                 if let CoreEvent::Notice(notice) = event
@@ -343,6 +357,7 @@ impl Center {
             connected_at: None,
             minimised: false,
             ask_mic: None,
+            others: None,
             sheet: None,
             camera_on: false,
             sharing: None,
@@ -361,6 +376,7 @@ impl Center {
             wants_camera: false,
             tone: None,
             ring: None,
+            soft: None,
             camera: None,
             awake: None,
             shown: false,
@@ -469,6 +485,11 @@ impl Center {
         if ended && self.done == Some(call.id) {
             return;
         }
+        // The same call can end here twice: answered on another device, then carried on here
+        // and moved away again (D-0319). Going on again, its next end shows.
+        if !ended && self.done == Some(call.id) {
+            self.done = None;
+        }
         // A call link's call changes its id when the lobby's placeholder becomes the room's.
         let same = self.live().is_some_and(|old| {
             old.id == call.id || (old.phase == CallPhase::Lobby && call.link.is_some())
@@ -487,8 +508,12 @@ impl Center {
             CallPhase::Connected => {
                 self.rang_here = false;
                 if self.connected_at.is_none() {
-                    self.connected_at = Some(Instant::now());
+                    // A call carried on from another device keeps the clock it had there.
+                    self.connected_at = Some(started(call.since_ms));
                     self.connected(&call, cx);
+                    if let Some(from) = &call.carried_from {
+                        toast::show(format!("Moved here from {from}"), cx);
+                    }
                 }
             }
             CallPhase::Ended(reason) => {
@@ -599,6 +624,24 @@ impl Center {
     }
 
     /// Rings while a call rings here and the core named a tone for it; quiet otherwise.
+    /// Rings softly while another of this account's devices asks this one to carry its call
+    /// on, and nothing else rings or goes on here.
+    fn ring_softly(&mut self, cx: &mut Context<Self>) {
+        let (asked, tone) = {
+            let m = self.model.read(cx);
+            (
+                m.elsewhere.as_ref().is_some_and(|e| e.asked),
+                m.settings.ringtone.clone(),
+            )
+        };
+        let asked = asked && self.live().is_none() && self.ask_mic.is_none();
+        match (asked, self.soft.is_some()) {
+            (true, false) => self.soft = tones::soft(&tone),
+            (false, true) => self.soft = None,
+            _ => {}
+        }
+    }
+
     fn ring(&mut self, _cx: &mut Context<Self>) {
         let ringing = self.live().is_some_and(|c| c.phase == CallPhase::Incoming);
         match (&self.tone, ringing) {
@@ -752,6 +795,20 @@ impl Center {
                     },
                 );
             }
+            Pending::Switch { video } => {
+                self.wants_camera = video;
+                self.soft = None;
+                send(
+                    cx,
+                    |core| async move { core.switch_here().await },
+                    |answer, cx| {
+                        if let Err(e) = answer {
+                            log::warn!("the call couldn't be carried on here: {e}");
+                            toast::show("The call couldn't be moved here", cx);
+                        }
+                    },
+                );
+            }
             Pending::Link(url) => {
                 send(
                     cx,
@@ -796,6 +853,60 @@ pub fn start(peer: [u8; 16], video: bool, cx: &mut App) {
 /// Joins the call of the link `url`.
 pub fn join(url: String, cx: &mut App) {
     with(cx, |c, cx| c.ask(Pending::Link(url), cx));
+}
+
+/// "Switch here": carries on, on this device, the call going on on another of this account's
+/// devices. This device joins with its own keys; the other leaves by itself (D-0319).
+pub fn switch_here(cx: &mut App) {
+    let Some(video) = model(cx).read(cx).elsewhere.as_ref().map(|e| e.video) else {
+        return;
+    };
+    with(cx, |c, cx| c.ask(Pending::Switch { video }, cx));
+}
+
+/// "Not now" to a call another device asked this one to carry on: it stops ringing here, and
+/// the bar stays.
+pub fn not_now(cx: &mut App) {
+    if let Err(e) = core(cx).dismiss_move() {
+        log::warn!("the move couldn't be put away: {e}");
+    }
+    with(cx, |c, cx| {
+        c.soft = None;
+        cx.notify();
+    });
+}
+
+/// "Move to…": asks this account's device `device` to carry the call on; it rings there
+/// softly, and picking it up there moves the call.
+pub fn move_to(device: [u8; 16], cx: &mut App) {
+    with(cx, |c, cx| {
+        c.sheet = None;
+        cx.notify();
+    });
+    send(
+        cx,
+        move |core| async move { core.move_call_to(device).await },
+        |answer, cx| {
+            if let Err(e) = answer {
+                log::warn!("the call couldn't be offered to another device: {e}");
+                toast::show("The call couldn't be moved", cx);
+            }
+        },
+    );
+}
+
+/// When a call connected at `since_ms` (the Unix clock, in milliseconds) started, as this
+/// device's clock counts: now, when it didn't say or says something later.
+fn started(since_ms: Option<u64>) -> Instant {
+    let now = Instant::now();
+    let Some(since) = since_ms else {
+        return now;
+    };
+    let Ok(wall) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return now;
+    };
+    let ago = wall.saturating_sub(Duration::from_millis(since));
+    now.checked_sub(ago).unwrap_or(now)
 }
 
 /// The explainer's Continue: the call starts, and the system asks about the microphone at
@@ -1003,6 +1114,25 @@ pub fn show_sheet(sheet: Option<Sheet>, cx: &mut App) {
     with(cx, |c, cx| {
         c.sheet = sheet;
         c.wants_focus = true;
+        if sheet == Some(Sheet::MoveTo) {
+            // Asked again each time: a device linked or removed since shows as it is now.
+            c.others = None;
+            crate::core::model::run(
+                cx,
+                |core| async move { core.devices().await },
+                |this: &mut Center, devices, cx| {
+                    this.others = Some(
+                        devices
+                            .map(|all| all.into_iter().filter(|d| !d.this_device).collect())
+                            .map_err(|e| {
+                                log::warn!("this account's devices couldn't be listed: {e}");
+                                "Your devices couldn't be listed.".to_owned()
+                            }),
+                    );
+                    cx.notify();
+                },
+            );
+        }
         cx.notify();
     });
 }

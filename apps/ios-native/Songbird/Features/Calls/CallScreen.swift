@@ -95,18 +95,25 @@ func callStatus(_ call: CallInfo, connectedAt: Date?, now: Date) -> String {
     case .connected:
         if call.reconnecting { return "Reconnecting…" }
         guard let at = connectedAt else { return "Connecting…" }
-        return Times.duration(UInt64(max(0, now.timeIntervalSince(at))))
+        let clock = Times.duration(UInt64(max(0, now.timeIntervalSince(at))))
+        // "Move to…" asked another device: it rings there until it's picked up.
+        guard let to = call.movingTo else { return clock }
+        return "\(clock) · Ringing \(to.isEmpty ? "your other device" : to)"
     case .ended(let reason):
-        return callEndedLine(reason, secs: CallCenter.shared.lastLength)
+        return callEndedLine(reason, secs: CallCenter.shared.lastLength, elsewhere: call.elsewhere)
     }
 }
 
-func callEndedLine(_ reason: CallEnd, secs: UInt32) -> String {
-    switch reason {
+/// An ended call's line; `elsewhere` names the device of this account that answered it, or
+/// that it moved to (D-0319).
+func callEndedLine(_ reason: CallEnd, secs: UInt32, elsewhere: String? = nil) -> String {
+    let device = elsewhere.flatMap { $0.isEmpty ? nil : $0 }
+    return switch reason {
     case .hangup: secs > 0 ? "Call ended · \(Times.duration(UInt64(secs)))" : "Call ended"
     case .declined, .theyDeclined: "Call declined"
     case .missed: "Missed call"
-    case .answeredElsewhere: "Answered on your phone"
+    case .answeredElsewhere: "Answered on \(device ?? "another device")"
+    case .moved: "Moved to \(device ?? "another device")"
     case .busy: "On another call"
     case .noAnswer: "No answer"
     case .failed: secs > 0 ? "Call lost · \(Times.duration(UInt64(secs)))" : "Call couldn't connect"
@@ -130,11 +137,17 @@ struct CallLayer: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
             }
+            if let away = model.elsewhere, away.asked, model.call?.live != true, center.permission == nil {
+                ContinueCallCard(away: away)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if center.permission != nil {
                 MicPermissionScreen()
                     .transition(.opacity)
             }
         }
+        .animation(.snappy(duration: 0.25), value: model.elsewhere?.asked)
         // Pinned to the top as NSH's phone bar is; empty space here takes no touches.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.snappy(duration: 0.25), value: center.minimised)
@@ -219,9 +232,12 @@ struct CallBarSlot: View {
         Group {
             if let call = model.call, call.live, center.minimised {
                 CallBar(call: call).transition(.move(edge: .top).combined(with: .opacity))
+            } else if let away = model.elsewhere, model.call?.live != true, !away.asked {
+                ElsewhereBar(away: away).transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .animation(.snappy(duration: 0.25), value: center.minimised)
+        .animation(.snappy(duration: 0.25), value: model.elsewhere?.call)
     }
 }
 
@@ -264,6 +280,7 @@ struct CallScreen: View {
     @State private var showingPeople = false
     @State private var showingMore = false
     @State private var showingDevices = false
+    @State private var moving = false
     @Environment(\.sb) private var sb
 
     private var ink: Color { sb.p.callForeground.color }
@@ -303,8 +320,9 @@ struct CallScreen: View {
         .sheet(isPresented: $verifying) { VerifyCallSheet(call: call) }
         .sheet(isPresented: $showingPeople) { CallPeopleSheet(call: call) }
         .sheet(isPresented: $showingDevices) { CallDevicesSheet() }
+        .sheet(isPresented: $moving) { MoveCallSheet() }
         .sheet(isPresented: $showingMore) {
-            CallMoreSheet(call: call, verify: { present { verifying = true } }, people: { present { showingPeople = true } }, devices: { present { showingDevices = true } })
+            CallMoreSheet(call: call, verify: { present { verifying = true } }, people: { present { showingPeople = true } }, devices: { present { showingDevices = true } }, move: { present { moving = true } })
         }
         .preferredColorScheme(.dark)
     }

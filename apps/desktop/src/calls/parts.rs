@@ -310,9 +310,10 @@ pub fn length(secs: u32) -> String {
     }
 }
 
-/// What an ended call says, with how long it lasted when it was connected.
+/// What an ended call says, with how long it lasted when it was connected. `elsewhere` names
+/// the device of this account that answered it, or that it moved to (D-0319).
 #[must_use]
-pub fn ended_line(reason: EndReason, secs: u64) -> String {
+pub fn ended_line(reason: EndReason, secs: u64, elsewhere: Option<&str>) -> String {
     match reason {
         EndReason::Hangup if secs > 0 => format!("Call ended · {}", clock(secs)),
         EndReason::Hangup => "Call ended".to_owned(),
@@ -320,7 +321,14 @@ pub fn ended_line(reason: EndReason, secs: u64) -> String {
         EndReason::Busy => "On another call".to_owned(),
         EndReason::Missed => "Missed call".to_owned(),
         EndReason::NoAnswer => "No answer".to_owned(),
-        EndReason::AnsweredElsewhere => "Answered on another device".to_owned(),
+        EndReason::AnsweredElsewhere => match elsewhere {
+            Some(name) => format!("Answered on {name}"),
+            None => "Answered on another device".to_owned(),
+        },
+        EndReason::Moved => match elsewhere {
+            Some(name) => format!("Moved to {name}"),
+            None => "Moved to another device".to_owned(),
+        },
         EndReason::Removed => "You were removed from the call".to_owned(),
         EndReason::Failed if secs > 0 => format!("Call lost · {}", clock(secs)),
         EndReason::Failed => "Call couldn't connect".to_owned(),
@@ -339,8 +347,17 @@ pub fn status_line(call: &CallState, secs: u64) -> String {
         CallPhase::Incoming => "Songbird audio call".to_owned(),
         CallPhase::Lobby => "Waiting for an admin to let you in".to_owned(),
         CallPhase::Connected if call.reconnecting => "Reconnecting…".to_owned(),
-        CallPhase::Connected => clock(secs),
-        CallPhase::Ended(reason) => ended_line(reason, secs),
+        CallPhase::Connected => match call.moving_to.as_deref() {
+            // "Move to…" asked another device: it rings there until it's picked up.
+            Some("") => format!("{} · Ringing your other device", clock(secs)),
+            Some(name) => format!("{} · Ringing {name}", clock(secs)),
+            None => clock(secs),
+        },
+        CallPhase::Ended(reason) => ended_line(
+            reason,
+            secs,
+            call.elsewhere.as_deref().filter(|n| !n.is_empty()),
+        ),
     }
 }
 
@@ -434,10 +451,22 @@ mod tests {
 
     #[test]
     fn an_ended_call_says_why() {
-        assert_eq!(ended_line(EndReason::Hangup, 151), "Call ended · 2:31");
-        assert_eq!(ended_line(EndReason::Hangup, 0), "Call ended");
-        assert_eq!(ended_line(EndReason::Failed, 0), "Call couldn't connect");
-        assert_eq!(ended_line(EndReason::Failed, 151), "Call lost · 2:31");
+        assert_eq!(ended_line(EndReason::Hangup, 151, None), "Call ended · 2:31");
+        assert_eq!(ended_line(EndReason::Hangup, 0, None), "Call ended");
+        assert_eq!(ended_line(EndReason::Failed, 0, None), "Call couldn't connect");
+        assert_eq!(ended_line(EndReason::Failed, 151, None), "Call lost · 2:31");
+        assert_eq!(
+            ended_line(EndReason::AnsweredElsewhere, 0, Some("Radu's MacBook")),
+            "Answered on Radu's MacBook"
+        );
+        assert_eq!(
+            ended_line(EndReason::AnsweredElsewhere, 0, None),
+            "Answered on another device"
+        );
+        assert_eq!(
+            ended_line(EndReason::Moved, 90, Some("your iPhone")),
+            "Moved to your iPhone"
+        );
     }
 
     #[test]

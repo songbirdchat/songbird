@@ -161,7 +161,18 @@ fn watch_calls(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, view
             if let Some(record) = recorder.see(state.as_ref(), chats::now_ms())
                 && let Some(actor) = weak_actor.upgrade()
             {
+                // A call this device held to its end goes to the others too (D-0319).
+                let shared = crate::calls_log::to_sync(&record);
                 crate::calls_log::keep(&actor, &views.calls, record).await;
+                if let Some(call) = shared {
+                    crate::calls_log::tell(
+                        &actor,
+                        songbird_app_core::calls::HistorySync {
+                            calls: vec![call],
+                            ..Default::default()
+                        },
+                    );
+                }
             }
             let incoming = state.filter(|c| c.phase == crate::calls::CallPhase::Incoming);
             let Some(call) = incoming else {

@@ -378,6 +378,8 @@ pub enum CallEnd {
     Failed,
     /// A call link's admin didn't let this device in from the lobby.
     NotAdmitted,
+    /// Another of this account's devices took the call over (`CallInfo::elsewhere` names it).
+    Moved,
 }
 
 impl From<EndReason> for CallEnd {
@@ -393,6 +395,7 @@ impl From<EndReason> for CallEnd {
             EndReason::Removed => Self::Removed,
             EndReason::Failed => Self::Failed,
             EndReason::NotAdmitted => Self::NotAdmitted,
+            EndReason::Moved => Self::Moved,
         }
     }
 }
@@ -505,6 +508,67 @@ pub struct CallInfo {
     pub link: Option<LinkCallInfo>,
     /// "Use less data for calls" is on (the call screen says "Using less data").
     pub low_data: bool,
+    /// This account placed (or joined) the call; else it rang here.
+    pub outgoing: bool,
+    /// When it connected (ms since the epoch); carried on from another device: when it first
+    /// connected there.
+    pub since_ms: Option<u64>,
+    /// The device of this account that answered it, or that it moved to ("Answered on …",
+    /// "Moved to …"); empty when that device gave no name.
+    pub elsewhere: Option<String>,
+    /// "Move to…": the device asked to pick the call up, while it may.
+    pub moving_to: Option<String>,
+    /// The device this one took the call over from.
+    pub carried_from: Option<String>,
+}
+
+/// A call going on on another of this account's devices, which this one may carry on
+/// ("On a call with Mara on your iPhone · Switch here").
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallElsewhere {
+    /// The call (16 bytes).
+    pub call: Vec<u8>,
+    /// The device it goes on on (16 bytes).
+    pub device: Vec<u8>,
+    /// That device's name (this device's label for it, else its own); empty when unknown.
+    pub device_name: String,
+    /// The other person of a 1:1 call (16 bytes).
+    pub peer: Option<Vec<u8>>,
+    /// The group of a group call (16 bytes).
+    pub group: Option<Vec<u8>>,
+    /// A call link's name.
+    pub link_name: Option<String>,
+    /// Video.
+    pub video: bool,
+    /// When it connected (that device's clock).
+    pub since_ms: u64,
+    /// That device asked this one to pick it up ("Move to…"): ring softly.
+    pub asked: bool,
+}
+
+impl From<songbird_session::LiveElsewhere> for CallElsewhere {
+    fn from(e: songbird_session::LiveElsewhere) -> Self {
+        Self {
+            call: e.call.to_vec(),
+            device: e.device.to_vec(),
+            device_name: e.device_name,
+            peer: e.peer.map(|p| p.to_vec()),
+            group: e.group.map(|g| g.to_vec()),
+            link_name: e.link_name,
+            video: e.video,
+            since_ms: e.since_ms,
+            asked: e.asked,
+        }
+    }
+}
+
+/// The call going on elsewhere, as its stream says it.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElsewhereUpdate {
+    /// The call, or none.
+    pub call: Option<CallElsewhere>,
 }
 
 impl From<CallState> for CallInfo {
@@ -519,6 +583,11 @@ impl From<CallState> for CallInfo {
             muted: c.muted,
             reconnecting: c.reconnecting,
             low_data: c.low_data,
+            outgoing: c.outgoing,
+            since_ms: c.since_ms,
+            elsewhere: c.elsewhere,
+            moving_to: c.moving_to,
+            carried_from: c.carried_from,
             hand: c.hand,
             participants: c
                 .participants
@@ -871,6 +940,7 @@ pub struct SongbirdCore {
     accounts: Arc<EventSubscription<AccountUpdate>>,
     links: Arc<EventSubscription<LinkState>>,
     calls: Arc<EventSubscription<CallUpdate>>,
+    elsewhere: Arc<EventSubscription<ElsewhereUpdate>>,
     events: Arc<EventSubscription<CoreEvent>>,
     /// The call's media, when this core makes calls.
     media: Option<Arc<LiveKitMedia>>,
@@ -1042,6 +1112,7 @@ impl SongbirdCore {
             accounts: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             links: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             calls: Arc::new(EventSubscription::new(STREAM_BUFFER)),
+            elsewhere: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             events: Arc::new(EventSubscription::new(STREAM_BUFFER)),
             call_media: Arc::new(EventSubscription::new(MEDIA_BUFFER)),
             media: livekit,
@@ -1068,6 +1139,14 @@ impl SongbirdCore {
         feed(&core, core.call().changes(), &this.calls, |c| CallUpdate {
             call: c.map(CallInfo::from),
         });
+        feed(
+            &core,
+            core.live_elsewhere().changes(),
+            &this.elsewhere,
+            |c| ElsewhereUpdate {
+                call: c.map(CallElsewhere::from),
+            },
+        );
         if let Some(mut rx) = this.media.as_ref().and_then(|m| m.media_events()) {
             let sink = Arc::clone(&this.call_media);
             core.spawn(async move {
@@ -1205,6 +1284,53 @@ impl SongbirdCore {
     pub async fn answer_call(&self) -> Result<(), CoreFailure> {
         self.on_core(|core| async move { core.answer_call().await })
             .await
+    }
+
+    /// The call going on on another of this account's devices, now (D-0319).
+    pub fn live_elsewhere(&self) -> Option<CallElsewhere> {
+        self.core()
+            .ok()?
+            .live_elsewhere()
+            .get()
+            .map(CallElsewhere::from)
+    }
+
+    /// The call going on elsewhere from now on, starting with the current one.
+    #[ffi_stream(item = ElsewhereUpdate)]
+    pub fn elsewhere_calls(&self) -> Arc<EventSubscription<ElsewhereUpdate>> {
+        Arc::clone(&self.elsewhere)
+    }
+
+    /// Carries on here the call going on on another of this account's devices; that device
+    /// leaves by itself once this one is in. The call's id (16 bytes).
+    pub async fn switch_here(&self) -> Result<Vec<u8>, CoreFailure> {
+        self.on_core(|core| async move { core.switch_here().await })
+            .await
+            .map(|id| id.to_vec())
+    }
+
+    /// "Move to…": asks another of this account's devices (16 bytes) to pick up the call going
+    /// on here; it rings there softly.
+    pub async fn move_call_to(&self, device: Vec<u8>) -> Result<(), CoreFailure> {
+        let device = id16(&device, "the device")?;
+        self.on_core(move |core| async move { core.move_call_to(device).await })
+            .await
+    }
+
+    /// Stops the soft ring of a "Move to…" here; the call stays offered.
+    pub fn dismiss_move(&self) -> Result<(), CoreFailure> {
+        Ok(self.core()?.dismiss_move()?)
+    }
+
+    /// What this device calls itself, as this account's other devices show it ("Moved to …",
+    /// "Answered on …"): the phone's name, said at every start.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "BoltFFI hands strings over owned"
+    )]
+    pub fn set_device_name(&self, name: String) -> Result<(), CoreFailure> {
+        self.core()?.set_device_name(&name);
+        Ok(())
     }
 
     /// Declines the call ringing here.

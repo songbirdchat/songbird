@@ -103,15 +103,49 @@ import kotlinx.coroutines.launch
 /** The glyph, the word and the danger of a call's direction (CL-16): never colour alone. */
 data class Direction(val icon: Icon, val word: String, val missed: Boolean)
 
-fun callDirection(c: CallEntry): Direction = when (c.direction) {
+/**
+ * A call another of this account's devices answered, or that moved to one, names it (D-0319):
+ * "Answered on Radu's MacBook" while only that device knows how it went, "Incoming on Radu's
+ * MacBook" once the history across the devices says.
+ */
+fun callDirection(c: CallEntry): Direction {
+    val elsewhere = c.elsewhere ?: return plainDirection(c)
+    val device = elsewhere.ifEmpty { "another device" }
+    return when (c.direction) {
+        CallDirection.INCOMING ->
+            Direction(Icon.PhoneIncoming, if (c.secs == 0u) "Answered on $device" else "Incoming on $device", false)
+        CallDirection.OUTGOING -> Direction(Icon.PhoneOutgoing, "Outgoing on $device", false)
+        else -> plainDirection(c)
+    }
+}
+
+private fun plainDirection(c: CallEntry): Direction = when (c.direction) {
     CallDirection.MISSED -> Direction(Icon.PhoneMissed, "Missed", true)
     CallDirection.FAILED -> Direction(Icon.PhoneOff, "Couldn't connect", true)
     CallDirection.INCOMING -> Direction(Icon.PhoneIncoming, if (c.secs == 0u) "Declined" else "Incoming", false)
     CallDirection.OUTGOING -> Direction(Icon.PhoneOutgoing, if (c.secs == 0u) "No answer" else "Outgoing", false)
 }
 
-/** "Outgoing video call", "Missed voice call". */
-fun callKindLine(c: CallEntry): String = "${callDirection(c).word} ${if (c.video) "video" else "voice"} call"
+/**
+ * A row's word: for a call that connected on another device, the device alone ("Ana's iPhone",
+ * beside the arrow that says which way), so the time and length still fit; the call's page and
+ * TalkBack say "Incoming on Ana's iPhone" (D-0319).
+ */
+fun callRowWord(c: CallEntry, word: String): String {
+    val device = c.elsewhere
+    return if (!device.isNullOrEmpty() && c.secs > 0u && (c.direction == CallDirection.INCOMING || c.direction == CallDirection.OUTGOING)) device else word
+}
+
+/** "Outgoing video call", "Missed voice call"; "Voice call · Answered on Radu's MacBook". */
+fun callKindLine(c: CallEntry): String {
+    val word = callDirection(c).word
+    val kind = if (c.video) "video" else "voice"
+    return if (c.elsewhere != null && c.direction.let { it == CallDirection.INCOMING || it == CallDirection.OUTGOING }) {
+        "${kind.replaceFirstChar { it.uppercase() }} call · $word"
+    } else {
+        "$word $kind call"
+    }
+}
 
 /** "12 sec", "4 min", "1 hr 5 min". */
 fun callLength(secs: UInt): String {
@@ -366,7 +400,7 @@ private fun CallRow(call: CallEntry) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     val tone = if (d.missed) t.destructive else t.mutedFg
                     Glyph(d.icon, 14.dp, tone)
-                    Text(d.word, style = sbStyle(SBText.Preview, if (d.missed) FontWeight.Medium else FontWeight.Normal), color = tone)
+                    Text(callRowWord(call, d.word), style = sbStyle(SBText.Preview, if (d.missed) FontWeight.Medium else FontWeight.Normal), color = tone)
                     Text(
                         if (call.secs > 0u) "· $whenText · ${callLength(call.secs)}" else "· $whenText",
                         style = sbStyle(SBText.Preview).copy(fontFeatureSettings = "tnum"),

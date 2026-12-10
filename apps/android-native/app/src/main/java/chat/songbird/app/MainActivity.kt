@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
     private fun take(intent: Intent?) {
         Notices.chatOf(intent)?.let { AppModel.openRequest = it }
         if (intent?.action == Intent.ACTION_VIEW) intent.dataString?.let { AppModel.pendingLink = it }
+        if (intent?.action == chat.songbird.app.calls.ElsewhereNotice.SWITCH) AppModel.pendingSwitch = true
     }
 }
 

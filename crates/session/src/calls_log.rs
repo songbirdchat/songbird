@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use songbird_app_core::calls::{HistoryCall, HistoryOutcome, HistorySync};
+
 use crate::calls::{CallPhase, CallState, EndReason};
 use crate::core::{Core, CoreError};
 use crate::kv;
@@ -36,10 +38,15 @@ pub struct CallRecord {
     pub at_ms: u64,
     /// How long it was connected.
     pub secs: u32,
+    /// Where the call went on: the device of this account that answered it, or that it moved
+    /// to (D-0319), as this device names it (empty when it gave no name).
+    #[serde(default)]
+    pub elsewhere: Option<String>,
 }
 
-/// What the history records for a call that ended for `reason`; `None` when another device
-/// logs it (it was answered there).
+/// What the history records for a call that ended for `reason`; `None` for a link's lobby
+/// nobody let this device out of. A call answered on, or moved to, another of this account's
+/// devices is recorded here too, saying so (D-0319).
 #[must_use]
 pub(crate) fn direction(
     reason: EndReason,
@@ -53,17 +60,18 @@ pub(crate) fn direction(
     let reached = connected_ms.is_some();
     Some(match reason {
         EndReason::Missed => (CallDirection::Missed, 0),
-        // Another device's call, or a link's lobby nobody let this device out of.
-        EndReason::AnsweredElsewhere | EndReason::NotAdmitted => return None,
-        EndReason::Declined => (CallDirection::Incoming, 0),
+        EndReason::NotAdmitted => return None,
+        EndReason::Declined | EndReason::AnsweredElsewhere => (CallDirection::Incoming, 0),
         EndReason::TheyDeclined | EndReason::Busy | EndReason::NoAnswer => {
             (CallDirection::Outgoing, 0)
         }
         EndReason::Failed if !reached => (CallDirection::Failed, 0),
-        EndReason::Failed | EndReason::Hangup | EndReason::Removed if incoming => {
+        EndReason::Failed | EndReason::Hangup | EndReason::Removed | EndReason::Moved
+            if incoming =>
+        {
             (CallDirection::Incoming, secs)
         }
-        EndReason::Failed | EndReason::Hangup | EndReason::Removed => {
+        EndReason::Failed | EndReason::Hangup | EndReason::Removed | EndReason::Moved => {
             (CallDirection::Outgoing, secs)
         }
     })
@@ -84,7 +92,7 @@ impl Recorder {
         if self.call != Some(state.id) {
             *self = Self {
                 call: Some(state.id),
-                incoming: state.phase == CallPhase::Incoming,
+                incoming: !state.outgoing,
                 connected_ms: None,
             };
         }
@@ -94,8 +102,11 @@ impl Recorder {
                 None
             }
             CallPhase::Ended(reason) => {
-                let (direction, secs) =
-                    direction(reason, self.incoming, self.connected_ms, now_ms)?;
+                // A call carried on from another device counts from when it first connected.
+                let connected = state.since_ms.or(self.connected_ms);
+                let (direction, secs) = direction(reason, self.incoming, connected, now_ms)?;
+                let elsewhere = matches!(reason, EndReason::AnsweredElsewhere | EndReason::Moved)
+                    .then(|| state.elsewhere.clone().unwrap_or_default());
                 let chat = state.group.or(state.peer)?;
                 self.call = None;
                 Some(CallRecord {
@@ -106,6 +117,7 @@ impl Recorder {
                     direction,
                     at_ms: now_ms,
                     secs,
+                    elsewhere,
                 })
             }
             _ => None,
@@ -122,9 +134,9 @@ pub(crate) async fn keep(
     let list = actor
         .with(move |m| {
             let mut list: Vec<CallRecord> = kv::get_or_default(&m.store, kv::key::CALL_HISTORY);
-            if list.iter().any(|r| r.id == record.id) {
-                return list;
-            }
+            // One entry a call: a call answered elsewhere and then carried on here is the one
+            // this device was in (D-0319).
+            list.retain(|r| r.id != record.id);
             list.insert(0, record);
             list.truncate(MAX_HISTORY);
             if let Err(e) = kv::put(&m.store, kv::key::CALL_HISTORY, &list) {
@@ -135,6 +147,125 @@ pub(crate) async fn keep(
         .await;
     if let Ok(list) = list {
         view.set(list);
+    }
+}
+
+/// What one history across this account's devices carries of `record` (D-0319): only a call
+/// this device held to its end (a call answered on, or moved to, another device is that
+/// device's to tell).
+#[must_use]
+pub(crate) fn to_sync(record: &CallRecord) -> Option<HistoryCall> {
+    if record.elsewhere.is_some() {
+        return None;
+    }
+    let (outcome, outgoing) = match (record.direction, record.secs) {
+        (CallDirection::Missed, _) => (HistoryOutcome::Missed, false),
+        (CallDirection::Failed, _) => (HistoryOutcome::Failed, true),
+        (CallDirection::Incoming, 0) => (HistoryOutcome::Declined, false),
+        (CallDirection::Outgoing, 0) => (HistoryOutcome::Missed, true),
+        (CallDirection::Incoming, _) => (HistoryOutcome::Accepted, false),
+        (CallDirection::Outgoing, _) => (HistoryOutcome::Accepted, true),
+    };
+    Some(HistoryCall {
+        call: record.id,
+        video: record.video,
+        outcome,
+        outgoing,
+        started_at_ms: record
+            .at_ms
+            .saturating_sub(u64::from(record.secs).saturating_mul(1000)),
+        secs: record.secs,
+        peer: (!record.group).then_some(record.chat),
+        group: record.group.then_some(record.chat),
+    })
+}
+
+/// The record a call from another of this account's devices is here: one that connected
+/// names that device (`device`, as this device names it); a missed, declined or failed call is
+/// the account's, wherever it rang.
+#[must_use]
+pub(crate) fn from_sync(c: &HistoryCall, device: &str) -> Option<CallRecord> {
+    let (direction, secs, on) = match (c.outcome, c.outgoing) {
+        (HistoryOutcome::Accepted, false) => (CallDirection::Incoming, c.secs, true),
+        (HistoryOutcome::Accepted, true) => (CallDirection::Outgoing, c.secs, true),
+        (HistoryOutcome::Missed, false) => (CallDirection::Missed, 0, false),
+        (HistoryOutcome::Declined, false) => (CallDirection::Incoming, 0, false),
+        (HistoryOutcome::Missed | HistoryOutcome::Declined, true) => {
+            (CallDirection::Outgoing, 0, false)
+        }
+        (HistoryOutcome::Failed, _) => (CallDirection::Failed, 0, false),
+    };
+    Some(CallRecord {
+        id: c.call,
+        chat: c.group.or(c.peer)?,
+        group: c.group.is_some(),
+        video: c.video,
+        direction,
+        at_ms: c
+            .started_at_ms
+            .saturating_add(u64::from(c.secs).saturating_mul(1000)),
+        secs,
+        elsewhere: on.then(|| device.to_owned()),
+    })
+}
+
+/// Merges what another of this account's devices said about its history into this one's
+/// (D-0319): its calls replace what this device knew of them, unless this device held the call
+/// itself; its removals and clears apply here too, and a call removed stays removed.
+pub(crate) async fn merge(
+    actor: &crate::actor::Actor,
+    view: &Observable<Vec<CallRecord>>,
+    device: String,
+    sync: HistorySync,
+) {
+    let list = actor
+        .with(move |m| {
+            let mut list: Vec<CallRecord> = kv::get_or_default(&m.store, kv::key::CALL_HISTORY);
+            let mut cleared: u64 = kv::get_or_default(&m.store, kv::key::CALL_HISTORY_CLEARED);
+            let mut removed: Vec<[u8; 16]> =
+                kv::get_or_default(&m.store, kv::key::CALL_HISTORY_REMOVED);
+            if sync.cleared_before_ms > cleared {
+                cleared = sync.cleared_before_ms;
+                kv::put(&m.store, kv::key::CALL_HISTORY_CLEARED, &cleared)?;
+            }
+            if !sync.removed.is_empty() {
+                for id in &sync.removed {
+                    if !removed.contains(id) {
+                        removed.push(*id);
+                    }
+                }
+                let over = removed.len().saturating_sub(MAX_HISTORY);
+                removed.drain(..over);
+                kv::put(&m.store, kv::key::CALL_HISTORY_REMOVED, &removed)?;
+            }
+            list.retain(|r| r.at_ms > cleared && !removed.contains(&r.id));
+            for c in &sync.calls {
+                let Some(record) = from_sync(c, &device) else {
+                    continue;
+                };
+                if record.at_ms <= cleared || removed.contains(&record.id) {
+                    continue;
+                }
+                match list.iter().position(|r| r.id == record.id) {
+                    // This device held the call itself: its own record stands.
+                    Some(i) if list.get(i).is_some_and(|r| r.elsewhere.is_none()) => {}
+                    Some(i) => {
+                        if let Some(slot) = list.get_mut(i) {
+                            *slot = record;
+                        }
+                    }
+                    None => list.push(record),
+                }
+            }
+            list.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+            list.truncate(MAX_HISTORY);
+            kv::put(&m.store, kv::key::CALL_HISTORY, &list).map(|()| list)
+        })
+        .await;
+    match list {
+        Ok(Ok(list)) => view.set(list),
+        Ok(Err(e)) => log::warn!("another device's call history wasn't merged: {e}"),
+        Err(_) => {}
     }
 }
 
@@ -177,6 +308,19 @@ impl Core {
     /// [`CoreError`].
     pub async fn clear_call_history(&self, ids: Option<Vec<[u8; 16]>>) -> Result<(), CoreError> {
         let s = self.session()?;
+        // The same on this account's other devices (D-0319): the calls by id, or everything up
+        // to now.
+        let sync = match &ids {
+            None => HistorySync {
+                cleared_before_ms: crate::chats::now_ms(),
+                ..HistorySync::default()
+            },
+            Some(ids) => HistorySync {
+                removed: ids.iter().take(256).copied().collect(),
+                ..HistorySync::default()
+            },
+        };
+        let mark = sync.clone();
         let list = s
             .actor
             .with(move |m| {
@@ -186,11 +330,20 @@ impl Core {
                 };
                 if let Some(ids) = &ids {
                     list.retain(|r| !ids.contains(&r.id));
+                    let mut removed: Vec<[u8; 16]> =
+                        kv::get_or_default(&m.store, kv::key::CALL_HISTORY_REMOVED);
+                    removed.extend(ids.iter().filter(|id| !removed.contains(id)).collect::<Vec<_>>());
+                    let over = removed.len().saturating_sub(MAX_HISTORY);
+                    removed.drain(..over);
+                    kv::put(&m.store, kv::key::CALL_HISTORY_REMOVED, &removed)?;
+                } else {
+                    kv::put(&m.store, kv::key::CALL_HISTORY_CLEARED, &mark.cleared_before_ms)?;
                 }
                 kv::put(&m.store, kv::key::CALL_HISTORY, &list).map(|()| list)
             })
             .await??;
         self.shared().views.calls.set(list);
+        tell(&s.actor, sync);
         Ok(())
     }
 
@@ -266,6 +419,23 @@ impl Core {
     }
 }
 
+/// Tells this account's other devices `sync` (D-0319), in the background: a device that misses
+/// it keeps its own history, as before.
+pub(crate) fn tell(actor: &crate::actor::Actor, sync: HistorySync) {
+    if sync.calls.is_empty() && sync.removed.is_empty() && sync.cleared_before_ms == 0 {
+        return;
+    }
+    let actor = actor.clone();
+    tokio::spawn(async move {
+        let sent = actor
+            .run(move |m| Box::pin(async move { m.send_call_history(&sync).await }))
+            .await;
+        if !matches!(sent, Ok(Ok(()))) {
+            log::info!("the call history didn't reach the other devices");
+        }
+    });
+}
+
 /// Loads the history into `view`.
 pub(crate) async fn load(actor: &crate::actor::Actor, view: &Observable<Vec<CallRecord>>) {
     if let Ok(list) = actor
@@ -294,6 +464,11 @@ mod tests {
             participants: Vec::new(),
             link: None,
             low_data: false,
+            outgoing: phase != CallPhase::Incoming,
+            since_ms: None,
+            elsewhere: Some("Radu's MacBook".into()),
+            moving_to: None,
+            carried_from: None,
         }
     }
 
@@ -303,7 +478,15 @@ mod tests {
             direction(EndReason::Missed, true, None, 9),
             Some((CallDirection::Missed, 0))
         );
-        assert_eq!(direction(EndReason::AnsweredElsewhere, true, None, 9), None);
+        assert_eq!(
+            direction(EndReason::AnsweredElsewhere, true, None, 9),
+            Some((CallDirection::Incoming, 0))
+        );
+        assert_eq!(
+            direction(EndReason::Moved, false, Some(1_000), 61_000),
+            Some((CallDirection::Outgoing, 60))
+        );
+        assert_eq!(direction(EndReason::NotAdmitted, false, None, 9), None);
         assert_eq!(
             direction(EndReason::Declined, true, None, 9),
             Some((CallDirection::Incoming, 0))
@@ -340,6 +523,70 @@ mod tests {
             .see(Some(&state(2, CallPhase::Ended(EndReason::Missed))), 50_000)
             .unwrap();
         assert_eq!(rec.direction, CallDirection::Missed);
+        assert_eq!(rec.elsewhere, None);
         assert_eq!(r.see(None, 60_000), None);
+        // Answered on another device: recorded here, naming it (D-0319).
+        assert_eq!(r.see(Some(&state(3, CallPhase::Incoming)), 70_000), None);
+        let rec = r
+            .see(
+                Some(&state(3, CallPhase::Ended(EndReason::AnsweredElsewhere))),
+                71_000,
+            )
+            .unwrap();
+        assert_eq!(
+            (rec.direction, rec.secs, rec.elsewhere.as_deref()),
+            (CallDirection::Incoming, 0, Some("Radu's MacBook"))
+        );
+        // Carried on here from another device: counted from when it first connected.
+        let mut carried = state(4, CallPhase::Connecting);
+        carried.since_ms = Some(100_000);
+        assert_eq!(r.see(Some(&carried), 130_000), None);
+        carried.phase = CallPhase::Ended(EndReason::Hangup);
+        let rec = r.see(Some(&carried), 160_000).unwrap();
+        assert_eq!((rec.direction, rec.secs), (CallDirection::Outgoing, 60));
+    }
+
+    fn record(direction: CallDirection, secs: u32, elsewhere: Option<&str>) -> CallRecord {
+        CallRecord {
+            id: [3; 16],
+            chat: [9; 16],
+            group: false,
+            video: true,
+            direction,
+            at_ms: 100_000,
+            secs,
+            elsewhere: elsewhere.map(str::to_owned),
+        }
+    }
+
+    /// One history across this account's devices (D-0319): a call held here to its end goes
+    /// to the others as it was; one that went on elsewhere is that device's to tell.
+    #[test]
+    fn a_call_crosses_to_the_other_devices_as_it_was() {
+        assert_eq!(
+            to_sync(&record(CallDirection::Incoming, 0, Some("Ana's iPhone"))),
+            None
+        );
+        let on = "Ana's iPhone";
+        for (direction, secs, elsewhere) in [
+            (CallDirection::Incoming, 60, Some(on)),
+            (CallDirection::Outgoing, 61, Some(on)),
+            (CallDirection::Missed, 0, None),
+            (CallDirection::Incoming, 0, None),
+            (CallDirection::Outgoing, 0, None),
+            (CallDirection::Failed, 0, None),
+        ] {
+            let held = record(direction, secs, None);
+            let c = to_sync(&held).unwrap();
+            assert_eq!(c.started_at_ms, 100_000 - u64::from(secs) * 1000);
+            let there = from_sync(&c, on).unwrap();
+            assert_eq!(there, record(direction, secs, elsewhere), "{direction:?}");
+        }
+        // A group's call names the group; a call naming no chat isn't kept.
+        let mut g = record(CallDirection::Outgoing, 5, None);
+        g.group = true;
+        let c = to_sync(&g).unwrap();
+        assert_eq!((c.group, c.peer), (Some([9; 16]), None));
+        assert!(from_sync(&HistoryCall { group: None, ..c }, on).is_none());
     }
 }

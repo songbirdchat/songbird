@@ -56,6 +56,10 @@ pub enum Target {
     Help,
     /// Opens Chat backup.
     Backup,
+    /// Carries on here the call going on on another of this account's devices (D-0319).
+    SwitchCall,
+    /// Opens the call's "Move to…".
+    MoveCall,
 }
 
 /// Which section a row belongs to.
@@ -237,11 +241,40 @@ pub fn actions() -> Vec<Entry> {
     out
 }
 
+/// What the palette offers about calls just now: "Switch call here" while a call goes on on
+/// another of this account's devices, "Move call to…" while one is connected here.
+fn call_entries(elsewhere: Option<&songbird_session::LiveElsewhere>, connected: bool) -> Vec<Entry> {
+    let mut out = Vec::new();
+    if let Some(live) = elsewhere.filter(|_| !connected) {
+        let title = if live.device_name.is_empty() {
+            "Switch call here".to_owned()
+        } else {
+            format!("Switch call here from {}", live.device_name)
+        };
+        out.push(action(
+            &title,
+            "call move continue handoff device phone transfer pick up",
+            Icon::Phone,
+            Target::SwitchCall,
+        ));
+    }
+    if connected {
+        out.push(action(
+            "Move call to another device",
+            "call switch continue handoff device phone transfer",
+            Icon::Forward,
+            Target::MoveCall,
+        ));
+    }
+    out
+}
+
 /// The actions offered before anything is typed.
 fn suggested(entry: &Entry) -> bool {
     matches!(
         entry.target,
-        Target::Run(Command::NewChat | Command::NewGroup)
+        Target::SwitchCall
+            | Target::Run(Command::NewChat | Command::NewGroup)
             | Target::NewSpace
             | Target::Setting(Setting::Privacy | Setting::Appearance | Setting::LinkedDevices)
     )
@@ -664,6 +697,11 @@ impl Palette {
         if !self.usernames.is_empty() || !model.chats.iter().any(|c| c.kind == ChatKind::Direct) {
             pool.extend(people_entries(&model.contacts, &self.usernames));
         }
+        let connected = model
+            .call
+            .as_ref()
+            .is_some_and(|call| call.phase == songbird_session::CallPhase::Connected);
+        pool.extend(call_entries(model.elsewhere.as_ref(), connected));
         pool.extend(actions());
         self.pool = pool;
     }
@@ -962,6 +1000,8 @@ fn open(target: Target, window: &mut Window, cx: &mut App) {
         Target::Invite => crate::plans::invite(window, cx),
         Target::Help => crate::help::open(window, cx),
         Target::Backup => crate::backups::open(window, cx),
+        Target::SwitchCall => crate::calls::switch_here(cx),
+        Target::MoveCall => crate::calls::move_menu(cx),
     }
 }
 

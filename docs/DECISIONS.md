@@ -199,6 +199,93 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0319 — A live call moves between this account's devices
+
+- Date: 2026-12-10
+- Status: proposed (for the owner's approval)
+- Decided by: agent (the owner's design, "Switching a call to another device"; refined where the
+  code said otherwise)
+- Context: a call answered on the phone stayed on the phone. The owner wants to carry it to the
+  desktop and back, between any two of this account's devices (iPhone, Android, the desktop on
+  macOS, Linux and Windows), with no gap for the other person and nothing new for the server.
+- Decision:
+  - **Announce.** When a call connects, the device sends this account's other devices a sealed
+    `SyncMessage.CallLive` (content.proto field 11): the call, its kind, what joining needs (the
+    1:1 peer and call secret, the group, or the call link's grant), the device's own name, when
+    it connected and whether it was placed here. It goes again every 120 s and once more,
+    `ended`, when the call ends here. It is sealed per device like any sync message, sent with
+    `EXPIRES 60` and `SILENT`, goes to own devices only, and is kept in memory, never in the
+    store; a note not heard again within 300 s is dropped (a device that died sends no end).
+    Validation bounds it (ids, a 64-byte name, one way to join), with vectors and fuzz seeds.
+  - **Offer.** The other devices show a quiet bar, "On a call with Mara on Radu's iPhone ·
+    Switch here"; on the desktop also in the menu-bar/tray menu ("Switch call here from …") and
+    the ⌘K palette. Not while that device has a call of its own.
+  - **Switch.** "Switch here" joins with this device's own keys: a fresh `/v1/calls/join` ticket
+    (the server already admits any device of the two accounts, or the group's roster, so it is
+    unchanged), the media keys from the call secret, the group's exporter or the link's grant, and
+    this device's own signed hello. Once the old device verifies the new one's hello as this
+    account's device (against the signed device list), the new one sends it `TAKEOVER` on the
+    call's encrypted data channel, with its name; the old device leaves by itself, "Moved to
+    {name}". A `TAKEOVER` from anyone else is ignored; one that arrives before the hello is kept
+    until the hello checks out. The other people's apps keep a newcomer out of sight until its
+    hello says whose it is (in a 1:1 call with the other person shown, and in every group and
+    link call), and swap an account's device in place when the old one leaves, so they see one
+    tile and hear no gap. A newcomer whose hello doesn't come within 3 s is shown as it is,
+    unverified: no one is ever in a call unseen. A switched call keeps its first-connect clock.
+  - **Move to…** (in the call's More) lists this account's other devices; the note then names the
+    one asked (`move_to`). It goes like every other note: to every own device, silent, `EXPIRES
+    60`, so the server can't tell an ask from the rest, nor which device was picked. It wakes
+    nobody: a push to an iPhone shows there as "New message" (the notification extension can't
+    read what a push is for), so a woken ask would put a false alert on every iPhone and iPad of
+    the account, and waking only the one picked would tell the server which. The device asked
+    rings softly (the ringtone at a third, "Continue the call from {device}", Pick up / Not now)
+    for 30 s while Songbird is open or running there, or as soon as it connects within the
+    minute; the sheet says so. On Android, with Songbird away, the ask is a notification on a
+    channel of its own ("Calls from your other devices"), silent (the soft ring is Songbird's):
+    its lock-screen version names the device, never who the call is with, and Pick up opens
+    Songbird and moves the call only once the phone and the app lock are open, so whoever holds
+    a locked phone can't pull the call onto it.
+  - **Names.** Each app tells the core its device's name at start: the macOS Computer Name, the
+    Linux pretty hostname (else the hostname), the Windows computer name, the Android device
+    name, the iPhone's name ("your iPhone" when iOS answers only "iPhone"). The core tells this
+    account's other devices in a sealed `SyncMessage.DeviceNameSync` (field 12, 1 to 64 bytes,
+    silent) when it changed since it last told them, and again when the account's device list
+    changes (a device linked), retried at 10 s, 60 s and 5 min while a just-linked device isn't
+    listed yet. Each device keeps the names it heard (`app.heard_device_names`); its own label
+    for a device still wins. So "Move to…" and Linked devices name every device before it has
+    been in a call, and "Answered on another device" becomes "Answered on Radu's MacBook".
+  - **History: `CallHistorySync`, one history across devices.** A device that held a call to its
+    end (it ended there: hung up, missed, declined, failed) sends it to the others as a
+    `CallEvent` in `SyncMessage.CallHistorySync` (silent, sealed). The others replace what they
+    knew of that call ("Answered on …", or their share of a moved call) with it, unless they
+    held the call themselves; a connected call names the device it was on ("Incoming on Radu's
+    iPhone · 5 min"), while a missed, declined or failed one is the account's, wherever it rang.
+    Removing calls, or clearing the whole history, goes to the others too (`removed`, at most
+    256 ids, and `cleared_before_ms`, both new fields), and each device remembers the latest 300
+    removed ids and the last clear, so a late copy never brings a call back. Calls from before a
+    device was linked never reach it, as messages don't. Each call is validated to name exactly
+    one chat; vectors and fuzz seeds cover the new fields. The footnote says the history is
+    end-to-end encrypted and synced across the devices.
+  - **API.** The core: `live_elsewhere()`, `switch_here()`, `move_call_to(device)`,
+    `dismiss_move()`, `set_device_name()`, `CallEnd::Moved`, and `CallInfo`'s `outgoing`,
+    `since_ms`, `elsewhere`, `moving_to`, `carried_from`; the same through songbird-ffi.
+- Server: nothing new. It already sees own-device sync sends, call joins and room membership.
+  The call notes, history syncs and names are opaque sealed bytes of the usual shape, silent,
+  to all of the account's devices; nothing wakes a device, nothing names one.
+- Fixed on the way: placing a call to someone who had just linked a device failed (a device
+  mismatch on the call signal was not retried); now it refetches the list and retries once.
+- Consequences: `crates/songbird-ffi/tests/call_switch.rs` moves a live 1:1 call phone → desktop
+  → phone against the real stack, with audio both ways and the caller seeing one Ana
+  throughout. Driven on the desktop with its dev driver, two linked desktops and a test peer as
+  the phone: phone → MacBook ("Switch here") → second desktop ("Move to…", Pick up) → phone,
+  the caller's call never ending. The same test checks the names arrive before any call, that
+  the desktop's entry for the call becomes the phone's (its whole length, "on Ana's iPhone"), and
+  that removing it on the phone removes it on the desktop. A second test moves a call link's
+  call from the phone to the desktop and checks Ben never sees Ana twice nor an unidentified
+  tile; with the hold-back turned off it fails. Left: an iPhone asleep isn't asked until
+  Songbird opens there (the notification extension would have to decrypt pushes itself to wake
+  it honestly).
+
 ## D-0317 — Photos sent together form one album; a photo alone has no bubble
 
 - Date: 2026-12-09

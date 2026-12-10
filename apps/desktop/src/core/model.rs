@@ -16,7 +16,7 @@ use std::sync::Arc;
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Image, ImageFormat};
 use songbird_session::{
     Account, CallState, Changes, ChatItem, Core, CoreError, CoreEvent, Entitlement, Lifecycle,
-    Link, MyProfile, SavedContact, Seen, Settings,
+    Link, LiveElsewhere, MyProfile, SavedContact, Seen, Settings,
 };
 
 use super::media::LiveKitMedia;
@@ -78,6 +78,9 @@ pub struct AppModel {
     pub plan: Entitlement,
     /// The call going on, if any.
     pub call: Option<CallState>,
+    /// A call going on on another of this account's devices, which this one may carry on
+    /// (D-0319).
+    pub elsewhere: Option<LiveElsewhere>,
     /// The saved contacts.
     pub contacts: Vec<SavedContact>,
     /// Who is online or was last seen when.
@@ -115,6 +118,9 @@ impl AppModel {
         });
         follow(cx, core.plan().changes(), |this, v, _| this.plan = v);
         follow(cx, core.call().changes(), |this, v, _| this.call = v);
+        follow(cx, core.live_elsewhere().changes(), |this, v, _| {
+            this.elsewhere = v
+        });
         follow(cx, core.contacts().changes(), |this, v, _| {
             this.contacts = v
         });
@@ -154,6 +160,7 @@ impl AppModel {
             profile: core.profile().get(),
             plan: core.plan().get(),
             call: core.call().get(),
+            elsewhere: core.live_elsewhere().get(),
             contacts: core.contacts().get(),
             presence: core.contact_presence().get(),
             photos: HashMap::new(),

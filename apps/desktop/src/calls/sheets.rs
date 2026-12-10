@@ -301,6 +301,11 @@ fn more(seen: &Seen, l: Look) -> Div {
             });
         }
     }
+    if seen.connected() {
+        rows.push(row("more-move", Icon::Forward, "Move to…", |cx| {
+            state::show_sheet(Some(Sheet::MoveTo), cx);
+        }));
+    }
     if seen.group {
         rows.push(row("more-people", Icon::Users, "Participants", |cx| {
             state::show_sheet(Some(Sheet::Participants), cx);
@@ -328,6 +333,53 @@ fn more(seen: &Seen, l: Look) -> Div {
         .pt_2()
         .child(sheet_group(rows, l))
         .children(seen.wide.then(|| sheet_note(keys, l)))
+}
+
+/// "Move to…": this account's other devices. The one chosen rings softly with "Continue the
+/// call from {this device}"; picking it up there moves the call, and this device leaves by
+/// itself (D-0319). Which of them is on just now isn't known: the call goes to the one named.
+fn move_to(seen: &Seen, l: Look) -> Div {
+    let body = div().flex().flex_col().pt_2();
+    match &seen.others {
+        None => body.child(sheet_note("Finding your devices…", l)),
+        Some(Err(words)) => body.child(sheet_note(words.clone(), l)),
+        Some(Ok(devices)) if devices.is_empty() => body.child(sheet_note(
+            "You have no other devices. Link one in You → Devices.",
+            l,
+        )),
+        Some(Ok(devices)) => {
+            let count = devices.len();
+            let rows = devices
+                .iter()
+                .enumerate()
+                .map(|(i, device)| {
+                    let id = device.id;
+                    let subtitle: Option<SharedString> =
+                        device.pending.then(|| "Finishing linking…".into());
+                    pressable(
+                        sheet_row(
+                            ("move-to", i),
+                            Role::Button,
+                            None,
+                            device.name.clone(),
+                            subtitle,
+                            None,
+                            l,
+                        )
+                        .aria_position_in_set(i + 1)
+                        .aria_size_of_set(count),
+                        l,
+                    )
+                    .on_click(move |_, _, cx| state::move_to(id, cx))
+                    .into_any_element()
+                })
+                .collect();
+            body.child(sheet_group(rows, l)).child(sheet_note(
+                "The device you pick rings while Songbird is open or running there. Pick up there and the call moves without a gap.",
+                l,
+            ))
+        }
+    }
 }
 
 /// "Verify this call": the four symbols both sides see, once the call's keys are known.
@@ -506,6 +558,7 @@ pub fn sheet(seen: &Seen, l: Look, cx: &mut App) -> Option<AnyElement> {
         Sheet::More => ("More", more(seen, l)),
         Sheet::Verify => ("Verify this call", verify(seen, l)),
         Sheet::Participants => ("In this call", participants(seen, l, cx)),
+        Sheet::MoveTo => ("Move to", move_to(seen, l)),
     };
     let panel = div()
         .id("call-sheet")

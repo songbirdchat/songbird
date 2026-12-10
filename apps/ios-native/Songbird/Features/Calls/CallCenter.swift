@@ -137,6 +137,75 @@ final class CallCenter: NSObject {
         }
     }
 
+    /// "Switch here" (D-0319): carries on, on this phone, the call going on on another of this
+    /// account's devices. This phone joins with its own keys and the other leaves by itself;
+    /// CallKit shows it as a call this phone started, so the system's audio and screen agree.
+    func switchHere() async {
+        guard let away = AppModel.shared.elsewhere else { return }
+        guard await Self.microphoneAllowed() else {
+            permission = MicPermission(call: nil) { await CallCenter.shared.switchHere() }
+            return
+        }
+        softRing(false)
+        Self.manualAudio(true)
+        guard let id = await AppModel.shared.ask({ try await $0.switchHere() }) else {
+            Self.manualAudio(false)
+            return
+        }
+        let uuid = Self.uuid(id)
+        bound = (uuid, id, false)
+        minimised = false
+        let name = Self.title(away)
+        let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: name))
+        action.isVideo = away.video
+        action.contactIdentifier = name
+        do {
+            try await controller.request(CXTransaction(action: action))
+        } catch {
+            Self.manualAudio(false)
+        }
+    }
+
+    /// "Not now" to a call another device asked this phone to carry on: it stops ringing here;
+    /// the bar stays.
+    func notNow() {
+        softRing(false)
+        AppModel.shared.now { try $0.dismissMove() }
+    }
+
+    /// "Move to…": asks another of this account's devices to carry the call on; it rings there
+    /// softly, and picking it up there moves the call.
+    func move(to device: Data) {
+        Task { _ = await AppModel.shared.run { try await $0.moveCallTo(device: device) } }
+    }
+
+    /// The call going on elsewhere changed: a device asking this one to pick it up rings softly
+    /// while nothing goes on here.
+    func observeElsewhere(_ away: CallElsewhere?) {
+        softRing(away?.asked == true && AppModel.shared.call?.live != true)
+    }
+
+    @ObservationIgnored private var soft: AVAudioPlayer?
+
+    /// The person's ringtone, looping at a third of its loudness, while `on`. Ambient: the
+    /// ring/silent switch silences it, as it should a call that already rang on another device.
+    private func softRing(_ on: Bool) {
+        guard on else {
+            soft?.stop()
+            soft = nil
+            return
+        }
+        guard soft == nil,
+              let file = Tones.ringtoneFile(),
+              let url = Bundle.main.url(forResource: file, withExtension: nil),
+              let player = try? AVAudioPlayer(contentsOf: url) else { return }
+        try? AVAudioSession.sharedInstance().setCategory(.ambient)
+        player.numberOfLoops = -1
+        player.volume = 0.3
+        player.play()
+        soft = player
+    }
+
     /// Answers the call ringing here, through CallKit so the system's screen agrees.
     func answer() {
         guard let call = AppModel.shared.call, call.stage == .incoming else { return }
@@ -205,7 +274,15 @@ final class CallCenter: NSObject {
         case .calling, .ringing, .lobby, .connecting:
             reportOutgoing(call)
         case .connected:
-            if connectedAt == nil || call.id != lastId { connectedAt = Date() }
+            if connectedAt == nil || call.id != lastId {
+                // A call carried on from another device keeps the clock it had there.
+                connectedAt = call.sinceMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+                    .flatMap { $0 <= Date() ? $0 : nil } ?? Date()
+                if let from = call.carriedFrom, !from.isEmpty {
+                    toast("Moved here from \(from)")
+                }
+            }
+            softRing(false)
             reportOutgoing(call)
         case .ended(let reason):
             if permission?.call == call.id { permission = nil }
@@ -292,6 +369,15 @@ final class CallCenter: NSObject {
         return "Songbird call"
     }
 
+    /// The name of a call going on on another device: the person, the group, or the link's.
+    static func title(_ away: CallElsewhere) -> String {
+        let model = AppModel.shared
+        if let name = away.linkName, !name.isEmpty { return name }
+        if let group = away.group { return model.chat(group)?.displayTitle ?? "Group call" }
+        if let peer = away.peer { return model.chat(peer)?.displayTitle ?? model.people[peer]?.name ?? "Songbird call" }
+        return "Songbird call"
+    }
+
     private static func update(for call: CallInfo) -> CXCallUpdate {
         let u = CXCallUpdate()
         let name = title(call)
@@ -310,7 +396,7 @@ final class CallCenter: NSObject {
         case .hangup, .theyDeclined, .busy, .removed, .notAdmitted: .remoteEnded
         case .declined: .declinedElsewhere
         case .missed, .noAnswer: .unanswered
-        case .answeredElsewhere: .answeredElsewhere
+        case .answeredElsewhere, .moved: .answeredElsewhere
         case .failed: .failed
         }
     }

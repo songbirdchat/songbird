@@ -60,7 +60,7 @@ object LinkCode {
 }
 
 /** A phone for the main one, a tablet for a tablet's name, else a computer. */
-private fun deviceIcon(d: Device): Icon {
+internal fun deviceIcon(d: Device): Icon {
     if (d.primary) return Icon.Smartphone
     val name = d.name.lowercase()
     return if (listOf("ipad", "tablet", "galaxy tab", "pixel tablet").any { name.contains(it) }) Icon.Tablet else Icon.Laptop

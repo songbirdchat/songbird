@@ -341,6 +341,7 @@ mod tests {
             direction: CallDirection::Missed,
             at_ms: now + 1_000,
             secs: 0,
+            elsewhere: None,
         };
         let (keys, rows) = build(&Parts {
             messages: &messages,
