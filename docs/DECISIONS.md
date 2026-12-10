@@ -217,6 +217,13 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     are marked the same way. No rule changed.
   - `gate_a2` calls `answer_call` with a device name (D-0319) and now asserts the caller's
     answer never carries it.
+  - A call's first note to this account's other devices (D-0319) could meet a device list the
+    server had newer than the sender's (a device linked moments before: 409 twice), and the
+    next note was 120 s off, so the other device never offered to carry the call on
+    (`call_switch`'s link test failed every run). A note that didn't go is sent again after
+    3 s, then 6 s, 12 s, … up to the usual 120 s.
+  - The desktop's tray picks Open and New chat are marked unused on Linux, as Switch and Quit
+    already were (Linux shows no tray).
   - Runners: webrtc-sys 0.3.55 refuses clang below 21 (libwebrtc's hermetic libc++). The core
     job installs clang 21 from apt.llvm.org (key pinned by hash) and sets `CC`/`CXX`; the
     Android job installs the stable NDK r30 (30.0.16248370) and points `ANDROID_NDK_HOME` at

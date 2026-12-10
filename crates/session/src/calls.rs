@@ -318,6 +318,10 @@ pub struct LiveElsewhere {
 pub(crate) const TAKEOVER_TOPIC: &str = "songbird.v1/call-takeover";
 /// How often the device in a call tells the others again that it goes on.
 const NOTE_EVERY: Duration = Duration::from_secs(120);
+/// How soon a note that didn't go is sent again: a device linked moments ago can make the first
+/// sends meet a device list the server has newer than this one's, and the next regular note is
+/// two minutes off (D-0320).
+const NOTE_RETRY: Duration = Duration::from_secs(3);
 /// How long another device trusts a note without hearing it again (a device that died mid-call
 /// sends no end).
 const NOTE_LASTS: Duration = Duration::from_secs(300);
@@ -2149,16 +2153,21 @@ impl Calls {
         });
         let this = self.clone();
         self.inner.handle.spawn(async move {
+            let mut retry: Option<Duration> = None;
             while let Some(note) = this.note(call, None).await {
                 let sent = this
                     .inner
                     .actor
                     .run(move |m| Box::pin(async move { m.send_call_live(&note).await }))
                     .await;
-                if !matches!(sent, Ok(Ok(()))) {
+                // A note that didn't go goes again soon, then less often (3 s, 6 s, … 120 s).
+                retry = if matches!(sent, Ok(Ok(()))) {
+                    None
+                } else {
                     log::info!("this account's other devices weren't told about the call");
-                }
-                tokio::time::sleep(NOTE_EVERY).await;
+                    Some(retry.map_or(NOTE_RETRY, |r| r.saturating_mul(2).min(NOTE_EVERY)))
+                };
+                tokio::time::sleep(retry.unwrap_or(NOTE_EVERY)).await;
                 if !this.is_live(&call) {
                     return;
                 }

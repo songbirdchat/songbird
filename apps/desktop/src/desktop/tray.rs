@@ -15,8 +15,22 @@ use crate::core::model::{core, model};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
     /// Open Songbird: the main window, in front.
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows", feature = "dev-tls")),
+        expect(
+            dead_code,
+            reason = "Linux has no tray menu to open from (see OFFERED)"
+        )
+    )]
     Open,
     /// New chat: the main window, with New chat open.
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows", feature = "dev-tls")),
+        expect(
+            dead_code,
+            reason = "Linux has no tray menu to open from (see OFFERED)"
+        )
+    )]
     NewChat,
     /// Switch call here: the call going on on another of this account's devices carries on
     /// here, in the main window.
