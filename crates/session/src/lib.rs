@@ -41,6 +41,7 @@ mod net;
 mod notify;
 mod observable;
 mod onboarding;
+mod outbox;
 mod plans;
 mod platform;
 mod prefs;
