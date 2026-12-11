@@ -24,7 +24,11 @@ if [ "$got" != "$want" ]; then
   exit 1
 fi
 out="$dir/$triple"
-if [ ! -d "$out" ]; then
+# The library itself, not the directory, says the unpack is whole: CI's target/ cache can give
+# the directory back without the archive in it (D-0320).
+case "$triple" in win-*) lib="$out/lib/webrtc.lib" ;; *) lib="$out/lib/libwebrtc.a" ;; esac
+if [ ! -f "$lib" ]; then
+  rm -rf "$out"
   tmp="$dir/.extract-$triple"
   rm -rf "$tmp"
   mkdir -p "$tmp"
