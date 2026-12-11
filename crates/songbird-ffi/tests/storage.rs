@@ -70,9 +70,23 @@ async fn storage_lists_and_frees_files_and_usage_counts_the_traffic() {
     let a = ana.register(&format!("ana{suffix}")).await;
     let b = ben.register(&format!("ben{suffix}")).await;
 
-    // --- Network usage starts from a reset; messages count as they go and come.
-    ben.core.reset_network_usage().await.unwrap();
-    let fresh = ben.core.network_usage().await.unwrap();
+    // --- Network usage starts from a reset; messages count as they go and come. A send of
+    // Ben's own start-up (keys, syncs) may land just after a reset and is rightly counted, so
+    // the reset is made again until nothing is in flight (D-0320).
+    let mut fresh = None;
+    for _ in 0..10 {
+        ben.core.reset_network_usage().await.unwrap();
+        let u = ben.core.network_usage().await.unwrap();
+        if (u.messages_sent, u.media_received, u.calls_sent) == (0, 0, 0) {
+            fresh = Some(u);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let fresh = match fresh {
+        Some(u) => u,
+        None => ben.core.network_usage().await.unwrap(),
+    };
     assert_eq!(
         (fresh.messages_sent, fresh.media_received, fresh.calls_sent),
         (0, 0, 0)

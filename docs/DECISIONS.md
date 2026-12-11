@@ -239,7 +239,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     1.8.0 and junit-bom 5.13.3 `.pom` hashes too, and aapt2's Linux and Windows jars sit beside its macOS one.
   - `gate_a2`'s `pump` counts `OwnDevicesChanged` (the server's device-list notice, as the app
     hears it since D-0319) as a system message; the desktop's pause test runs at midday so it
-    never crosses midnight.
+    never crosses midnight. The core's storage test resets network usage again until no start-up send of
+    Ben's lands after it (it once read 200 bytes).
   - `keyed_lookups_take_the_same_time…` compares medians of interleaved lookups instead of
     two sequential means (a shared runner gave 0.64); the 1.5× bound is unchanged.
   - Runners: webrtc-sys 0.3.55 refuses clang below 21 (libwebrtc's hermetic libc++). The core
