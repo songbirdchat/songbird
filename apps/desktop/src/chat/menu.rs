@@ -1,0 +1,791 @@
+//! A message's menu (NSH's `actions.rs`): the reaction bar over it and the actions under it,
+//! opened by a right click, the bubble's "Message actions" button, or Enter on a message that
+//! has the keyboard. Also what the actions and the selection's bar do: react, reply, copy,
+//! forward, star, pin, edit, message info, select and delete.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::{
+    AnyElement, ClipboardItem, Context, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role,
+    SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+};
+use songbird_design_tokens as dt;
+use songbird_session::{ChatKind, Core, CoreError, MessageBody, MessageItem};
+
+use super::composer::editable;
+use super::parts::EMOJI;
+use super::rows::{Name, name};
+use super::view::{Conversation, MessageMenu};
+use crate::design::time::now_ms;
+use crate::design::{Icon, Look, c, icon, popup, ring, text, toast, wash};
+
+/// How long after it was sent a message can still be deleted for everyone (two days).
+const EVERYONE_WINDOW_MS: u64 = 2 * 24 * 3_600_000;
+/// How long a pin can last.
+const PIN_FOR: [(u32, &str); 3] = [
+    (86_400, "24 hours"),
+    (7 * 86_400, "7 days"),
+    (30 * 86_400, "30 days"),
+];
+/// The menu's width.
+const MENU_W: f32 = 240.;
+
+/// What a menu row does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Reply,
+    Copy,
+    Forward,
+    Star,
+    Pin,
+    PinFor(u32),
+    Unpin,
+    Edit,
+    Info,
+    Select,
+    Delete,
+}
+
+/// The words a copy of `message` takes: its text, or a photo's or video's caption, or a
+/// place's name. Empty when there are none.
+pub(super) fn copy_text(message: &MessageItem) -> String {
+    match &message.body {
+        MessageBody::Text { text, .. } => text.clone(),
+        MessageBody::Image { caption, .. } | MessageBody::Video { caption, .. } => caption.clone(),
+        // A live location's words are only "Live location".
+        MessageBody::Location { live: Some(_), .. } => String::new(),
+        MessageBody::Location { label, .. } => label.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Whether `message` can be forwarded: not a view-once photo or video, nor a live location
+/// (it moves only in its own chat, as WhatsApp has it).
+fn forwardable(message: &MessageItem) -> bool {
+    !matches!(
+        message.body,
+        MessageBody::ViewOnce { .. } | MessageBody::Location { live: Some(_), .. }
+    )
+}
+
+impl Conversation {
+    /// Runs `work` on the core; says `failed` (or the core's own words when it refused) if it
+    /// failed, and reads `target` again where it sits in an older page.
+    pub(super) fn act<T, Fut>(
+        &mut self,
+        target: Option<Name>,
+        failed: &'static str,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Arc<Core>) -> Fut + Send + 'static,
+    ) where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T, CoreError>> + Send + 'static,
+    {
+        crate::core::model::run(
+            cx,
+            work,
+            move |this, answer: Result<T, CoreError>, cx| match answer {
+                Ok(_) => {
+                    if let Some(target) = target {
+                        this.refresh_one(target, cx);
+                    }
+                    if this.paged {
+                        this.read_latest(cx);
+                    }
+                }
+                Err(CoreError::Refused(why)) => toast::show(why, cx),
+                Err(e) => {
+                    log::warn!("{failed}: {e}");
+                    toast::show(failed, cx);
+                }
+            },
+        );
+    }
+
+    /// Opens the menu of a message at `at`.
+    pub(super) fn open_menu(
+        &mut self,
+        target: Name,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(message) = self.items.iter().find(|m| name(m) == target).cloned() else {
+            return;
+        };
+        self.mention = None;
+        self.current = Some(target);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.menu = Some(MessageMenu {
+            at,
+            message,
+            all_emoji: false,
+            pinning: false,
+            focus,
+        });
+        cx.notify();
+    }
+
+    /// Closes the menu; the keyboard goes back to the message it was for.
+    pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else {
+            return;
+        };
+        match self.message_focus.get(&name(&menu.message)) {
+            Some(focus) => window.focus(focus, cx),
+            None => self
+                .composer
+                .update(cx, |state, cx| state.focus(window, cx)),
+        }
+        cx.notify();
+    }
+
+    /// What the menu offers for `m`: what each row does, its glyph and words, and whether it
+    /// deletes.
+    fn actions(
+        &self,
+        m: &MessageItem,
+        pinning: bool,
+        cx: &Context<Self>,
+    ) -> Vec<(Action, Icon, String, bool)> {
+        if pinning {
+            return PIN_FOR
+                .iter()
+                .map(|(secs, words)| (Action::PinFor(*secs), Icon::Pin, (*words).to_owned(), false))
+                .collect();
+        }
+        let deleted = matches!(m.body, MessageBody::Deleted);
+        let writes = self.can_send(cx);
+        let mut rows = Vec::new();
+        if !deleted {
+            if writes {
+                rows.push((Action::Reply, Icon::Reply, "Reply".to_owned(), false));
+            }
+            if !copy_text(m).is_empty() {
+                rows.push((Action::Copy, Icon::Copy, "Copy".to_owned(), false));
+            }
+            if forwardable(m) {
+                rows.push((Action::Forward, Icon::Forward, "Forward".to_owned(), false));
+            }
+            rows.push((
+                Action::Star,
+                Icon::Star,
+                if m.starred { "Unstar" } else { "Star" }.to_owned(),
+                false,
+            ));
+            if writes {
+                if m.pinned {
+                    rows.push((Action::Unpin, Icon::Pin, "Unpin".to_owned(), false));
+                } else {
+                    rows.push((Action::Pin, Icon::Pin, "Pin…".to_owned(), false));
+                }
+            }
+            if editable(m) && writes {
+                rows.push((Action::Edit, Icon::Edit, "Edit".to_owned(), false));
+            }
+        }
+        if m.mine {
+            rows.push((Action::Info, Icon::Info, "Message info".to_owned(), false));
+        }
+        rows.push((Action::Select, Icon::Check, "Select".to_owned(), false));
+        rows.push((Action::Delete, Icon::Trash, "Delete".to_owned(), true));
+        rows
+    }
+
+    /// Does what a menu row says.
+    fn run_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(m) = self.menu.as_ref().map(|menu| menu.message.clone()) else {
+            return;
+        };
+        if action == Action::Pin {
+            if let Some(menu) = &mut self.menu {
+                menu.pinning = true;
+                window.focus(&menu.focus, cx);
+            }
+            cx.notify();
+            return;
+        }
+        self.close_menu(window, cx);
+        let target = name(&m);
+        let (author, id) = target;
+        let chat = self.chat;
+        match action {
+            Action::Reply => self.start_reply(target, window, cx),
+            Action::Copy => self.copy(&[m], cx),
+            Action::Forward => self.ask_forward(vec![m], window, cx),
+            Action::Star => self.star(&[m], cx),
+            Action::PinFor(secs) => {
+                self.act(
+                    Some(target),
+                    "Couldn't pin the message",
+                    cx,
+                    move |core| async move { core.pin(chat, author, id, secs, false).await },
+                );
+                toast::show("Message pinned", cx);
+                self.refresh_soon(target, cx);
+            }
+            Action::Unpin => {
+                self.act(
+                    Some(target),
+                    "Couldn't unpin the message",
+                    cx,
+                    move |core| async move { core.pin(chat, author, id, 0, true).await },
+                );
+                toast::show("Message unpinned", cx);
+                self.refresh_soon(target, cx);
+            }
+            Action::Edit => self.start_edit(target, window, cx),
+            Action::Info => self.message_info(m, window, cx),
+            Action::Select => self.start_selecting(Some(target), cx),
+            Action::Delete => self.ask_delete(vec![m], window, cx),
+            Action::Pin => {}
+        }
+    }
+
+    /// Reacts with `emoji`, or takes this account's reaction back when it is that one.
+    fn react(&mut self, emoji: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(m) = self.menu.as_ref().map(|menu| menu.message.clone()) else {
+            return;
+        };
+        self.close_menu(window, cx);
+        let mine = m.reactions.iter().any(|r| r.mine && r.emoji == emoji);
+        let send = if mine {
+            String::new()
+        } else {
+            emoji.to_owned()
+        };
+        let chat = self.chat;
+        let target = name(&m);
+        let (author, id) = target;
+        self.act(
+            Some(target),
+            "Couldn't react to the message",
+            cx,
+            move |core| async move { core.react(chat, author, id, send).await },
+        );
+    }
+
+    // ---------------------------------------------------------------- the actions
+
+    /// Copies the words of `messages`, one after another.
+    pub(super) fn copy(&mut self, messages: &[MessageItem], cx: &mut Context<Self>) {
+        let words: Vec<String> = messages
+            .iter()
+            .map(copy_text)
+            .filter(|w| !w.is_empty())
+            .collect();
+        if words.is_empty() {
+            toast::show("There are no words to copy in these messages.", cx);
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(words.join("\n")));
+        toast::show(
+            if words.len() > 1 {
+                "Messages copied"
+            } else {
+                "Message copied"
+            },
+            cx,
+        );
+    }
+
+    /// Stars `messages`, or unstars them when they all are.
+    pub(super) fn star(&mut self, messages: &[MessageItem], cx: &mut Context<Self>) {
+        let starred = !messages.iter().all(|m| m.starred);
+        let core = crate::core::model::core(cx);
+        let mut failed = false;
+        for m in messages {
+            if let Err(e) = core.set_starred(m.chat, m.author, m.id, starred) {
+                log::warn!("starring failed: {e}");
+                failed = true;
+            }
+        }
+        if failed {
+            toast::show("Couldn't star the message", cx);
+        } else {
+            toast::show(if starred { "Starred" } else { "Unstarred" }, cx);
+        }
+        for m in messages {
+            self.refresh_one(name(m), cx);
+        }
+        if self.paged {
+            self.read_latest(cx);
+        }
+    }
+
+    /// Asks where to send copies of `messages`.
+    pub(super) fn ask_forward(
+        &mut self,
+        messages: Vec<MessageItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if messages.is_empty() {
+            return;
+        }
+        let view = cx.entity().downgrade();
+        super::sheets::forward(messages, view, window, cx);
+    }
+
+    /// Shows who `message` reached and when.
+    fn message_info(&mut self, message: MessageItem, window: &mut Window, cx: &mut Context<Self>) {
+        let group = self.is_group(cx);
+        let members = self
+            .group
+            .as_ref()
+            .map(|g| g.members.clone())
+            .unwrap_or_default();
+        let names = self.names.clone();
+        super::sheets::info(message, group, members, names, window, cx);
+    }
+
+    /// Asks how to delete `messages`: for everyone (this account's own, not two days old yet,
+    /// or one message by anyone where this account moderates the group), or only here.
+    pub(super) fn ask_delete(
+        &mut self,
+        messages: Vec<MessageItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if messages.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        let all_mine = messages.iter().all(|m| {
+            m.mine
+                && !matches!(m.body, MessageBody::Deleted)
+                && now.saturating_sub(m.sent_ms) < EVERYONE_WINDOW_MS
+        });
+        let moderates = self.is_group(cx)
+            && messages.len() == 1
+            && self.group.as_ref().is_some_and(|g| g.may_moderate)
+            && messages
+                .iter()
+                .all(|m| !matches!(m.body, MessageBody::Deleted));
+        let for_everyone = all_mine || moderates;
+        let chat = self.chat;
+        let weak = cx.entity().downgrade();
+        let count = messages.len();
+        let title = if count > 1 {
+            format!("Delete {count} messages?")
+        } else {
+            "Delete message?".to_owned()
+        };
+        let detail = match (for_everyone, count > 1) {
+            (true, false) => {
+                "Delete for everyone removes it from everyone's devices in this chat. They'll see that a message was deleted."
+            }
+            (true, true) => {
+                "Delete for everyone removes them from everyone's devices in this chat. They'll see that messages were deleted."
+            }
+            (false, false) => "It will be removed from this device only.",
+            (false, true) => "They will be removed from this device only.",
+        };
+        let mut choices = Vec::new();
+        if for_everyone {
+            let gone = messages.clone();
+            let weak = weak.clone();
+            choices.push(
+                super::parts::choice("Delete for everyone", move |_, cx| {
+                    let gone = gone.clone();
+                    let _gone = weak.update(cx, |this, cx| {
+                        this.stop_selecting(cx);
+                        let targets: Vec<Name> = gone.iter().map(name).collect();
+                        this.act(
+                            None,
+                            "Couldn't delete the message",
+                            cx,
+                            move |core| async move {
+                                for m in gone {
+                                    if m.mine {
+                                        core.delete_for_everyone(chat, m.id).await?;
+                                    } else {
+                                        core.delete_member_message(chat, m.author, m.id).await?;
+                                    }
+                                }
+                                Ok::<(), CoreError>(())
+                            },
+                        );
+                        for target in targets {
+                            this.refresh_soon(target, cx);
+                        }
+                        toast::show("Deleted for everyone", cx);
+                    });
+                })
+                .danger(),
+            );
+        }
+        let gone = messages;
+        choices.push(
+            super::parts::choice("Delete for me", move |_, cx| {
+                let gone = gone.clone();
+                let _gone = weak.update(cx, |this, cx| {
+                    this.stop_selecting(cx);
+                    let targets: Vec<Name> = gone.iter().map(name).collect();
+                    this.act(
+                        None,
+                        "Couldn't delete the message",
+                        cx,
+                        move |core| async move {
+                            for m in gone {
+                                core.delete_for_me(m.author, m.id).await?;
+                            }
+                            Ok::<(), CoreError>(())
+                        },
+                    );
+                    for target in targets {
+                        this.refresh_soon(target, cx);
+                    }
+                    toast::show("Deleted for you", cx);
+                });
+            })
+            .danger(),
+        );
+        super::parts::choose(title, detail, choices, window, cx);
+    }
+
+    /// Reads a message again a moment after something was asked of it (its older page doesn't
+    /// follow the core by itself), and the pinned messages with it.
+    pub(super) fn refresh_soon(&mut self, target: Name, cx: &mut Context<Self>) {
+        self.later(Duration::from_millis(500), cx, move |this, cx| {
+            this.refresh_one(target, cx);
+            if this.paged {
+                this.read_latest(cx);
+            }
+            this.load_pinned(cx);
+        });
+    }
+
+    // ---------------------------------------------------------------- selection
+
+    /// Starts selecting messages, with `first` chosen.
+    pub(super) fn start_selecting(&mut self, first: Option<Name>, cx: &mut Context<Self>) {
+        self.search = None;
+        self.mention = None;
+        self.selecting = true;
+        self.selected = first.into_iter().collect();
+        self.remeasure_all(cx);
+    }
+
+    pub(super) fn stop_selecting(&mut self, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        self.selecting = false;
+        self.selected.clear();
+        self.remeasure_all(cx);
+    }
+
+    pub(super) fn toggle_selected(&mut self, target: Name, cx: &mut Context<Self>) {
+        if let Some(at) = self.selected.iter().position(|n| *n == target) {
+            self.selected.remove(at);
+        } else {
+            self.selected.push(target);
+        }
+        self.lay_row(target, cx);
+    }
+
+    /// Every row is measured again (the selection's marks change the messages' widths).
+    fn remeasure_all(&mut self, cx: &mut Context<Self>) {
+        let count = self.keys.len();
+        self.list.remeasure_items(0..count);
+        cx.notify();
+    }
+
+    /// The selected messages, oldest first.
+    fn chosen(&self) -> Vec<MessageItem> {
+        self.items
+            .iter()
+            .filter(|m| self.selected.contains(&name(m)))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn star_selected(&mut self, cx: &mut Context<Self>) {
+        let chosen: Vec<MessageItem> = self
+            .chosen()
+            .into_iter()
+            .filter(|m| !matches!(m.body, MessageBody::Deleted))
+            .collect();
+        if chosen.is_empty() {
+            return;
+        }
+        self.star(&chosen, cx);
+        self.stop_selecting(cx);
+    }
+
+    pub(super) fn copy_selected(&mut self, cx: &mut Context<Self>) {
+        let chosen = self.chosen();
+        self.copy(&chosen, cx);
+        self.stop_selecting(cx);
+    }
+
+    pub(super) fn forward_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen: Vec<MessageItem> = self
+            .chosen()
+            .into_iter()
+            .filter(|m| !matches!(m.body, MessageBody::Deleted) && forwardable(m))
+            .collect();
+        if chosen.is_empty() {
+            toast::show("These messages can't be forwarded.", cx);
+            return;
+        }
+        self.ask_forward(chosen, window, cx);
+    }
+
+    pub(super) fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.chosen();
+        self.ask_delete(chosen, window, cx);
+    }
+
+    // ---------------------------------------------------------------- drawing
+
+    /// The menu over the conversation, while it is open: a faint scrim (a press on it closes
+    /// the menu), the reaction bar and the actions, kept inside the window.
+    #[expect(clippy::too_many_lines, reason = "one menu, read top to bottom")]
+    pub(super) fn message_menu(&mut self, l: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let m = menu.message.clone();
+        let (at, all_emoji, pinning, focus) =
+            (menu.at, menu.all_emoji, menu.pinning, menu.focus.clone());
+        let deleted = matches!(m.body, MessageBody::Deleted);
+        let follower = self
+            .chat_item(cx)
+            .is_some_and(|chat| chat.kind == ChatKind::Channel && !chat.blocked);
+        let reacts = !deleted && !pinning && (self.can_send(cx) || follower);
+        let mine_reaction = m.reactions.iter().find(|r| r.mine).map(|r| r.emoji.clone());
+
+        let emoji_button = |i: usize, emoji: String, cx: &mut Context<Self>| {
+            let on = mine_reaction.as_deref() == Some(emoji.as_str());
+            let label = if on {
+                format!("Remove {emoji}")
+            } else {
+                format!("React with {emoji}")
+            };
+            let picked = emoji.clone();
+            div()
+                .id(("react", i))
+                .role(Role::Button)
+                .aria_label(SharedString::from(label))
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| s.shadow(ring(l)))
+                .cursor_pointer()
+                .size(px(36.))
+                .flex_none()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(on, |el| el.bg(c(l.p.accent)))
+                .hover(move |s| s.bg(c(l.p.accent)))
+                .on_click(cx.listener(move |this, _, window, cx| this.react(&picked, window, cx)))
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .line_height(px(26.))
+                        .child(SharedString::from(emoji)),
+                )
+        };
+
+        let reactions = reacts.then(|| {
+            if all_emoji {
+                popup(l, l.r.card)
+                    .id("reactions")
+                    .role(Role::Group)
+                    .aria_label("Reactions")
+                    .w(px(8. * 36. + 10.))
+                    .p_1()
+                    .flex()
+                    .flex_wrap()
+                    .children(
+                        EMOJI
+                            .iter()
+                            .enumerate()
+                            .map(|(i, e)| emoji_button(100 + i, (*e).to_owned(), cx)),
+                    )
+                    .into_any_element()
+            } else {
+                let quick: Vec<String> = self
+                    .model
+                    .read(cx)
+                    .settings
+                    .default_reactions
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .collect();
+                popup(l, 22.)
+                    .id("reactions")
+                    .role(Role::Group)
+                    .aria_label("Reactions")
+                    .p_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(
+                        quick
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, e)| emoji_button(i, e, cx)),
+                    )
+                    .child(
+                        div()
+                            .id("react-more")
+                            .role(Role::Button)
+                            .aria_label("More reactions")
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(move |s| s.shadow(ring(l)))
+                            .cursor_pointer()
+                            .size(px(36.))
+                            .flex_none()
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(c(l.p.secondary))
+                            .hover(move |s| s.bg(c(l.p.accent)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(menu) = &mut this.menu {
+                                    menu.all_emoji = true;
+                                    window.focus(&menu.focus, cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(icon(Icon::Plus, 18., l.p.foreground)),
+                    )
+                    .into_any_element()
+            }
+        });
+
+        let actions = self.actions(&m, pinning, cx);
+        let count = actions.len();
+        let rows: Vec<AnyElement> = actions
+            .into_iter()
+            .enumerate()
+            .map(|(i, (action, glyph, label, danger))| {
+                let ink = if danger {
+                    l.p.destructive
+                } else {
+                    l.p.foreground
+                };
+                let spoken = SharedString::from(if pinning {
+                    format!("Pin for {label}")
+                } else {
+                    label.clone()
+                });
+                let rule =
+                    (danger && i > 0).then(|| div().h(px(1.)).my_1().mx_3().bg(c(l.p.border)));
+                let row = div()
+                    .id(("message-action", i))
+                    .role(Role::MenuItem)
+                    .aria_label(spoken)
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(count)
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .min_h(px(34.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .rounded(px(l.r.control))
+                    .hover(move |s| s.bg(c(l.p.accent)))
+                    .focus(move |s| s.bg(c(l.p.accent)))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.run_action(action, window, cx)),
+                    )
+                    .child(icon(glyph, 18., ink))
+                    .child(
+                        text(label, dt::font::BODY_DESKTOP, 20., ink)
+                            .flex_1()
+                            .whitespace_nowrap(),
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(rule)
+                    .child(row)
+                    .into_any_element()
+            })
+            .collect();
+        let heading = pinning.then(|| {
+            div().px_3().pt_1().pb_1().child(
+                text(
+                    "Keep it pinned for",
+                    dt::font::CAPTION,
+                    16.,
+                    l.p.muted_foreground,
+                )
+                .font_weight(FontWeight::MEDIUM),
+            )
+        });
+        let panel = popup(l, l.r.card)
+            .id("message-actions")
+            .role(Role::Menu)
+            .aria_label("Message actions")
+            .w(px(MENU_W))
+            .p_1()
+            .flex()
+            .flex_col()
+            .children(heading)
+            .children(rows);
+
+        let stack = div()
+            .id("message-menu")
+            .track_focus(&focus)
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(m.mine, |el| el.items_end())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => this.close_menu(window, cx),
+                    "down" | "right" => window.focus_next(cx),
+                    "up" | "left" => window.focus_prev(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .children(reactions)
+            .child(panel);
+        // This account's messages open the menu leftwards, under the bubble's own side.
+        let at = if m.mine {
+            at - point(px(MENU_W), px(0.))
+        } else {
+            at
+        };
+        Some(
+            div()
+                .id("message-menu-scrim")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(wash(l.p.foreground, 0.04))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_menu(window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| this.close_menu(window, cx)),
+                )
+                .child(
+                    deferred(
+                        anchored()
+                            .position(at)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(stack),
+                    )
+                    .with_priority(1),
+                )
+                .into_any_element(),
+        )
+    }
+}

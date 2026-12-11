@@ -1,0 +1,10 @@
+[package]
+name = "shapes"
+description = "The core's API shapes, implemented once for both binding trials"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true

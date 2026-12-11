@@ -1,0 +1,11 @@
+[package]
+name = "songbird-design-tokens"
+description = "Today's colours, radii, type, motion, chat themes and wallpapers as Rust constants (generated)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

@@ -455,7 +455,10 @@ async fn subscriber(
         loop {
             tokio::select! {
                 _ = ping.tick() => {
-                    let alive = tokio::time::timeout(PING_TIMEOUT, sink.ping::<String>()).await;
+                    // Any reply proves it alive: a subscribed connection answers
+                    // `["pong", ""]`, which a `String` would refuse as a dead connection.
+                    let alive =
+                        tokio::time::timeout(PING_TIMEOUT, sink.ping::<redis::Value>()).await;
                     if !matches!(alive, Ok(Ok(_))) { break; }
                 }
                 cmd = cmds.recv() => match cmd {

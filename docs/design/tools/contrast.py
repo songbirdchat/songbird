@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """WCAG 2.2 contrast check for Songbird's colour tokens.
 
-Reads apps/ui/theme.json (light, dark) and the high-contrast overrides in
-apps/ui/src/theming.rs, so it always checks what the app ships. Every pair
-below is a real foreground/background combination used by src/ui or a spec
-in docs/design. Thresholds:
+Reads design/theme.json (light, dark) and the high-contrast overrides in
+design/source/theming.rs. The table lists the token pairs under test.
+Thresholds by element type:
 
   text  4.5:1  (WCAG 1.4.3, normal text)
   large 3:1    (WCAG 1.4.3, >= 18.66px bold or 24px regular)
@@ -20,8 +19,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-THEME = ROOT / "apps/ui/theme.json"
-THEMING = ROOT / "apps/ui/src/theming.rs"
+THEME = ROOT / "design/theme.json"
+THEMING = ROOT / "design/source/theming.rs"
 
 # (foreground token, background token, kind, where it is used)
 PAIRS = [

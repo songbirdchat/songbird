@@ -1,0 +1,25 @@
+# Compare BoltFFI and UniFFI on a shared implementation of the core API.
+# A separate workspace keeps both generators out of the main lockfile.
+[workspace]
+resolver = "3"
+members = ["shapes", "bolt", "uni", "uni/bindgen"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "LicenseRef-Proprietary"
+
+[workspace.dependencies]
+shapes = { path = "shapes" }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread"] }
+boltffi = "=0.32.1"
+uniffi = "=0.33.0"
+
+# Both libraries are built with the same profile, the one the app will ship with.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false

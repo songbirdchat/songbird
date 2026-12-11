@@ -1,6 +1,6 @@
 # Fuzzing
 
-Every decoder that touches untrusted input has a libFuzzer target here. The crate is outside the main workspace because it needs nightly.
+These libFuzzer targets exercise decoders that accept untrusted input. The crate is outside the main workspace because it needs nightly.
 
 | Target | Decoder | Crate |
 | --- | --- | --- |
@@ -27,8 +27,7 @@ Every decoder that touches untrusted input has a libFuzzer target here. The crat
 | `media_url` | signed media URL queries; `Range` headers | `songbird-api` |
 | `pack_manifest` | pack manifests: length prefix, padding, bounds | `songbird-content` |
 | `gif_proxy` | GIF requests, the provider's answers, media tokens | `songbird-api` |
-| `qr_decode` | QR codes in camera frames, any shape and stride | `songbird-camera` |
-| `jpeg_strip` | a still's metadata filter: segments, EXIF orientation, scans | `songbird-camera` |
+| `metadata_strip` | the core's photo metadata filter: JPEG segments, EXIF orientation, PNG chunks | `songbird-app-core` |
 
 ```bash
 cargo xtask fuzz --secs 60            # every target, 60 s each (CI fast checks do not fuzz)
