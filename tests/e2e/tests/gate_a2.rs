@@ -680,8 +680,12 @@ async fn two_app_cores_exchange_messages_and_receipts_end_to_end() {
         }
     );
 
-    // Bob reads the chat: a read receipt.
+    // Bob reads the request: nothing reaches Alice while it is one (D-0324). He accepts it:
+    // Alice is told, then the read receipt held back goes.
     bob.core.mark_read(&alice.account).await.unwrap();
+    bob.core.accept_request(&alice.account).await.unwrap();
+    assert_eq!(pump(&mut alice).await, Received::Nothing);
+    bob.core.send_held_reads(&alice.account).await.unwrap();
     assert_eq!(
         pump(&mut alice).await,
         Received::Status {
@@ -700,8 +704,8 @@ async fn two_app_cores_exchange_messages_and_receipts_end_to_end() {
         Status::Read
     );
 
-    // Bob answers on the session Alice started (replying shares his profile key, accepting the
-    // request); from then on both send as contacts, with each other's access key.
+    // Bob answers on the session Alice started; from then on both send as contacts, with each
+    // other's access key.
     for i in 0..3 {
         let b = bob
             .core
@@ -736,7 +740,6 @@ async fn two_app_cores_exchange_messages_and_receipts_end_to_end() {
             }
         ));
     }
-    // Replying accepted Alice's request.
     assert!(!bob.core.is_request(&alice.account).unwrap());
     // Search runs over the encrypted store.
     assert_eq!(bob.core.store.search("end-to-end", 10).unwrap().len(), 1);

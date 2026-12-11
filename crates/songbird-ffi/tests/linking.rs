@@ -221,7 +221,10 @@ async fn the_phone_links_a_desktop_that_never_registers() {
         assert_eq!(text(&m), said);
     }
     // The first desktop took its own (what it already had stays as it is).
-    assert!(matches!(desk.core.history().get(), HistoryState::Done { .. }));
+    assert!(matches!(
+        desk.core.history().get(),
+        HistoryState::Done { .. }
+    ));
 
     // Security notices (GAP-3): the laptop writes to Ben, whose chat with Ana then says she
     // linked a new device; Ana's desktop is told a device joined the account.

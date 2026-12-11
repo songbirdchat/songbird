@@ -206,7 +206,7 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
     // stranger nothing ("They won't know you've seen their message until you accept").
     assert!(bob.core().is_request(a.id).await.unwrap());
     bob.core().mark_read(a.id).await.unwrap();
-    let early = tokio::time::timeout(
+    let early = timeout(
         Duration::from_secs(3),
         alice.event(30, |e| match e {
             CoreEvent::Received(Received::Status { id, status })
