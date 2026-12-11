@@ -98,7 +98,8 @@ impl Playing {
 pub fn toggle(message: &MessageItem, cx: &mut App) {
     let file = FileRef::of(message);
     let store = store(cx);
-    let chosen = store.update(cx, |s, _| match &s.voice.now {
+    // (chosen, resumed)
+    let (chosen, resumed) = store.update(cx, |s, _| match &s.voice.now {
         Some(Now {
             file: f,
             state: State::Ready { player, .. },
@@ -106,18 +107,41 @@ pub fn toggle(message: &MessageItem, cx: &mut App) {
         }) if *f == file => {
             if player.playing() {
                 player.pause();
+                (true, false)
             } else {
                 player.resume();
+                (true, true)
             }
-            true
         }
-        Some(now) => now.file == file,
-        None => false,
+        Some(now) => (now.file == file, false),
+        None => (false, false),
     });
+    if resumed {
+        // The ticks stopped with the pause; they go on with the note.
+        let ticks = cx.spawn(async move |cx| follow(file, cx).await);
+        store.update(cx, |s, _| {
+            if let Some(now) = s.voice.now.as_mut().filter(|n| n.file == file) {
+                now._work = ticks;
+            }
+        });
+    }
     if chosen {
         redraw(cx);
     } else {
         play(message, cx);
+    }
+}
+
+/// Moves the note's place along while it sounds, and plays the next note at its end. Ends
+/// when the note is paused (nothing moves, so nothing needs drawing), stopped or replaced.
+async fn follow(file: FileRef, cx: &mut gpui_kit::AsyncApp) {
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(66))
+            .await;
+        if !cx.update(|cx| step(file, cx)) {
+            break;
+        }
     }
 }
 
@@ -158,15 +182,7 @@ fn play(message: &MessageItem, cx: &mut App) {
             _ => None,
         };
         cx.update(|cx| ready(file, clips, speed, cx));
-        // The place moves while it sounds; at the end the next note plays on.
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(66))
-                .await;
-            if !cx.update(|cx| step(file, cx)) {
-                break;
-            }
-        }
+        follow(file, cx).await;
     });
     store.update(cx, |s, _| {
         s.voice.now = Some(Now {
@@ -206,7 +222,8 @@ fn ready(file: FileRef, clips: Option<(Clip, Clip)>, speed: f32, cx: &mut App) {
     redraw(cx);
 }
 
-/// One tick of the note in `file`; answers whether it still is the chosen one.
+/// One tick of the note in `file`; answers whether to tick on: it still is the chosen one,
+/// still loading or sounding.
 fn step(file: FileRef, cx: &mut App) -> bool {
     let store = store(cx);
     let (chosen, sounding, ended) = match &store.read(cx).voice.now {
@@ -242,7 +259,8 @@ fn step(file: FileRef, cx: &mut App) -> bool {
     if sounding {
         redraw(cx);
     }
-    true
+    // Paused: `toggle` starts the ticks again when it goes on.
+    sounding
 }
 
 /// The next speed: 1×, 1.5×, 2×, and round again. A note that plays goes on at it, at the

@@ -2,7 +2,8 @@
 //! code and links it, as WhatsApp does. Real cores against the real `songbird-api` and
 //! `songbird-delivery` on the compose stack: the code, the link, the signed device list, messages
 //! reaching both devices and the phone seeing what the desktop sent, the account's profile and
-//! profile key reaching the desktop through the synced records, and logging the desktop out.
+//! profile key reaching the desktop through the synced records, the phone's history coming over
+//! to a device linked later (D-0326), and logging the desktop out.
 //!
 //! Needs the stack and its settings in the environment (see `common`); skipped without them
 //! unless `SONGBIRD_REQUIRE_STACK` is set.
@@ -21,7 +22,8 @@ use std::time::Duration;
 use common::phone::{Phone, text};
 use common::{random_key, servers, until};
 use songbird_session::{
-    ChatNoticeKind, CoreError, CoreEvent, Found, Link, LinkStep, Received, SecurityAlert,
+    ChatNoticeKind, CoreError, CoreEvent, Found, HistoryState, Link, LinkStep, Received,
+    SecurityAlert,
 };
 use tokio::time::timeout;
 
@@ -186,6 +188,43 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     };
     assert_eq!(d2.id, a.id);
     assert_eq!(ana.core.devices().await.unwrap().len(), 3);
+
+    // The phone's chats come over to the laptop (D-0326), and a message Ben sends the moment it
+    // is linked, before his server may know the laptop, reaches it too: directly or with them.
+    let at_link = ben
+        .core
+        .send_text(a.id, "right as it linked".into(), None)
+        .await
+        .unwrap();
+    let came = until(&mut desk2.core.history().changes(), 120, |h| match h {
+        HistoryState::Done { added } => Some(*added),
+        HistoryState::Failed => panic!("the history didn't come over"),
+        _ => None,
+    })
+    .await;
+    assert!(came >= 2, "the history held the chat so far ({came} new)");
+    for (author, id, said) in [
+        (b.id, hello, "hi both"),
+        (a.id, answer, "from my desk"),
+        (b.id, at_link, "right as it linked"),
+    ] {
+        let m = timeout(Duration::from_secs(30), async {
+            loop {
+                if let Ok(Some(m)) = desk2.core.message(author, id).await {
+                    return m;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the laptop has \"{said}\""));
+        assert_eq!(text(&m), said);
+    }
+    // The first desktop took its own (what it already had stays as it is).
+    assert!(matches!(
+        desk.core.history().get(),
+        HistoryState::Done { .. }
+    ));
 
     // Security notices (GAP-3): the laptop writes to Ben, whose chat with Ana then says she
     // linked a new device; Ana's desktop is told a device joined the account.

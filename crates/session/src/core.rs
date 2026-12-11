@@ -903,6 +903,7 @@ pub(crate) async fn open_session(
         calls,
         events: shared.events.clone(),
         hooks: crate::services::Hooks {
+            history_dir: shared.data_dir().to_path_buf(),
             views: Arc::clone(&shared.views),
             records,
             net,
@@ -1147,6 +1148,17 @@ impl CoreInbox {
             Received::CallLive { device, live } => calls.on_call_live(device, live).await,
             // One history and the devices' names across this account's devices (D-0319).
             Received::DeviceName { device, name } => calls.remember_name(device, &name).await,
+            // The history for this device, just linked (D-0326).
+            Received::History(archive) => crate::history::take(
+                crate::history::Taker {
+                    actor: hooks.actor.clone(),
+                    net: hooks.net.clone(),
+                    views: Arc::clone(&hooks.views),
+                    records: Arc::clone(&hooks.records),
+                    dir: hooks.history_dir.clone(),
+                },
+                archive,
+            ),
             Received::OwnDevicesChanged => {
                 let calls = calls.clone();
                 tokio::spawn(async move { calls.share_name(true).await });

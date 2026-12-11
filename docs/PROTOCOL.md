@@ -2774,6 +2774,26 @@ connects over TCP and streams a backup straight to it (`crates/backup-storage::t
   specification by `vectors/transfer_check.py` (X25519, ChaCha20-Poly1305 and HMAC written from
   RFC 7748, RFC 8439 and RFC 2104 with the Python standard library).
 
+### 11.10 History for a device just linked (D-0326)
+
+Once the primary's signed device list names a new device (§4.6), the primary waits 5 s (longer
+than the server's device directory takes to reach every node) and then:
+
+1. writes its chats and messages as a backup (§11) under a fresh random recovery key: no
+   `Account` record, no settings, every `Chat` (with `accepted` for direct chats) and every
+   `Message` a backup keeps, with their files when the whole stays at most 128 MiB, else without;
+2. exports it in the single-file form (§11.8) and encrypts that as an attachment (§7.1, media
+   type `application/vnd.songbird.history`), uploaded for one fetch;
+3. sends its own devices a `SyncMessage.history` (`HistoryTransfer`): the new device's ID, the
+   attachment pointer, the recovery key's 32-byte secret and the message count.
+
+Every own device receives it (a send to the account must address them all); only the device it
+names acts on it, once. That device downloads and verifies the attachment, then the backup under
+the secret (every chunk and the manifest), and merges chats and messages into its store: a
+message it already has is kept as it is. Failures are retried after 30 s, 2 min and 10 min on
+both sides. Messages that reached the primary between the link and the list are in the history,
+so none sent at the linking moment is missing on the new device.
+
 ## 12. Versioning and compatibility rules
 
 - **Wire frames** (§1.2): one encoding per frame, unknown flag bits refused; new optional blocks

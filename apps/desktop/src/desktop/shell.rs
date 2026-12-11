@@ -120,6 +120,8 @@ struct Desk {
     saves: u64,
     /// Whether the File menu offers the open chat a window of its own.
     chat_open: bool,
+    /// What covers a chat's own window (the photo viewer), by window.
+    covers: Vec<(AnyWindowHandle, AnyView)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -156,6 +158,7 @@ pub fn install(cx: &mut App) {
         keeper: None,
         saves: 0,
         chat_open: false,
+        covers: Vec::new(),
         _subscriptions: subscriptions,
     });
     keys::bind(cx);
@@ -192,6 +195,9 @@ fn commands(cx: &mut App) {
     on::<keys::NewChat>(Command::NewChat, cx);
     on::<keys::NewGroup>(Command::NewGroup, cx);
     on::<keys::MarkRead>(Command::MarkRead, cx);
+    on::<keys::ArchiveChat>(Command::Archive, cx);
+    on::<keys::MuteChat>(Command::Mute, cx);
+    on::<keys::DeleteChat>(Command::Delete, cx);
     on::<keys::NextChat>(Command::NextChat, cx);
     on::<keys::PreviousChat>(Command::PreviousChat, cx);
     on::<keys::ShowChats>(Command::Chats, cx);
@@ -295,9 +301,95 @@ fn usable(cx: &mut App) -> bool {
     linked && !crate::lock::is_locked(cx)
 }
 
-/// Runs `command` in the main window.
+/// Runs `command`: a command on one chat acts on the chat window in front when one is, in
+/// that window; everything else runs in the main window.
 pub fn run(command: Command, cx: &mut App) {
+    let front = cx.active_window();
+    let popped = front.and_then(|w| {
+        desk(cx)
+            .chat_windows
+            .iter()
+            .find(|(_, h)| *h == w)
+            .map(|(chat, h)| (*chat, *h))
+    });
+    if let Some((chat, handle)) = popped
+        && matches!(
+            command,
+            Command::MarkRead | Command::Archive | Command::Mute | Command::Delete
+        )
+    {
+        cx.defer(move |cx| {
+            let _gone = handle.update(cx, |_, window, cx| {
+                if usable(cx) && !overlay::is_open(window, cx) {
+                    on_chat(command, chat, window, cx);
+                }
+            });
+        });
+        return;
+    }
     in_main_window(cx, move |window, cx| perform(command, window, cx));
+}
+
+/// A command on one chat: Mark as read or unread, Archive, Mute, Delete.
+fn on_chat(command: Command, chat: [u8; 16], window: &mut Window, cx: &mut App) {
+    let Some(item) = model(cx).read(cx).chat(chat).cloned() else {
+        return;
+    };
+    match command {
+        Command::MarkRead => {
+            if item.unread > 0 || item.state.marked_unread {
+                attempt(
+                    cx,
+                    "Couldn't mark the chat as read",
+                    move |core| async move { core.mark_read(chat).await },
+                );
+                toast::show("Marked as read", cx);
+            } else {
+                match core(cx).set_marked_unread(chat, true) {
+                    Ok(()) => toast::show("Marked as unread", cx),
+                    Err(e) => toast::show(format!("Couldn't mark the chat as unread: {e}"), cx),
+                }
+            }
+        }
+        Command::Archive => {
+            let archive = !item.state.archived;
+            match core(cx).set_archived(chat, archive) {
+                Ok(()) => toast::show(
+                    if archive {
+                        "Chat archived"
+                    } else {
+                        "Chat unarchived"
+                    },
+                    cx,
+                ),
+                Err(e) => toast::show(format!("Couldn't archive the chat: {e}"), cx),
+            }
+        }
+        Command::Mute => {
+            let until = if item.muted {
+                0
+            } else {
+                songbird_session::MUTED_ALWAYS
+            };
+            match core(cx).set_muted_until(chat, until) {
+                Ok(()) => toast::show(
+                    if item.muted {
+                        "Notifications on"
+                    } else {
+                        "Notifications muted"
+                    },
+                    cx,
+                ),
+                Err(e) => toast::show(format!("Couldn't change notifications: {e}"), cx),
+            }
+        }
+        Command::Delete => {
+            let group = item.kind != songbird_session::ChatKind::Direct;
+            let title = crate::chats::shown_title(&item);
+            crate::chats::confirm_delete(chat, &title, group, window, cx);
+        }
+        _ => {}
+    }
 }
 
 fn perform(command: Command, window: &mut Window, cx: &mut App) {
@@ -315,17 +407,12 @@ fn perform(command: Command, window: &mut Window, cx: &mut App) {
         Command::SearchChats => nav::focus_search(cx),
         Command::NewChat => crate::chats::new_chat(window, cx),
         Command::NewGroup => crate::chats::new_group(window, cx),
-        Command::MarkRead => match nav::current_chat(cx) {
-            Some(chat) => {
-                attempt(
-                    cx,
-                    "Couldn't mark the chat as read",
-                    move |core| async move { core.mark_read(chat).await },
-                );
-                toast::show("Marked as read", cx);
+        // Nothing open: nothing to act on (Mark all as read is the palette's, on purpose).
+        Command::MarkRead | Command::Archive | Command::Mute | Command::Delete => {
+            if let Some(chat) = nav::current_chat(cx) {
+                on_chat(command, chat, window, cx);
             }
-            None => crate::chats::mark_all_read(cx),
-        },
+        }
         Command::NextChat | Command::PreviousChat => {
             // A locked chat asks for the device's check where its row is pressed.
             let inbox: Vec<[u8; 16]> = crate::chats::inbox(cx)
@@ -418,7 +505,11 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Next chat", keys::NextChat),
             MenuItem::action("Previous chat", keys::PreviousChat),
             MenuItem::separator(),
-            MenuItem::action("Mark as read", keys::MarkRead),
+            MenuItem::action("Mark as read or unread", keys::MarkRead),
+            MenuItem::action("Archive chat", keys::ArchiveChat),
+            MenuItem::action("Mute chat", keys::MuteChat),
+            MenuItem::separator(),
+            MenuItem::action("Delete chat…", keys::DeleteChat),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", keys::MinimizeWindow),
@@ -610,6 +701,7 @@ fn window_closed(cx: &mut App, id: gpui_kit::WindowId) {
     let desk = desk(cx);
     let was_chat = desk.chat_windows.iter().any(|(_, w)| w.window_id() == id);
     desk.chat_windows.retain(|(_, w)| w.window_id() != id);
+    desk.covers.retain(|(w, _)| w.window_id() != id);
     if desk.main.is_some_and(|w| w.window_id() == id) {
         desk.main = None;
         desk.hidden = false;
@@ -756,6 +848,52 @@ pub fn pop_out(chat: [u8; 16], cx: &mut App) {
     });
 }
 
+/// Whether `window` is a chat's own window (DT-6), not the main one.
+pub fn is_chat_window(window: &Window, cx: &mut App) -> bool {
+    let handle = window.window_handle();
+    desk(cx).chat_windows.iter().any(|(_, w)| *w == handle)
+}
+
+/// Covers a chat's own window with `view` (the photo viewer), or takes the cover off with
+/// `None`. The main window shows such views as pages instead.
+pub fn cover(window: &mut Window, view: Option<AnyView>, cx: &mut App) {
+    let handle = window.window_handle();
+    let covers = &mut desk(cx).covers;
+    covers.retain(|(w, _)| *w != handle);
+    if let Some(view) = view {
+        covers.push((handle, view));
+    }
+    window.refresh();
+}
+
+fn cover_of(handle: AnyWindowHandle, cx: &mut App) -> Option<AnyView> {
+    desk(cx)
+        .covers
+        .iter()
+        .find(|(w, _)| *w == handle)
+        .map(|(_, v)| v.clone())
+}
+
+/// Songbird left the front: a locked chat open anywhere closes, so it asks for the device's
+/// check again next time, as opening it did (a chat's own window goes; the main window goes
+/// back to the list).
+pub fn close_locked_chats(cx: &mut App) {
+    let locked = |chat: [u8; 16], cx: &App| model(cx).read(cx).chat(chat).is_some_and(|c| c.locked);
+    let windows: Vec<([u8; 16], AnyWindowHandle)> = desk(cx).chat_windows.clone();
+    for (chat, handle) in windows {
+        if locked(chat, cx) {
+            let _gone = handle.update(cx, |_, window, cx| {
+                overlay::forget(window, cx);
+                window.remove_window();
+            });
+            desk(cx).chat_windows.retain(|(id, _)| *id != chat);
+        }
+    }
+    if nav::current_chat(cx).is_some_and(|chat| locked(chat, cx)) {
+        nav::close_chat(cx);
+    }
+}
+
 /// A chat window's title: the app's name while the app is locked, since the title shows in the
 /// Dock, the window switcher and screen readers over the lock (PHX-M6).
 fn window_title(chat: [u8; 16], cx: &mut App) -> String {
@@ -867,6 +1005,9 @@ impl Render for ChatWindow {
         } else {
             self.conversation.clone().into_any_element()
         };
+        let cover = (!crate::lock::is_locked(cx))
+            .then(|| cover_of(window.window_handle(), cx))
+            .flatten();
         div()
             .id("chat-window")
             .relative()
@@ -876,6 +1017,7 @@ impl Render for ChatWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(c(l.p.foreground))
             .child(content)
+            .children(cover.map(|view| div().absolute().inset_0().child(view)))
             .child(overlay::layer(window, cx))
             .children(toast::layer(84., window, cx))
             .children(announce::region(window, cx))

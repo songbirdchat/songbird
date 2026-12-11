@@ -684,9 +684,10 @@ fn menu_items(chat: &ChatItem, at: Point<Pixels>) -> Vec<MenuItem> {
             .icon(Icon::Ban),
         );
     }
+    let group = chat.kind != ChatKind::Direct;
     items.push(
         item("Delete chat", move |window, cx| {
-            confirm_delete(id, &title, window, cx)
+            confirm_delete(id, &title, group, window, cx)
         })
         .icon(Icon::Trash)
         .danger()
@@ -812,24 +813,28 @@ pub fn confirm_block(id: [u8; 16], who: &str, window: &mut Window, cx: &mut App)
 }
 
 /// Asks, then deletes the chat from this device; the conversation closes if it was open.
-pub fn confirm_delete(id: [u8; 16], title: &str, window: &mut Window, cx: &mut App) {
-    overlay::confirm(
-        &format!("Delete chat with {title}?"),
-        "Its messages are deleted from this device. Others in the chat keep their copy.",
-        "Delete chat",
-        window,
-        cx,
-        move |_, cx| {
-            send(
-                cx,
-                move |core| async move { core.delete_chat(id).await },
-                move |answer, cx| {
-                    if answer.is_ok() && nav::current_chat(cx) == Some(id) {
-                        nav::close_chat(cx);
-                    }
-                    said(answer, Some("Chat deleted"), cx);
-                },
-            );
-        },
-    );
+pub fn confirm_delete(id: [u8; 16], title: &str, group: bool, window: &mut Window, cx: &mut App) {
+    let (ask, words) = if group {
+        (
+            format!("Delete \u{201C}{title}\u{201D}?"),
+            "If you're still in it, you'll leave it first. Its messages are deleted from this device; the others keep theirs.",
+        )
+    } else {
+        (
+            format!("Delete chat with {title}?"),
+            "Its messages are deleted from this device. Others in the chat keep their copy.",
+        )
+    };
+    overlay::confirm(&ask, words, "Delete chat", window, cx, move |_, cx| {
+        send(
+            cx,
+            move |core| async move { core.delete_chat(id).await },
+            move |answer, cx| {
+                if answer.is_ok() && nav::current_chat(cx) == Some(id) {
+                    nav::close_chat(cx);
+                }
+                said(answer, Some("Chat deleted"), cx);
+            },
+        );
+    });
 }

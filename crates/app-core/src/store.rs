@@ -2001,6 +2001,18 @@ impl Store {
         Ok(out)
     }
 
+    /// The ids of `author`'s messages in `chat` this account has read: the receipts a message
+    /// request held back until it was accepted.
+    pub fn read_of(&self, chat: &[u8; 16], author: &[u8; 16]) -> Result<Vec<[u8; 16]>> {
+        let mut st = db(self
+            .db
+            .prepare("SELECT id FROM messages WHERE chat = ?1 AND author = ?2 AND status = 3"))?;
+        let out = db(st.query_map(params![&chat[..], &author[..]], |r| r.get::<_, Vec<u8>>(0)))?
+            .filter_map(|r| r.ok().and_then(|i| arr16(&i).ok()))
+            .collect();
+        Ok(out)
+    }
+
     /// A page of a chat's messages, oldest first, before `before_ms` (or the newest page).
     pub fn messages(
         &self,
@@ -2433,6 +2445,32 @@ mod tests {
         s.clear_chat(&chat).unwrap();
         assert_eq!(s.chat_notices(&chat, 0).unwrap(), []);
         assert_eq!(s.chat_notices(&other, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn read_of_lists_what_was_read_from_one_author() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let me = [9; 16];
+        let mut row = msg(5, 5, 1, 10, "hi");
+        row.status = Status::Delivered;
+        s.insert_message(&row, true).unwrap();
+        let mut other = msg(5, 5, 2, 20, "there");
+        other.status = Status::Delivered;
+        s.insert_message(&other, true).unwrap();
+        // Nothing read yet: nothing held back.
+        assert_eq!(
+            s.read_of(&[5; 16], &[5; 16]).unwrap(),
+            Vec::<[u8; 16]>::new()
+        );
+        s.mark_read(&[5; 16], &me).unwrap();
+        let mut read = s.read_of(&[5; 16], &[5; 16]).unwrap();
+        read.sort_unstable();
+        assert_eq!(read, [[1; 16], [2; 16]]);
+        // Another author's chat isn't counted.
+        assert_eq!(
+            s.read_of(&[6; 16], &[6; 16]).unwrap(),
+            Vec::<[u8; 16]>::new()
+        );
     }
 
     #[test]

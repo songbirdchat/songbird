@@ -62,7 +62,7 @@ const FIRST_CHECK: Duration = Duration::from_secs(60);
 /// How often a scheduled backup is checked for.
 const CHECK_EVERY: Duration = Duration::from_secs(600);
 /// Uploads and downloads in flight at once.
-const CONCURRENCY: usize = 4;
+pub(crate) const CONCURRENCY: usize = 4;
 
 // ---------------------------------------------------------------------- settings
 
@@ -302,7 +302,7 @@ pub enum TransferState {
     Failed(String),
 }
 
-fn refused(said: &str) -> CoreError {
+pub(crate) fn refused(said: &str) -> CoreError {
     CoreError::Refused(said.to_owned())
 }
 
@@ -341,7 +341,7 @@ fn explain(e: &RunError) -> CoreError {
     })
 }
 
-fn options() -> Options {
+pub(crate) fn options() -> Options {
     Options {
         concurrency: CONCURRENCY,
         app_version: env!("CARGO_PKG_VERSION").into(),
@@ -588,15 +588,15 @@ async fn save_seen(actor: &Actor, keys: &BackupKeys, dest: BackupDestination, s:
 
 /// Everything a backup writes: the records gathered on the actor, and app-core's store, read
 /// on the backup's own thread from a second connection.
-struct Snapshot {
-    records: Vec<Rec>,
+pub(crate) struct Snapshot {
+    pub(crate) records: Vec<Rec>,
     /// The store's file and key.
-    core: Option<(PathBuf, Zeroizing<[u8; 32]>)>,
+    pub(crate) core: Option<(PathBuf, Zeroizing<[u8; 32]>)>,
     /// Each chat's list state and title: (title, archived, pinned, muted until).
-    chats: HashMap<[u8; 16], (String, bool, bool, u64)>,
-    media: bool,
+    pub(crate) chats: HashMap<[u8; 16], (String, bool, bool, u64)>,
+    pub(crate) media: bool,
     /// Records in all, for the progress bar.
-    total: u32,
+    pub(crate) total: u32,
 }
 
 /// Gathers the account's records (PROTOCOL §11.5's order up to the chats).
@@ -711,7 +711,7 @@ fn status_of(s: i32) -> songbird_app_core::store::Status {
 
 /// Feeds a snapshot to the writer, counting records for the progress bar: the records, then
 /// every chat app-core keeps, then every message with its files.
-fn write_all(
+pub(crate) fn write_all(
     w: &mut songbird_backup_format::writer::Writer<'_, run::ChannelSinkHandle>,
     snap: Snapshot,
     done: &AtomicU32,
@@ -750,6 +750,8 @@ fn write_all(
             archived: state.is_some_and(|s| s.1),
             pinned: state.is_some_and(|s| s.2),
             muted_until_ms: state.map_or(0, |s| s.3),
+            // Not a message request when it comes back (D-0326).
+            accepted: !group && st.is_accepted(&id).unwrap_or(false),
             ..schema::Chat::default()
         }))?;
         count();
@@ -806,9 +808,9 @@ fn write_all(
 }
 
 /// A verified backup, read whole.
-struct Restored {
-    records: Vec<Rec>,
-    media: HashMap<[u8; 32], Zeroizing<Vec<u8>>>,
+pub(crate) struct Restored {
+    pub(crate) records: Vec<Rec>,
+    pub(crate) media: HashMap<[u8; 32], Zeroizing<Vec<u8>>>,
 }
 
 impl Restored {
@@ -846,7 +848,7 @@ fn media_of(
 }
 
 /// Downloads and verifies the backup `keys` open at `store`; nothing is applied.
-async fn fetch(
+pub(crate) async fn fetch(
     store: Arc<dyn BackupStore>,
     keys: Arc<BackupKeys>,
     previous: Option<Seen>,
@@ -873,7 +875,7 @@ async fn fetch(
 
 /// Writes restored chats, messages and their files into app-core's store. One message the
 /// store refuses (a timer, view-once) is skipped, not fatal.
-fn import_into(
+pub(crate) fn import_into(
     st: &mut songbird_app_core::store::Store,
     records: &[Rec],
     media: &HashMap<[u8; 32], Zeroizing<Vec<u8>>>,
@@ -883,6 +885,9 @@ fn import_into(
             && let Ok(id) = <[u8; 16]>::try_from(c.chat_id.as_slice())
         {
             st.restore_chat(&id, c.kind == i32::from(schema::ChatKind::Group))?;
+            if c.accepted {
+                st.set_accepted(&id)?;
+            }
         }
     }
     for r in records {

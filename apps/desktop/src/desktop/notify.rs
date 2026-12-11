@@ -32,6 +32,10 @@ struct Notices {
     badge: Option<u32>,
     /// The chat whose tone sounded last, and when.
     last_tone: Option<([u8; 16], std::time::Instant)>,
+    /// The chats with a notification up, and whether the list has counted them unread since:
+    /// only an unread chat that turned read takes its notification back, never one whose
+    /// count the list hasn't caught up with yet.
+    up: Vec<([u8; 16], bool)>,
     /// Every notice shown since the app started, for the development driver.
     #[cfg(feature = "dev-tls")]
     shown: Vec<Notice>,
@@ -48,10 +52,14 @@ pub fn install(cx: &mut App) {
                 show(notice, cx);
             }
         }),
-        cx.observe(&model, |_, cx| follow_badge(cx)),
+        cx.observe(&model, |_, cx| {
+            follow_badge(cx);
+            take_back_read(cx);
+        }),
     ];
     cx.set_global(Notices {
         badge: None,
+        up: Vec::new(),
         last_tone: None,
         #[cfg(feature = "dev-tls")]
         shown: Vec::new(),
@@ -80,7 +88,49 @@ fn chat_of(tag: &str) -> Option<[u8; 16]> {
 
 /// Shows `notice` with the system.
 fn show(notice: &Notice, cx: &mut App) {
-    let actions = if notice.kind == NoticeKind::Message {
+    let up = &mut cx.global_mut::<Notices>().up;
+    if !up.iter().any(|(chat, _)| *chat == notice.chat) {
+        up.push((notice.chat, false));
+    }
+    // A call rings with the call's own sound; a message or a reaction gets the message tone,
+    // once for an album's photos.
+    let tone = (!notice.silent && notice.kind != NoticeKind::Call) && {
+        let now = std::time::Instant::now();
+        let notices = cx.global_mut::<Notices>();
+        let again = notices
+            .last_tone
+            .is_some_and(|(chat, at)| chat == notice.chat && now.duration_since(at) < TONE_GAP);
+        if !again {
+            notices.last_tone = Some((notice.chat, now));
+        }
+        !again
+    };
+    let message = notice.kind == NoticeKind::Message;
+    // On macOS a message's notification carries its tone as its own sound, which Focus and Do
+    // Not Disturb silence (D-0326). The system plays a notification's sound only while the app
+    // is behind another; in front, the app plays the tone itself.
+    #[cfg(target_os = "macos")]
+    if notice.kind != NoticeKind::Call && super::mac_notify::available() {
+        let in_front = cx.active_window().is_some();
+        let posted = super::mac_notify::post(super::mac_notify::Post {
+            tag: tag(&notice.chat),
+            title: notice.title.clone(),
+            body: notice.body.clone(),
+            mark_read: message.then_some((MARK_READ, "Mark as read")),
+            sound: (tone && !in_front)
+                .then(|| crate::prefs::tone_file(&notice.tone))
+                .flatten(),
+        });
+        if posted {
+            if tone && in_front {
+                let _started = crate::prefs::play_tone(&notice.tone);
+            }
+            #[cfg(feature = "dev-tls")]
+            cx.global_mut::<Notices>().shown.push(notice.clone());
+            return;
+        }
+    }
+    let actions = if message {
         vec![SystemNotificationAction {
             id: MARK_READ.into(),
             label: "Mark as read".into(),
@@ -94,18 +144,9 @@ fn show(notice: &Notice, cx: &mut App) {
         body: notice.body.clone().into(),
         actions,
     });
-    // A call rings with the call's own sound; a message or a reaction gets the message tone.
-    if !notice.silent && notice.kind != NoticeKind::Call {
-        let now = std::time::Instant::now();
-        let notices = cx.global_mut::<Notices>();
-        let again = notices
-            .last_tone
-            .is_some_and(|(chat, at)| chat == notice.chat && now.duration_since(at) < TONE_GAP);
-        if !again {
-            notices.last_tone = Some((notice.chat, now));
-            // Songbird's own tones through cpal, the same on the three systems (D-0292).
-            let _started = crate::prefs::play_tone(&notice.tone);
-        }
+    if tone {
+        // Songbird's own tones through cpal, the same on the three systems (D-0292).
+        let _started = crate::prefs::play_tone(&notice.tone);
     }
     #[cfg(feature = "dev-tls")]
     cx.global_mut::<Notices>().shown.push(notice.clone());
@@ -147,6 +188,40 @@ pub fn pressed(response: SystemNotificationResponse, cx: &mut App) {
             nav::open_chat(chat, cx);
         }
     });
+}
+
+/// Takes back the notification of every chat read since (here, or on another device, as
+/// WhatsApp does): what the notification centre still shows is what's still unread.
+fn take_back_read(cx: &mut App) {
+    if cx.global::<Notices>().up.is_empty() {
+        return;
+    }
+    let model = model(cx);
+    let mut up = std::mem::take(&mut cx.global_mut::<Notices>().up);
+    let mut read = Vec::new();
+    {
+        let m = model.read(cx);
+        up.retain_mut(|(chat, counted)| match m.chat(*chat) {
+            Some(c) if c.unread > 0 || c.state.marked_unread => {
+                *counted = true;
+                true
+            }
+            // Deleted, or read after it was counted unread.
+            None => {
+                read.push(*chat);
+                false
+            }
+            Some(_) if *counted => {
+                read.push(*chat);
+                false
+            }
+            Some(_) => true,
+        });
+    }
+    cx.global_mut::<Notices>().up = up;
+    for chat in read {
+        cx.dismiss_system_notification(&tag(&chat)).detach();
+    }
 }
 
 /// The Dock icon's badge follows the unread count (MSG-96).

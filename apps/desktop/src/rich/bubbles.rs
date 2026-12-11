@@ -23,8 +23,9 @@ use crate::shell::nav::hex;
 pub const MEDIA_W: f32 = 280.;
 /// The corner of a surface inside a bubble (the bubble's 20 less its 4 inset).
 pub const INNER_R: f32 = 16.;
-/// An album of this many or more shows as one grid (WhatsApp's rule).
-const ALBUM_GRID: u32 = 4;
+/// Photos and videos tagged as one album group from two (D-0317, as the phones, Telegram and
+/// iMessage do).
+const ALBUM_GRID: u32 = 2;
 
 /// The ink of `message`'s bubble: the words' colour on its plate.
 pub fn ink(message: &MessageItem, l: Look) -> dt::Rgba {
@@ -73,6 +74,7 @@ pub fn reduced(cx: &App) -> bool {
 pub fn body(
     chat: [u8; 16],
     message: &MessageItem,
+    around: &[MessageItem],
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -87,7 +89,7 @@ pub fn body(
                 // Drawn in the grid of the album's first item.
                 return Some(div().into_any_element());
             }
-            album_grid(chat, message, l, cx)
+            album_grid(chat, message, around, l, cx)
         }
         MessageBody::Image {
             caption,
@@ -116,6 +118,41 @@ pub fn body(
         | MessageBody::Contact { .. }
         | MessageBody::Location { .. } => super::cards::card(chat, message, ink, l, cx),
     })
+}
+
+/// The messages `message` stands for: an album's items, in album order, when it is a grid
+/// album's first; else itself.
+pub fn members(message: &MessageItem, around: &[MessageItem]) -> Vec<MessageItem> {
+    let Some(album) = message
+        .album
+        .filter(|a| a.count >= ALBUM_GRID && a.index == 0)
+    else {
+        return vec![message.clone()];
+    };
+    if !matches!(
+        message.body,
+        MessageBody::Image { .. } | MessageBody::Video { .. }
+    ) {
+        return vec![message.clone()];
+    }
+    let mut items: Vec<MessageItem> = around
+        .iter()
+        .filter(|m| {
+            m.album.is_some_and(|a| a.id == album.id)
+                && m.author == message.author
+                && matches!(
+                    m.body,
+                    MessageBody::Image { .. } | MessageBody::Video { .. }
+                )
+        })
+        .cloned()
+        .collect();
+    if !items.iter().any(|m| m.id == message.id) {
+        items.push(message.clone());
+    }
+    items.sort_by_key(|m| m.album.map_or(0, |a| a.index));
+    items.dedup_by_key(|m| m.id);
+    items
 }
 
 /// Whether `message` is drawn inside another message's bubble (an album's later items are in
@@ -426,31 +463,27 @@ pub fn resume(cx: &mut App) {
     });
 }
 
-/// An album (MSG-31): its first four photos and videos in a 2×2 grid, the fourth saying how
-/// many more; a place still on its way waits with a spinner. Each item stays its own message.
-fn album_grid(chat: [u8; 16], first: &MessageItem, l: Look, cx: &mut App) -> AnyElement {
+/// An album (MSG-31, D-0317): two side by side, three as one wide over two, four or more as two
+/// rows of two, the fourth saying how many more; a place still on its way waits with a spinner.
+/// Each item stays its own message.
+fn album_grid(
+    chat: [u8; 16],
+    first: &MessageItem,
+    around: &[MessageItem],
+    l: Look,
+    cx: &mut App,
+) -> AnyElement {
     let Some(album) = first.album else {
         return div().into_any_element();
     };
     let store = store(cx);
-    let mut items: Vec<MessageItem> = store
-        .read(cx)
-        .open
-        .messages
-        .iter()
-        .filter(|m| m.album.is_some_and(|a| a.id == album.id) && m.author == first.author)
-        .cloned()
-        .collect();
-    if !items.iter().any(|m| m.id == first.id) {
-        items.push(first.clone());
-    }
-    items.sort_by_key(|m| m.album.map_or(0, |a| a.index));
+    let items = members(first, around);
     let total = album
         .count
         .max(u32::try_from(items.len()).unwrap_or(u32::MAX));
     let shown = total.min(4);
     let more = total - shown;
-    let side = (MEDIA_W - 2.) / 2.;
+    let half = (MEDIA_W - 2.) / 2.;
     let reduced = reduced(cx);
     let mut cells: Vec<AnyElement> = Vec::new();
     for place in 0..shown {
@@ -459,10 +492,11 @@ fn album_grid(chat: [u8; 16], first: &MessageItem, l: Look, cx: &mut App) -> Any
             .find(|m| m.album.is_some_and(|a| a.index == place))
             .cloned();
         let covered = place == 3 && more > 0;
+        let (w, h) = album_cell(shown, place, half);
         let cell = match item {
             Some(item) => {
                 let video = matches!(item.body, MessageBody::Video { .. });
-                let picture = square(&item, side, l, cx);
+                let picture = square(&item, w, h, l, cx);
                 let spoken = if covered {
                     format!("{} more, opens them", more + 1)
                 } else if video {
@@ -479,7 +513,8 @@ fn album_grid(chat: [u8; 16], first: &MessageItem, l: Look, cx: &mut App) -> Any
                     l,
                 )
                 .relative()
-                .size(px(side))
+                .w(px(w))
+                .h(px(h))
                 .overflow_hidden()
                 .on_click(move |_, window, cx| open_media(chat, &open, window, cx))
                 .child(picture)
@@ -512,7 +547,8 @@ fn album_grid(chat: [u8; 16], first: &MessageItem, l: Look, cx: &mut App) -> Any
                 .id(("album-waiting", place as usize))
                 .role(Role::ProgressIndicator)
                 .aria_label("Still arriving")
-                .size(px(side))
+                .w(px(w))
+                .h(px(h))
                 .bg(c(l.p.muted))
                 .flex()
                 .items_center()
@@ -548,6 +584,17 @@ fn album_grid(chat: [u8; 16], first: &MessageItem, l: Look, cx: &mut App) -> Any
     }
 }
 
+/// A cell's width and height in an album of `shown` places (at most four), `half` being half
+/// the album's width less the gap: two are 4:5 side by side, three are one 1.6:1 over two
+/// squares, four are two rows of squares (D-0317).
+fn album_cell(shown: u32, place: u32, half: f32) -> (f32, f32) {
+    match (shown, place) {
+        (2, _) => (half, half / 0.8),
+        (3, 0) => (MEDIA_W, MEDIA_W / 1.6),
+        _ => (half, half),
+    }
+}
+
 /// A round dark disc with a play glyph, over a video.
 fn play_disc(size: f32, l: Look) -> AnyElement {
     div()
@@ -562,16 +609,21 @@ fn play_disc(size: f32, l: Look) -> AnyElement {
         .into_any_element()
 }
 
-/// A message's picture filling a square `side` points across (albums, tiles); a video is a
-/// dark square (no poster: see [`video`]).
-fn square(message: &MessageItem, side: f32, l: Look, cx: &mut App) -> AnyElement {
+/// A message's picture filling a `w` by `h` box (albums, tiles), cropped to it; a video is a
+/// dark box (no poster: see [`video`]).
+fn square(message: &MessageItem, w: f32, h: f32, l: Look, cx: &mut App) -> AnyElement {
     let MessageBody::Image { blurhash, .. } = &message.body else {
-        return div().size(px(side)).bg(c(l.p.call_bg)).into_any_element();
+        return div()
+            .w(px(w))
+            .h(px(h))
+            .bg(c(l.p.call_bg))
+            .into_any_element();
     };
     let shown = store(cx).update(cx, |s, cx| s.picture(message, 0, false, cx));
     if let Shown::Ready(pic) = &shown {
         return img(source(pic))
-            .size(px(side))
+            .w(px(w))
+            .h(px(h))
             .object_fit(ObjectFit::Cover)
             .into_any_element();
     }
@@ -591,8 +643,9 @@ fn square(message: &MessageItem, side: f32, l: Look, cx: &mut App) -> AnyElement
     };
     div()
         .relative()
-        .size(px(side))
-        .child(stand_in(blurhash, 1., l, cx))
+        .w(px(w))
+        .h(px(h))
+        .child(stand_in(blurhash, w / h, l, cx))
         .child(centred().child(over))
         .into_any_element()
 }
@@ -953,9 +1006,9 @@ pub fn tile(
         .flex_none();
     let glyph_size = (side / 3.).clamp(16., 32.);
     match &message.body {
-        MessageBody::Image { .. } if !message.removed => {
-            plate.child(square(message, side, l, cx)).into_any_element()
-        }
+        MessageBody::Image { .. } if !message.removed => plate
+            .child(square(message, side, side, l, cx))
+            .into_any_element(),
         MessageBody::Video { secs, .. } if !message.removed => plate
             .relative()
             .bg(c(l.p.call_bg))

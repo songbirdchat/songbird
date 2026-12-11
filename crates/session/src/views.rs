@@ -51,6 +51,8 @@ pub(crate) struct Views {
     pub(crate) backup: Observable<crate::backup::BackupStatus>,
     /// The transfer to a new phone.
     pub(crate) transfer: Observable<crate::backup::TransferState>,
+    /// The history coming from the main phone to this device, just linked (D-0326).
+    pub(crate) history: Observable<crate::history::HistoryState>,
     /// The plan as last read (`plans.rs`).
     pub(crate) plan: Observable<crate::plans::Entitlement>,
     /// The user's presence and their contacts' (`presence.rs`).
@@ -76,6 +78,7 @@ impl Views {
             uploads: crate::uploads::Uploads::default(),
             backup: Observable::new(crate::backup::BackupStatus::default()),
             transfer: Observable::new(crate::backup::TransferState::default()),
+            history: Observable::new(crate::history::HistoryState::default()),
             plan: Observable::new(crate::plans::Entitlement::default()),
             presence: Arc::new(crate::presence::Presence::new()),
             app_lock: crate::applock::AppLock::default(),
@@ -106,6 +109,7 @@ impl Views {
         self.key_log_forked.set(false);
         self.uploads.reset();
         self.backup.set(crate::backup::BackupStatus::default());
+        self.history.set(crate::history::HistoryState::default());
         self.plan.set(crate::plans::Entitlement::default());
         self.presence.stop();
         self.app_lock.reset();

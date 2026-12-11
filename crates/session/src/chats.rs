@@ -585,8 +585,8 @@ impl Core {
         Ok(())
     }
 
-    /// Marks a chat read (its senders get read receipts, when receipts are on) and clears a
-    /// marked-unread.
+    /// Marks a chat read (its senders get read receipts, when receipts are on, except while it
+    /// is a message request: those go once it is accepted) and clears a marked-unread.
     ///
     /// # Errors
     /// [`CoreError`].
@@ -623,12 +623,17 @@ impl Core {
         Ok(())
     }
 
-    /// Deletes `chat` and its messages from this device (and its synced state).
+    /// Deletes `chat` and its messages from this device (and its synced state). A group this
+    /// account is still in is left first, as WhatsApp does: deleted while still in it, the
+    /// next message would bring it back, and the others would go on sending to this account.
     ///
     /// # Errors
-    /// [`CoreError`].
+    /// [`CoreError`] (a group that couldn't be left stays, messages and all).
     pub async fn delete_chat(&self, chat: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
+        if s.actor.with(move |m| m.is_group(&chat)).await? {
+            self.leave_group(chat).await?;
+        }
         s.actor.with(move |m| m.delete_chat(&chat)).await??;
         s.records.put(&state_key(&chat), None);
         self.set_draft(chat, String::new()).await?;
@@ -770,8 +775,18 @@ impl Core {
     /// [`CoreError`].
     pub async fn accept_request(&self, from: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
+        let receipts = self.shared().views.settings.get().read_receipts;
         s.actor
-            .run(move |m| Box::pin(async move { m.accept_request(&from).await }))
+            .run(move |m| {
+                Box::pin(async move {
+                    m.accept_request(&from).await?;
+                    // What was read while it was a request was never told (`mark_read`).
+                    if receipts {
+                        m.send_held_reads(&from).await?;
+                    }
+                    Ok::<(), songbird_app_core::Error>(())
+                })
+            })
             .await??;
         self.shared().views.touch();
         Ok(())
