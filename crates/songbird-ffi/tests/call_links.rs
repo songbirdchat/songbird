@@ -166,4 +166,7 @@ async fn a_link_call_lets_strangers_in_from_its_lobby_with_their_own_keys() {
         matches!(gone, Err(CoreError::Call(CallError::LinkGone))),
         "{gone:?}"
     );
+    for p in [ana, ben, cy] {
+        p.stop().await;
+    }
 }

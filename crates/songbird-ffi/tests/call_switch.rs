@@ -360,6 +360,9 @@ async fn a_live_call_moves_between_this_accounts_devices_and_back() {
     for t in tones {
         t.abort();
     }
+    for p in [ana, desk, ben] {
+        p.stop().await;
+    }
 }
 
 /// A call link's call moves too (D-0319): Ana's phone made the link and is in its call with
@@ -487,5 +490,8 @@ async fn a_link_call_moves_in_place_with_no_one_shown_twice() {
     desk.core.hang_up().unwrap();
     for t in tones {
         t.abort();
+    }
+    for p in [ana, desk, ben] {
+        p.stop().await;
     }
 }

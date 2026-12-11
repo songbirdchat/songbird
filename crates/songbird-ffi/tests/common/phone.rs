@@ -34,6 +34,16 @@ pub struct Phone {
 pub const RATE: u32 = 48_000;
 
 impl Phone {
+    /// Stops the core and waits for it, as the app does at the end of the process. A core only
+    /// dropped stops in the background, and its threads (libwebrtc's among them) can still run
+    /// while the test process exits, which then crashes (D-0320).
+    pub async fn stop(self) {
+        let Self { core, .. } = self;
+        tokio::task::spawn_blocking(move || core.stop())
+            .await
+            .unwrap();
+    }
+
     pub async fn start(name: &'static str, dir: PathBuf, endpoint: &Endpoint) -> Self {
         Self::start_with(name, dir, endpoint, None).await
     }
