@@ -267,6 +267,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     The Android job also gets clang 21 for BoltFFI's host build, and the desktop's Linux job
     gets clang 21 with GLib and libva (libwebrtc links them there). The quality-bar, core and
     integration jobs free the image's unused toolchains first (`ld` died of a full disk).
+  - `fetch-libwebrtc.sh` unpacks again when the library itself is missing, not only the
+    folder: the Android job's restored `target/` cache gave back the folder without
+    `libwebrtc.a`, and the core build stopped at copying it.
 - Consequences: the image's NDK and clang no longer decide the build; bump the NDK and clang
   here when libwebrtc's floor moves.
 
