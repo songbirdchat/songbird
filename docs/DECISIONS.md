@@ -199,6 +199,51 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0321 — A message the server refuses for now waits and goes again, instead of failing
+
+- Date: 2026-12-11
+- Status: accepted by the agent (the owner asked for the flaky core test found and fixed in the core)
+- Decided by: agent
+- Context: `chats_settings` timed out on CI about one run in five: Ben never got
+  `SaveToPhotos` for Ana's photo, and the log said nothing. With logging on every silent exit,
+  it reproduced locally (6 of 40 and 8 of 60 runs, ten at a time against the compose stack).
+  Ana's photo went with Ben's access key, which he had published moments before; delivery checks
+  the key against its copy of the directory, which follows the registry every `poll_ms` (1 s by
+  default, 500 ms in the tests), so it answered `AccessRequired`. `deliver` marked the message
+  Failed with no log line: lost for good. The same happens after a contact rotates the key
+  (narrowing a profile field to Nobody, or blocking someone) until the directory catches up, or
+  for good when the rotated key's notice was missed. Separately, a send refused as
+  `Unavailable` or `RateLimited`, or one that met a network failure, stayed in the outbox until
+  the next connect, which may not come while the link stays up.
+- Options considered: send as a request at once on `AccessRequired` (a contact who refuses
+  requests would drop it silently during the lag window); wait inside `deliver` (blocks the
+  messenger's actor); keep it in the outbox and try again shortly, then as a request.
+- Evidence: `crates/songbird-ffi/tests/access_key_lag.rs` (delivery polling every 10 s: Ben
+  rotates his key and tells Ana, who answers at once) fails without the fix (`AccessRequired`,
+  the answer never arrives) and passes with it. `chats_settings` ten at a time: 80 of 80 passed
+  with the fix; in 20 of them the fresh key was refused once and the retry delivered it.
+- Decision:
+  - On `AccessRequired` for a send that carried an access key, the message stays in the outbox
+    and is tried again after 1 s, then 2 s and 4 s. After three refusals the key is taken as
+    stale and the message goes as a request (franked as usual), which reaches a contact who
+    accepts requests; the stored key is kept. The refusals are counted in memory per idempotency
+    key.
+  - The messenger tells its host when a send leaves a message waiting
+    (`Messenger::on_outbox_waiting`, with the wait: the server's `retry_after_ms`, or 2 s after a
+    network failure). The core then flushes the outbox after that wait, doubling it while
+    messages still wait (up to 2 minutes), for as long as the link is connected; offline, the
+    next connect flushes it as before (`crates/session/src/outbox.rs`).
+  - Every silent exit on the way now logs why: a refusal of any kind, a message waiting in the
+    outbox, a changed device list, an envelope that doesn't open, a message this device already
+    has, a file the auto-download settings keep for a tap, and a file not saved to photos
+    (locked chat, disappearing messages, not a photo or video). No ids or content (invariant 6).
+  - The core tests' event wait counts events a lagging receiver missed and prints the count
+    when it times out.
+- Consequences: a message refused for now is no longer lost; one whose contact's key stays
+  refused costs a message request (their per-pair budget), and is dropped silently by a
+  contact who refuses requests, as the server already does for strangers. Group sends refused
+  as `Unavailable` are still marked failed (`deliver_group`); revisit if that shows up.
+
 ## D-0320 — CI green again for the native-app stack
 
 - Date: 2026-12-10
