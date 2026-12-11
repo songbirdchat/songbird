@@ -80,7 +80,7 @@ pub fn body(
     let ink = ink(message, l);
     Some(match &message.body {
         MessageBody::Text { text, pictures, .. } if !pictures.is_empty() => {
-            with_pictures(message, text, pictures, ink, l, cx)
+            with_pictures(message, text, pictures, ink, cx)
         }
         MessageBody::Text { .. } | MessageBody::Deleted => return None,
         MessageBody::Image { .. } | MessageBody::Video { .. }
@@ -878,20 +878,19 @@ fn with_pictures(
     words: &str,
     pictures: &[songbird_session::InlinePicture],
     ink: dt::Rgba,
-    l: Look,
     cx: &mut App,
 ) -> AnyElement {
     let size = dt::font::BODY_DESKTOP;
     let mut row = div()
         .id(SharedString::from(format!("pictures-{}", hex(&message.id))))
-        .role(Role::Paragraph)
+        .role(Role::Group)
         .aria_label(SharedString::from(words.to_owned()))
         .flex()
         .flex_wrap()
         .items_center()
         .max_w(px(420.))
         .gap_y(px(2.));
-    let mut push_words = |row: Stateful<Div>, s: &str| -> Stateful<Div> {
+    let push_words = |row: Stateful<Div>, s: &str| -> Stateful<Div> {
         let mut row = row;
         // Each word its own piece, so the row wraps between words; a space keeps its width.
         for (i, word) in s.split(' ').enumerate() {
@@ -908,7 +907,12 @@ fn with_pictures(
     };
     let mut at = 0usize;
     for p in pictures {
-        let (start, end) = (p.start as usize, (p.start + p.len) as usize);
+        let (Ok(start), Ok(end)) = (
+            usize::try_from(p.start),
+            usize::try_from(p.start.saturating_add(p.len)),
+        ) else {
+            continue;
+        };
         let (Some(before), Some(description)) = (words.get(at..start), words.get(start..end))
         else {
             continue;
@@ -937,7 +941,6 @@ fn with_pictures(
         at = end;
     }
     row = push_words(row, words.get(at..).unwrap_or_default());
-    let _ = l;
     row.into_any_element()
 }
 
