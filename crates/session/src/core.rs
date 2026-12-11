@@ -781,10 +781,13 @@ pub(crate) async fn open_session(
     // A linked device's identity is the one its link proved; the main phone draws its own.
     let identity_seed = vault.get_array::<32>(item::DEVICE_IDENTITY);
     let primary = vault.get(item::IDENTITY_SEED).is_some();
+    // A send that leaves a message waiting says so here; the outbox is then tried again while
+    // connected (D-0322).
+    let (waiting, told) = tokio::sync::mpsc::unbounded_channel::<u32>();
     let (actor, thread) = tokio::task::spawn_blocking(move || {
         Actor::spawn(move || {
             let store = Store::open(&path, &store_key)?;
-            match store.local()? {
+            let mut messenger = match store.local()? {
                 // A store another account left (never this one's): refused, not overwritten.
                 Some(l) if l.account != account.id || l.device != account.device => {
                     Err(songbird_app_core::Error::Locked)
@@ -806,7 +809,11 @@ pub(crate) async fn open_session(
                 }
                 // The vault has an account but its store is gone: nothing to open.
                 None => Err(songbird_app_core::Error::NoSession),
-            }
+            }?;
+            messenger.on_outbox_waiting(move |ms| {
+                let _ = waiting.send(ms);
+            });
+            Ok(messenger)
         })
     })
     .await
@@ -815,6 +822,12 @@ pub(crate) async fn open_session(
         SpawnError::Thread(_) => CoreError::Stopped(Stopped),
         SpawnError::Open(e) => CoreError::Messenger(e),
     })?;
+    crate::outbox::start(
+        &shared.handle,
+        actor.downgrade(),
+        Arc::clone(&shared.link),
+        told,
+    );
     // The app lock's state first, before any job that waits on the network.
     crate::applock::load(&actor, &shared.views.app_lock).await;
     let calls = Calls::new(

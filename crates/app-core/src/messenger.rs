@@ -376,7 +376,40 @@ pub struct Messenger<N> {
     pub(crate) mls_signer: crate::mls::crypto::DeviceSigner,
     /// Creating a group: its "created" update hands out the change log's key.
     pub(crate) creating: bool,
+    /// Told when a send leaves a message waiting in an outbox (D-0322).
+    pub(crate) waiting: OutboxWaiting,
+    /// How many times the server refused the access key a waiting message was sent with, by
+    /// its idempotency key (D-0322): kept in memory, a restart only gives it its tries again.
+    access_refused: std::collections::HashMap<[u8; 16], u32>,
 }
+
+/// What a host is told when a send leaves a message waiting in an outbox while it may still be
+/// connected (the server busy or rate limiting, or one request lost): the wait in milliseconds
+/// before trying the outbox again. Without it, the message would wait for the next connect,
+/// which may never come (D-0322).
+#[derive(Default)]
+pub struct OutboxWaiting(Option<Box<dyn Fn(u32) + Send>>);
+
+impl std::fmt::Debug for OutboxWaiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "OutboxWaiting(set)"
+        } else {
+            "OutboxWaiting(none)"
+        })
+    }
+}
+
+/// The wait before trying the outbox again after a network failure (the server gives its own
+/// for a refusal).
+pub const NETWORK_RETRY_MS: u32 = 2_000;
+
+/// How many times a contact's access key may be refused before a message goes as a request
+/// instead, and the first wait before trying it again (D-0322). The server checks the key
+/// against its copy of the directory, which follows the registry about every second: a key the
+/// contact published (or rotated) moments ago is refused until it shows there.
+const ACCESS_TRIES: u32 = 3;
+const ACCESS_RETRY_MS: u32 = 1_000;
 
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -525,6 +558,8 @@ impl<N: Net> Messenger<N> {
             mls,
             mls_signer,
             creating: false,
+            waiting: OutboxWaiting::default(),
+            access_refused: std::collections::HashMap::new(),
         })
     }
 
@@ -1251,7 +1286,11 @@ impl<N: Net> Messenger<N> {
             // From here the outbox keeps it, with its own key for any resend.
             self.store.pending_media_done(id)?;
             match self.deliver(idem, &chat, id, &content).await {
-                Ok(()) | Err(Error::Network) => {}
+                Ok(()) => {}
+                Err(Error::Network) => {
+                    log::info!("a file message waits in the outbox: the network failed");
+                    self.left_waiting(NETWORK_RETRY_MS);
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -1768,8 +1807,13 @@ impl<N: Net> Messenger<N> {
         let idem = *random::<16>()?;
         self.store.outbox_put(&idem, to, &id, &bytes, sent_at)?;
         match self.deliver(idem, to, &id, &content).await {
+            Ok(()) => Ok(id),
             // Offline: it waits in the outbox (status Sending) and goes on the next flush.
-            Ok(()) | Err(Error::Network) => Ok(id),
+            Err(Error::Network) => {
+                log::info!("a message waits in the outbox: the network failed");
+                self.left_waiting(NETWORK_RETRY_MS);
+                Ok(id)
+            }
             Err(e) => Err(e),
         }
     }
@@ -1786,6 +1830,27 @@ impl<N: Net> Messenger<N> {
             }
         }
         self.flush_queued().await
+    }
+
+    /// Calls `tell` with the wait (ms) each time a send leaves a message waiting in an outbox
+    /// (D-0322): the host tries [`Self::flush_queued`] again after it while connected.
+    pub fn on_outbox_waiting(&mut self, tell: impl Fn(u32) + Send + 'static) {
+        self.waiting = OutboxWaiting(Some(Box::new(tell)));
+    }
+
+    /// Whether a message still waits in the 1:1 or the group outbox.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn outbox_waits(&self) -> Result<bool> {
+        Ok(!self.store.outbox()?.is_empty() || !self.store.group_outbox()?.is_empty())
+    }
+
+    /// Tells the host that a message waits in an outbox, to try again after `ms`.
+    pub(crate) fn left_waiting(&self, ms: u32) {
+        if let Some(tell) = &self.waiting.0 {
+            tell(ms);
+        }
     }
 
     /// [`Self::flush_outbox`] without the photos still to upload (a host uploads those itself,
@@ -1818,10 +1883,16 @@ impl<N: Net> Messenger<N> {
             songbird_content::seal_with_profile_key(content, Some(franking), profile_key)
                 .map_err(|_| Error::Malformed)?;
         let padded = Zeroizing::new(padded);
-        let access = self
-            .store
-            .profile_key(to)?
-            .map(|k| songbird_keys::sealed::access_key(&k));
+        // A key the server kept refusing is stale (rotated, its notice missed): the message
+        // goes as a request, which reaches a contact who accepts requests (D-0322).
+        let refused = self.access_refused.get(&idem).copied().unwrap_or(0);
+        let access = if refused >= ACCESS_TRIES {
+            None
+        } else {
+            self.store
+                .profile_key(to)?
+                .map(|k| songbird_keys::sealed::access_key(&k))
+        };
         let hints = SendHints {
             access,
             request: access.is_none(),
@@ -1839,24 +1910,52 @@ impl<N: Net> Messenger<N> {
             self.save_sessions_of(to, &devices)?;
             match self.net.send(idem, hints, recipients).await? {
                 SendStatus::Accepted => {
+                    self.access_refused.remove(&idem);
                     self.store.advance(&self.local.account, id, Status::Sent)?;
                     self.store.outbox_done(&idem)?;
                     self.sync_sent(to, content, &franking).await;
                     return Ok(());
                 }
                 SendStatus::DeviceMismatch(m) => {
+                    log::info!("a message meets a changed device list, sending again");
                     self.on_mismatch(to, &m)?;
                     force = true;
                 }
                 SendStatus::Rejected {
-                    reason: RejectReason::RateLimited | RejectReason::Unavailable,
-                    ..
+                    reason: reason @ (RejectReason::RateLimited | RejectReason::Unavailable),
+                    retry_after_ms,
                 } => {
-                    return Ok(()); // stays in the outbox
+                    // Stays in the outbox for the next flush.
+                    log::info!(
+                        "a message waits in the outbox: the server answered {reason:?}, \
+                         try again in {retry_after_ms} ms"
+                    );
+                    self.left_waiting(retry_after_ms);
+                    return Ok(());
                 }
-                SendStatus::Rejected { .. } => break,
+                // The contact's access key, not shown yet in the server's copy of the directory
+                // (published moments ago) or stale: it stays in the outbox and is tried again
+                // shortly, then as a request (D-0322). Marking it failed lost it for good.
+                SendStatus::Rejected {
+                    reason: RejectReason::AccessRequired,
+                    ..
+                } if access.is_some() => {
+                    let n = refused.saturating_add(1);
+                    self.access_refused.insert(idem, n);
+                    log::info!(
+                        "a message waits in the outbox: the server refused the contact's access \
+                         key ({n} of {ACCESS_TRIES})"
+                    );
+                    self.left_waiting(ACCESS_RETRY_MS);
+                    return Ok(());
+                }
+                SendStatus::Rejected { reason, .. } => {
+                    log::warn!("a message wasn't sent: the server refused it ({reason:?})");
+                    break;
+                }
             }
         }
+        self.access_refused.remove(&idem);
         self.store
             .advance(&self.local.account, id, Status::Failed)?;
         self.store.outbox_done(&idem)
@@ -2789,6 +2888,7 @@ impl<N: Net> Messenger<N> {
             return self.receive_mls(envelope, stamp).await;
         }
         let Ok(inner) = Sessions::open(&self.local, envelope) else {
+            dropped!("an envelope that doesn't open");
             return Ok(Received::Nothing);
         };
         let (account, device) = (inner.account, inner.device);
@@ -2853,6 +2953,7 @@ impl<N: Net> Messenger<N> {
                 }
                 let row = data_row(&content, data, account, account, Status::Delivered)?;
                 if !self.store.insert_message(&row, true)? {
+                    dropped!("a message this device has already");
                     return Ok(Received::Nothing);
                 }
                 // What reporting it needs, exactly as received (§5.14).
