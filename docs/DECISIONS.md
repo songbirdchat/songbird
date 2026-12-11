@@ -544,6 +544,10 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   - `fetch-libwebrtc.sh` unpacks again when the library itself is missing, not only the
     folder: the Android job's restored `target/` cache gave back the folder without
     `libwebrtc.a`, and the core build stopped at copying it.
+  - A message's deletes-for-everyone were capped at the first 16 to arrive, so two devices
+    that got more than 16 in different orders kept different ones (the convergence property
+    test found it). Each deleter now keeps their 16 earliest: the same on every device, and
+    one account can only crowd out its own deletes.
 - Consequences: the image's NDK and clang no longer decide the build; bump the NDK and clang
   here when libwebrtc's floor moves.
 
