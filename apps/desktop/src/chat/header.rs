@@ -14,7 +14,7 @@ use songbird_session::{
 };
 
 use super::ink::Ink;
-use super::parts::{choice, choose, first_name, presence_line, timer_words};
+use super::parts::{TIMER_CHOICES, choice, choose, first_name, presence_line, timer_words};
 use super::rows::name;
 use super::view::{Conversation, Search};
 use crate::core::model::{core, run, send};
@@ -412,7 +412,7 @@ impl Conversation {
         let chat = self.chat;
         let now = self.chat_item(cx).map_or(0, |c| c.timer_secs);
         let weak = cx.entity().downgrade();
-        let choices = [0u32, 86_400, 604_800, 2_419_200]
+        let choices = TIMER_CHOICES
             .into_iter()
             .map(|secs| {
                 let label = timer_words(secs);
@@ -434,7 +434,7 @@ impl Conversation {
                         },
                     );
                 })
-                .chosen(timer_words(now) == timer_words(secs))
+                .chosen(now == secs)
             })
             .collect();
         choose(

@@ -583,7 +583,7 @@ impl Conversation {
         let rich = if deleted {
             None
         } else {
-            crate::rich::body(self.chat, m, window, cx)
+            crate::rich::body(self.chat, m, &self.items, window, cx)
         };
         let is_rich = rich.is_some();
         let marks = (!deleted && (m.edited || m.starred || m.pinned)).then(|| {
@@ -708,7 +708,30 @@ impl Conversation {
         } else {
             bubble.rounded_tl(px(top)).rounded_bl(px(bottom))
         };
-        bubble = if is_rich {
+        // A sticker, and a photo, video or album with nothing beside it (no caption, quote,
+        // "Forwarded" or marks), shows as the picture alone (D-0317): no plate around it.
+        let bare = is_rich
+            && marks.is_none()
+            && forwarded.is_none()
+            && quote.is_none()
+            && match &m.body {
+                MessageBody::Sticker { .. } => true,
+                MessageBody::Image { caption, .. } | MessageBody::Video { caption, .. } => {
+                    caption.trim().is_empty()
+                }
+                _ => false,
+            };
+        bubble = if bare {
+            let sticker = matches!(m.body, MessageBody::Sticker { .. });
+            bubble
+                .bg(gpui_kit::transparent_black())
+                .rounded(px(16.))
+                .when(!sticker, |el| {
+                    el.overflow_hidden()
+                        .border_1()
+                        .border_color(c(l.p.border.opacity(0.5)))
+                })
+        } else if is_rich {
             bubble.p(px(4.))
         } else {
             bubble.px(px(12.)).py(px(8.))

@@ -215,11 +215,13 @@ impl Conversation {
         let target = name(&m);
         let (author, id) = target;
         let chat = self.chat;
+        // An album is acted on as one (the phones' MSG-16): its every photo.
+        let all = crate::rich::members(&m, &self.items);
         match action {
             Action::Reply => self.start_reply(target, window, cx),
-            Action::Copy => self.copy(&[m], cx),
-            Action::Forward => self.ask_forward(vec![m], window, cx),
-            Action::Star => self.star(&[m], cx),
+            Action::Copy => self.copy(&all, cx),
+            Action::Forward => self.ask_forward(all, window, cx),
+            Action::Star => self.star(&all, cx),
             Action::PinFor(secs) => {
                 self.act(
                     Some(target),
@@ -243,7 +245,7 @@ impl Conversation {
             Action::Edit => self.start_edit(target, window, cx),
             Action::Info => self.message_info(m, window, cx),
             Action::Select => self.start_selecting(Some(target), cx),
-            Action::Delete => self.ask_delete(vec![m], window, cx),
+            Action::Delete => self.ask_delete(all, window, cx),
             Action::Pin => {}
         }
     }
@@ -500,11 +502,20 @@ impl Conversation {
 
     /// The selected messages, oldest first.
     fn chosen(&self) -> Vec<MessageItem> {
-        self.items
+        // A chosen album brings its every photo (its later items have no rows of their own).
+        let mut out: Vec<MessageItem> = Vec::new();
+        for m in self
+            .items
             .iter()
             .filter(|m| self.selected.contains(&name(m)))
-            .cloned()
-            .collect()
+        {
+            for member in crate::rich::members(m, &self.items) {
+                if !out.iter().any(|o| name(o) == name(&member)) {
+                    out.push(member);
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn star_selected(&mut self, cx: &mut Context<Self>) {

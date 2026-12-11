@@ -795,8 +795,13 @@ impl<N: Net> Messenger<N> {
         };
         self.store.group_outbox_put(&entry, now_ms())?;
         match self.deliver_group(&entry).await {
+            Ok(()) => Ok(id),
             // Offline: it waits in the group outbox (Sending) and goes on the next flush.
-            Ok(()) | Err(Error::Network) => Ok(id),
+            Err(Error::Network) => {
+                log::info!("a group message waits in the outbox: the network failed");
+                self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
+                Ok(id)
+            }
             Err(e) => Err(e),
         }
     }

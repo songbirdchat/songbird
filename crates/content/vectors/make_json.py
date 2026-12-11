@@ -118,6 +118,11 @@ vec("sync_call_history", sync("callHistory", {"calls": [{
 vec("sync_call_history_removed", sync("callHistory", {
     "removed": [b(0x07, 16), b(0x08, 16)], "clearedBeforeMs": "1800000000000"}))
 vec("sync_device_name", sync("deviceName", {"name": "Radu's ThinkPad"}))
+vec("sync_history_transfer", sync("history", {
+    "device": b(0x0d, 16),
+    "archive": {"objectId": b(0x44, 32), "key": b(0x55, 64), "digest": b(0x66, 32),
+                "size": "1048576", "contentType": "application/vnd.songbird.history"},
+    "secret": b(0x42, 32), "messages": 1200}))
 vec("sync_call_live_1to1", sync("callLive", {
     "callId": b(0x07, 16), "media": "KIND_VIDEO", "peer": b(0x22, 16), "callSecret": b(0x42, 32),
     "deviceName": "Radu's MacBook", "moveTo": b(0x0d, 16), "sinceMs": "1800000000000",

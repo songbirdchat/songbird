@@ -9435,6 +9435,7 @@ name = "songbird-desktop"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "block2 0.6.2",
  "chrono",
  "cpal",
  "emojis",
@@ -9446,6 +9447,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-location",
  "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "qrcode",
  "raw-window-handle",
  "songbird-calls-media",

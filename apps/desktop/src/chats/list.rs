@@ -17,7 +17,8 @@ use gpui_kit::{
 };
 use songbird_design_tokens as dt;
 use songbird_session::{
-    ChatItem, CoreError, CoreEvent, Found, Link, Received, SavedContact, SearchHit, Standing,
+    ChatItem, CoreError, CoreEvent, Found, HistoryState, Link, Received, SavedContact, SearchHit,
+    Standing,
 };
 
 use super::model::{self, Filter, Inbox};
@@ -115,6 +116,8 @@ pub struct List {
     typing: HashMap<[u8; 16], ([u8; 16], Instant)>,
     /// The records' last sync problem, in the core's words.
     sync_problem: Option<String>,
+    /// The main phone's history coming to this device, just linked (D-0326).
+    history: HistoryState,
     /// The asks for the search field this list has answered (⌘F).
     search_asks: u64,
     /// The list under the search field: Down in the field moves to its first row.
@@ -138,6 +141,13 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             core(cx).sync_problem().changes(),
             |this: &mut List, problem, _| {
                 this.sync_problem = problem;
+            },
+        );
+        follow(
+            cx,
+            core(cx).history().changes(),
+            |this: &mut List, history, _| {
+                this.history = history;
             },
         );
         let search_asks = nav.read(cx).search_focus;
@@ -177,6 +187,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             search_round: 0,
             typing: HashMap::new(),
             sync_problem: None,
+            history: HistoryState::Idle,
             search_asks,
             body: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -435,6 +446,35 @@ impl List {
                     )
                     .into_any_element(),
             );
+        }
+        // The main phone's chats on their way here, or why they didn't come (D-0326).
+        match self.history {
+            HistoryState::Coming { messages } if messages > 0 => out.push(
+                banner(
+                    Tone::Info,
+                    Icon::Phone,
+                    format!(
+                        "Bringing {} from your phone…",
+                        if messages == 1 {
+                            "1 message".to_owned()
+                        } else {
+                            format!("{messages} messages")
+                        }
+                    ),
+                    l,
+                )
+                .into_any_element(),
+            ),
+            HistoryState::Failed => out.push(
+                banner(
+                    Tone::Warning,
+                    Icon::Phone,
+                    "Your earlier chats couldn't be brought over from your phone. New messages arrive as usual.",
+                    l,
+                )
+                .into_any_element(),
+            ),
+            _ => {}
         }
         if let Some(problem) = &self.sync_problem {
             out.push(banner(Tone::Warning, Icon::Alert, sentence(problem), l).into_any_element());

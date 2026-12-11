@@ -16,6 +16,37 @@ pub fn install(cx: &mut App) {
             core.set_device_name(&name);
         }
     });
+    watch_for_wake(crate::core::model::core(cx));
+}
+
+/// Reconnects as soon as the Mac wakes from sleep. The socket to the server looks open after
+/// a sleep though the server dropped it long ago, so without this new messages would wait for
+/// the next ping to fail (up to a minute and a half). A sleep shows as the wall clock jumping
+/// well past a short tick: the tick's own clock stops while the Mac sleeps, the wall clock
+/// doesn't.
+fn watch_for_wake(core: std::sync::Arc<songbird_session::Core>) {
+    use std::time::{Duration, SystemTime};
+    const TICK: Duration = Duration::from_secs(10);
+    const SLEPT: Duration = Duration::from_secs(30);
+    let spawned = std::thread::Builder::new()
+        .name("wake-watch".into())
+        .spawn(move || {
+            let mut last = SystemTime::now();
+            loop {
+                std::thread::sleep(TICK);
+                let now = SystemTime::now();
+                let gap = now.duration_since(last).unwrap_or_default();
+                last = now;
+                if gap > TICK + SLEPT {
+                    log::info!("woke after {}s asleep; reconnecting", gap.as_secs());
+                    // Before sign-in there is nothing to reconnect.
+                    let _ = core.reconnect();
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("couldn't watch for wake from sleep: {e}");
+    }
 }
 
 /// Opens the main window where it was left (1200 by 832 the first time). Call once, after
@@ -61,6 +92,21 @@ pub fn shortcuts(window: &mut Window, cx: &mut App) {
     settings::shortcuts(window, cx);
 }
 
+/// Whether `window` is a chat's own window rather than the main one.
+pub fn is_chat_window(window: &Window, cx: &mut App) -> bool {
+    shell::is_chat_window(window, cx)
+}
+
+/// Covers a chat's own window with `view`, or uncovers it with `None`.
+pub fn cover(window: &mut Window, view: Option<gpui_kit::AnyView>, cx: &mut App) {
+    shell::cover(window, view, cx);
+}
+
+/// Closes every locked chat that is open: Songbird left the front.
+pub fn close_locked_chats(cx: &mut App) {
+    shell::close_locked_chats(cx);
+}
+
 /// Opens `chat` in a window of its own (DT-6).
 pub fn pop_out(chat: [u8; 16], cx: &mut App) {
     shell::pop_out(chat, cx);
@@ -87,6 +133,8 @@ mod keys;
 mod login;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod mac_notify;
 mod name;
 mod notify;
 mod palette;

@@ -25,10 +25,9 @@ use crate::shell::root::pane_top;
 /// How long after a window leaves the front before asking whether Songbird itself did:
 /// another of its windows usually takes the front in the same moment.
 const SETTLE: Duration = Duration::from_millis(150);
-/// How often the lock looks at the clock while Songbird is away.
-const WATCH: Duration = Duration::from_secs(1);
-/// How often windows opened since are put out of screen capture too.
-const PROTECT: Duration = Duration::from_millis(500);
+/// The longest the lock waits between looks at the clock while Songbird is away: the steady
+/// clock it waits on stops while the computer sleeps, the wall clock it also checks doesn't.
+const WATCH: Duration = Duration::from_secs(30);
 /// How long before asking the core again for a lock it couldn't read.
 const AGAIN: Duration = Duration::from_millis(500);
 
@@ -267,6 +266,8 @@ impl Lock {
         }
         self.active = false;
         self.away_from_now(cx);
+        // A locked chat asks for the device's check again once Songbird was left.
+        cx.defer(crate::desktop::close_locked_chats);
         cx.refresh_windows();
     }
 
@@ -304,27 +305,55 @@ impl Lock {
     }
 
     /// Watches the clock while Songbird is away, so the lock falls on a window nobody came
-    /// back to.
+    /// back to. It wakes when the time away should be up, and at least every [`WATCH`] so a
+    /// sleep (which stops the steady clock) is noticed; without the app lock there is nothing
+    /// to watch.
     fn watch(&mut self, cx: &mut Context<Self>) {
-        if self.watching {
+        if self.watching || self.left_to_wait(cx).is_none() {
             return;
         }
         self.watching = true;
         cx.spawn(async move |this, cx| {
+            let mut wait = Duration::ZERO;
             loop {
-                cx.background_executor().timer(WATCH).await;
-                let go_on = this.update(cx, |this, cx| {
+                cx.background_executor().timer(wait.min(WATCH)).await;
+                let next = this.update(cx, |this, cx| {
                     this.look(cx);
-                    let go_on = this.away.is_some() && !this.locked;
-                    this.watching = go_on;
-                    go_on
+                    let next = if this.away.is_some() && !this.locked {
+                        this.left_to_wait(cx)
+                    } else {
+                        None
+                    };
+                    this.watching = next.is_some();
+                    next
                 });
-                if !go_on.unwrap_or(false) {
-                    break;
+                match next {
+                    Ok(Some(left)) => wait = left,
+                    _ => break,
                 }
             }
         })
         .detach();
+    }
+
+    /// How long until the time away is up by the steady clock; `None` when the app lock is
+    /// off or nothing is being counted.
+    fn left_to_wait(&self, cx: &App) -> Option<Duration> {
+        let (_, steady) = self.away?;
+        let settings = &model(cx).read(cx).settings;
+        if !settings.app_lock {
+            return None;
+        }
+        let delay = Duration::from_secs(match settings.app_lock_after {
+            LockAfter::Immediately => 0,
+            LockAfter::Minute => 60,
+            LockAfter::Hour => 3600,
+        });
+        Some(
+            delay
+                .saturating_sub(steady.elapsed())
+                .max(Duration::from_millis(250)),
+        )
     }
 
     fn lock_now(&mut self, cx: &mut Context<Self>) {
@@ -367,26 +396,13 @@ impl Lock {
         }
         self.protecting = on;
         self.protected = cx.windows().len();
+        // Every window opens through the shell, which calls `protect_opened`, and every draw
+        // of the lock's layer checks the count again: no timer is needed to catch new ones.
         songbird_device::screen::protect(on);
-        if on {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(PROTECT).await;
-                    let go_on = this.update(cx, |this, cx| {
-                        this.protect_new(cx);
-                        this.protecting
-                    });
-                    if !go_on.unwrap_or(false) {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
     }
 
-    /// Keeps windows opened since the last check out of capture too: called on every check and
-    /// when the app opens a window of its own.
+    /// Keeps windows opened since the last check out of capture too: called on every draw of
+    /// the lock's layer.
     fn protect_new(&mut self, cx: &App) {
         let open = cx.windows().len();
         if self.protecting && open != self.protected {

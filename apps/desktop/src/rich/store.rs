@@ -25,7 +25,8 @@ use crate::core::model::{core, follow, model};
 /// The longest side a picture is decoded to for a bubble, and for the viewer.
 const BUBBLE_SIDE: u32 = 1024;
 const VIEWER_SIDE: u32 = 2880;
-/// How many decoded pictures are kept before the ones not on their way are dropped.
+/// How many decoded pictures are kept; past it, the ones least recently drawn go, down to
+/// three quarters of it.
 const KEPT: usize = 96;
 
 /// One file of a message.
@@ -84,6 +85,9 @@ pub type Insert = Rc<dyn Fn([u8; 16], &str, &mut Window, &mut App)>;
 /// The store.
 pub struct Store {
     pics: HashMap<(FileRef, bool), Slot>,
+    /// When each picture was last asked for, by [`Store::tick`]: the least recent go first.
+    used: HashMap<(FileRef, bool), u64>,
+    tick: u64,
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
     art: HashMap<([u8; 16], u32), Option<Arc<Image>>>,
     names: HashMap<[u8; 16], String>,
@@ -175,6 +179,8 @@ impl Store {
         super::files::sweep();
         Self {
             pics: HashMap::new(),
+            used: HashMap::new(),
+            tick: 0,
             blurs: HashMap::new(),
             art: HashMap::new(),
             names: HashMap::new(),
@@ -223,6 +229,8 @@ impl Store {
             id: message.id,
             idx,
         };
+        self.tick += 1;
+        self.used.insert((file, big), self.tick);
         match self.pics.get(&(file, big)) {
             Some(Slot::Ready(pic)) => return Shown::Ready(pic.clone()),
             Some(Slot::Loading) => return Shown::Loading,
@@ -277,27 +285,39 @@ impl Store {
     /// Forgets a failed fetch, so the next ask tries again.
     pub fn forget(&mut self, file: FileRef, cx: &mut Context<Self>) {
         for big in [false, true] {
-            if let Some(Slot::Ready(Pic::Still(image))) = self.pics.remove(&(file, big)) {
-                cx.drop_image(image, None);
+            match self.pics.remove(&(file, big)) {
+                Some(Slot::Ready(Pic::Still(image))) => cx.drop_image(image, None),
+                Some(Slot::Ready(Pic::Moving(gif))) => crate::core::model::release_image(gif, cx),
+                _ => {}
             }
         }
     }
 
-    /// Past [`KEPT`] pictures, drops all but the ones on their way; their textures go too.
+    /// Past [`KEPT`] pictures, drops the least recently drawn (never one on its way) down to
+    /// three quarters of it; their textures go too. What is on screen was drawn last, so it
+    /// stays.
     fn trim(&mut self, cx: &mut Context<Self>) {
         if self.pics.len() < KEPT {
             return;
         }
-        let all = std::mem::take(&mut self.pics);
-        for (key, slot) in all {
-            match slot {
-                Slot::Loading => {
-                    self.pics.insert(key, Slot::Loading);
-                }
-                Slot::Ready(Pic::Still(image)) => cx.drop_image(image, None),
-                Slot::Ready(Pic::Moving(_)) | Slot::Failed => {}
+        let mut done: Vec<((FileRef, bool), u64)> = self
+            .pics
+            .iter()
+            .filter(|(_, slot)| !matches!(slot, Slot::Loading))
+            .map(|(key, _)| (*key, self.used.get(key).copied().unwrap_or(0)))
+            .collect();
+        done.sort_unstable_by_key(|(_, at)| *at);
+        let over = self.pics.len().saturating_sub(KEPT * 3 / 4);
+        for (key, _) in done.into_iter().take(over) {
+            self.used.remove(&key);
+            match self.pics.remove(&key) {
+                Some(Slot::Ready(Pic::Still(image))) => cx.drop_image(image, None),
+                Some(Slot::Ready(Pic::Moving(gif))) => crate::core::model::release_image(gif, cx),
+                _ => {}
             }
         }
+        let pics = &self.pics;
+        self.used.retain(|key, _| pics.contains_key(key));
     }
 
     /// A photo's blurred stand-in, drawn small (the bubble scales it up); `None` without one.
