@@ -251,6 +251,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   - CodeQL: four reviewed line waivers (D-0185) — the group-photo context label (as the
     avatar's), the desktop test peer's two stdout lines about its throwaway account, and a plan
     test's assertion message.
+  - A file the auto-download settings allow is tried again on a network failure (four tries,
+    waiting 2, 4 then 8 s): one blip had left a received photo undownloaded and unsaved to the
+    library until opened, which `chats_settings` caught on a busy runner.
   - `keyed_lookups_take_the_same_time…` compares medians of interleaved lookups instead of
     two sequential means (a shared runner gave 0.64); the 1.5× bound is unchanged.
   - Runners: webrtc-sys 0.3.55 refuses clang below 21 (libwebrtc's hermetic libc++). The core

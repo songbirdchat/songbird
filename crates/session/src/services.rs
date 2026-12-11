@@ -11,8 +11,8 @@ use songbird_app_core::messenger::Received;
 use songbird_app_core::store::MessageRow;
 
 use crate::actor::Actor;
-use crate::core::CoreEvent;
 use crate::core::Shared;
+use crate::core::{CoreError, CoreEvent};
 use crate::delivery::Link;
 use crate::net::CoreNet;
 use crate::records::{self, Records};
@@ -266,11 +266,25 @@ impl Hooks {
             }
             let handle = tokio::runtime::Handle::current();
             for &idx in &wanted {
-                if let Err(e) =
-                    crate::media::fetch(&handle, &actor, &net, row.author, row.id, idx).await
-                {
-                    log::info!("a file didn't download by itself: {e}");
-                    return;
+                // A network failure is tried again a few times, waiting longer each time: one
+                // blip must not leave the file (and its save to photos) waiting until it's opened.
+                let mut wait = AUTO_RETRY;
+                let mut tries = 1;
+                loop {
+                    match crate::media::fetch(&handle, &actor, &net, row.author, row.id, idx).await
+                    {
+                        Ok(_) => break,
+                        Err(CoreError::Messenger(e)) if tries < AUTO_TRIES => {
+                            log::info!("a file didn't download by itself, trying again: {e}");
+                            tokio::time::sleep(wait).await;
+                            wait = wait.saturating_mul(2);
+                            tries += 1;
+                        }
+                        Err(e) => {
+                            log::info!("a file didn't download by itself: {e}");
+                            return;
+                        }
+                    }
                 }
             }
             views.touch();
@@ -363,6 +377,11 @@ impl Hooks {
         });
     }
 }
+
+/// How many times a file the auto-download settings allow is tried, and the first wait between
+/// tries (doubled each time after).
+const AUTO_TRIES: u32 = 4;
+const AUTO_RETRY: Duration = Duration::from_secs(2);
 
 /// Asks the app to save the photo or video files `idxs` of `row` to the photo library, unless
 /// its chat is locked or has disappearing messages (the file must not outlive them there).
