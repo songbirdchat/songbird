@@ -246,6 +246,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     exiting after both its tests passed, libwebrtc's threads still running.
   - `push_live`'s ring-behind-the-backlog wait asks for at least one more APNs request, not
     exactly one: a retry from an earlier step reaching the mock made the count skip past it.
+  - The core's one-core-per-process test waits for the states stream to say `Ready` and no
+    longer demands `Starting` first: the stream carries the latest state, and a busy runner skipped it.
   - `keyed_lookups_take_the_same_time…` compares medians of interleaved lookups instead of
     two sequential means (a shared runner gave 0.64); the 1.5× bound is unchanged.
   - Runners: webrtc-sys 0.3.55 refuses clang below 21 (libwebrtc's hermetic libc++). The core

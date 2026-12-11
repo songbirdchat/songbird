@@ -1579,14 +1579,24 @@ mod tests {
         assert_eq!(core.account(), None);
         assert_eq!(core.link(), LinkState::Off);
         assert_eq!(core.call(), None);
+        // The stream carries the latest state (a watch underneath), so a busy machine may skip
+        // `Starting`; `Ready` reaches it, and `Stopped` is the last thing said (D-0320).
+        let mut seen = Vec::new();
+        while !seen.contains(&CoreState::Ready) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stream never said ready: {seen:?}"
+            );
+            match core.states.pop_event() {
+                Some(state) => seen.push(state),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
         core.stop();
         assert_eq!(core.state(), CoreState::Stopped);
-        let mut seen = Vec::new();
         while let Some(state) = core.states.pop_event() {
             seen.push(state);
         }
-        assert_eq!(seen.first(), Some(&CoreState::Starting));
-        assert!(seen.contains(&CoreState::Ready), "{seen:?}");
         assert_eq!(seen.last(), Some(&CoreState::Stopped));
         assert_eq!(
             core.accounts.pop_event(),
