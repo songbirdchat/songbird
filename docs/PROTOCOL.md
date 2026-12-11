@@ -996,7 +996,7 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 
 | Kind | Rules |
 | --- | --- |
-| `Message` | Text with spans; up to 32 attachments (voice notes and video notes are attachments with a flag; voice notes carry a waveform); a quote (`MessageRef`, a 2 KiB preview, a thumbnail); a forward counter; up to 8 contact cards; a location pin (degrees × 10⁷); a sticker reference (pack ID, pack key, sticker ID); a poll; an event; `view_once`; up to 4 link previews; an album (`Album`). At least one visible part. |
+| `Message` | Text with spans; up to 32 attachments (voice notes and video notes are attachments with a flag; voice notes carry a waveform); a quote (`MessageRef`, a 2 KiB preview, a thumbnail); a forward counter; up to 8 contact cards; a location pin (degrees × 10⁷); a sticker reference (pack ID, pack key, sticker ID, a description); a poll; an event; `view_once`; up to 4 link previews; an album (`Album`); up to 64 pictures inside the text (`InlineImage`) with up to 16 files (`inline_files`). At least one visible part. |
 | `Reaction` | One per reactor and message; add, replace (a new emoji) or remove. The reactor's highest `counter` wins (§5.5). |
 | `Edit` | The sender's own message, within **24 hours** (D-0058); the highest `revision` is shown and every revision is kept as history. |
 | `Delete` | Delete for everyone, the sender's own message, within **24 hours** (D-0058); group admins delete others' (Prompt 5). |
@@ -1027,6 +1027,17 @@ applied; a `stop` ends it at once. Authors send a move of 15 m or more at least 
 last, and the same point again every 60 s while still. Only the device that started a share
 sends its updates. A device that doesn't know kind 23 drops the events and shows the pin as a
 place.
+
+**Pictures inside a text** (D-0323). A keyboard's Genmoji or sticker among the words travels
+as an `InlineImage`. It covers `length` UTF-8 bytes of the body from `start`, which hold the
+picture's description, and names its picture in `inline_files`. Places come in order and never
+overlap, and every file is used. Each file is a PNG or WebP of at most 256 KiB, encrypted like
+any attachment (§7.1). Pictures come only with text, never beside attachments, a sticker or
+`view_once`. A reader that can't draw a picture shows its description, so older apps,
+notifications and search read words. An edit replaces the words and drops the pictures. A
+sticker made on the sender's device (a keyboard's sticker from a photo, a Genmoji sent alone)
+is a `StickerRef` of no pack: pack ID and key all zeros, its artwork in `data`, and what it
+shows in `description`.
 
 **Forwarding.** Forwarding a message sets `forward_count` to the original's plus one (a message
 first forwarded has 1). From 5 the app shows "forwarded many times" and lets it be forwarded to

@@ -150,6 +150,17 @@ message Message {
   bool view_once = 10;                        // attachments are shown once, then deleted
   repeated LinkPreview previews = 11;         // at most 4
   Album album = 12;                           // photos and videos sent together (§5.4)
+  repeated InlineImage inline_images = 13;    // at most 64; only with text (§5.4, D-0323)
+  repeated AttachmentPointer inline_files = 14; // at most 16: their pictures
+}
+
+// A picture inside the text (D-0323): a keyboard's Genmoji or sticker among the words. It stands
+// for `length` bytes of the body from `start`, its description, which a reader that can't draw it
+// (an older app, a notification) shows instead. The same picture may stand in several places.
+message InlineImage {
+  uint32 start = 1;  // UTF-8 byte offset into the text's body
+  uint32 length = 2; // UTF-8 bytes, at least 1; inline images never overlap
+  uint32 file = 3;   // its picture: an index into `inline_files`
 }
 
 // One of the photos and videos sent together, each its own message (D-0186): the receiver
@@ -250,6 +261,7 @@ message StickerRef {
   uint32 sticker_id = 3;
   string emoji = 4;   // at most 32 bytes
   AttachmentPointer data = 5;
+  string description = 6; // at most 256 bytes: what the artwork shows, for screen readers (D-0323)
 }
 
 message LinkPreview {

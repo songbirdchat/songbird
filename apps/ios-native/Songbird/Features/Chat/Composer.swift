@@ -30,6 +30,9 @@ struct Composer: View {
     @State private var awaiting: Set<Data> = []
     /// Images pasted into the field, shown before they're sent.
     @State private var pastedPhotos: PastedPhotos?
+    /// The keyboard's pictures in the text (Genmoji, stickers; D-0323), in order: each stands
+    /// where the text has U+FFFC.
+    @State private var pictures: [KeyboardPicture] = []
     @Environment(\.sb) private var sb
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -85,6 +88,7 @@ struct Composer: View {
                     .disabled(state.editing != nil)
                     ComposerField(
                         text: $text,
+                        pictures: $pictures,
                         caret: $caret,
                         cursor: $cursor,
                         focused: $focused,
@@ -126,15 +130,16 @@ struct Composer: View {
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: state.editing?.id)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: state.replyTo?.id)
-        .onAppear { text = chat?.draft ?? "" }
+        // A draft keeps words only: a picture's place without its picture is dropped.
+        .onAppear { text = (chat?.draft ?? "").replacingOccurrences(of: "\u{FFFC}", with: "") }
         .onChange(of: state.editing?.id) { _, _ in
-            if let e = state.editing { text = e.copyText; focused = true }
+            if let e = state.editing { pictures = []; text = e.copyText; focused = true }
         }
         .onChange(of: state.replyTo?.id) { _, id in if id != nil { focused = true } }
         .onChange(of: text) { _, new in changed(new) }
         .onDisappear {
             stopTyping()
-            let draft = state.editing == nil ? text : ""
+            let draft = state.editing == nil ? KeyboardPictures.words(text, pictures) : ""
             let id = chatId
             Task { try? await AppModel.shared.core?.setDraft(chat: id, draft: draft) }
         }
@@ -227,10 +232,11 @@ struct Composer: View {
         draftSave?.cancel()
         if state.editing == nil {
             let id = chatId
+            let draft = KeyboardPictures.words(new, pictures)
             draftSave = Task {
                 try? await Task.sleep(for: .seconds(1.5))
                 guard !Task.isCancelled else { return }
-                try? await AppModel.shared.core?.setDraft(chat: id, draft: new)
+                try? await AppModel.shared.core?.setDraft(chat: id, draft: draft)
             }
         }
         // A link's preview, through the content relay, when previews are on.
@@ -257,21 +263,44 @@ struct Composer: View {
     private func send() {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        let pics = pictures
         text = ""
+        pictures = []
         preview = nil
         stopTyping()
         if let edit = state.editing {
             state.editing = nil
-            Task { await model.run { try await $0.edit(chat: edit.chat, id: edit.id, text: body) } }
+            let words = KeyboardPictures.words(body, pics)
+            Task { await model.run { try await $0.edit(chat: edit.chat, id: edit.id, text: words) } }
             return
         }
         let reply = state.replyTo
         state.replyTo = nil
         let id = chatId
+        let places = body.filter { $0 == KeyboardPictures.placeholder }.count
         Task {
-            if let sent = await model.ask({ try await $0.sendText(chat: id, text: body, replyAuthor: reply?.author, replyId: reply?.id) }) {
-                watch([sent])
+            let sent: Data?
+            if pics.isEmpty || places != pics.count {
+                // No pictures (or the field lost track of them): the words alone.
+                let words = KeyboardPictures.words(body, pics).replacingOccurrences(of: "\u{FFFC}", with: "")
+                sent = await model.ask { try await $0.sendText(chat: id, text: words, replyAuthor: reply?.author, replyId: reply?.id) }
+            } else if body == String(KeyboardPictures.placeholder), let p = pics.first {
+                // One picture alone goes as a sticker, as Messages sends it (D-0323).
+                guard let png = KeyboardPictures.png(p.image, side: KeyboardPictures.stickerSide, limit: KeyboardPictures.stickerLimit) else {
+                    toast("That sticker couldn't be read."); return
+                }
+                sent = await model.ask { try await $0.sendOwnSticker(chat: id, bytes: png, description: p.description) }
+            } else {
+                var out: [PictureToSend] = []
+                for p in pics {
+                    guard let png = KeyboardPictures.png(p.image, side: KeyboardPictures.inlineSide, limit: KeyboardPictures.inlineLimit) else {
+                        toast("A picture in the message couldn't be read."); return
+                    }
+                    out.append(PictureToSend(bytes: png, description: p.description))
+                }
+                sent = await model.ask { try await $0.sendTextWithPictures(chat: id, text: body, pictures: out, replyAuthor: reply?.author, replyId: reply?.id) }
             }
+            if let sent { watch([sent]) }
             try? await model.core?.setDraft(chat: id, draft: "")
         }
     }
@@ -446,6 +475,8 @@ private struct MentionList: View {
 /// read them. It reports where the caret stands, for mentions.
 struct ComposerField: UIViewRepresentable {
     @Binding var text: String
+    /// The keyboard's pictures in the text, in order (D-0323).
+    @Binding var pictures: [KeyboardPicture]
     @Binding var caret: Int
     @Binding var cursor: Int?
     @Binding var focused: Bool
@@ -477,6 +508,8 @@ struct ComposerField: UIViewRepresentable {
         v.textContainer.lineFragmentPadding = 0
         v.isScrollEnabled = false
         v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Genmoji and the keyboard's stickers come into the text as pictures (D-0323).
+        if #available(iOS 18.0, *) { v.supportsAdaptiveImageGlyph = true }
         v.accessibilityLabel = placeholder
         let label = UILabel()
         label.text = placeholder
@@ -504,7 +537,14 @@ struct ComposerField: UIViewRepresentable {
         v.returnKeyType = returnSends ? .send : .default
         if v.text != text {
             c.updating = true
-            v.text = text
+            if text.contains(KeyboardPictures.placeholder) {
+                // The text changed here (a mention, an emoji): its pictures stay in their places.
+                let attributes: [NSAttributedString.Key: Any] = [.font: v.font ?? Self.font, .foregroundColor: ink]
+                v.attributedText = KeyboardPictures.attributed(text, pictures, attributes: attributes)
+                v.typingAttributes = attributes
+            } else {
+                v.text = text
+            }
             let length = (text as NSString).length
             v.selectedRange = NSRange(location: min(cursor ?? length, length), length: 0)
             c.updating = false
@@ -580,6 +620,8 @@ struct ComposerField: UIViewRepresentable {
         func textViewDidChange(_ v: UITextView) {
             guard !updating else { return }
             placeholder?.isHidden = !v.text.isEmpty
+            let found = KeyboardPictures.collect(from: v.attributedText)
+            if parent.pictures != found { parent.pictures = found }
             if parent.text != v.text { parent.text = v.text }
             if parent.caret != v.selectedRange.location { parent.caret = v.selectedRange.location }
         }

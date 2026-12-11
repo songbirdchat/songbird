@@ -234,22 +234,57 @@ impl Core {
             self.shared().views.touch();
             ids.push(id);
         }
-        // The uploads run on the core's threads; the screens follow the messages' status.
+        self.upload_and_send(ids.clone())?;
+        Ok(ids)
+    }
+
+    /// Uploads the files of stored messages `ids` and sends each (D-0187), on the core's
+    /// threads; the screens follow the messages' status.
+    pub(crate) fn upload_and_send(&self, ids: Vec<[u8; 16]>) -> Result<(), CoreError> {
+        let s = self.session()?;
         let (handle, actor, net, views) = (
             self.handle(),
             s.actor.clone(),
             s.net.clone(),
             std::sync::Arc::clone(&self.shared().views),
         );
-        let pending = ids.clone();
         self.handle().spawn(async move {
-            for id in pending {
+            for id in ids {
                 if let Err(e) = crate::uploads::run(&handle, &actor, &net, &views, id).await {
                     log::warn!("a file message wasn't sent: {e}");
                 }
             }
         });
-        Ok(ids)
+        Ok(())
+    }
+
+    /// Sends a sticker made on this device (D-0323): a keyboard's sticker made from a photo, or
+    /// a Genmoji sent alone. It goes as a sticker of no pack, its artwork (a PNG or WebP up to
+    /// 1 MiB) attached and `description` kept for screen readers.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for anything else; [`CoreError`].
+    pub async fn send_own_sticker(
+        &self,
+        chat: [u8; 16],
+        bytes: Vec<u8>,
+        description: String,
+    ) -> Result<[u8; 16], CoreError> {
+        if songbird_app_core::inline::image_type(&bytes).is_none()
+            || bytes.len() > songbird_app_core::inline::MAX_OWN_STICKER
+        {
+            return Err(CoreError::Invalid(
+                "a sticker is a PNG or WebP image up to 1 MB",
+            ));
+        }
+        let s = self.session()?;
+        let id = s
+            .actor
+            .with(move |m| m.prepare_own_sticker(&chat, bytes, &description))
+            .await??;
+        self.shared().views.touch();
+        self.upload_and_send(vec![id])?;
+        Ok(id)
     }
 
     /// Sends one photo or video to be viewed once (MSG-51): each receiving device shows it

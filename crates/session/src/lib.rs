@@ -83,8 +83,8 @@ pub use crate::codes::{Scanned as ScannedCode, parse as parse_code, safety_code,
 pub use crate::contacts::{DEFAULT_GROUPS, Safety, SavedContact};
 pub use crate::contacts::{MAX_NAME_CHARS as MAX_CONTACT_NAME_CHARS, MAX_NOTES_CHARS};
 pub use crate::conversation::{
-    AlbumPlace, Conversation, LinkCard, LiveState, MessageBody, MessageItem, PollOption, QuoteItem,
-    ReactionItem, Rsvp, preview,
+    AlbumPlace, Conversation, InlinePicture, LinkCard, LiveState, MessageBody, MessageItem,
+    PollOption, QuoteItem, ReactionItem, Rsvp, preview,
 };
 pub use crate::conversation::{MAX_OPTIONS, MAX_PAGE, MAX_QUESTION_CHARS, MAX_TEXT_CHARS};
 pub use crate::core::{
@@ -138,6 +138,8 @@ pub use crate::vault::VaultError;
 /// What app-core gives the app, as the core passes it on.
 pub use songbird_app_core::Error as MessengerError;
 pub use songbird_app_core::calls::HELLO_TOPIC;
+/// A picture inside a text, to send (D-0323).
+pub use songbird_app_core::inline::Picture as OutgoingPicture;
 pub use songbird_app_core::messenger::Received;
 pub use songbird_app_core::store::{ChatRow, MessageRow, ReceiptTimes, Status};
 /// A member's role in a group.

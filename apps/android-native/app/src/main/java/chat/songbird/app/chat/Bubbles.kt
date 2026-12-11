@@ -79,6 +79,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.unit.sp
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
@@ -132,7 +135,7 @@ val MessageEntry.copyWords: String
         is MessageBody.Event -> listOf(b.title, b.place).filter { it.isNotEmpty() }.joinToString(" · ")
         is MessageBody.Contact -> if (b.username.isEmpty()) b.name else "${b.name} (@${b.username})"
         is MessageBody.Location -> b.words
-        is MessageBody.Sticker -> b.emoji
+        is MessageBody.Sticker -> b.emoji.ifEmpty { b.description }
         else -> ""
     }
 
@@ -400,7 +403,11 @@ fun MessageContent(item: MessageItem, ink: Color) {
             if (!url.isNullOrEmpty() && !(b.linkTitle.isEmpty() && b.linkDescription.isEmpty())) {
                 LinkCard(url, b.linkTitle, b.linkDescription, ink, Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp).fillMaxWidth())
             }
-            MarkedText(m, b.text, ink, room, big = convEmojiOnly(b.text))
+            if (b.pictures.isEmpty()) MarkedText(m, b.text, ink, room, big = convEmojiOnly(b.text))
+            else Box(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                PictureText(m, b.text, b.pictures, ink, room)
+                if (room.isNotEmpty()) Marks(m, ink, Modifier.align(Alignment.BottomEnd).padding(bottom = 2.dp))
+            }
         }
         is MessageBody.Image -> Column(Modifier.padding(4.dp)) {
             PhotoTile(
@@ -440,7 +447,7 @@ fun MessageContent(item: MessageItem, ink: Color) {
             if (room.isNotEmpty()) EndMarks(m, ink)
         }
         is MessageBody.Sticker -> Column(horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {
-            StickerBubble(m, b.emoji, b.art, Modifier.convPopIn(convAgeMs(m.storedMs) < 8_000uL))
+            StickerBubble(m, b.emoji, b.art, Modifier.convPopIn(convAgeMs(m.storedMs) < 8_000uL), b.description)
             if (room.isNotEmpty()) {
                 val t = sb
                 Marks(m, t.mutedFg, Modifier.padding(top = 4.dp).clip(CircleShape).background(t.card).padding(horizontal = 8.dp, vertical = 2.dp))
@@ -985,4 +992,65 @@ internal suspend fun convResend(m: MessageEntry) {
         }
         else -> AppModel.run { it.resumeUploads() }
     }
+}
+
+/**
+ * A text with pictures inside it (D-0323): a Genmoji or a keyboard's sticker among the words.
+ * Each picture is drawn a line high where its description stands, the description until it
+ * arrives; the words between keep their emphasis, and TalkBack reads the words.
+ */
+@Composable
+private fun PictureText(m: MessageEntry, text: String, pictures: List<chat.songbird.core.InlinePicture>, ink: Color, room: String) {
+    var images by remember(m.id.hex()) { mutableStateOf<Map<UInt, androidx.compose.ui.graphics.ImageBitmap>>(emptyMap()) }
+    LaunchedEffect(m.id.hex()) {
+        if (m.removed) return@LaunchedEffect
+        for (file in pictures.map { it.file }.distinct()) {
+            val bitmap = chat.songbird.app.media.MediaCache.image(FileRef.of(m, file), 160) ?: continue
+            images = images + (file to bitmap.asImageBitmap())
+        }
+    }
+    val annotated = remember(text, pictures, images, room) {
+        buildAnnotatedString {
+            fun words(s: String) {
+                for (run in convEmphasis(s)) {
+                    when {
+                        run.bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(run.text) }
+                        run.italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(run.text) }
+                        else -> append(run.text)
+                    }
+                }
+            }
+            var at = 0
+            for (p in pictures) {
+                val start = p.start.toInt()
+                val end = (p.start + p.len).toInt()
+                if (start < at || end > text.length) continue
+                words(text.substring(at, start))
+                val description = text.substring(start, end)
+                if (images.containsKey(p.file)) {
+                    appendInlineContent("picture-${p.file}", description)
+                } else {
+                    append(description)
+                }
+                at = end
+            }
+            words(text.substring(at))
+            if (room.isNotEmpty()) withStyle(SpanStyle(color = Color.Transparent, fontSize = 11.sp)) { append(room) }
+        }
+    }
+    val inline = images.mapKeys { "picture-${it.key}" }.mapValues { (_, bitmap) ->
+        androidx.compose.foundation.text.InlineTextContent(
+            androidx.compose.ui.text.Placeholder(1.3.em, 1.3.em, androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter),
+        ) {
+            androidx.compose.foundation.Image(bitmap, null, Modifier.fillMaxSize())
+        }
+    }
+    Text(
+        annotated,
+        color = ink,
+        fontSize = Tokens.FontSize.BODY_MOBILE.sp,
+        lineHeight = 22.sp,
+        inlineContent = inline,
+        modifier = Modifier.semantics { contentDescription = text },
+    )
 }

@@ -341,6 +341,26 @@ object Outgoing {
         FileToSend(jpeg, "image/jpeg", "photo.jpg", image.width.toUInt(), image.height.toUInt(), 0u, false, false, ByteArray(0), Blur.hash(image))
     }
 
+    /**
+     * A keyboard's sticker made ready (D-0323): a PNG or WebP up to 1 MiB goes as it is (an
+     * animated WebP stays animated); anything else is drawn into a PNG up to 512 px a side,
+     * smaller until it fits.
+     */
+    suspend fun sticker(data: ByteArray): ByteArray? = withContext(Dispatchers.Default) {
+        val png = data.size > 8 && data[0] == 0x89.toByte() && data[1] == 0x50.toByte() && data[2] == 0x4E.toByte() && data[3] == 0x47.toByte()
+        val webp = data.size > 12 && String(data, 0, 4, Charsets.US_ASCII) == "RIFF" && String(data, 8, 4, Charsets.US_ASCII) == "WEBP"
+        val limit = 1024 * 1024
+        if ((png || webp) && data.size <= limit) return@withContext data
+        var side = 512
+        while (side >= 64) {
+            val image = MediaCache.decode(data, side) ?: return@withContext null
+            val out = ByteArrayOutputStream().also { image.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            if (out.size <= limit) return@withContext out
+            side = side * 3 / 4
+        }
+        null
+    }
+
     /** A picked photo by its content uri. */
     suspend fun photo(c: Context, uri: Uri, hd: Boolean): FileToSend? {
         val data = withContext(Dispatchers.IO) { runCatching { c.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() } ?: return null

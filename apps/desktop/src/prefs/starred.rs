@@ -224,6 +224,7 @@ mod tests {
             body: MessageBody::Text {
                 text: format!("m{id}"),
                 link: None,
+                pictures: Vec::new(),
             },
             reply_to: None,
             reactions: Vec::new(),
@@ -266,11 +267,13 @@ mod tests {
         m.body = MessageBody::Text {
             text: "two\nlines  here".to_owned(),
             link: None,
+            pictures: Vec::new(),
         };
         assert_eq!(line(&m), "two lines here");
         m.body = MessageBody::Text {
             text: "  ".to_owned(),
             link: None,
+            pictures: Vec::new(),
         };
         assert_eq!(line(&m), "Message");
     }

@@ -611,7 +611,7 @@ impl Conversation {
                         "This message was deleted"
                     })
                     .into_any_element(),
-                MessageBody::Text { text, link } => {
+                MessageBody::Text { text, link, .. } => {
                     let (size, height) = if words::emoji_only(text) {
                         (32., 40.)
                     } else {

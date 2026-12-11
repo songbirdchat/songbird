@@ -567,7 +567,7 @@ private fun PackItemArt(p: PackInfo, i: PackItem?, size: Int, font: Int, art: Pa
  * session when "play sound stickers" is on.
  */
 @Composable
-fun StickerBubble(m: MessageEntry, emoji: String, art: String, modifier: Modifier = Modifier) {
+fun StickerBubble(m: MessageEntry, emoji: String, art: String, modifier: Modifier = Modifier, description: String = "") {
     val t = sb
     val context = LocalContext.current
     val isSound = art.lowercase().startsWith("audio/")
@@ -587,7 +587,7 @@ fun StickerBubble(m: MessageEntry, emoji: String, art: String, modifier: Modifie
     if (shown != null) {
         Image(
             shown, null,
-            modifier.padding(4.dp).size(160.dp).semantics { contentDescription = "Sticker $emoji" },
+            modifier.padding(4.dp).size(160.dp).semantics { contentDescription = if (description.isEmpty()) "Sticker $emoji" else "Sticker: $description" },
             contentScale = ContentScale.Fit,
         )
     } else {

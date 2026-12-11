@@ -266,6 +266,8 @@ pub enum MessageBody {
         link_url: Option<String>,
         link_title: String,
         link_description: String,
+        /// The pictures inside it (D-0323), in order: each over its description in `text`.
+        pictures: Vec<InlinePicture>,
     },
     /// A photo.
     Image {
@@ -338,15 +340,48 @@ pub enum MessageBody {
         live_running: bool,
     },
     /// A sticker; `art` is its artwork's media type (empty: none), the message's file 0.
+    /// `description` says what it shows (D-0323; empty when the sender gave none).
     Sticker {
         emoji: String,
         pack: Vec<u8>,
         art: String,
+        description: String,
     },
     /// A photo or video seen once.
     ViewOnce { photo: bool, opened: bool },
     /// Deleted for everyone.
     Deleted,
+}
+
+/// A picture inside a text (D-0323): a Genmoji or a keyboard's sticker among the words. It
+/// stands over its description, `len` UTF-16 code units of the text from `start` (the units
+/// Swift's `NSString` and Kotlin's `String` count), which shows until or unless it is drawn.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlinePicture {
+    /// Where its description starts, in UTF-16 code units.
+    pub start: u32,
+    /// Its description's length, in UTF-16 code units.
+    pub len: u32,
+    /// Its picture: the message's file number (`file(author, id, file)`).
+    pub file: u32,
+}
+
+impl InlinePicture {
+    /// `p`'s place in `text` counted in UTF-16 code units; `None` off a character boundary.
+    fn utf16(text: &str, p: core::InlinePicture) -> Option<Self> {
+        let units = |bytes: u32| -> Option<u32> {
+            let head = text.get(..usize::try_from(bytes).ok()?)?;
+            u32::try_from(head.encode_utf16().count()).ok()
+        };
+        let start = units(p.start)?;
+        let end = units(p.start.checked_add(p.len)?)?;
+        Some(Self {
+            start,
+            len: end - start,
+            file: p.file,
+        })
+    }
 }
 
 /// A poll's option and its votes.
@@ -390,16 +425,25 @@ impl From<core::MessageBody> for MessageBody {
     fn from(b: core::MessageBody) -> Self {
         use core::MessageBody as B;
         match b {
-            B::Text { text, link } => {
+            B::Text {
+                text,
+                link,
+                pictures,
+            } => {
                 let (link_url, link_title, link_description) = match link {
                     Some(l) => (Some(l.url), l.title, l.description),
                     None => (None, String::new(), String::new()),
                 };
+                let pictures = pictures
+                    .into_iter()
+                    .filter_map(|p| InlinePicture::utf16(&text, p))
+                    .collect();
                 Self::Text {
                     text,
                     link_url,
                     link_title,
                     link_description,
+                    pictures,
                 }
             }
             B::Image {
@@ -478,10 +522,16 @@ impl From<core::MessageBody> for MessageBody {
                 username,
             },
             place @ B::Location { .. } => Self::location(place),
-            B::Sticker { emoji, pack, art } => Self::Sticker {
+            B::Sticker {
+                emoji,
+                pack,
+                art,
+                description,
+            } => Self::Sticker {
                 emoji,
                 pack: pack.to_vec(),
                 art,
+                description,
             },
             B::ViewOnce { photo, opened } => Self::ViewOnce { photo, opened },
             B::Deleted => Self::Deleted,

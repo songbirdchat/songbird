@@ -254,16 +254,22 @@ struct MessageContent: View {
 
     @ViewBuilder private var content: some View {
         switch m.body {
-        case .text(let text, let linkUrl, let linkTitle, let linkDescription):
+        case .text(let text, let linkUrl, let linkTitle, let linkDescription, let pictures):
             VStack(alignment: .leading, spacing: 6) {
                 if let linkUrl, !linkUrl.isEmpty, !(linkTitle.isEmpty && linkDescription.isEmpty) {
                     LinkCard(url: linkUrl, title: linkTitle, description: linkDescription, ink: ink)
                         .padding(.horizontal, 4)
                         .padding(.top, 4)
                 }
-                RichText(text: text, ink: ink, big: isEmojiOnly(text))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9.5)
+                Group {
+                    if pictures.isEmpty {
+                        RichText(text: text, ink: ink, big: isEmojiOnly(text))
+                    } else {
+                        PictureText(m: m, text: text, pictures: pictures, ink: ink)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9.5)
             }
         case .image(let caption, let name, let width, let height, let gif, let blurhash):
             VStack(alignment: .leading, spacing: 0) {
@@ -301,8 +307,8 @@ struct MessageContent: View {
             } else {
                 LocationCard(label: label, address: address, lat: lat, lon: lon, ink: ink).padding(12)
             }
-        case .sticker(let emoji, _, let art):
-            StickerBubble(m: m, emoji: emoji, art: art)
+        case .sticker(let emoji, _, let art, let description):
+            StickerBubble(m: m, emoji: emoji, art: art, description: description)
                 .popIn(Times.nowMs &- m.storedMs < 8_000)
         case .viewOnce(let photo, let opened):
             ViewOnceCard(m: m, photo: photo, opened: opened, ink: ink).padding(.horizontal, 12).padding(.vertical, 10)
@@ -365,7 +371,10 @@ struct RichText: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var attributed: AttributedString {
+    private var attributed: AttributedString { Self.attributed(text, big: big) }
+
+    /// `text` as a message shows it: emphasis, links and mentions.
+    static func attributed(_ text: String, big: Bool) -> AttributedString {
         let size = Tokens.FontSize.bodyMobile
         var a = AttributedString()
         for run in Self.emphasis(text) {
@@ -860,7 +869,7 @@ struct ReceiptMark: View {
 enum Resend {
     static func message(_ m: MessageEntry) async {
         switch m.body {
-        case .text(let text, _, _, _):
+        case .text(let text, _, _, _, _):
             let ok = await AppModel.shared.run {
                 _ = try await $0.sendText(chat: m.chat, text: text, replyAuthor: m.replyAuthor, replyId: m.replyId)
                 try await $0.deleteForMe(author: m.author, id: m.id)
