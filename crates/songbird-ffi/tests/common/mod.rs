@@ -203,6 +203,12 @@ fn dev_tls(dir: &Path) -> (Vec<u8>, String, String) {
 /// The servers; with `tls`, the api and delivery serve TLS under a development CA, which the
 /// endpoint carries (D-0221).
 pub async fn servers_with(tls: bool) -> Option<Servers> {
+    servers_polling(tls, 500).await
+}
+
+/// The servers, with delivery's copy of the directory following the registry only every
+/// `poll_ms` (the slowest allowed is 10 s): a profile published just now isn't in it yet.
+pub async fn servers_polling(tls: bool, poll_ms: u64) -> Option<Servers> {
     let surreal = env("SONGBIRD_TEST_SURREALDB")?;
     let surreal_user = env("SONGBIRD_TEST_SURREALDB_USER").unwrap_or_else(|| "root".into());
     let surreal_pass = env("SONGBIRD_TEST_SURREALDB_PASS")?;
@@ -416,7 +422,7 @@ secret = {{ file = "{requests}" }}
 addr = "{hot}"
 pass = {{ env = "SB_TEST_VALKEY_HOT_PASS" }}
 [delivery.registry]
-poll_ms = 500
+poll_ms = {poll_ms}
 [delivery.registry.surrealdb]
 addr = "{surreal}"
 host = "localhost"
