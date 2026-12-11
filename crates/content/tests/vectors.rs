@@ -184,7 +184,7 @@ fn vectors() -> Vec<(&'static str, Content)> {
                     pack_key: b(0x06, 32),
                     sticker_id: 7,
                     emoji: "\u{1F426}".into(),
-                    data: None,
+                    ..StickerRef::default()
                 }),
                 previews: vec![LinkPreview {
                     url: "https://example.org".into(),

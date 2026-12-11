@@ -81,6 +81,9 @@ pub fn body(
     let l = look(window, cx);
     let ink = ink(message, l);
     Some(match &message.body {
+        MessageBody::Text { text, pictures, .. } if !pictures.is_empty() => {
+            with_pictures(message, text, pictures, ink, cx)
+        }
         MessageBody::Text { .. } | MessageBody::Deleted => return None,
         MessageBody::Image { .. } | MessageBody::Video { .. }
             if message.album.is_some_and(|a| a.count >= ALBUM_GRID) =>
@@ -111,7 +114,12 @@ pub fn body(
             waveform,
         } => super::voice::body(message, *secs, *played, waveform, l, cx),
         MessageBody::File { name, size, mime } => file_card(message, name, *size, mime, ink, l, cx),
-        MessageBody::Sticker { emoji, art, .. } => sticker(message, emoji, art, l, cx),
+        MessageBody::Sticker {
+            emoji,
+            art,
+            description,
+            ..
+        } => sticker(message, emoji, art, description, l, cx),
         MessageBody::ViewOnce { photo, opened } => view_once(message, *photo, *opened, ink, l, cx),
         MessageBody::Poll { .. }
         | MessageBody::Event { .. }
@@ -843,10 +851,22 @@ fn file_card(
 
 /// A sticker (MSG-38): its pack artwork, or its emoji drawn large. A sound sticker has a
 /// speaker button, and plays by itself once a session when "Play sound stickers" is on.
-fn sticker(message: &MessageItem, emoji: &str, art: &str, l: Look, cx: &mut App) -> AnyElement {
+fn sticker(
+    message: &MessageItem,
+    emoji: &str,
+    art: &str,
+    description: &str,
+    l: Look,
+    cx: &mut App,
+) -> AnyElement {
     let file = FileRef::of(message);
     let hexed = hex(&message.id);
-    let spoken = SharedString::from(format!("Sticker {emoji}"));
+    // A sticker made on a phone has no emoji, only what it shows (D-0323).
+    let spoken = SharedString::from(if description.is_empty() {
+        format!("Sticker {emoji}")
+    } else {
+        format!("Sticker: {description}")
+    });
     if art.starts_with("image/") {
         let shown = store(cx).update(cx, |s, cx| {
             if !message.downloaded {
@@ -901,6 +921,80 @@ fn sticker(message: &MessageItem, emoji: &str, art: &str, l: Look, cx: &mut App)
             .on_click(move |_, _, cx| play_sound(file, cx)),
         )
         .into_any_element()
+}
+
+/// A text with pictures inside it (D-0323): its words and pictures flow in one wrapping row,
+/// each picture a line high where its description stands, the description until it arrives;
+/// read aloud as the words.
+fn with_pictures(
+    message: &MessageItem,
+    words: &str,
+    pictures: &[songbird_session::InlinePicture],
+    ink: dt::Rgba,
+    cx: &mut App,
+) -> AnyElement {
+    let size = dt::font::BODY_DESKTOP;
+    let mut row = div()
+        .id(SharedString::from(format!("pictures-{}", hex(&message.id))))
+        .role(Role::Group)
+        .aria_label(SharedString::from(words.to_owned()))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .max_w(px(420.))
+        .gap_y(px(2.));
+    let push_words = |row: Stateful<Div>, s: &str| -> Stateful<Div> {
+        let mut row = row;
+        // Each word its own piece, so the row wraps between words; a space keeps its width.
+        for (i, word) in s.split(' ').enumerate() {
+            let piece = if i == 0 {
+                word.to_owned()
+            } else {
+                format!("\u{a0}{word}")
+            };
+            if !piece.is_empty() {
+                row = row.child(text(piece, size, 20., ink));
+            }
+        }
+        row
+    };
+    let mut at = 0usize;
+    for p in pictures {
+        let (Ok(start), Ok(end)) = (
+            usize::try_from(p.start),
+            usize::try_from(p.start.saturating_add(p.len)),
+        ) else {
+            continue;
+        };
+        let (Some(before), Some(description)) = (words.get(at..start), words.get(start..end))
+        else {
+            continue;
+        };
+        row = push_words(row, before);
+        let shown = store(cx).update(cx, |s, cx| {
+            s.fetch(
+                FileRef {
+                    author: message.author,
+                    id: message.id,
+                    idx: p.file,
+                },
+                false,
+                cx,
+            );
+            s.picture(message, p.file, false, cx)
+        });
+        row = match shown {
+            Shown::Ready(pic) => row.child(
+                img(source(&pic))
+                    .size(px(size * 1.3))
+                    .object_fit(ObjectFit::Contain),
+            ),
+            _ => push_words(row, description),
+        };
+        at = end;
+    }
+    row = push_words(row, words.get(at..).unwrap_or_default());
+    row.into_any_element()
 }
 
 /// Plays a sound sticker's sound.

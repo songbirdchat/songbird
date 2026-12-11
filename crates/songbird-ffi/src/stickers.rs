@@ -10,6 +10,22 @@ use songbird_session as core;
 
 use crate::{CoreFailure, SongbirdCore, id16};
 
+/// A picture inside a text, to send (D-0323).
+#[data]
+#[derive(Clone, PartialEq, Eq)]
+pub struct PictureToSend {
+    /// A PNG or WebP, up to 256 KiB.
+    pub bytes: Vec<u8>,
+    /// What it shows (a Genmoji's own words): the text where it can't be drawn.
+    pub description: String,
+}
+
+impl std::fmt::Debug for PictureToSend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PictureToSend { .. }")
+    }
+}
+
 /// How far a pack's install has got: objects fetched and checked, of `total`.
 #[data]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -173,6 +189,55 @@ impl SongbirdCore {
         let pack = id16(&pack, "the pack")?;
         self.on_core(|core| async move { core.move_pack(pack, up).await })
             .await
+    }
+
+    /// Sends a text with pictures inside it (D-0323): a keyboard's Genmoji or stickers among
+    /// the words. `text` has U+FFFC where each picture sits, `pictures` are those pictures in
+    /// order (each a PNG or WebP up to 256 KiB, with its description); replying to a message
+    /// when `reply_author` and `reply_id` are set. Returns the message's id.
+    pub async fn send_text_with_pictures(
+        &self,
+        chat: Vec<u8>,
+        text: String,
+        pictures: Vec<PictureToSend>,
+        reply_author: Option<Vec<u8>>,
+        reply_id: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, CoreFailure> {
+        let chat = id16(&chat, "the chat")?;
+        let reply = match (reply_author, reply_id) {
+            (Some(a), Some(i)) => Some((id16(&a, "the author")?, id16(&i, "the message")?)),
+            _ => None,
+        };
+        let pictures = pictures
+            .into_iter()
+            .map(|p| core::OutgoingPicture {
+                bytes: p.bytes,
+                description: p.description,
+            })
+            .collect();
+        self.on_core(move |core| async move {
+            core.send_text_with_pictures(chat, text, pictures, reply)
+                .await
+        })
+        .await
+        .map(|id| id.to_vec())
+    }
+
+    /// Sends a sticker made on this device (D-0323): a keyboard's sticker made from a photo, a
+    /// Genmoji alone, or a keyboard's image on Android. `bytes` is a PNG or WebP up to 1 MiB;
+    /// `description` says what it shows. Returns the message's id.
+    pub async fn send_own_sticker(
+        &self,
+        chat: Vec<u8>,
+        bytes: Vec<u8>,
+        description: String,
+    ) -> Result<Vec<u8>, CoreFailure> {
+        let chat = id16(&chat, "the chat")?;
+        self.on_core(
+            move |core| async move { core.send_own_sticker(chat, bytes, description).await },
+        )
+        .await
+        .map(|id| id.to_vec())
     }
 
     /// Sends a sticker: the built-in pack's `object`-th (`pack` `None`), or an installed
