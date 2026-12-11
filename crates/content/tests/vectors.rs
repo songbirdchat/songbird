@@ -19,12 +19,12 @@ use songbird_content::schema::{
     AttachmentPointer, BlockListSync, CallAnswer, CallEvent, CallHangup, CallHistorySync,
     CallLinkGrant, CallLive, CallMessage, CallOffer, CallSenderKey, ChatPolicy, ChatRef, ChatState,
     ChatStateSync, ContactCard, Content, DataMessage, Delete, DeviceNameSync, Edit, EventCreate,
-    GroupUpdate, LinkPreview, LiveLocation, LocationPin, Message, MessageRef, Nudge, Pin,
-    Plaintext, PollClose, PollCreate, PollVote, Quote, ReadMark, ReadSync, ReceiptMessage,
-    RequestResponse, Rsvp, SentTranscript, SettingsSync, Span, StarredSync, StickerRef,
-    SyncMessage, Text, TimerChange, TypingMessage, VoteHead, call_event, call_hangup, call_message,
-    content::Body, data_message::Kind, group_update, receipt_message, request_response, rsvp, span,
-    sync_message,
+    GroupUpdate, HistoryTransfer, LinkPreview, LiveLocation, LocationPin, Message, MessageRef,
+    Nudge, Pin, Plaintext, PollClose, PollCreate, PollVote, Quote, ReadMark, ReadSync,
+    ReceiptMessage, RequestResponse, Rsvp, SentTranscript, SettingsSync, Span, StarredSync,
+    StickerRef, SyncMessage, Text, TimerChange, TypingMessage, VoteHead, call_event, call_hangup,
+    call_message, content::Body, data_message::Kind, group_update, receipt_message,
+    request_response, rsvp, span, sync_message,
 };
 
 fn b(byte: u8, n: usize) -> Vec<u8> {
@@ -531,6 +531,22 @@ fn vectors() -> Vec<(&'static str, Content)> {
             "sync_device_name",
             sync(sync_message::Kind::DeviceName(DeviceNameSync {
                 name: "Radu's ThinkPad".into(),
+            })),
+        ),
+        (
+            "sync_history_transfer",
+            sync(sync_message::Kind::History(HistoryTransfer {
+                device: b(0x0d, 16),
+                archive: Some(AttachmentPointer {
+                    object_id: b(0x44, 32),
+                    key: b(0x55, 64),
+                    digest: b(0x66, 32),
+                    size: 1_048_576,
+                    content_type: "application/vnd.songbird.history".into(),
+                    ..AttachmentPointer::default()
+                }),
+                secret: b(0x42, 32),
+                messages: 1200,
             })),
         ),
         (

@@ -60,7 +60,13 @@ pub fn menu(chat: [u8; 16], at: Point<Pixels>, window: &mut Window, cx: &mut App
         })
         .icon(Icon::Calendar),
         overlay::item("Sticker", move |window, cx| {
-            super::picker::open(chat, Point::default(), window, cx)
+            super::picker::open(
+                chat,
+                super::picker::Tab::Stickers,
+                Point::default(),
+                window,
+                cx,
+            )
         })
         .icon(Icon::Sticker),
     ];

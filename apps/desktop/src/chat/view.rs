@@ -34,6 +34,8 @@ pub(super) const WINDOW: u32 = 120;
 pub(super) const PAGE: u32 = 60;
 /// How many a read brings while looking for one message far back.
 const SEEK_PAGE: u32 = 300;
+/// How long after a failed read of older messages before scrolling up tries again.
+const OLDER_AGAIN: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The calls of `chat` in the call history.
 fn calls_of(chat: [u8; 16], history: Vec<CallRecord>) -> Vec<CallRecord> {
@@ -179,13 +181,19 @@ pub struct Conversation {
     /// A read of older messages came back short: there are none before these.
     exhausted: bool,
     pub(super) loading_older: bool,
-    older_failed: bool,
+    /// When reading older messages last failed: tried again a moment later, not on every
+    /// frame, and never given up for good.
+    older_failed: Option<std::time::Instant>,
 
     /// How many were unread when the chat opened, until the divider is placed.
     unread_wait: u32,
     pub(super) unread: Option<Name>,
     /// Messages that arrived while the list wasn't at its end.
     pub(super) unseen: u32,
+    /// Messages arrived while nobody was looking (the window behind another app, the list
+    /// scrolled back, the app locked or a page over the chat): they're marked read, and their
+    /// read receipts go, once the person can see them.
+    read_pending: bool,
 
     pub(super) names: HashMap<[u8; 16], String>,
     pub(super) usernames: HashMap<[u8; 16], String>,
@@ -209,6 +217,9 @@ pub struct Conversation {
     /// Counts the composer's changes, so a timer knows whether they are still the last.
     pub(super) written_turn: u64,
     pub(super) typing_sent: bool,
+    /// When "started" was last sent: said again while the typing goes on, so the others
+    /// don't stop showing it 15 seconds in.
+    pub(super) typing_said: Option<std::time::Instant>,
     /// The mention being written: where its `@` is, and the choice lit.
     pub(super) mention: Option<(usize, usize)>,
 
@@ -293,6 +304,14 @@ impl Conversation {
                 }
             }),
             cx.on_release(|this, cx| this.closed(cx)),
+            // Coming to the front, or the app unlocking, may show messages that came meanwhile.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            {
+                let weak = cx.entity().downgrade();
+                crate::lock::observe(cx, move |cx| {
+                    let _gone = weak.update(cx, |_, cx| cx.notify());
+                })
+            },
         ];
         let core = core(cx);
         follow(cx, core.conversation().changes(), |this, open: Open, cx| {
@@ -343,10 +362,11 @@ impl Conversation {
             paged: false,
             exhausted: false,
             loading_older: false,
-            older_failed: false,
+            older_failed: None,
             unread_wait,
             unread: None,
             unseen: 0,
+            read_pending: false,
             names: HashMap::new(),
             usernames: HashMap::new(),
             group: None,
@@ -362,6 +382,7 @@ impl Conversation {
             turn: 0,
             written_turn: 0,
             typing_sent: false,
+            typing_said: None,
             mention: None,
             selecting: false,
             selected: Vec::new(),
@@ -611,12 +632,7 @@ impl Conversation {
             if !self.list.is_following_tail() {
                 self.unseen += u32::try_from(incoming).unwrap_or(1);
             }
-            let chat = self.chat;
-            attempt(
-                cx,
-                "Couldn't mark the chat as read",
-                move |core| async move { core.mark_read(chat).await },
-            );
+            self.read_pending = true;
         }
         if mine {
             self.unread = None;
@@ -651,6 +667,18 @@ impl Conversation {
         if let Some(target) = self.seeking {
             self.reveal_message(target, cx);
         }
+    }
+
+    /// Whether the person can see this chat's newest messages: its window is in front, the
+    /// list is at its end, the app isn't locked and no page covers the conversation. Only then
+    /// are new messages marked read (iOS marks read only while the end of the list shows and
+    /// the app is active).
+    fn looking(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        window.is_window_active()
+            && self.list.is_following_tail()
+            && !crate::lock::is_locked(cx)
+            && (self.standalone
+                || !nav::conversation_covered(f32::from(window.viewport_size().width), cx))
     }
 
     /// Lays the rows out again and tells the list what changed.
@@ -695,7 +723,10 @@ impl Conversation {
 
     /// Reads the page before the oldest message shown.
     pub(super) fn load_older(&mut self, limit: u32, cx: &mut Context<Self>) {
-        if self.loading_older || self.older_failed || self.whole() {
+        let resting = self
+            .older_failed
+            .is_some_and(|at| at.elapsed() < OLDER_AGAIN);
+        if self.loading_older || resting || self.whole() {
             return;
         }
         let Some(before) = self.items.first().map(|m| m.sent_ms) else {
@@ -710,6 +741,7 @@ impl Conversation {
                 this.loading_older = false;
                 match page {
                     Ok(page) => {
+                        this.older_failed = None;
                         if page.len() < usize::try_from(limit).unwrap_or(usize::MAX) {
                             this.exhausted = true;
                         }
@@ -732,7 +764,7 @@ impl Conversation {
                     }
                     Err(e) => {
                         log::warn!("reading older messages failed: {e}");
-                        this.older_failed = true;
+                        this.older_failed = Some(std::time::Instant::now());
                         this.seeking = None;
                         cx.notify();
                     }
@@ -985,7 +1017,8 @@ impl Conversation {
             self.turn += 1;
             let turn = self.turn;
             self.typing.push((who, turn));
-            self.later(Duration::from_secs(8), cx, move |this, cx| {
+            // PROTOCOL §5.7: "typing" shows until 15 seconds after the last "started".
+            self.later(Duration::from_secs(15), cx, move |this, cx| {
                 let before = this.typing.len();
                 this.typing.retain(|entry| *entry != (who, turn));
                 if this.typing.len() != before {
@@ -1049,9 +1082,17 @@ impl Conversation {
             self.seeking = Some(target);
             return;
         }
-        if self.whole() || self.older_failed {
+        if self.whole() {
             self.seeking = None;
             toast::show("That message is no longer in this chat.", cx);
+            return;
+        }
+        if self
+            .older_failed
+            .is_some_and(|at| at.elapsed() < OLDER_AGAIN)
+        {
+            self.seeking = None;
+            toast::show("Couldn't read older messages. Try again in a moment.", cx);
             return;
         }
         if self.seeking == Some(target) {
@@ -1226,6 +1267,15 @@ impl Render for Conversation {
         }
         if self.list.is_following_tail() {
             self.unseen = 0;
+        }
+        if self.read_pending && self.looking(window, cx) {
+            self.read_pending = false;
+            let chat = self.chat;
+            attempt(
+                cx,
+                "Couldn't mark the chat as read",
+                move |core| async move { core.mark_read(chat).await },
+            );
         }
         let Some(chat) = self.chat_item(cx).cloned() else {
             return div()

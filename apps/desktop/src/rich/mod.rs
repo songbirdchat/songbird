@@ -8,14 +8,22 @@ use gpui_kit::{AnyElement, App, Window};
 use songbird_session::MessageItem;
 
 /// The body of a message that isn't plain text, as its bubble shows it; `None` for a text
-/// message (the conversation draws those itself).
+/// message (the conversation draws those itself). `around` is the conversation's messages, where
+/// an album's other items are found (the window's own: a pop-out's, or an older page).
 pub fn body(
     chat: [u8; 16],
     message: &MessageItem,
+    around: &[MessageItem],
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    bubbles::body(chat, message, window, cx)
+    bubbles::body(chat, message, around, window, cx)
+}
+
+/// The messages `message` stands for: an album's every item (in album order) when it is an
+/// album's first, else itself. Menus and selections act on all of them, as the phones do.
+pub fn members(message: &MessageItem, around: &[MessageItem]) -> Vec<MessageItem> {
+    bubbles::members(message, around)
 }
 
 /// Opens the attach menu for `chat` at the composer's attach button.
@@ -38,14 +46,15 @@ pub fn write_pasted(images: &[(&'static str, &[u8])]) -> Vec<std::path::PathBuf>
     files::write_pasted(images)
 }
 
-/// Opens the sticker, GIF and emoji picker for `chat` at the composer's button.
+/// Opens the sticker, GIF and emoji picker for `chat` at the composer's Emoji button, on
+/// its Emoji tab.
 pub fn picker(
     chat: [u8; 16],
     at: gpui_kit::Point<gpui_kit::Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    picker::open(chat, at, window, cx);
+    picker::open(chat, picker::Tab::Emoji, at, window, cx);
 }
 
 /// The voice recorder's bar, which takes the composer's place while it records; `None` when

@@ -43,6 +43,11 @@ pub fn play_tone(name: &str) -> bool {
     sound::play(name)
 }
 
+/// The file the tone `name` is carried in, for the system to play; `None` for no sound.
+pub fn tone_file(name: &str) -> Option<String> {
+    sound::file(name)
+}
+
 /// Stops the tone [`play_tone`] started.
 pub fn stop_tone() {
     sound::stop();

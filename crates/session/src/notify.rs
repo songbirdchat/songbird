@@ -61,12 +61,19 @@ pub(crate) enum Event {
 
 /// What the rules need to know of the chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts a notice follows"
+)]
 pub(crate) struct ChatFacts {
     pub(crate) id: [u8; 16],
     pub(crate) group: bool,
     pub(crate) title: String,
     pub(crate) muted: bool,
     pub(crate) locked: bool,
+    /// Archived, and kept archived when a message comes (`keep_archived`): such a chat is
+    /// out of sight on purpose, so its messages don't call for attention either.
+    pub(crate) archived: bool,
 }
 
 /// Whether and what to notify for `event` in `chat`; `reading`: the app is in front with this
@@ -84,7 +91,7 @@ pub(crate) fn decide(
             } else {
                 s.notify_messages
             };
-            if !on || chat.muted || reading {
+            if !on || chat.muted || chat.archived || reading {
                 return None;
             }
             let body = if chat.group {
@@ -100,7 +107,7 @@ pub(crate) fn decide(
             } else {
                 s.reactions_messages
             };
-            if !on || chat.muted || reading {
+            if !on || chat.muted || chat.archived || reading {
                 return None;
             }
             (
@@ -162,6 +169,7 @@ impl Focus {
 fn facts(
     m: &Messenger,
     records_muted: bool,
+    archived: bool,
     chat: &[u8; 16],
     sender: &[u8; 16],
 ) -> Option<(ChatFacts, String)> {
@@ -185,6 +193,7 @@ fn facts(
             title,
             muted: records_muted,
             locked: locked.contains(&wire::hex(chat)),
+            archived,
         },
         profile::display_name(&names, sender),
     ))
@@ -276,11 +285,11 @@ async fn notice(
     if quiet {
         return None;
     }
-    let muted = chats::states(records)
-        .get(&chat)
-        .is_some_and(|s| s.muted_at(chats::now_ms()));
+    let state = chats::states(records).remove(&chat).unwrap_or_default();
+    let muted = state.muted_at(chats::now_ms());
+    let archived = state.archived && views.settings.get().keep_archived;
     let (facts, name) = actor
-        .with(move |m| facts(m, muted, &chat, &sender))
+        .with(move |m| facts(m, muted, archived, &chat, &sender))
         .await
         .ok()
         .flatten()?;
@@ -299,12 +308,16 @@ async fn notice(
     decide(&event, &facts, &views.settings.get(), reading)
 }
 
-/// The badge: unread messages in chats that aren't muted or archived.
+/// The badge: unread messages in the chats the list shows at once — not muted, archived,
+/// locked (hidden behind the lock), message requests (strangers don't get to raise the
+/// count) or channels. A chat marked unread counts one when nothing in it is.
 #[must_use]
 pub(crate) fn badge(list: &[chats::ChatItem]) -> u32 {
     list.iter()
-        .filter(|c| !c.muted && !c.state.archived && c.kind != ChatKind::Channel)
-        .map(|c| c.unread)
+        .filter(|c| {
+            !c.muted && !c.state.archived && !c.locked && !c.request && c.kind != ChatKind::Channel
+        })
+        .map(|c| c.unread.max(u32::from(c.state.marked_unread)))
         .sum()
 }
 
@@ -338,6 +351,7 @@ mod tests {
             title: "Ana".into(),
             muted,
             locked: false,
+            archived: false,
         }
     }
 
@@ -455,5 +469,61 @@ mod tests {
         };
         let n = decide(&msg("secret"), &locked, &Settings::default(), false).unwrap();
         assert_eq!(n.body, "New message");
+    }
+
+    #[test]
+    fn a_kept_archived_chat_stays_quiet_but_its_calls_ring() {
+        let archived = ChatFacts {
+            archived: true,
+            ..chat(false, false)
+        };
+        let s = Settings::default();
+        assert!(decide(&msg("hi"), &archived, &s, false).is_none());
+        let r = Event::Reaction {
+            sender: "Ben".into(),
+            emoji: "👍".into(),
+        };
+        assert!(decide(&r, &archived, &s, false).is_none());
+        assert!(decide(&Event::Call { video: false }, &archived, &s, false).is_some());
+    }
+
+    fn item(unread: u32) -> chats::ChatItem {
+        chats::ChatItem {
+            id: [1; 16],
+            kind: ChatKind::Direct,
+            title: "Ana".into(),
+            last_ms: 0,
+            preview: String::new(),
+            last_mine: false,
+            last_status: None,
+            unread,
+            request: false,
+            blocked: false,
+            state: chats::ChatState::default(),
+            muted: false,
+            locked: false,
+            draft: String::new(),
+            timer_secs: 0,
+            verified: false,
+            mentions: 0,
+            last_author: String::new(),
+            last_voice: false,
+        }
+    }
+
+    #[test]
+    fn the_badge_counts_only_what_the_list_shows_at_once() {
+        let mut marked = item(0);
+        marked.state.marked_unread = true;
+        let mut locked = item(4);
+        locked.locked = true;
+        let mut request = item(5);
+        request.request = true;
+        let mut archived = item(6);
+        archived.state.archived = true;
+        let mut muted = item(7);
+        muted.muted = true;
+        let list = [item(2), marked, locked, request, archived, muted, item(0)];
+        assert_eq!(badge(&list), 3);
     }
 }

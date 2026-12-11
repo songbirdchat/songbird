@@ -45,7 +45,7 @@ const PAUSE: Duration = Duration::from_millis(350);
 const MAX_FOUND: usize = 240;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub(super) enum Tab {
     Stickers,
     Gifs,
     Emoji,
@@ -75,8 +75,20 @@ struct Picker {
     group: emojis::Group,
 }
 
-/// Opens the picker for `chat`. It is a sheet, so it doesn't hang from the button at `_at`.
-pub fn open(chat: [u8; 16], _at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+/// Opens the picker for `chat` on `first` (Emoji only where the conversation takes it). It
+/// is a sheet, so it doesn't hang from the button at `_at`.
+pub(super) fn open(
+    chat: [u8; 16],
+    first: Tab,
+    _at: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let first = if tabs(cx).contains(&first) {
+        first
+    } else {
+        Tab::Stickers
+    };
     let view = cx.new(|cx| {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search GIFs"));
         cx.subscribe_in(
@@ -102,7 +114,7 @@ pub fn open(chat: [u8; 16], _at: Point<Pixels>, window: &mut Window, cx: &mut Ap
         .detach();
         let mut this = Picker {
             chat,
-            tab: Tab::Stickers,
+            tab: first,
             packs: None,
             query,
             asked: 0,
@@ -113,9 +125,18 @@ pub fn open(chat: [u8; 16], _at: Point<Pixels>, window: &mut Window, cx: &mut Ap
             group: emojis::Group::SmileysAndEmotion,
         };
         this.load_packs(cx);
+        // A search's stills are many and seen once: they go with the picker.
+        cx.on_release(|this: &mut Picker, cx| {
+            for (_, still) in this.stills.drain() {
+                if let Some(still) = still {
+                    crate::core::model::release_image(still, cx);
+                }
+            }
+        })
+        .detach();
         this
     });
-    overlay::sheet_wide("Stickers", view.into(), SHEET_W, window, cx);
+    overlay::sheet_wide(tab_label(first), view.into(), SHEET_W, window, cx);
 }
 
 /// The tabs there are: Emoji only where the conversation takes them.

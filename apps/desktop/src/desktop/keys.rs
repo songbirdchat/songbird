@@ -2,7 +2,7 @@
 //! where `mod` is ⌘ on macOS and Ctrl elsewhere, and `ctrl` is the real Control key on every
 //! system), so the cheat sheet, the palette and the menus print the same keys the app binds.
 //!
-//!, the platform wins: on macOS and Windows no key of NSH's table is one the system
+//! the platform wins: on macOS and Windows no key of NSH's table is one the system
 //! keeps. On Linux Ctrl+Shift+U is the input method's Unicode entry (IBus, GTK), so Mark as
 //! read is Ctrl+Shift+R there. The keys every system keeps for itself are bound to what the
 //! system means by them, never to anything else: ⌘Q, ⌘H, ⌥⌘H, ⌘W, ⌘M and ⌃⌘F on macOS, F11
@@ -18,6 +18,9 @@ actions!(
         NewChat,
         NewGroup,
         MarkRead,
+        ArchiveChat,
+        MuteChat,
+        DeleteChat,
         NextChat,
         PreviousChat,
         ShowChats,
@@ -52,8 +55,14 @@ pub enum Command {
     NewChat,
     /// Opens New group.
     NewGroup,
-    /// Marks the open chat read, or every chat when none is open.
+    /// Marks the chat in front read, or unread when nothing in it is.
     MarkRead,
+    /// Archives the chat in front, or brings it back from the archive.
+    Archive,
+    /// Mutes the chat in front, or unmutes it.
+    Mute,
+    /// Asks to delete the chat in front.
+    Delete,
     /// Opens the next chat of the inbox.
     NextChat,
     /// Opens the chat before.
@@ -147,7 +156,7 @@ const fn shown(label: &'static str, keys: &'static [&'static str], group: Group)
 }
 
 /// Every shortcut, in the cheat sheet's order.
-pub const SHORTCUTS: [Shortcut; 15] = [
+pub const SHORTCUTS: [Shortcut; 19] = [
     bound(
         "Jump to a chat, person or setting",
         &["mod+k"],
@@ -162,10 +171,24 @@ pub const SHORTCUTS: [Shortcut; 15] = [
     ),
     bound("New chat", &["mod+n"], Group::Chats, Command::NewChat),
     bound(
-        "Mark as read",
+        "New group",
+        &["mod+shift+n"],
+        Group::Chats,
+        Command::NewGroup,
+    ),
+    bound(
+        "Mark as read or unread",
         &[MARK_READ],
         Group::Chats,
         Command::MarkRead,
+    ),
+    bound("Archive chat", &["mod+e"], Group::Chats, Command::Archive),
+    bound("Mute chat", &["mod+shift+m"], Group::Chats, Command::Mute),
+    bound(
+        "Delete chat",
+        &["mod+backspace"],
+        Group::Chats,
+        Command::Delete,
     ),
     shown("Send a message", &["enter"], Group::Chats),
     shown("New line in a message", &["shift+enter"], Group::Chats),
@@ -230,6 +253,9 @@ fn binding(keys: &'static str, command: Command, context: Option<&str>) -> KeyBi
         Command::NewChat => KeyBinding::new(keys, NewChat, context),
         Command::NewGroup => KeyBinding::new(keys, NewGroup, context),
         Command::MarkRead => KeyBinding::new(keys, MarkRead, context),
+        Command::Archive => KeyBinding::new(keys, ArchiveChat, context),
+        Command::Mute => KeyBinding::new(keys, MuteChat, context),
+        Command::Delete => KeyBinding::new(keys, DeleteChat, context),
         Command::NextChat => KeyBinding::new(keys, NextChat, context),
         Command::PreviousChat => KeyBinding::new(keys, PreviousChat, context),
         Command::Chats => KeyBinding::new(keys, ShowChats, context),
@@ -253,6 +279,10 @@ pub fn bind(cx: &mut App) {
             let Some(command) = shortcut.command else {
                 continue;
             };
+            // In a text field ⌘⌫ deletes to the line's start: the field keeps it.
+            if context.is_some() && command == Command::Delete {
+                continue;
+            }
             for keys in shortcut.keys {
                 // A binding keeps its keys for as long as the app runs.
                 let keys: &'static str = Box::leak(keystroke(keys).into_boxed_str());

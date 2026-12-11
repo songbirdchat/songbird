@@ -112,6 +112,13 @@ impl Voice {
     }
 }
 
+/// The file the tone `name` is carried in, as the macOS bundle's resources hold it
+/// ("Dawn chorus" is `dawn_chorus.wav`): the system plays it as a notification's sound.
+#[must_use]
+pub fn file(name: &str) -> Option<String> {
+    has(name).then(|| format!("{}.wav", name.to_lowercase().replace(' ', "_")))
+}
+
 /// Whether the settings' tone `name` has a sound (`None` has none).
 #[must_use]
 pub fn has(name: &str) -> bool {
@@ -198,6 +205,20 @@ pub fn stop() {
 mod tests {
     use super::*;
     use songbird_session::{MESSAGE_TONES, RINGTONES};
+
+    #[test]
+    fn every_tone_names_the_file_the_bundle_carries() {
+        let sounds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sounds");
+        for (name, wav) in TONES {
+            let file = file(name).unwrap();
+            assert_eq!(
+                std::fs::read(sounds.join(&file)).unwrap(),
+                wav,
+                "{name}: {file}"
+            );
+        }
+        assert_eq!(file("None"), None);
+    }
 
     #[test]
     fn every_tone_in_the_settings_has_a_sound_that_reads() {
