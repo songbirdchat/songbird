@@ -27,15 +27,15 @@ filter = "info"
 # secret = { file = "/path/to/token-secret.hex" }                  # the same as api's [api.tokens]
 # keys = [1]
 # [[billing.products]]
-# id = "chat.songbird.plus.monthly"
-# plan = "plus"
+# id = "plus.monthly"                                             # the apps' IDs (D-0178): plus.monthly,
+# plan = "plus"                                                    # plus.yearly, family.monthly, family.yearly
 # [[billing.products]]
-# id = "chat.songbird.family.monthly"
+# id = "family.monthly"
 # plan = "family"
 # [billing.apple]
 # bundle_id = "chat.songbird.app"
 # root_ca = "/path/to/AppleRootCA-G3.cer"                          # DER, from apple.com/certificateauthority
-# [billing.apple.api]
+# [billing.apple.api]                                              # base_url follows environment when unset
 # base_url = "https://api.storekit-sandbox.itunes.apple.com"
 # issuer_id = "<App Store Connect issuer ID>"
 # key_id = "<In-App Purchase key ID>"

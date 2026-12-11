@@ -7,6 +7,8 @@
 # and never leave it. Push providers' credentials are the exception, sent only when given:
 #   SONGBIRD_APNS_KEY=<.p8> SONGBIRD_APNS_KEY_ID=… SONGBIRD_APNS_TEAM_ID=… [SONGBIRD_APNS_BUNDLE_ID=chat.songbird.app]
 #   [SONGBIRD_APNS_SANDBOX=true]   SONGBIRD_FCM_SERVICE_ACCOUNT=<.json>
+# and the App Store Server API's In-App Purchase key, for billing alone (optional, D-0321):
+#   SONGBIRD_APPLE_IAP_KEY=<SubscriptionKey_….p8> SONGBIRD_APPLE_IAP_KEY_ID=… SONGBIRD_APPLE_IAP_ISSUER_ID=…
 # Maps and places (D-0318), after the first `up`, each once and then about yearly:
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> maps <archive.pmtiles on the server>
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> photon   # Europe's search index, ~32 GB down
@@ -108,6 +110,16 @@ if [ -n "${SONGBIRD_APNS_KEY:-}${SONGBIRD_FCM_SERVICE_ACCOUNT:-}" ]; then
   fi
 fi
 
+if [ -n "${SONGBIRD_APPLE_IAP_KEY:-}" ]; then
+  echo "== the App Store Server API key (billing)"
+  : "${SONGBIRD_APPLE_IAP_KEY_ID:?with SONGBIRD_APPLE_IAP_KEY}" "${SONGBIRD_APPLE_IAP_ISSUER_ID:?with SONGBIRD_APPLE_IAP_KEY}"
+  r "install -d -m 0750 -o root -g 65532 $remote/billing-secrets"
+  r "umask 077; cat > $remote/billing-secrets/apple-iap.p8" < "$SONGBIRD_APPLE_IAP_KEY"
+  printf 'APPLE_IAP_ISSUER_ID=%s\nAPPLE_IAP_KEY_ID=%s\n' "$SONGBIRD_APPLE_IAP_ISSUER_ID" \
+    "$SONGBIRD_APPLE_IAP_KEY_ID" | r "umask 077; cat > $remote/billing-secrets/apple-iap.env"
+  echo "  In-App Purchase key ${SONGBIRD_APPLE_IAP_KEY_ID}"
+fi
+
 echo "== configuration, keys, internal certificates and routes"
 r "bash $remote/deploy/setup.sh $domain $ip"
 
@@ -123,7 +135,8 @@ echo "== configurations checked before anything running is touched"
 for s in api delivery calls worker push billing; do
   r "docker run --rm --user 65532:65532 --env-file $remote/secrets/env \
      -v $remote/config/$s.toml:/etc/songbird/config.toml:ro -v $remote/secrets:/run/songbird:ro \
-     -v $remote/push-secrets:/run/songbird-push:ro -v $remote/tls/ws:/etc/songbird/tls:ro \
+     -v $remote/push-secrets:/run/songbird-push:ro -v $remote/billing-secrets:/run/songbird-billing:ro \
+     -v $remote/tls/ws:/etc/songbird/tls:ro \
      songbird-$s:dev --config /etc/songbird/config.toml --check-config" >/dev/null \
     || { echo "  $s: configuration refused (above)" >&2; exit 1; }
   echo "  $s ok"

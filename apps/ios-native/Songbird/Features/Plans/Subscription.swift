@@ -69,8 +69,8 @@ struct SubscriptionPage: View {
         SBPage {
             currentCard.padding(.top, 16)
 
-            if store.loading == .unavailable {
-                Banner(tone: .info, icon: .info, text: "The App Store isn't selling Songbird's plans here right now. Everything that keeps you safe stays free.")
+            if let why = store.unavailableLine {
+                Banner(tone: .info, icon: .info, text: why, action: store.unavailable == .unreachable ? ("Try again", { Task { await store.load() } }) : nil)
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
             } else {
@@ -89,6 +89,9 @@ struct SubscriptionPage: View {
             .padding(.top, 12)
             if let line = store.priceLine(Store.Item(.plus, .month)), let year = store.priceLine(Store.Item(.plus, .year)) {
                 Footnote("Plus is \(line), or \(year). Prices are the App Store's, in your currency.")
+            }
+            if store.testBuild, store.loading == .loaded {
+                Footnote("This is a test build: purchases go through Apple's sandbox and cost nothing.")
             }
 
             alwaysFree.padding(.top, 20)
@@ -220,7 +223,7 @@ private struct PlanCard: View {
                 ForEach(entry.includes, id: \.self) { Bullet(icon: .check, text: $0) }
             }
             .padding(.vertical, 4)
-            if !isCurrent && store.loading != .unavailable {
+            if !isCurrent && store.unavailable == nil {
                 Button(store.buying ? "Waiting for the App Store…" : "Get \(entry.name)…") { Purchase.start(item) }
                     .buttonStyle(.sb(plan == .plus ? .primary : .secondary, .medium, fill: true))
                     .disabled(store.products[item] == nil || store.buying)
@@ -276,8 +279,8 @@ struct PaywallSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(PlanCatalog.plus.includes, id: \.self) { Bullet(icon: .check, text: $0) }
             }
-            if store.loading == .unavailable {
-                Text("The App Store isn't selling Songbird's plans here right now.").sbFont(.small).foregroundStyle(sb.mutedFg)
+            if let why = store.unavailableLine {
+                Text(why).sbFont(.small).foregroundStyle(sb.mutedFg)
             } else {
                 Picker("How you pay", selection: $every) {
                     Text(store.priceLine(.plusMonth) ?? "Monthly").tag(PayEvery.month)
@@ -286,7 +289,7 @@ struct PaywallSheet: View {
                 .pickerStyle(.segmented)
             }
             HStack(spacing: 12) {
-                if store.loading == .unavailable {
+                if store.unavailable != nil {
                     Button("Close") { dismiss() }
                         .buttonStyle(.sb(.secondary, .large, fill: true))
                 } else {
