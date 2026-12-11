@@ -404,6 +404,33 @@ pub struct PollChoice {
 }
 
 impl MessageBody {
+    /// A poll, its choices with their votes.
+    fn poll(poll: core::MessageBody) -> Self {
+        let core::MessageBody::Poll {
+            question,
+            options,
+            mine,
+            multiple,
+            closed,
+        } = poll
+        else {
+            return Self::Deleted;
+        };
+        Self::Poll {
+            question,
+            options: options
+                .into_iter()
+                .map(|o| PollChoice {
+                    text: o.text,
+                    votes: o.votes,
+                })
+                .collect(),
+            mine,
+            multiple,
+            closed,
+        }
+    }
+
     /// A place, or a live location's state flattened for Swift and Kotlin.
     fn location(place: core::MessageBody) -> Self {
         let core::MessageBody::Location {
@@ -472,25 +499,7 @@ impl From<core::MessageBody> for MessageBody {
                 waveform,
             },
             B::File { name, size, mime } => Self::File { name, size, mime },
-            B::Poll {
-                question,
-                options,
-                mine,
-                multiple,
-                closed,
-            } => Self::Poll {
-                question,
-                options: options
-                    .into_iter()
-                    .map(|o| PollChoice {
-                        text: o.text,
-                        votes: o.votes,
-                    })
-                    .collect(),
-                mine,
-                multiple,
-                closed,
-            },
+            poll @ B::Poll { .. } => Self::poll(poll),
             B::Event {
                 title,
                 description,
