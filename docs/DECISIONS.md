@@ -236,7 +236,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     against Maven Central's, are in `verification-metadata.xml`.
   - Both desktop builds (Linux job, and macOS in the iOS job) fetch the pinned libwebrtc the
     calls' media crate links; the cold-cache Gradle run added groovy-bom, kotlinx-coroutines-bom
-    1.8.0 and junit-bom 5.13.3 `.pom` hashes too.
+    1.8.0 and junit-bom 5.13.3 `.pom` hashes too, and aapt2's Linux and Windows jars sit beside its macOS one.
   - `gate_a2`'s `pump` counts `OwnDevicesChanged` (the server's device-list notice, as the app
     hears it since D-0319) as a system message; the desktop's pause test runs at midday so it
     never crosses midnight.
