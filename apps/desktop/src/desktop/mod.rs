@@ -16,6 +16,37 @@ pub fn install(cx: &mut App) {
             core.set_device_name(&name);
         }
     });
+    watch_for_wake(crate::core::model::core(cx));
+}
+
+/// Reconnects as soon as the Mac wakes from sleep. The socket to the server looks open after
+/// a sleep though the server dropped it long ago, so without this new messages would wait for
+/// the next ping to fail (up to a minute and a half). A sleep shows as the wall clock jumping
+/// well past a short tick: the tick's own clock stops while the Mac sleeps, the wall clock
+/// doesn't.
+fn watch_for_wake(core: std::sync::Arc<songbird_session::Core>) {
+    use std::time::{Duration, SystemTime};
+    const TICK: Duration = Duration::from_secs(10);
+    const SLEPT: Duration = Duration::from_secs(30);
+    let spawned = std::thread::Builder::new()
+        .name("wake-watch".into())
+        .spawn(move || {
+            let mut last = SystemTime::now();
+            loop {
+                std::thread::sleep(TICK);
+                let now = SystemTime::now();
+                let gap = now.duration_since(last).unwrap_or_default();
+                last = now;
+                if gap > TICK + SLEPT {
+                    log::info!("woke after {}s asleep; reconnecting", gap.as_secs());
+                    // Before sign-in there is nothing to reconnect.
+                    let _ = core.reconnect();
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("couldn't watch for wake from sleep: {e}");
+    }
 }
 
 /// Opens the main window where it was left (1200 by 832 the first time). Call once, after

@@ -47,7 +47,7 @@ pub fn inbox(cx: &mut App) -> Vec<[u8; 16]> {
 
 pub use compose::{Candidate, candidates};
 pub use model::counted;
-pub use row::{key, sentence, shown_title};
+pub use row::{confirm_delete, key, sentence, shown_title};
 
 mod compose;
 mod list;

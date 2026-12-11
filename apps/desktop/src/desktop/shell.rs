@@ -192,6 +192,9 @@ fn commands(cx: &mut App) {
     on::<keys::NewChat>(Command::NewChat, cx);
     on::<keys::NewGroup>(Command::NewGroup, cx);
     on::<keys::MarkRead>(Command::MarkRead, cx);
+    on::<keys::ArchiveChat>(Command::Archive, cx);
+    on::<keys::MuteChat>(Command::Mute, cx);
+    on::<keys::DeleteChat>(Command::Delete, cx);
     on::<keys::NextChat>(Command::NextChat, cx);
     on::<keys::PreviousChat>(Command::PreviousChat, cx);
     on::<keys::ShowChats>(Command::Chats, cx);
@@ -295,9 +298,95 @@ fn usable(cx: &mut App) -> bool {
     linked && !crate::lock::is_locked(cx)
 }
 
-/// Runs `command` in the main window.
+/// Runs `command`: a command on one chat acts on the chat window in front when one is, in
+/// that window; everything else runs in the main window.
 pub fn run(command: Command, cx: &mut App) {
+    let front = cx.active_window();
+    let popped = front.and_then(|w| {
+        desk(cx)
+            .chat_windows
+            .iter()
+            .find(|(_, h)| *h == w)
+            .map(|(chat, h)| (*chat, *h))
+    });
+    if let Some((chat, handle)) = popped
+        && matches!(
+            command,
+            Command::MarkRead | Command::Archive | Command::Mute | Command::Delete
+        )
+    {
+        cx.defer(move |cx| {
+            let _gone = handle.update(cx, |_, window, cx| {
+                if usable(cx) && !overlay::is_open(window, cx) {
+                    on_chat(command, chat, window, cx);
+                }
+            });
+        });
+        return;
+    }
     in_main_window(cx, move |window, cx| perform(command, window, cx));
+}
+
+/// A command on one chat: Mark as read or unread, Archive, Mute, Delete.
+fn on_chat(command: Command, chat: [u8; 16], window: &mut Window, cx: &mut App) {
+    let Some(item) = model(cx).read(cx).chat(chat).cloned() else {
+        return;
+    };
+    match command {
+        Command::MarkRead => {
+            if item.unread > 0 || item.state.marked_unread {
+                attempt(
+                    cx,
+                    "Couldn't mark the chat as read",
+                    move |core| async move { core.mark_read(chat).await },
+                );
+                toast::show("Marked as read", cx);
+            } else {
+                match core(cx).set_marked_unread(chat, true) {
+                    Ok(()) => toast::show("Marked as unread", cx),
+                    Err(e) => toast::show(format!("Couldn't mark the chat as unread: {e}"), cx),
+                }
+            }
+        }
+        Command::Archive => {
+            let archive = !item.state.archived;
+            match core(cx).set_archived(chat, archive) {
+                Ok(()) => toast::show(
+                    if archive {
+                        "Chat archived"
+                    } else {
+                        "Chat unarchived"
+                    },
+                    cx,
+                ),
+                Err(e) => toast::show(format!("Couldn't archive the chat: {e}"), cx),
+            }
+        }
+        Command::Mute => {
+            let until = if item.muted {
+                0
+            } else {
+                songbird_session::MUTED_ALWAYS
+            };
+            match core(cx).set_muted_until(chat, until) {
+                Ok(()) => toast::show(
+                    if item.muted {
+                        "Notifications on"
+                    } else {
+                        "Notifications muted"
+                    },
+                    cx,
+                ),
+                Err(e) => toast::show(format!("Couldn't change notifications: {e}"), cx),
+            }
+        }
+        Command::Delete => {
+            let group = item.kind != songbird_session::ChatKind::Direct;
+            let title = crate::chats::shown_title(&item);
+            crate::chats::confirm_delete(chat, &title, group, window, cx);
+        }
+        _ => {}
+    }
 }
 
 fn perform(command: Command, window: &mut Window, cx: &mut App) {
@@ -315,17 +404,12 @@ fn perform(command: Command, window: &mut Window, cx: &mut App) {
         Command::SearchChats => nav::focus_search(cx),
         Command::NewChat => crate::chats::new_chat(window, cx),
         Command::NewGroup => crate::chats::new_group(window, cx),
-        Command::MarkRead => match nav::current_chat(cx) {
-            Some(chat) => {
-                attempt(
-                    cx,
-                    "Couldn't mark the chat as read",
-                    move |core| async move { core.mark_read(chat).await },
-                );
-                toast::show("Marked as read", cx);
+        // Nothing open: nothing to act on (Mark all as read is the palette's, on purpose).
+        Command::MarkRead | Command::Archive | Command::Mute | Command::Delete => {
+            if let Some(chat) = nav::current_chat(cx) {
+                on_chat(command, chat, window, cx);
             }
-            None => crate::chats::mark_all_read(cx),
-        },
+        }
         Command::NextChat | Command::PreviousChat => {
             // A locked chat asks for the device's check where its row is pressed.
             let inbox: Vec<[u8; 16]> = crate::chats::inbox(cx)
@@ -418,7 +502,11 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Next chat", keys::NextChat),
             MenuItem::action("Previous chat", keys::PreviousChat),
             MenuItem::separator(),
-            MenuItem::action("Mark as read", keys::MarkRead),
+            MenuItem::action("Mark as read or unread", keys::MarkRead),
+            MenuItem::action("Archive chat", keys::ArchiveChat),
+            MenuItem::action("Mute chat", keys::MuteChat),
+            MenuItem::separator(),
+            MenuItem::action("Delete chat…", keys::DeleteChat),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", keys::MinimizeWindow),

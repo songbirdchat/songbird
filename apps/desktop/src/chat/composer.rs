@@ -34,6 +34,9 @@ pub(super) const EDIT_WINDOW_MS: u64 = 15 * 60 * 1000;
 const DRAFT_AFTER: Duration = Duration::from_millis(1500);
 /// How long after the last key the others stop seeing "typing…".
 const QUIET_AFTER: Duration = Duration::from_secs(5);
+/// How often "started" is said again while the typing goes on: well inside the 15 seconds the
+/// others show it for (PROTOCOL §5.7).
+const TYPING_AGAIN: Duration = Duration::from_secs(10);
 /// How many people a mention offers at once.
 const MENTION_ROWS: usize = 5;
 
@@ -95,8 +98,12 @@ impl Conversation {
             if text.trim().is_empty() {
                 self.stop_typing(cx);
             } else if self.can_send(cx) {
-                if !self.typing_sent {
+                let stale = self
+                    .typing_said
+                    .is_none_or(|at| at.elapsed() >= TYPING_AGAIN);
+                if !self.typing_sent || stale {
                     self.typing_sent = true;
+                    self.typing_said = Some(std::time::Instant::now());
                     attempt(cx, "Couldn't reach the chat", move |core| async move {
                         core.typing(chat, true).await
                     });
@@ -123,6 +130,7 @@ impl Conversation {
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
         if self.typing_sent {
             self.typing_sent = false;
+            self.typing_said = None;
             let chat = self.chat;
             attempt(cx, "Couldn't reach the chat", move |core| async move {
                 core.typing(chat, false).await
@@ -191,8 +199,9 @@ impl Conversation {
                     sent
                 },
             );
+            // A new message goes to the end; an edit keeps the reader where they were.
+            self.jump_to_latest(cx);
         }
-        self.jump_to_latest(cx);
     }
 
     /// Starts a reply to a message.

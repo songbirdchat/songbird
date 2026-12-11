@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Limited};
@@ -33,6 +33,17 @@ use crate::endpoint::{EndpointError, parse_url};
 
 /// How long a kept connection may sit unused before it is closed rather than reused.
 pub(crate) const IDLE: Duration = Duration::from_secs(30);
+
+/// Whether a connection kept at `wall` (the wall clock) is still young enough to reuse: the
+/// wall clock goes on while the computer sleeps. A clock set back counts as fresh.
+/// A kept connection, with when it was kept by the steady and the wall clock.
+type Kept = (Sender, Instant, SystemTime);
+
+fn fresh(wall: SystemTime) -> bool {
+    SystemTime::now()
+        .duration_since(wall)
+        .map_or(true, |d| d < IDLE)
+}
 /// Kept connections per origin.
 const KEEP_PER_ORIGIN: usize = 4;
 /// The most of a body handed to the connection at once.
@@ -233,7 +244,11 @@ impl Origin {
 struct Inner {
     handle: Handle,
     tls: Arc<rustls::ClientConfig>,
-    idle: Mutex<HashMap<Origin, Vec<(Sender, Instant)>>>,
+    /// Kept connections, with when each was kept by both clocks: `Instant` stops while the
+    /// computer sleeps (macOS), the wall clock doesn't, so one kept before a sleep is never
+    /// reused after it (the server has long closed it, and the request would wait out its
+    /// timeout instead of failing at once).
+    idle: Mutex<HashMap<Origin, Vec<Kept>>>,
     proxy: Option<(Tunnel, Vec<String>)>,
     /// Where what crosses the network is counted (network usage), when it is.
     traffic: Option<Arc<crate::usage::Traffic>>,
@@ -379,8 +394,8 @@ impl Inner {
     fn kept(&self, origin: &Origin) -> Option<Sender> {
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
         let list = idle.get_mut(origin)?;
-        while let Some((sender, at)) = list.pop() {
-            if at.elapsed() < IDLE && !sender.is_closed() {
+        while let Some((sender, at, wall)) = list.pop() {
+            if at.elapsed() < IDLE && fresh(wall) && !sender.is_closed() {
                 return Some(sender);
             }
         }
@@ -393,9 +408,9 @@ impl Inner {
         }
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
         let list = idle.entry(origin.clone()).or_default();
-        list.retain(|(s, at)| at.elapsed() < IDLE && !s.is_closed());
+        list.retain(|(s, at, wall)| at.elapsed() < IDLE && fresh(*wall) && !s.is_closed());
         if list.len() < KEEP_PER_ORIGIN {
-            list.push((sender, Instant::now()));
+            list.push((sender, Instant::now(), SystemTime::now()));
         }
     }
 

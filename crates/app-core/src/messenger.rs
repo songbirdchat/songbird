@@ -636,6 +636,14 @@ impl<N: Net> Messenger<N> {
             .await
     }
 
+    /// Sends the read receipts a message request held back (see [`Self::mark_read`]): once
+    /// accepted, the sender learns what was read.
+    pub async fn send_held_reads(&mut self, from: &[u8; 16]) -> Result<()> {
+        let ids = self.store.read_of(from, from)?;
+        self.send_receipt(from, &ids, receipt_message::Kind::Read)
+            .await
+    }
+
     /// Deletes a message request: the chat goes from this device and this account's other
     /// devices; nothing reaches the requester (PROTOCOL §5.10).
     pub async fn delete_request(&mut self, from: &[u8; 16]) -> Result<()> {
@@ -2700,9 +2708,14 @@ impl<N: Net> Messenger<N> {
             .await
     }
 
-    /// Marks a chat read and tells the authors.
+    /// Marks a chat read and tells the authors. A message request is read here only: its
+    /// sender learns nothing until it is accepted, as the request's screen promises (PROTOCOL
+    /// §5.10).
     pub async fn mark_read(&mut self, chat: &[u8; 16]) -> Result<()> {
         let unread = self.store.mark_read(chat, &self.local.account)?;
+        if !self.is_group(chat) && self.is_request(chat)? {
+            return Ok(());
+        }
         let ids: Vec<_> = unread.iter().map(|(_, id)| *id).collect();
         self.send_receipt(chat, &ids, receipt_message::Kind::Read)
             .await

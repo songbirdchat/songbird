@@ -202,16 +202,29 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
         })
         .await;
     assert_eq!(delivered, Status::Delivered);
-    // A stranger's first message is a request until it is accepted.
+    // A stranger's first message is a request until it is accepted. Reading it tells the
+    // stranger nothing ("They won't know you've seen their message until you accept").
     assert!(bob.core().is_request(a.id).await.unwrap());
+    bob.core().mark_read(a.id).await.unwrap();
+    let early = tokio::time::timeout(
+        Duration::from_secs(3),
+        alice.event(30, |e| match e {
+            CoreEvent::Received(Received::Status { id, status })
+                if *id == first && *status == Status::Read =>
+            {
+                Some(())
+            }
+            _ => None,
+        }),
+    )
+    .await;
+    assert!(
+        early.is_err(),
+        "a request's read receipt went before it was accepted"
+    );
+    // Accepted: the receipt held back goes.
     bob.core().accept_request(a.id).await.unwrap();
     assert!(!bob.core().is_request(a.id).await.unwrap());
-    bob.core()
-        .send_text(a.id, "hi alice".into(), None)
-        .await
-        .unwrap();
-    alice.receives(b.id, "hi alice").await;
-    bob.core().mark_read(a.id).await.unwrap();
     alice
         .event(30, |e| match e {
             CoreEvent::Received(Received::Status { id, status })
@@ -222,6 +235,11 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
             _ => None,
         })
         .await;
+    bob.core()
+        .send_text(a.id, "hi alice".into(), None)
+        .await
+        .unwrap();
+    alice.receives(b.id, "hi alice").await;
     let chats = until(&mut bob.core().chats().changes(), 30, |c| {
         (c.len() == 1).then(|| c.clone())
     })

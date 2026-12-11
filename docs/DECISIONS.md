@@ -199,6 +199,55 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0324 — The desktop, audited against WhatsApp Desktop, and what it fixed
+
+- Date: 2026-12-11
+- Status: accepted by the agent (the owner asked for the desktop to work better than WhatsApp's)
+- Decided by: agent
+- Context: an end-to-end audit of `apps/desktop` (report: `docs/reports/DESKTOP-audit.md`),
+  live against a dev backend with scripted peers, and in code.
+- Options considered and decisions:
+  - **Read when looking, not when shown.** WhatsApp marks a chat read as soon as its window has
+    focus. Ours marked read whenever a message landed in the open chat, even with the window
+    behind another app, the list scrolled up, the app locked or a page over it. Now a message is
+    read (and its receipt sent) only when the window is in front, the list is at its end, the app
+    is unlocked and nothing covers the chat; it is read the moment all four hold. Stricter than
+    WhatsApp on purpose: a read receipt is a claim about a person.
+  - **A message request sends no read receipts until accepted** (PROTOCOL §5.10's spirit: a
+    stranger learns nothing until the person says yes). On accept, the receipts held for what was
+    read go at once if read receipts are on. Tested in `two_cores.rs` and `store::read_of`.
+  - **The desktop follows D-0317** (albums from 2 items, layouts by count, bare photos and
+    stickers), and an album's menu actions act on every photo in it.
+  - **Delete chat leaves a group still joined**, in the core, for all three apps: deleting locally
+    while staying a member brought the chat back with the next message and kept others sending to
+    this device. Offline, the leave fails and nothing is deleted.
+  - **Badge**: unread in chats the list shows at once — not muted, archived, locked, requests or
+    channels; a chat marked unread counts one. Shown while the app is locked (a number isn't
+    content; WhatsApp and the phones do the same).
+  - **Archived chats kept archived don't notify** messages or reactions; calls still ring.
+    A chat's delivered notification is taken back once the chat is read, here or elsewhere.
+  - **Typing** shows 15 s after the last "started" (PROTOCOL §5.7) and the typist re-says it
+    every 10 s.
+  - **Shortcuts**: ⌘⇧U toggles read/unread of the chat in front and does nothing with no chat
+    (it marked every chat read); ⌘⇧N new group, ⌘E archive, ⌘⇧M mute, ⌘⌫ delete (not inside
+    a text field, where it deletes to the line's start). In a chat's own window, chat commands
+    act on that chat.
+  - **Wake from sleep**: a thread notices the wall clock jumping past its 10 s tick and
+    reconnects; the HTTP pool reuses a kept connection only if both the steady and the wall clock
+    say it is younger than 30 s (the steady clock stops while a Mac sleeps). Chosen over
+    `NSWorkspaceDidWakeNotification` because it needs no platform code and works on Windows and
+    Linux too.
+  - **Timers off the idle path**: the app-lock watch sleeps until the lock is due (at most 30 s)
+    and doesn't run with the lock off; the 500 ms screen-capture poll is gone (every window opens
+    through the shell, which protects it); a paused voice note stops its timer. The photo cache
+    evicts least-recently-drawn pictures instead of all of them.
+- Evidence: screenshots of each fix in the running app (albums of 2, 3 and 5; the call bar;
+  read gating with Finder in front; Emoji tab; ⌘⇧U and ⌘E); unit tests in `app-core`
+  (`read_of`), `session` (badge, archived notices) and the desktop (timer words; 125 pass).
+- Consequences: Android and iOS get the core changes (badge, group delete, request receipts) with
+  no app change. Open items and the Android-vs-iOS list are in the report; history for a newly
+  linked device needs its own design.
+
 ## D-0320 — CI green again for the native-app stack
 
 - Date: 2026-12-10

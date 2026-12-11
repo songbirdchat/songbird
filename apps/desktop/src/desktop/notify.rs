@@ -32,6 +32,10 @@ struct Notices {
     badge: Option<u32>,
     /// The chat whose tone sounded last, and when.
     last_tone: Option<([u8; 16], std::time::Instant)>,
+    /// The chats with a notification up, and whether the list has counted them unread since:
+    /// only an unread chat that turned read takes its notification back, never one whose
+    /// count the list hasn't caught up with yet.
+    up: Vec<([u8; 16], bool)>,
     /// Every notice shown since the app started, for the development driver.
     #[cfg(feature = "dev-tls")]
     shown: Vec<Notice>,
@@ -48,10 +52,14 @@ pub fn install(cx: &mut App) {
                 show(notice, cx);
             }
         }),
-        cx.observe(&model, |_, cx| follow_badge(cx)),
+        cx.observe(&model, |_, cx| {
+            follow_badge(cx);
+            take_back_read(cx);
+        }),
     ];
     cx.set_global(Notices {
         badge: None,
+        up: Vec::new(),
         last_tone: None,
         #[cfg(feature = "dev-tls")]
         shown: Vec::new(),
@@ -88,6 +96,10 @@ fn show(notice: &Notice, cx: &mut App) {
     } else {
         Vec::new()
     };
+    let up = &mut cx.global_mut::<Notices>().up;
+    if !up.iter().any(|(chat, _)| *chat == notice.chat) {
+        up.push((notice.chat, false));
+    }
     cx.show_system_notification(SystemNotification {
         tag: tag(&notice.chat).into(),
         title: notice.title.clone().into(),
@@ -147,6 +159,40 @@ pub fn pressed(response: SystemNotificationResponse, cx: &mut App) {
             nav::open_chat(chat, cx);
         }
     });
+}
+
+/// Takes back the notification of every chat read since (here, or on another device, as
+/// WhatsApp does): what the notification centre still shows is what's still unread.
+fn take_back_read(cx: &mut App) {
+    if cx.global::<Notices>().up.is_empty() {
+        return;
+    }
+    let model = model(cx);
+    let mut up = std::mem::take(&mut cx.global_mut::<Notices>().up);
+    let mut read = Vec::new();
+    {
+        let m = model.read(cx);
+        up.retain_mut(|(chat, counted)| match m.chat(*chat) {
+            Some(c) if c.unread > 0 || c.state.marked_unread => {
+                *counted = true;
+                true
+            }
+            // Deleted, or read after it was counted unread.
+            None => {
+                read.push(*chat);
+                false
+            }
+            Some(_) if *counted => {
+                read.push(*chat);
+                false
+            }
+            Some(_) => true,
+        });
+    }
+    cx.global_mut::<Notices>().up = up;
+    for chat in read {
+        cx.dismiss_system_notification(&tag(&chat)).detach();
+    }
 }
 
 /// The Dock icon's badge follows the unread count (MSG-96).
