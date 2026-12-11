@@ -1,4 +1,4 @@
-//! A contact's new access key the server doesn't know yet (D-0321): delivery checks it against
+//! A contact's new access key the server doesn't know yet (D-0322): delivery checks it against
 //! its copy of the directory, which follows the registry every second or so. A message sent in
 //! that window was refused (`AccessRequired`) and marked failed for good, without a word in the
 //! log; `chats_settings` lost a photo so on busy CI runners. It now waits in the outbox, is tried

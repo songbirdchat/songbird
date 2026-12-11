@@ -782,7 +782,7 @@ pub(crate) async fn open_session(
     let identity_seed = vault.get_array::<32>(item::DEVICE_IDENTITY);
     let primary = vault.get(item::IDENTITY_SEED).is_some();
     // A send that leaves a message waiting says so here; the outbox is then tried again while
-    // connected (D-0321).
+    // connected (D-0322).
     let (waiting, told) = tokio::sync::mpsc::unbounded_channel::<u32>();
     let (actor, thread) = tokio::task::spawn_blocking(move || {
         Actor::spawn(move || {

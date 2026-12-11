@@ -1,7 +1,7 @@
-//! The outbox tried again while connected (D-0321).
+//! The outbox tried again while connected (D-0322).
 //!
 //! A send the server refuses for now (busy, or rate limiting, with its own wait) or that loses
-//! one request leaves its message in the outbox. Before D-0321 only the next connect sent it
+//! one request leaves its message in the outbox. Before D-0322 only the next connect sent it
 //! again, and a connection that stayed up kept the message waiting indefinitely, silently. The
 //! messenger now says when a send leaves a message waiting; this task then tries the outbox again
 //! after the server's wait, doubling it while messages still wait (up to two minutes), for as

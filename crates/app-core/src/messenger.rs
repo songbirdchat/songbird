@@ -353,17 +353,17 @@ pub struct Messenger<N> {
     pub(crate) mls_signer: crate::mls::crypto::DeviceSigner,
     /// Creating a group: its "created" update hands out the change log's key.
     pub(crate) creating: bool,
-    /// Told when a send leaves a message waiting in an outbox (D-0321).
+    /// Told when a send leaves a message waiting in an outbox (D-0322).
     pub(crate) waiting: OutboxWaiting,
     /// How many times the server refused the access key a waiting message was sent with, by
-    /// its idempotency key (D-0321): kept in memory, a restart only gives it its tries again.
+    /// its idempotency key (D-0322): kept in memory, a restart only gives it its tries again.
     access_refused: std::collections::HashMap<[u8; 16], u32>,
 }
 
 /// What a host is told when a send leaves a message waiting in an outbox while it may still be
 /// connected (the server busy or rate limiting, or one request lost): the wait in milliseconds
 /// before trying the outbox again. Without it, the message would wait for the next connect,
-/// which may never come (D-0321).
+/// which may never come (D-0322).
 #[derive(Default)]
 pub struct OutboxWaiting(Option<Box<dyn Fn(u32) + Send>>);
 
@@ -382,7 +382,7 @@ impl std::fmt::Debug for OutboxWaiting {
 pub const NETWORK_RETRY_MS: u32 = 2_000;
 
 /// How many times a contact's access key may be refused before a message goes as a request
-/// instead, and the first wait before trying it again (D-0321). The server checks the key
+/// instead, and the first wait before trying it again (D-0322). The server checks the key
 /// against its copy of the directory, which follows the registry about every second: a key the
 /// contact published (or rotated) moments ago is refused until it shows there.
 const ACCESS_TRIES: u32 = 3;
@@ -1802,7 +1802,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Calls `tell` with the wait (ms) each time a send leaves a message waiting in an outbox
-    /// (D-0321): the host tries [`Self::flush_queued`] again after it while connected.
+    /// (D-0322): the host tries [`Self::flush_queued`] again after it while connected.
     pub fn on_outbox_waiting(&mut self, tell: impl Fn(u32) + Send + 'static) {
         self.waiting = OutboxWaiting(Some(Box::new(tell)));
     }
@@ -1853,7 +1853,7 @@ impl<N: Net> Messenger<N> {
                 .map_err(|_| Error::Malformed)?;
         let padded = Zeroizing::new(padded);
         // A key the server kept refusing is stale (rotated, its notice missed): the message
-        // goes as a request, which reaches a contact who accepts requests (D-0321).
+        // goes as a request, which reaches a contact who accepts requests (D-0322).
         let refused = self.access_refused.get(&idem).copied().unwrap_or(0);
         let access = if refused >= ACCESS_TRIES {
             None
@@ -1904,7 +1904,7 @@ impl<N: Net> Messenger<N> {
                 }
                 // The contact's access key, not shown yet in the server's copy of the directory
                 // (published moments ago) or stale: it stays in the outbox and is tried again
-                // shortly, then as a request (D-0321). Marking it failed lost it for good.
+                // shortly, then as a request (D-0322). Marking it failed lost it for good.
                 SendStatus::Rejected {
                     reason: RejectReason::AccessRequired,
                     ..

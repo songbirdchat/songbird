@@ -199,7 +199,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
-## D-0321 — A message the server refuses for now waits and goes again, instead of failing
+## D-0322 — A message the server refuses for now waits and goes again, instead of failing
 
 - Date: 2026-12-11
 - Status: accepted by the agent (the owner asked for the flaky core test found and fixed in the core)
