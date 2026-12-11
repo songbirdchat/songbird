@@ -177,18 +177,18 @@ struct LocationPicker: View {
     @ViewBuilder private var rows: some View {
         VStack(spacing: 0) {
             if let share = LiveLocationService.shared.share(in: chatId) {
-                SBRow("Stop sharing live location", icon: .mapPin, subtitle: "Until \(Times.clock(share.endsMs))", danger: true) {
+                SBRow("Stop sharing live location", icon: .placeNavigation, subtitle: "Until \(Times.clock(share.endsMs))", danger: true) {
                     Task { await LiveLocationService.shared.stop(share.id) }
                 }
             } else {
-                SBRow("Share live location", icon: .mapPin, subtitle: denied ? "Location is off for Songbird" : "Updates as you move, for as long as you choose") {
+                SBRow("Share live location", icon: .placeNavigation, subtitle: denied ? "Location is off for Songbird" : "Updates as you move, for as long as you choose") {
                     if denied { openSettings() } else if fix != nil { askingLive = true } else { Task { await locate(thenLive: true) } }
                 }
             }
             SBRow("Send your current location", icon: .mapPin, subtitle: currentSubtitle) {
                 if denied { openSettings() } else if let fix { sendCurrent(fix) } else { Task { await locate() } }
             }
-            SBRow("Request location", icon: .placeNavigation, subtitle: requestSubtitle) { requestLocation() }
+            SBRow("Request location", icon: .users, subtitle: requestSubtitle) { requestLocation() }
             if moved, zoom >= 10 {
                 SBRow("Send this location", icon: .mapPin, subtitle: pinnedName.isEmpty ? coordinates(center) : pinnedName) {
                     send(name: pinnedName, address: "", at: center)

@@ -22,6 +22,11 @@
 //! typing on|off               the typing indicator
 //! read                        mark the chat read
 //! location                    a place
+//! live [minutes]              share a live location (15 unless 60 or 480), from Bucharest
+//! goto <lat> <lon>            move this account's live locations there
+//! unlive                      stop them
+//! ingroup                     the next commands go to the last group made
+//! ask                         ask the chat where everyone is (D-0323)
 //! poll <question>|<a>|<b>     a poll
 //! nudge                       a nudge
 //! group <title>               a group with the chat's account, with three messages
@@ -434,8 +439,32 @@ async fn run() {
                         ("read", Some(c)) => core.mark_read(c).await
                             .map(|()| "marked read".to_owned()).map_err(|e| e.to_string()),
                         ("location", Some(c)) => core
-                            .send_location(c, 44.4268, 26.1025, "Piața Universității, Bucharest".into()).await
+                            .send_location(c, 44.4268, 26.1025, "Piața Universității".into(), "Bucharest".into()).await
                             .map(|_| "sent a place".to_owned()).map_err(|e| e.to_string()),
+                        ("live", Some(c)) => {
+                            let minutes: u32 = rest.parse().unwrap_or(15);
+                            core.start_live_location(c, 44.4268, 26.1025, 8., minutes * 60).await
+                                .map(|_| "sharing live".to_owned()).map_err(|e| e.to_string())
+                        }
+                        ("goto", _) => {
+                            let mut at = rest.split_whitespace().filter_map(|v| v.parse::<f64>().ok());
+                            match (at.next(), at.next()) {
+                                (Some(lat), Some(lon)) => core.live_location_moved(lat, lon, 8.).await
+                                    .map(|n| format!("moved {n} shares")).map_err(|e| e.to_string()),
+                                _ => Err("goto <lat> <lon>".to_owned()),
+                            }
+                        }
+                        ("unlive", _) => core.stop_all_live_locations().await
+                            .map(|()| "stopped sharing".to_owned()).map_err(|e| e.to_string()),
+                        ("ingroup", _) => match group {
+                            Some(g) => {
+                                chat = Some(g);
+                                Ok("the next commands go to the group".to_owned())
+                            }
+                            None => Err("no group made yet".to_owned()),
+                        },
+                        ("ask", Some(c)) => core.request_location(c).await
+                            .map(|_| "asked for locations".to_owned()).map_err(|e| e.to_string()),
                         ("poll", Some(c)) => {
                             let mut parts = rest.split('|').map(str::to_owned);
                             let question = parts.next().unwrap_or_default();

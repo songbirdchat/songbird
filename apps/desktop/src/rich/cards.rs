@@ -649,6 +649,7 @@ fn location(
         super::live::avatar_pin(message.author, &who, (CARD_W / 2., 70.), None, false, l, cx),
     );
     let open_label = label.to_owned();
+    let author = message.author;
     div()
         .w(px(CARD_W))
         .flex()
@@ -663,11 +664,15 @@ fn location(
             )
             .rounded(px(12.))
             .overflow_hidden()
-            .on_click(move |_, window, cx| map::open_place(&open_label, place, window, cx))
+            .on_click(move |_, window, cx| {
+                map::open_place(&open_label, place, Some(author), window, cx);
+            })
             .child(picture),
         )
         .child(
             div()
+                .px(px(6.))
+                .pb(px(2.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))

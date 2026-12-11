@@ -137,22 +137,19 @@ internal object WebMercator {
         156_543.033_92 * cos(lat.coerceIn(-85.0, 85.0) * Math.PI / 180) / 2.0.pow(zoom)
 
     /**
-     * The centre and zoom that show every place in a `w` × `h` dp map with `margin` dp around
-     * them; one place alone at zoom 15. Zoom from 3 to 16.
+     * The centre and zoom that show every place in a `w` × `h` dp map, the spread over 70% of
+     * its shorter side (as the iOS app fits); one place alone at the deepest. Zoom from 2 to 17.
      */
-    fun fit(places: List<GeoPoint>, w: Double, h: Double, margin: Double = 56.0): Pair<GeoPoint, Double> {
-        if (places.size == 1) return places[0] to 15.0
+    fun fit(places: List<GeoPoint>, w: Double, h: Double): Pair<GeoPoint, Double> {
         val xy = places.map { project(it, 0.0) }
         val x0 = xy.minOf { it.first }
         val x1 = xy.maxOf { it.first }
         val y0 = xy.minOf { it.second }
         val y1 = xy.maxOf { it.second }
         val center = unproject((x0 + x1) / 2, (y0 + y1) / 2, 0.0)
-        val spanX = (x1 - x0) * TILE
-        val spanY = (y1 - y0) * TILE
-        val fx = if (spanX > 0) log2(maxOf(w - 2 * margin, 1.0) / spanX) else 16.0
-        val fy = if (spanY > 0) log2(maxOf(h - 2 * margin, 1.0) / spanY) else 16.0
-        return center to minOf(fx, fy).coerceIn(3.0, 16.0)
+        val span = maxOf(x1 - x0, y1 - y0, 1e-9) * TILE
+        val fit = log2(minOf(w, h) * 0.7 / span)
+        return center to floor(fit).coerceIn(2.0, 17.0)
     }
 
     /** Metres between two places (haversine). */

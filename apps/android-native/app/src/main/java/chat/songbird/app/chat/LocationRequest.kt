@@ -16,9 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -46,9 +45,9 @@ import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
 import chat.songbird.design.Glyph
 import chat.songbird.design.Icon
-import chat.songbird.design.RadioRow
 import chat.songbird.design.SBButton
 import chat.songbird.design.SBText
+import chat.songbird.design.Spinner
 import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
@@ -81,6 +80,8 @@ internal fun LocationRequestCard(m: MessageEntry, openUntilMs: ULong, replies: L
     var liveMapFor by remember { mutableStateOf<ByteArray?>(null) }
     /** What to do once the location is allowed: share live (true) or send once (false). */
     var then by remember { mutableStateOf<Boolean?>(null) }
+
+    fun deniedToast() = toast("Songbird isn't allowed to use your location.", "Settings") { LocationFix.openSettings(context) }
 
     fun answerOnce(f: LocationFix.Answer.Found) {
         busy = true
@@ -115,7 +116,7 @@ internal fun LocationRequestCard(m: MessageEntry, openUntilMs: ULong, replies: L
                     fix = a
                     if (live) choosingLive = true else answerOnce(a)
                 }
-                LocationFix.Answer.Denied -> toast("Songbird isn't allowed to use your location.")
+                LocationFix.Answer.Denied -> deniedToast()
                 LocationFix.Answer.Failed -> toast("Your location isn't available right now. Try again.")
             }
             busy = false
@@ -125,7 +126,7 @@ internal fun LocationRequestCard(m: MessageEntry, openUntilMs: ULong, replies: L
         val live = then
         then = null
         if (live != null && (granted.values.any { it } || LocationFix.allowed(context))) locateThen(live)
-        else if (live != null) toast("Songbird isn't allowed to use your location.")
+        else if (live != null) deniedToast()
     }
     fun answer(live: Boolean) {
         if (LocationFix.allowed(context)) locateThen(live) else {
@@ -168,52 +169,39 @@ internal fun LocationRequestCard(m: MessageEntry, openUntilMs: ULong, replies: L
                 style = sbStyle(SBText.Caption, FontWeight.Medium),
                 color = ink.copy(alpha = 0.75f),
             )
-            !m.mine && open -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SBButton("Share live location", { answer(live = true) }, size = ButtonSize.Small, enabled = !busy, busy = busy)
-                SBButton("Send current location", { answer(live = false) }, kind = ButtonKind.Secondary, size = ButtonSize.Small, enabled = !busy)
-                SBButton(
-                    "Decline",
-                    {
-                        busy = true
-                        scope.launch {
-                            AppModel.run { it.declineLocationRequest(m.chat, m.author, m.id) }
-                            busy = false
-                        }
-                    },
-                    kind = ButtonKind.Ghost,
-                    size = ButtonSize.Small,
-                    enabled = !busy,
-                )
+            // While an answer is on its way, all three dim under one spinner (as the iOS app has it).
+            !m.mine && open -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(Modifier.fillMaxWidth().alpha(if (busy) 0.5f else 1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SBButton("Share live location", { answer(live = true) }, size = ButtonSize.Small, enabled = !busy)
+                    SBButton("Send current location", { answer(live = false) }, kind = ButtonKind.Secondary, size = ButtonSize.Small, enabled = !busy)
+                    SBButton(
+                        "Decline",
+                        {
+                            busy = true
+                            scope.launch {
+                                AppModel.run { it.declineLocationRequest(m.chat, m.author, m.id) }
+                                busy = false
+                            }
+                        },
+                        kind = ButtonKind.Ghost,
+                        size = ButtonSize.Small,
+                        enabled = !busy,
+                    )
+                }
+                if (busy) Spinner()
             }
             !m.mine -> Text("This request has expired", style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.6f))
             !open && others.isEmpty() -> Text("No answer", style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.6f))
         }
     }
     if (choosingLive) {
-        AlertDialog(
-            onDismissRequest = { choosingLive = false },
-            containerColor = t.raised,
-            title = { Text("Share live location") },
-            text = {
-                Column {
-                    Text(
-                        "Only people in this chat see where you are, end-to-end encrypted. Updates stop at the end, or when you stop them.",
-                        style = sbStyle(SBText.Small),
-                        color = t.mutedFg,
-                    )
-                    for ((secs, title) in LiveLocation.lengths) RadioRow(title, liveSeconds == secs, { liveSeconds = secs })
-                }
-            },
-            confirmButton = {
-                TextButton({
-                    choosingLive = false
-                    val needs = Build.VERSION.SDK_INT >= 33 &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    if (needs) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else answerLive()
-                }) { Text("Share", color = t.primary) }
-            },
-            dismissButton = { TextButton({ choosingLive = false }) { Text("Cancel", color = t.primary) } },
-        )
+        LiveLengthDialog({ choosingLive = false }) { secs ->
+            choosingLive = false
+            liveSeconds = secs
+            val needs = Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            if (needs) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else answerLive()
+        }
     }
     liveMapFor?.let { who -> LiveMapDialog(m.chat, focus = who) { liveMapFor = null } }
 }
@@ -229,7 +217,7 @@ private fun AnswerLine(r: LocationReply, ink: Color, openLive: () -> Unit) {
     }
     Row(
         Modifier.fillMaxWidth()
-            .then(if (r.answer == LocationAnswer.LIVE) Modifier.clickable(role = Role.Button, onClick = openLive) else Modifier)
+            .then(if (r.answer == LocationAnswer.LIVE) Modifier.clickable(role = Role.Button, onClickLabel = "Opens the live map", onClick = openLive) else Modifier)
             .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

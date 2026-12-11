@@ -410,8 +410,9 @@ fun LocationCard(label: String, address: String, lat: Double, lon: Double, ink: 
         ) { StillMap(GeoPoint(lat, lon), Modifier.fillMaxSize(), person = by?.author) }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(name, style = sbStyle(SBText.Small, FontWeight.Medium), color = ink)
-            if (address.isNotEmpty()) Text(address, style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.85f))
-            if (label != coords) SelectionContainer { Text(coords, style = sbStyle(SBText.Caption, mono = true), color = ink.copy(alpha = 0.7f)) }
+            // Its street and town; else where it is, unless its name already says that.
+            if (address.isNotEmpty()) Text(address, style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.7f))
+            else if (label != coords) SelectionContainer { Text(coords, style = sbStyle(SBText.Caption, mono = true), color = ink.copy(alpha = 0.7f)) }
         }
         SBButton("Open in Maps", { convOpenInMaps(context, lat, lon, label) }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
     }

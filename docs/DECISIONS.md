@@ -252,12 +252,16 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   4. **Avatars on every map:** a sent place, a live bubble and the live map draw the sender's
      profile photo in a ring as the pin, initials when there is none.
   5. **One live map** per chat: everyone sharing now, each pin gliding to its new point; a list
-     with "Updated 2 min ago · 43 min left · 1.2 km away"; a tap centres on that person and
+     with "Updated 2 min ago · 43 min left · 1.2 km" (the phones and the desktop say the same
+     words; pins glide over 1.8 s with smoothstep, at once with animations off); a tap on a row
+     or a pin centres on that person and
      follows them until the map is moved by hand; "Show everyone" and "Centre on me"; at the
      bottom this device's share with "Stop sharing", or "Share live location" to join. One
      share per person per chat, as WhatsApp: a new share (a live answer included) first ends
      the one this device runs there, and the map keeps each person's latest-moved share when
-     two of their devices, or an old client, run more than one.
+     two of their devices, or an old client, run more than one. The desktop shows the same
+     map beside its list: it measures distance from its own fresh fix, else from where this
+     account's phone shares in that chat; it starts no share of its own (D-0318).
   6. **Threat-model rows (proposed):** (a) a request, an answer and a decline are end-to-end
      encrypted messages; the server sees only their timing and size, as any message's, so it
      can't tell a request from a short text; (b) a person asked learns nothing they don't choose

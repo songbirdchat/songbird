@@ -131,7 +131,8 @@ val MessageEntry.copyWords: String
         is MessageBody.Poll -> (listOf(b.question) + b.options.map { "• ${it.text}" }).joinToString("\n")
         is MessageBody.Event -> listOf(b.title, b.place).filter { it.isNotEmpty() }.joinToString(" · ")
         is MessageBody.Contact -> if (b.username.isEmpty()) b.name else "${b.name} (@${b.username})"
-        is MessageBody.Location -> b.words
+        // Its name, street and town, and where it is, a line each (as the iOS app copies it).
+        is MessageBody.Location -> listOf(b.label, b.address, "${b.lat}, ${b.lon}").filter { it.isNotEmpty() }.joinToString("\n")
         is MessageBody.Sticker -> b.emoji
         else -> ""
     }
