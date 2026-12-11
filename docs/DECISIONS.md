@@ -199,6 +199,2958 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0320 — CI green again for the native-app stack
+
+- Date: 2026-12-10
+- Status: accepted by the agent (the owner asked for every PR's CI fixed and merged)
+- Decided by: agent
+- Context: PRs #76–#81 (the native apps, M2–M6, call handoff, maps) failed CI on format,
+  Semgrep, a stale test, a yanked crate and three runner toolchains.
+- Decision:
+  - `serde`, `serde_core`, `serde_derive` 1.0.229 were yanked: 1.0.230 in all three lockfiles
+    (workspace, `crates/songbird-ffi`, `apps/desktop`). Published by dtolnay, already trusted in
+    `supply-chain/config.toml`; `imports.lock` refreshed.
+  - Semgrep: the desktop's reviewed platform `unsafe` (each module's `allow(unsafe_code)`
+    already carries its reason) gets `// nosemgrep: …unsafe-usage` per block, as D-0118 did for
+    the camera; `current-exe` in the login-item writer (the path written is this app's own),
+    `temp-dir` as the last fallback folder for a save dialog, and `gen-tokens`' `--check` flag
+    are marked the same way. No rule changed.
+  - `gate_a2` calls `answer_call` with a device name (D-0319) and now asserts the caller's
+    answer never carries it.
+  - A call's first note to this account's other devices (D-0319) could meet a device list the
+    server had newer than the sender's (a device linked moments before: 409 twice), and the
+    next note was 120 s off, so the other device never offered to carry the call on
+    (`call_switch`'s link test failed every run). A note that didn't go is sent again after
+    3 s, then 6 s, 12 s, … up to the usual 120 s.
+  - The desktop's tray picks Open and New chat are marked unused on Linux, as Switch and Quit
+    already were (Linux shows no tray).
+  - A call link's card and name went to a newcomer only as they joined; on a slow machine that
+    could arrive before they could take it, and was never sent again, so the newcomer never
+    learnt who was there (`call_links` timed out on CI). A participant's first card is now
+    answered with this device's own card and, from the admin, the link's name. Only a first
+    card is answered, so two devices never echo each other.
+  - iOS: Xcode 26.6's Swift 6.3.3 (CI's) crashes building the isolation thunk for a method
+    passed as a `Binding` setter (`Proxy.swift`, `ChatInfo.swift`); each is a closure now.
+  - Android: CI's Gradle resolves five metadata files the owner's doesn't (bc-jdk18on-bom,
+    junit-bom ×2 `.module`, guava-parent 33.4.0-jre and 33.3.1-android); their hashes, checked
+    against Maven Central's, are in `verification-metadata.xml`.
+  - Both desktop builds (Linux job, and macOS in the iOS job) fetch the pinned libwebrtc the
+    calls' media crate links; the cold-cache Gradle run added groovy-bom, kotlinx-coroutines-bom
+    1.8.0 and junit-bom 5.13.3 `.pom` hashes too, and aapt2's Linux and Windows jars sit beside its macOS one.
+  - `gate_a2`'s `pump` counts `OwnDevicesChanged` (the server's device-list notice, as the app
+    hears it since D-0319) as a system message; the desktop's pause test runs at midday so it
+    never crosses midnight. The core's storage test resets network usage again until no start-up send of
+    Ben's lands after it (it once read 200 bytes).
+  - The call tests stop each phone's core and wait for it (`Phone::stop`), as `linking.rs`
+    did: a core only dropped stops in the background, and `call_switch` once crashed (SIGSEGV)
+    exiting after both its tests passed, libwebrtc's threads still running.
+  - `push_live`'s ring-behind-the-backlog wait asks for at least one more APNs request, not
+    exactly one: a retry from an earlier step reaching the mock made the count skip past it.
+  - The core's one-core-per-process test waits for the states stream to say `Ready` and no
+    longer demands `Starting` first: the stream carries the latest state, and a busy runner skipped it.
+  - CodeQL: four reviewed line waivers (D-0185) — the group-photo context label (as the
+    avatar's), the desktop test peer's two stdout lines about its throwaway account, and a plan
+    test's assertion message.
+  - A file the auto-download settings allow is tried again on a network failure (four tries,
+    waiting 2, 4 then 8 s): one blip had left a received photo undownloaded and unsaved to the
+    library until opened, which `chats_settings` caught on a busy runner.
+  - An upload that meets a network failure is tried again the same way before it waits for
+    the next connect, and says so in the app log: one failed request while still connected had
+    left a photo unsent (no error, no log) until a reconnect that never came. The core tests'
+    event waits print the app log's last lines when they time out, which is how this showed.
+  - `keyed_lookups_take_the_same_time…` compares medians of interleaved lookups instead of
+    two sequential means (a shared runner gave 0.64); the 1.5× bound is unchanged.
+  - Runners: webrtc-sys 0.3.55 refuses clang below 21 (libwebrtc's hermetic libc++). The core
+    job installs clang 21 from apt.llvm.org (key pinned by hash) and sets `CC`/`CXX`; the
+    Android job installs the stable NDK r30 (30.0.16248370) and points `ANDROID_NDK_HOME` at
+    it. The iOS job installs `bindgen-cli` 0.73.2, which aws-lc-sys needs for the iOS targets.
+    The Android job also gets clang 21 for BoltFFI's host build, and the desktop's Linux job
+    gets clang 21 with GLib and libva (libwebrtc links them there). The quality-bar, core and
+    integration jobs free the image's unused toolchains first (`ld` died of a full disk).
+- Consequences: the image's NDK and clang no longer decide the build; bump the NDK and clang
+  here when libwebrtc's floor moves.
+
+## D-0319 — A live call moves between this account's devices
+
+- Date: 2026-12-10
+- Status: proposed (for the owner's approval)
+- Decided by: agent (the owner's design, "Switching a call to another device"; refined where the
+  code said otherwise)
+- Context: a call answered on the phone stayed on the phone. The owner wants to carry it to the
+  desktop and back, between any two of this account's devices (iPhone, Android, the desktop on
+  macOS, Linux and Windows), with no gap for the other person and nothing new for the server.
+- Decision:
+  - **Announce.** When a call connects, the device sends this account's other devices a sealed
+    `SyncMessage.CallLive` (content.proto field 11): the call, its kind, what joining needs (the
+    1:1 peer and call secret, the group, or the call link's grant), the device's own name, when
+    it connected and whether it was placed here. It goes again every 120 s and once more,
+    `ended`, when the call ends here. It is sealed per device like any sync message, sent with
+    `EXPIRES 60` and `SILENT`, goes to own devices only, and is kept in memory, never in the
+    store; a note not heard again within 300 s is dropped (a device that died sends no end).
+    Validation bounds it (ids, a 64-byte name, one way to join), with vectors and fuzz seeds.
+  - **Offer.** The other devices show a quiet bar, "On a call with Mara on Radu's iPhone ·
+    Switch here"; on the desktop also in the menu-bar/tray menu ("Switch call here from …") and
+    the ⌘K palette. Not while that device has a call of its own.
+  - **Switch.** "Switch here" joins with this device's own keys: a fresh `/v1/calls/join` ticket
+    (the server already admits any device of the two accounts, or the group's roster, so it is
+    unchanged), the media keys from the call secret, the group's exporter or the link's grant, and
+    this device's own signed hello. Once the old device verifies the new one's hello as this
+    account's device (against the signed device list), the new one sends it `TAKEOVER` on the
+    call's encrypted data channel, with its name; the old device leaves by itself, "Moved to
+    {name}". A `TAKEOVER` from anyone else is ignored; one that arrives before the hello is kept
+    until the hello checks out. The other people's apps keep a newcomer out of sight until its
+    hello says whose it is (in a 1:1 call with the other person shown, and in every group and
+    link call), and swap an account's device in place when the old one leaves, so they see one
+    tile and hear no gap. A newcomer whose hello doesn't come within 3 s is shown as it is,
+    unverified: no one is ever in a call unseen. A switched call keeps its first-connect clock.
+  - **Move to…** (in the call's More) lists this account's other devices; the note then names the
+    one asked (`move_to`). It goes like every other note: to every own device, silent, `EXPIRES
+    60`, so the server can't tell an ask from the rest, nor which device was picked. It wakes
+    nobody: a push to an iPhone shows there as "New message" (the notification extension can't
+    read what a push is for), so a woken ask would put a false alert on every iPhone and iPad of
+    the account, and waking only the one picked would tell the server which. The device asked
+    rings softly (the ringtone at a third, "Continue the call from {device}", Pick up / Not now)
+    for 30 s while Songbird is open or running there, or as soon as it connects within the
+    minute; the sheet says so. On Android, with Songbird away, the ask is a notification on a
+    channel of its own ("Calls from your other devices"), silent (the soft ring is Songbird's):
+    its lock-screen version names the device, never who the call is with, and Pick up opens
+    Songbird and moves the call only once the phone and the app lock are open, so whoever holds
+    a locked phone can't pull the call onto it.
+  - **Names.** Each app tells the core its device's name at start: the macOS Computer Name, the
+    Linux pretty hostname (else the hostname), the Windows computer name, the Android device
+    name, the iPhone's name ("your iPhone" when iOS answers only "iPhone"). The core tells this
+    account's other devices in a sealed `SyncMessage.DeviceNameSync` (field 12, 1 to 64 bytes,
+    silent) when it changed since it last told them, and again when the account's device list
+    changes (a device linked), retried at 10 s, 60 s and 5 min while a just-linked device isn't
+    listed yet. Each device keeps the names it heard (`app.heard_device_names`); its own label
+    for a device still wins. So "Move to…" and Linked devices name every device before it has
+    been in a call, and "Answered on another device" becomes "Answered on Radu's MacBook".
+  - **History: `CallHistorySync`, one history across devices.** A device that held a call to its
+    end (it ended there: hung up, missed, declined, failed) sends it to the others as a
+    `CallEvent` in `SyncMessage.CallHistorySync` (silent, sealed). The others replace what they
+    knew of that call ("Answered on …", or their share of a moved call) with it, unless they
+    held the call themselves; a connected call names the device it was on ("Incoming on Radu's
+    iPhone · 5 min"), while a missed, declined or failed one is the account's, wherever it rang.
+    Removing calls, or clearing the whole history, goes to the others too (`removed`, at most
+    256 ids, and `cleared_before_ms`, both new fields), and each device remembers the latest 300
+    removed ids and the last clear, so a late copy never brings a call back. Calls from before a
+    device was linked never reach it, as messages don't. Each call is validated to name exactly
+    one chat; vectors and fuzz seeds cover the new fields. The footnote says the history is
+    end-to-end encrypted and synced across the devices.
+  - **API.** The core: `live_elsewhere()`, `switch_here()`, `move_call_to(device)`,
+    `dismiss_move()`, `set_device_name()`, `CallEnd::Moved`, and `CallInfo`'s `outgoing`,
+    `since_ms`, `elsewhere`, `moving_to`, `carried_from`; the same through songbird-ffi.
+- Server: nothing new. It already sees own-device sync sends, call joins and room membership.
+  The call notes, history syncs and names are opaque sealed bytes of the usual shape, silent,
+  to all of the account's devices; nothing wakes a device, nothing names one.
+- Fixed on the way: placing a call to someone who had just linked a device failed (a device
+  mismatch on the call signal was not retried); now it refetches the list and retries once.
+- Consequences: `crates/songbird-ffi/tests/call_switch.rs` moves a live 1:1 call phone → desktop
+  → phone against the real stack, with audio both ways and the caller seeing one Ana
+  throughout. Driven on the desktop with its dev driver, two linked desktops and a test peer as
+  the phone: phone → MacBook ("Switch here") → second desktop ("Move to…", Pick up) → phone,
+  the caller's call never ending. The same test checks the names arrive before any call, that
+  the desktop's entry for the call becomes the phone's (its whole length, "on Ana's iPhone"), and
+  that removing it on the phone removes it on the desktop. A second test moves a call link's
+  call from the phone to the desktop and checks Ben never sees Ana twice nor an unidentified
+  tile; with the hold-back turned off it fails. Left: an iPhone asleep isn't asked until
+  Songbird opens there (the notification extension would have to decrypt pushes itself to wake
+  it honestly).
+## D-0318 — Maps, place search and live location, all self-hosted
+
+- Date: 2026-12-10
+- Status: accepted for the beta (owner, 2026-12-10: Europe tiles built on the test server;
+  "Yes, host Photon"; WhatsApp-like sharing with a profile photo on live locations, groups
+  included); the threat-model rows below are proposed, for the owner's approval
+- Decided by: owner (scope, hosting); agent (the design)
+- Context: the native apps had a map that drew nothing: the test server held no tiles (every
+  tile answered 204), D-0142's import wrote one RustFS object per tile, and the apps could send
+  only a point picked by hand. The owner wants maps from Songbird's own server, the current
+  location, nearby places, search, and live location for a chosen time, with no half-done part.
+- Options considered:
+  - **Tile storage:** one object per tile (D-0142: Europe at z14 is ~60 million tiles, past the
+    test server's 19.5 million ext4 inodes); a tile server (Martin, TileServer GL: another
+    service to run and expose); one PMTiles archive read by range (chosen: one object, no new
+    service).
+  - **Search:** none (move the map by hand); Nominatim (a 1 TB PostgreSQL import for Europe);
+    Photon on GraphHopper's prebuilt Europe index (chosen: 32 GB download, one Java process);
+    a third-party geocoder (it would see every search with the IP address: refused).
+  - **Naming a point and nearby places:** reverse geocoding on the server (every pinned point
+    would reach it); from the map tiles already on the device (chosen: the server learns nothing
+    a map view didn't tell it).
+  - **Live location transport:** a server-side location service (the server would hold
+    positions); end-to-end encrypted updates on the existing message paths (chosen).
+- Decision:
+  1. **Tiles** (replaces D-0142 §1): Planetiler 0.11.2 builds the OpenMapTiles schema to one
+     PMTiles v3 archive (`--storage=mmap --nodemap-type=sparsearray`, Europe on the 15 GB test
+     server); `tools/maps-import` checks its header (v3, MVT, gzip or none, z ≤ 14) and uploads
+     it as `maps/v2/tiles.pmtiles` in 256 MiB parts. `api` (`services/api/src/pmtiles.rs`, ~300
+     lines, no new dependency) reads the header and directories by S3 range requests, bounded
+     (4 MiB per directory and tile, three levels), caches the root and 256 leaves, and reloads
+     the root every 10 minutes so a new archive goes live without a restart. Tiles stay gzip on
+     the wire when the client accepts it (`Vary: Accept-Encoding`); the server inflates for one
+     that doesn't. 204 still means no archive or no tile; 503 a damaged archive.
+  2. **Search:** Photon 1.3.0 (pinned by SHA-256 in `deploy/dev-vps/photon/Dockerfile`, runs as
+     an unprivileged user, 4 GB heap, on the private network only) with GraphHopper's Europe 1.0
+     index. `api` proxies it at `GET /v1/places/search?q=…&lat=…&lon=…&lang=…`: unsigned, its own
+     per-IP budget (kind `g`: 1,200 an hour, bursts of 120), the query at most 128 bytes with no
+     control characters, the bias point rounded to 0.1° (~10 km) before it leaves `api`, the
+     languages en/de/fr/it, ten results reduced to name, detail, kind and point. Nothing is
+     logged or cached (`Cache-Control: no-store`).
+  3. **On the device** (`songbird_app_core::maps::spots`, `songbird_session::maps`): the z14 tile
+     under a point and its neighbours name it (a POI within 15 m, else street and number, else a
+     POI within 40 m, else the neighbourhood or town within 3 km) and list up to 40 places within
+     1 km, nearest first. Clients ask for gzip and inflate (bounded to 4 MiB). New dependency for
+     `api` and `app-core`: `flate2` with its pure-Rust backend (already in the tree for
+     `tools/maps-import`, D-0142).
+  4. **Live location** (PROTOCOL §5.4): a `LocationPin` gains `live_s` (900, 3,600 or 28,800
+     only) and `accuracy_m`; a new kind `LiveLocation` (tag 23) carries the starting message's
+     id, the new point, its accuracy, a counter and `stop`. Receivers apply an update only from
+     the share's author, in the same chat, while it lasts (until `min(sent, stored) + live_s`),
+     with a counter above every one applied; a stop ends it at once. Updates go the way every
+     message goes (1:1 outbox, MLS for groups), so a group's members each see everyone sharing.
+     Only the device that started a share sends its moves: at least 15 m and 10 s apart, or the
+     same point every 60 s so the others see it's live. iOS follows the location in the
+     background (`location` background mode, the blue indicator) only while a share runs;
+     Android runs a foreground service of type `location` with a Stop action; the desktop app
+     shows live locations but doesn't start them.
+  5. **The apps:** a location sheet with search, the map around the device's fix, "Share live
+     location", "Send your current location", "Send this location" for a moved map, and nearby
+     places; a live bubble with the sharer's profile photo as its pin and "until 14:35"; a live
+     map for the chat with everyone sharing; a banner over a chat this device shares with.
+  6. **Threat-model rows (proposed):** (a) the server sees the search text and a ~10 km area per
+     IP address, never which account, and which 2×2 tile blocks an IP address views (§7); (b) live positions are end-to-end encrypted like any
+     message, and their rate (one update a minute to one every 10 s while moving) is visible to
+     the server as message timing in that chat for the share's length.
+  7. **What a map view tells the server** (owner, 2026-12-10: "add both"): from zoom 12 a client
+     never asks for one tile alone. It asks for the tile's aligned 2×2 block, the four at once,
+     and keeps them (`songbird_session::maps::block_of`; concurrent asks for one block fetch it
+     once). So opening a location card tells the server an area about 3 km across at zoom 14 in
+     Europe, not the street, at the cost of up to four tiles for the first look at a place
+     (later looks, and panning into the block, are served from the device). Tiles, search and
+     every other request to Songbird's own hosts go through the device's proxy when one is set
+     (SET-21, D-0164), so the server then sees the proxy's address, not the person's. Tor for
+     these requests is not built: it's a separate decision (a Tor client in the core).
+  8. **Opening a place elsewhere:** "Open in Maps" hands the point to a maps app only when the
+     person taps it. iOS lists the installed ones (Apple Maps, Google Maps, Waze, Organic Maps,
+     by `LSApplicationQueriesSchemes`), says the chosen app will see the place, and opens Apple
+     Maps directly when it's the only one; Android always shows the system chooser for `geo:`;
+     the desktop app opens the system's maps app.
+- Consequences:
+  - **Beta (this server):** Europe tiles (one archive of tens of GB) and the Europe search index
+    (32 GB compressed) fit beside the stack; Photon takes up to 6 GB of the 15 GB. Live location costs
+    nothing on the server beyond messages.
+  - **Production (more servers, the owner's plan):** the planet is ~110 GB of PMTiles built on a
+    64 GB machine; tiles are public and identical for everyone, so a cache (Varnish, or a CDN
+    that sees only IP addresses and areas, as `api` does) in front of `api` takes the load. For
+    10,000 users one `api` serves tiles directly; for 1,000,000 a tile cache plus 2–3 `api`
+    nodes. Photon for the planet wants its own server (32–64 GB RAM, ~200 GB disk); `api`
+    already reaches it by URL. Live location at 1 % of a million users sharing is ~170 updates
+    a second, small next to message traffic.
+  - The search index and tiles are updated by rebuilding and re-uploading (runbook); a new
+    archive goes live within 10 minutes.
+  - A device that doesn't know kind 23 ignores the updates and shows the first point (its
+    pin) as a place.
+
+## D-0317 — Photos sent together form one album; a photo alone has no bubble
+
+- Date: 2026-12-09
+- Status: accepted
+- Decided by: agent (the owner's report: one photo or several "look horrible", on both phones)
+- Context: albums were grouped only from four items, so two or three photos came as separate
+  full-width tiles; every photo sat in a 4pt frame of the bubble's colour; the picture's box took
+  the image's pixel size, so a tall screenshot (1320 by 2868) pushed past the screen; and the
+  Attach sheet drew its Cancel three times (a `Group`'s toolbar went to each of its children).
+- Decision: photos and videos tagged as one album group from two, laid out by count (two side by
+  side, three as one wide over two, four or more as two by two with "+N"), as Telegram and
+  iMessage do. A photo, video or album with nothing beside it (no caption, quote, "Forwarded" or
+  marks) shows without a bubble, rounded 16pt, with a 0.5pt hairline of the border colour, so a
+  dark screenshot of a chat doesn't read as the chat. The picture's box takes the width offered
+  and the photo's shape, kept between 3:4 and 2:1 (the viewer shows all of it), and taps stop
+  at its crop. Untagged older photos still group by time from four.
+- Consequences: verified on both test phones, both directions, one photo, two and three; received
+  photos download by themselves, as the auto-download settings already said.
+
+## D-0316 — A call's frames turn by how the phone is held
+
+- Date: 2026-12-09
+- Status: accepted
+- Decided by: agent (the owner's report: on a video call the iPhone 18 Pro Max's picture showed
+  on its side on the other phone)
+- Context: the camera tagged each frame with `AVCaptureDevice.RotationCoordinator`'s
+  horizon-level capture angle. Measured on both test phones, held upright: the iPhone 16 Pro
+  Max's front camera answers 90°, the iPhone 18 Pro Max's (iOS 27.2.1) answers 0°, though its
+  frames need the same 90° turn. The receiving side honours the tag, so the 18's picture arrived
+  sideways.
+- Decision: the turn comes from the device orientation with the mapping WebRTC's own iOS camera
+  capturer uses (portrait 90°, upside down 270°, landscape left 180° front / 0° back, landscape
+  right 0° front / 180° back); flat on a table keeps the last way it was held. The self view's
+  preview layer keeps the coordinator, which shows it upright on both phones.
+- Consequences: one mapping on every iPhone, verified on both test phones in both directions.
+
+## D-0315 — Calls set WebRTC's own audio configuration
+
+- Date: 2026-12-09
+- Status: accepted
+- Decided by: agent (the owner's report: calls connected but were silent both ways)
+- Context: CallKit activates the audio session and the app sets `.playAndRecord` with
+  `.voiceChat` (or `.videoChat`). LiveKit's WebRTC keeps its own `RTCAudioSessionConfiguration`
+  and re-applies it when its audio engine starts on a session that is already active, which is the
+  caller's case (the callee answers after CallKit's activation). That configuration still held
+  the app's launch default, `SoloAmbient`: measured on the caller, the session dropped to it as
+  the call connected, with no input and the loudspeaker route, so the caller neither sent nor
+  played sound. The callee's engine starts before activation and kept the right category.
+- Decision: wherever the app configures the call's audio it also sets WebRTC's configuration to
+  the same category, mode and options. The camera neither configures nor uses the app's audio
+  session, so starting it mid-call changes nothing.
+- Consequences: verified on two phones: both directions heard, voice and video.
+
+## D-0314 — The store lives outside the app group's container
+
+- Date: 2026-12-09
+- Status: accepted
+- Decided by: agent (the owner's report: the TestFlight build crashed on every phone, also
+  after being closed)
+- Context: the store is SQLCipher in WAL mode, kept in the app group's shared container. A WAL
+  connection holds a lock on its `-shm` file for as long as it is open, and iOS terminates an app
+  that suspends holding a lock on a file in a shared container (RunningBoard, `0xdead10cc`)
+  unless it can read a plain SQLite header there, which an encrypted database hasn't. Debug runs
+  attached to Xcode never suspend, so only the Release build showed it, on every trip to the
+  background. No extension opens the store: the notification extension reads the group's
+  defaults, the screen-share extension its socket.
+- Decision: the store lives in the app's own Application Support (`Songbird/`, excluded from
+  backups). A store an earlier build kept in the group's container moves there once, with its
+  WAL, before the core opens it; if the move fails the old place stays in use and the next launch
+  tries again, so an account is never stranded.
+- Consequences: verified on the iPhone 18 Pro Max: the account and chats moved, and the app no
+  longer crashes when it goes to the background. An extension that ever needs the store must go
+  through the app, not the file.
+
+## D-0313 — The test server runs the whole stack
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (the owner's request: deploy "the whole stack including surrealdb, redis,
+  iggy, livekit etc." on the Hetzner server, for an associate to test the native apps)
+- Context: `deploy/dev-vps` (D-0135) ran only api, delivery and calls, configured as they were on
+  2026-11-19: no Iggy mailbox, no profiles, storage, media or requests secrets, no send router.
+  The native apps need those (first messages are refused without `[api.profiles]`; every download
+  answers 503 without `[api.media]`), and derive `billing.` and `content.` from the server's domain
+  (D-0235), which had no service behind them.
+- Decision:
+  - **Everything that needs no third-party account runs.** Stores: SurrealDB, Iggy, valkey-hot,
+    valkey-jobs, RustFS, LiveKit. Services: api (profiles, storage, media, requests, reports,
+    send, calls, vault, key transparency, tokens, support), delivery (Iggy mailbox, Valkey router,
+    cluster link, the worker's internal link, jobs, requests), calls, worker, push (Web Push
+    always; APNs and FCM when `deploy.sh` is given their files), billing (sandbox, no store
+    credentials), and the content relay. Left out: GIPHY, the store credentials, passkeys (the
+    shipped apps' associated domains don't name a custom server), the deletion journal (it needs an
+    Object Lock bucket; optional in development).
+  - **Internal mTLS from the stack's own CA**, as `scripts/dev-app-backend.sh` does locally:
+    `api.`, `delivery.` and `worker.vps.songbird.internal`. Leaves last at most 90 days, so every
+    deploy re-issues them. Delivery has a fixed address (172.30.0.10 on a fixed subnet): its
+    cluster link is advertised by IP and its internal link must listen on a private address.
+  - **Two more names**, `billing.` (TLS at Traefik) and `content.` (SNI passthrough: the relay
+    terminates its own TLS with a certificate `certs.py` exports from Traefik, as for `ws.`).
+  - **Push credentials stay in the push container** (D-0097): `/opt/songbird/push-secrets` is
+    mounted there alone. The APNs key sent is the sandbox one (development builds); TestFlight
+    needs a production key.
+  - **Nothing running is touched until every configuration passes `--check-config`.** Then the
+    stores start, then api (a new database's schema), then delivery, then the rest. The images
+    are distroless, so readiness is read from each service's `/readyz` from the host.
+- Consequences: the server matches what the apps were built against. The KT log keys are this
+  server's, so release builds with built-in keys won't verify its log (development builds trust
+  the first keys they read). Throttles keyed on the client's range see Traefik's address for every
+  client (no forwarded-header handling): fine for a few testers.
+
+## D-0312 — The review's lower findings, fixed where they could be
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6, the owner's "fix everything")
+- Context: PHX-M6 listed 14 lower findings.
+- Decision:
+  - **macOS vault key.** The key is now kept in the data-protection keychain, readable after
+    the first unlock, on this device only, as on iOS. A key in the login keychain is moved
+    there the first time, and deleted from the login keychain only once the new item reads
+    back the same. A build without the entitlement (unsigned, ad hoc) gets
+    `errSecMissingEntitlement` and keeps the login keychain, as before. Checked on this Mac:
+    the unsigned example reads the same key twice, and the item stays in the login keychain.
+    The signed app needs a provisioning profile with its application identifier (owner).
+  - **Android Keystore.** A new wrapping key is made in StrongBox where the phone has one,
+    falling back to the Keystore's own on `StrongBoxUnavailableException`, or the plain
+    `ProviderException` some phones throw. A key already made stays where it is: nothing is
+    re-keyed.
+  - **Android Web Push.** The P-256 key and the auth secret are sealed under a Keystore key of
+    their own (`chat.songbird.push`), each bound to its name. Plain values from older versions
+    are sealed on first read and the plain entries deleted.
+  - **The desktop's capture protection.** A window the app opens is covered when it opens, not
+    at the next half-second check.
+  - **The desktop's tray** shows no unread count while the app is locked.
+  - **Accessibility under the lock and the cover.** iOS hides the app from VoiceOver under the
+    privacy cover too, not only the lock. Android takes the content under the lock, and the
+    sheets and dialogs above it, out of the accessibility tree.
+  - **A fuzz target for the core's metadata filter** (`metadata_strip`), in the nightly matrix:
+    788,389 runs in 60 s found nothing.
+  - **Not changed, with reasons:**
+    - `songbird-ffi` allows `unsafe` (BoltFFI's generated code, D-0191).
+    - `dev-tls` isn't tied to `debug_assertions` (D-0221).
+    - Re-entering a backup password for a changed place is D-0309's cost.
+    - The desktop's in-process backup form has no FFI boundary to guard.
+    - An app with accessibility rights reads what the person reads.
+    - The unmaintained transitive crates are D-0311's.
+- Consequences:
+  - Android's `PhoneAccount.CAPABILITY_SELF_MANAGED` keeps a scoped `@Suppress`, with its
+    reason: Android 17 deprecates it for Core Telecom, a rewrite of the call integration to
+    be tested on phones. The app targets API 36.
+  - The Android and iOS changes are build-checked only, so TalkBack and VoiceOver need a run
+    by hand.
+
+## D-0311 — New advisories: patched where a patch exists, two reasoned ignores
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review); the ignores await the owner's review with the report
+- Context: advisories published between 2026-11-29 and 2026-12-06 fail `cargo deny` and
+  `cargo audit` on lockfiles this branch did not otherwise change. serde_json 1.0.154: stack
+  overflow on deep input, and `RawValue` from a map skipping validation (RUSTSEC-2026-0650,
+  -0649). url 2.5.8 in `apps/calls-media`: a stack overflow in `Url::origin()`
+  (RUSTSEC-2026-0592). pin-project-lite 0.2.17 and 0.2.18 were yanked. curve25519-dalek 4.1.3
+  and 5.0.0: the AVX-512 backend's arithmetic bug (RUSTSEC-2026-0620). chrono: unmaintained
+  (RUSTSEC-2026-0543), now a direct dependency of the desktop.
+- Options considered: a patch update for each; replacing chrono in the desktop with `time` or
+  `jiff`; ignores with reasons and review dates.
+- Evidence: serde_json 1.0.157, url 2.5.9 and pin-project-lite 0.2.19 resolve in all six
+  workspaces with no other change. curve25519-dalek: as D-0200 found for the ffi workspace,
+  no build sets the cfg that turns the AVX-512 backend on, and 4.x has no fixed release (it
+  comes through akd_core and ed25519-dalek 2.x). chrono: no vulnerability is filed, and GPUI
+  (gpui-pre), LiveKit and pbjson-types depend on it, so dropping the desktop's ten uses
+  would not take it out of the build.
+- Decision: the three patch updates in every lockfile that had them. RUSTSEC-2026-0620 is
+  ignored in the root and desktop `deny.toml` and in `.cargo/audit.toml`, as the ffi workspace
+  already ignored it, with review by 2027-03-06. RUSTSEC-2026-0543 is ignored in the desktop's
+  `deny.toml`, with review by 2027-03-07, or sooner if a vulnerability is filed.
+- Consequences: `cargo deny check` passes in the root, ffi and desktop workspaces. `cargo
+  audit --deny warnings` with the root's config passes on the root, ffi, recorder and
+  calls-media lockfiles. The desktop's and `apps/device`'s lockfiles still show unmaintained
+  notices (instant, paste, rustls-pemfile, ttf-parser, zbus_names, zvariant), all transitive
+  through GPUI and the Secret Service crate: `cargo deny`'s `unmaintained = "workspace"`
+  tolerates them, and CI runs `cargo audit` only at the root.
+
+## D-0310 — The desktop's key stores never make a key after a refusal
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review)
+- Context: `apps/device` gives the desktop its vault key: the Keychain on macOS, DPAPI on
+  Windows, the Secret Service on Linux. Each path either answers Unavailable (no store here,
+  on Linux the only way to the 0600 file, D-0283) or Refused. Three faults were found in
+  review:
+  - On Linux, a failed search, unlock or create answered Unavailable. A locked or denied
+    keyring could then have sent the app to a new file key, leaving the real vault
+    unopenable.
+  - On Windows, a failed write of the wrapped key was ignored, so the next start made
+    another key.
+  - DPAPI's plaintext output was freed without being wiped.
+- Options considered: map every Secret Service error to Unavailable, as before; tell "no
+  service" from "the service said no".
+- Decision:
+  - On Linux, only a failed connection to the Secret Service is Unavailable. Every later
+    failure is Refused, and an item is created with `replace = false`.
+  - `Keep::save` reports failure, and Windows answers Unavailable when the wrapped key
+    couldn't be kept.
+  - DPAPI's output is zeroized before `LocalFree`.
+  - The desktop's key files (Windows' wrapped key, Linux's file) are written to a new file,
+    flushed and renamed.
+  - The key read from a file is held in `Zeroizing`.
+  - The phones' answer (`KeyAnswer`) prints no key in `Debug`, and is wiped once copied into
+    `VaultKey`.
+- Consequences: a refused key store shows the core's "secure store refused the key" error
+  rather than an empty new vault. Checking each store by hand stays BE-7's, on every system.
+
+## D-0309 — Backup sign-in secrets are write-only at the FFI
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review)
+- Context: `backup_settings()` returned the Nextcloud app password and the S3 secret key to
+  Swift and Kotlin, which only need to know where backups go. The brief's rule: no secret
+  crosses the FFI unless a screen must show it, and no screen shows these.
+- Options considered: a "saved" flag per secret in the record; empty secrets out, and an
+  empty secret in keeps the saved one.
+- Decision:
+  - The secrets cross out empty.
+  - When a screen sends settings or a restore source back, an empty password or secret key
+    is filled from the saved settings only while the place is the same: the same Nextcloud
+    address and user, or the same S3 endpoint, bucket and access key.
+  - A changed address never gets the old secret, so it can't be sent to another host.
+  - A device with no account has no saved settings, and restores with what was typed.
+- Consequences:
+  - The phones' scheduled-backup switches keep working without the secret.
+  - Changing a saved Nextcloud or S3 place in the phones' editors asks for the password
+    again (their Save needs it), which is right for a new host.
+  - The desktop holds the core in its own process, so this boundary isn't there. Its form
+    edits the core's config directly, with the fields masked.
+
+## D-0308 — "Share a window" only where the system lets the person pick one
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review)
+- Context: the desktop's call sheet offered "Share a window" on every system. On macOS,
+  ScreenCaptureKit's picker chooses the window. On Windows and Linux, `calls-media` had no
+  window picker and shared whichever window the system listed first, perhaps another app's.
+- Options considered: build a window picker for Windows (Graphics Capture) and Linux (the
+  portal's window type) now; offer the screen only there.
+- Decision: "Share a window" is offered on macOS only. `desktop_screen` refuses a window share
+  on other systems instead of taking the first window listed.
+- Consequences: CL-13 on Windows and Linux shares the whole screen, which the sheet says
+  includes notifications. A real window
+  picker on each reopens this.
+
+## D-0307 — With the app lock on, notifications say nothing, and a notice opens a locked chat to its lock
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M6 security review)
+- Context: a person who sets an app lock has put Songbird's content behind it. Notices
+  showed the sender and the text unless "Hide notification content" was also on.
+- Further faults found in review:
+  - A notice for a locked chat opened the chat itself on iOS and Android, around the chat's
+    check.
+  - Android's notice intent was exported by the activity, so another app could name a chat
+    to open.
+  - The iOS notification extension started from the push's own content, so any field the
+    server set would show.
+- Options considered: leave the lock and the notices independent, as NSH did; hide content
+  under the lock.
+- Decision:
+  - With the app lock on, a notice is "Songbird" with "New message" or "Incoming call", as
+    "Hide notification content" gives.
+  - A notice opening a locked chat goes to that chat's lock.
+  - Android's notice intents carry a per-install random token, checked in constant time.
+  - The iOS extension builds a fresh notice.
+- Consequences: people with an app lock see less in their notices, by design. Turning the lock
+  off brings content back unless "Hide notification content" is on.
+
+## D-0306 — NSH is removed; the design sources live in `design/`
+
+- Date: 2026-12-07
+- Status: proposed (M6 ends with the owner's approval)
+- Decided by: agent (M6), awaiting the owner
+- Context: D-0190's plan ends with removing the NSH app (`apps/ui`) once nothing in it is
+  the only implementation of something the native apps or the core need. The colours,
+  glyphs, icons and sounds of the native apps were generated from files inside `apps/ui`.
+- Options considered: keep `apps/ui` frozen in the tree; move only what is read, byte for
+  byte, and remove the rest.
+- Evidence: PHX-M3, M4 and M5 list each feature's state per platform. Where NSH had
+  something the native apps don't (the tablet's third column, SH-4), it is UI that each
+  platform builds its own way, not a capability. The core, the ffi and the native apps
+  build and test without `apps/ui` (PHX-M6's gate).
+- Decision:
+  - `design/` holds `theme.json`, the token and glyph sources, the app icons and the sounds,
+    byte for byte from `apps/ui` at `a8fd6c6`. `tools/gen-tokens`, the glyph scripts, the
+    icon renderer, the contrast check and the macOS bundle read them there.
+  - Removed: `apps/ui`, the Android Gradle host of NSH (`apps/android`), `apps/camera` (built
+    on NSH's platform crates; no native app uses it, and its fuzz targets with it), NSH's iOS
+    packaging and its copy of ScreenShare, and the phones' modules of `songbird-device`
+    (Android, iOS, CallKit, push, StoreKit, screen sharing, call audio), now Swift's and
+    Kotlin's.
+  - NSH stays in git history at `a8fd6c6` as the reference.
+- Consequences:
+  - One look, from one source, for three apps.
+  - The removal is a commit of its own, so it can be reverted alone.
+  - Windows and Linux parity is not re-checked after the last merges (PHX-M6 says what that
+    means), so this waits for the owner's approval with that known.
+
+## D-0305 — The desktop sends files of up to 100 MB, as the phones do
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: NSH's attach and drop say files of up to 256 MB can be sent.
+- Options considered: NSH's 256 MB; the core's own limit.
+- Evidence: the core refuses a file over `MAX_FILE` (`crates/session/src/media.rs`, 100 MB),
+  the server's object limit, and the iOS and Android apps say the same.
+- Decision: the desktop checks a picked, pasted or dropped file against `MAX_FILE` before it is
+  staged, and a larger one is refused in words: "It is larger than 100 MB, the most Songbird
+  sends."
+- Consequences: one limit on every device. A larger server limit changes `MAX_FILE`, and the
+  desktop follows it with no change of its own.
+
+## D-0304 — The desktop composer has no camera
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: NSH's attach menu has Camera, and records video (MSG-50, GAP-11, BE-26). A computer's
+  camera is used for calls (D-0299).
+- Options considered: a capture sheet on the call camera's path (macOS only); files only.
+- Evidence: the call camera (AVFoundation) exists on macOS alone; Windows and Linux have no
+  capture path here. A desktop's photos and videos are files already, reached by the file
+  dialog, paste and drop. The core reads a video's duration and size; there is no poster
+  frame without a decoder.
+- Decision: no Camera in the desktop's attach menu and no video recording. Photos and videos
+  come from files, paste and drop; a video's bubble shows its duration and size, without a
+  poster, and plays in the system's player.
+- Consequences: MSG-50, GAP-11 and BE-26 are decided on the desktop. A capture path on all
+  three systems reopens them.
+
+## D-0303 — A label on Linux is named by its value too
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0192)
+- Context: words the desktop draws as text (a time label, a notice, a count) are GPUI elements
+  with the Label role. VoiceOver and UI Automation read their accessible name; on Linux, Orca
+  read nothing for them.
+- Options considered: give each label a text interface in GPUI's AccessKit adapter; set both
+  the name and the value on every label in the app.
+- Evidence: AccessKit's AT-SPI adapter names a Label node from its value, not its label. The
+  Linux VM's tree (`docs/reports/PHX-M5/linux-atspi-run.log`) showed unnamed labels before and
+  named ones after.
+- Decision: one `Spoken` trait (`design/parts.rs`): `.spoken(words)` sets the Label role, the
+  name and the value together, and every area uses it instead of `.role(Role::Label)` alone.
+- Consequences: a label reads the same on the three systems. A label written without
+  `.spoken()` is silent on Linux, so new code uses it.
+
+## D-0302 — The desktop links GIO for libwebrtc on Linux
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0151)
+- Context: on Linux the app failed to link: libwebrtc's screen capture asks the desktop portal
+  over D-Bus through GIO, and webrtc-sys only reads GLib's headers.
+- Options considered: patch webrtc-sys; link the three GLib libraries from the app's own
+  `.cargo/config.toml`.
+- Evidence: the undefined symbols were all `g_*` from `screencast_portal`; adding
+  `-lgio-2.0 -lgobject-2.0 -lglib-2.0` after the static library resolves them, and the app runs
+  in GNOME.
+- Decision: `apps/desktop/.cargo/config.toml` links GIO, GObject and GLib for Linux targets.
+  Building also needs ALSA's headers (`libasound2-dev`) for cpal.
+- Consequences: GLib is a runtime dependency on Linux, as it already is for every GNOME and
+  KDE desktop. A webrtc-sys that links it itself lets this go.
+
+## D-0301 — The desktop's conversation: no Unblock, the unread divider, and system alerts
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0208)
+- Context: NSH's conversation offers Unblock on a blocked chat, puts the unread divider over the
+  first unread message, and asks before destructive actions with its own sheet.
+- Options considered: copy each as NSH has it; follow what the server allows a linked device
+  and what the platform does.
+- Evidence: `DELETE /v1/blocks` answers 403 to a linked device, and a desktop is always linked
+  (D-0208). Blocks are kept per device and nothing syncs them, so the phone's unblock never
+  reaches the desktop. The conversation loads a window of messages; more unread than it holds
+  leaves the first unread one unloaded. GPUI's prompt is the system's alert, which screen
+  readers and the development driver both reach.
+- Decision: a blocked chat says it can be unblocked on the phone, with no Unblock button that
+  would be refused. When more is unread than is loaded, the divider sits at the top of what is
+  loaded. Asking first (delete, block, clear) uses the system alert.
+- Consequences: unblocking from the desktop waits on blocks synced across devices in the core,
+  which also lets the phone's unblock reach the desktop. Recorded as a core gap in
+  `docs/reports/PHX-M5.md`.
+
+## D-0300 — What the desktop's chat list leaves out, and how it reaches channels
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: NSH's chat list has a one-time announcement card (SH-10), a Scan QR action in New
+  chat, an Undo on the archive toast and a channel directory (MSG-91, GAP-23).
+- Options considered: copy each as NSH has it; keep only what the core really backs.
+- Evidence: NSH's announcement card is fixed text with a comment that it should come from the
+  server's signed notices; the core has no notice source and stores no dismissal, and the card
+  tells the reader to link their computer, which is wrong on the computer. The core has no
+  channel directory. The desktop has no camera path for scanning. The shared toast takes no
+  action.
+- Decision: no announcement card until the server signs notices; New chat offers "Copy your
+  link" instead of Scan QR; Find channels follows a channel by its link (a wrong link is said
+  plainly and Follow stays off); archiving says so in a toast without Undo, and the chat comes
+  back from Archived.
+- Consequences: SH-10 is decided, not built; MSG-91 and GAP-23 are decided. A notice source in
+  the core, or an action on toasts, reopens them.
+
+## D-0299 — Calls on the desktop: tones, history words, the camera and the lobby
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0151 and D-0281)
+- Context: the calls area needs a ringtone, wording for calls that never connected, a camera on
+  three systems and a lobby notice that fits the call screen.
+- Options considered: system sounds or NSH's own files; NSH's or iOS's history words; a camera
+  crate for all three systems now, or AVFoundation on macOS first.
+- Evidence: `cpal` 0.16 is already in the tree under `songbird-recorder` (MIT/Apache-2.0) and
+  plays on CoreAudio, WASAPI and ALSA; NSH's ringtones are in `apps/ui/assets/sounds` (copied
+  byte for byte). iOS says Declined and No answer for zero-length calls. AVFoundation is reached
+  through objc2 (D-0288) with no new crate.
+- Decision: ringtones and tone previews play NSH's wav files through `cpal` on the default
+  output; history says Declined / No answer / Group as iOS does; the camera is AVFoundation on
+  macOS only for now (`calls::system::CAMERA`), and Windows and Linux offer no camera switch
+  rather than a dead one; the lobby notice names the person ("Mara Ionescu wants to join") with
+  short Admit and Deny buttons whose accessible names keep the person's name; narrow, the
+  return-to-call bar sits in the title band.
+- Consequences: video calls on Windows and Linux receive video but don't send it until a camera
+  path is built there (open in PHX-M5.md, CL-ids noted). Own-camera frames and screen sharing
+  need the owner to answer the macOS privacy prompts.
+
+## D-0298 — A linked desktop's backups, recovery key and passkey link
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0208)
+- Context: the desktop links and never registers (D-0208), yet Chat backup (BK-1..8) needs a
+  recovery key, and Link this device can use a passkey (ON-14).
+- Options considered: share the phone's recovery key; give the desktop its own; check a typed
+  key as it is typed or after.
+- Evidence: the core makes a device's own recovery key on first ask; `RecoveryKey::parse` is not
+  exported from the core and exporting it would add `songbird-backup-format` to the desktop; an
+  unsigned macOS build gets NotAllowed from the system passkey sheet.
+- Decision: the desktop's recovery key is its own, shown only after `lock::confirm` and followed
+  by a check of its last group; restore checks the key through the core's answer and shows the
+  typo the core found; a second copy goes only to Songbird's servers or an encrypted file (no
+  second sign-in); Link this device offers "Use a passkey instead" beside the PIN and says
+  plainly when no passkey answered.
+- Consequences: the passkey path needs the owner's Associated Domains / webcredentials
+  entitlement on the signed app; until then the PIN is the way in. Restore shows one
+  indeterminate stage because the core reports none.
+
+## D-0297 — What a linked desktop shows but can't change
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0208)
+- Context: some account actions are the main phone's only; the server refuses them from a linked
+  device (403, or "Only your main phone can do that").
+- Options considered: show them as switches that fail; hide them; show them as facts.
+- Evidence: driven against the development backend from a linked desktop: the away period,
+  unblocking a contact, the invite link, PIN and passkeys, and linking another device were all
+  refused by the server.
+- Decision: they are shown read-only, with one sentence saying the phone does it ("Blocked. Only
+  your phone can unblock Mara."); nothing on a linked desktop is a switch that can't act.
+- Consequences: a desktop that is ever the main device (not planned, D-0208) shows them as
+  controls; the code paths are built for that case.
+
+## D-0296 — The You list's shape and how settings are changed on the desktop
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: NSH's You list has rows for Lists, Presence and nudges, and Proxy, and none for
+  Backups or About; settings are written whole, so two quick changes can undo each other.
+- Options considered: NSH's rows exactly; rows for what has its own page on desktop.
+- Evidence: Lists live in Chats settings, Presence beside Privacy, the proxy in Server
+  connection; the core cannot change the endpoint or proxy of an existing account and has no
+  getter for the one kept in the vault; NSH's auto-download has a mobile-data column that
+  nothing reports on a computer.
+- Decision: no rows for Lists, Presence and nudges, or Proxy (search still leads to their pages);
+  rows for Backups and About; Replay welcome opens as a sheet; each change is applied to the
+  newest settings one at a time (`you::parts::change_settings`); Server connection shows the
+  configured endpoint read-only and Proxy shows its host only; auto-download on the desktop
+  follows the Wi-Fi column and says the other is the phones'; the WhatsApp page says the bridge
+  isn't open and has no controls (D-0184).
+- Consequences: SET-21 (changing the proxy) is open on the core; SET-22, MSG-99 and GAP-1 are
+  decided.
+
+## D-0295 — The desktop's menu bar icon, tray and closing the window
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: DT-5 asks for a menu bar or tray icon with the unread count, and DT-1 for what closing
+  the main window does.
+- Options considered: one cross-platform tray crate for all three; the platform's own on macOS,
+  a small crate on Windows, and Linux by its desktop.
+- Evidence: GPUI has no tray. On macOS an NSStatusItem is reached through objc2 (D-0288). On
+  Windows `tray-icon` 0.28.0 (MIT OR Apache-2.0, with muda 0.22.2, keyboard-types and dpi) works
+  with GPUI's message loop and builds without its GTK backend (`default-features = false`).
+  Stock GNOME shows no tray icons without an extension, and other Linux desktops need GTK or
+  libappindicator. GPUI's activate on Windows restores a minimised window but doesn't show a
+  hidden one.
+- Decision: macOS: an NSStatusItem with the unread count, Open / New chat / Quit. Windows:
+  `tray-icon` (Windows target only) with the count in its tooltip and the same menu. Linux: no
+  tray and no switch for one (the reason is in `desktop::tray::OFFERED`). With the icon showing,
+  closing the main window keeps Songbird running and connected (hidden on macOS, closed and
+  reopened at its place on Windows); without it, closing quits. Open at login uses SMAppService
+  on macOS, the Run key on Windows and XDG autostart on Linux.
+- Consequences: the Windows tray is built, not yet run (the Windows VM's disk is full); its
+  icon gets a GUID after Authenticode signing. `cargo tree -i openssl-sys` stays empty for every
+  target.
+
+## D-0294 — Notifications on the desktop: the system's, from the bundle, without Reply
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: DT-10, NT-1, MSG-95 and GAP-5 ask for notifications per chat with a tone, Mark as
+  read and Reply.
+- Options considered: UserNotifications through objc2; GPUI's `show_system_notification`.
+- Evidence: GPUI's system notifications take buttons only, no text field. macOS delivers them
+  only to a bundled app (D-0289) after the user allows it.
+- Decision: GPUI's system notifications, one per chat by tag, with the core's title and a Mark
+  as read action; no Reply action (GAP-5 decided); Desktop settings say notifications need the
+  installed app; the tone is NSH's file through NSSound on macOS and the system's sound on
+  Windows and Linux.
+- Consequences: delivery to Notification Center is built and waits on the signed bundle for a
+  check by hand.
+
+## D-0293 — Buying and sharing on the desktop
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0129 and D-0184)
+- Context: PL-6 asks what a desktop offers for buying a plan; PL-7 shares invites; GPUI has no
+  share sheet.
+- Options considered: no buying on desktop; the EU provider's checkout in the browser; an app
+  store.
+- Evidence: the core's `checkout` returns the EU provider's page; `subscription()` and `renew()`
+  report the result; the development backend has no payment provider and says so.
+- Decision: the desktop buys only through the EU provider's checkout in the browser, then checks
+  `subscription()` every 5 s for 15 minutes (Stop waiting ends it) and renews; Restore runs
+  subscription, renew, claim seat and refresh plan; sharing copies the text to the clipboard and
+  says "Copied. Paste it into any app to share it."; a failure shows the server's reason;
+  "Was this helpful?" Yes says "Glad it helped." and sends nothing.
+- Consequences: a real paid checkout is the owner's check by hand.
+
+## D-0292 — Sounds, voice notes and emoji on the desktop
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5); crates approved by the lead per the plan's dependency rule
+- Context: voice notes must play on three systems; tones and ringtones need an output; the emoji
+  picker needs the full, searchable set (GAP-26).
+- Options considered: platform players per system; `rodio`; `symphonia` decoding through `cpal`.
+- Evidence: `cpal` 0.16 is already in the tree under the recorder. `symphonia` with
+  default-features off and only aac, isomp4, wav and pcm decodes what the core sends; it is
+  MPL-2.0, like `hpke-rs` already allowed per crate in `deny.toml`. The `emojis` crate is
+  MIT/Apache-2.0 and carries Unicode's names and groups.
+- Decision: `cpal` plays every sound; `symphonia` (those features only, its own commit, a
+  per-crate MPL-2.0 exception) decodes voice notes behind `rich/sound.rs`; `emojis` backs the
+  picker.
+- Consequences: no system player differences between macOS, Windows and Linux.
+
+## D-0291 — Small desktop rules the areas share
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (M5, under D-0284)
+- Context: ten areas were built at once; a few rules came up in several.
+- Decision: an alert names its action in one word (Clear, Delete, Exit, Reset, Turn off, Remove),
+  so the action never shares a name with the row behind it; a value that can't be changed is
+  read as text, not offered as a button; the info pane's avatar is 96 pt so the third column
+  fits; a failed report or ticket says plainly that it couldn't be sent and why.
+- Consequences: screen readers hear the same words the buttons show.
+
+## D-0290 — libwebrtc for arm64 Linux and arm64 Windows is pinned beside the others
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (under D-0151)
+- Context: the desktop app links LiveKit's prebuilt libwebrtc for calls (D-0151). Only the x64
+  Linux and Windows archives were pinned, but the Linux and Windows VMs on the development Mac
+  are arm64 (Apple's virtualization runs no x64 Linux), and arm64 Windows PCs exist.
+- Options considered: build the desktop without calls in the VMs; pin the arm64 archives of the
+  same release.
+- Evidence: GitHub's recorded SHA-256 for release `webrtc-a545de4`
+  (`gh api repos/livekit/rust-sdks/releases/tags/webrtc-a545de4`, 2026-12-07) matches the two x64
+  pins exactly; the same listing gives `webrtc-linux-arm64-release.zip` (172 MB) and
+  `webrtc-win-arm64-release.zip` (113 MB).
+- Decision: both pinned in `supply-chain/libwebrtc.sha256`; `scripts/fetch-libwebrtc.sh` knows
+  their Rust targets (`aarch64_unknown_linux_gnu`, `aarch64_pc_windows_msvc`). The script still
+  refuses anything whose hash differs.
+- Consequences: the desktop builds with calls on arm64 Linux and Windows. Same release, same
+  licence and audit status as D-0151's archives.
+
+## D-0289 — The macOS bundle is made by a script from NSH's manifest, unsigned
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: macOS lets only an app bundle send notifications, add itself as a login item or show
+  its own Dock icon (DT-8, DT-10). A development build is a bare binary. Signing and
+  notarisation are the owner's.
+- Options considered: `cargo-bundle` or a packager crate; a short script.
+- Decision: `apps/desktop/scripts/bundle-mac.sh` makes `Songbird.app` from a built binary: NSH's
+  macOS icon at every size (`sips`, `iconutil`), an `Info.plist` with NSH's id
+  (`chat.songbird.app`), name, version and the usage texts read from `apps/ui/nsh.json`, so the
+  two can't drift, and `Songbird.entitlements` beside the bundle for the owner's signing. It
+  signs nothing.
+- Consequences: no new tool in the build. Windows and Linux packages are still to be chosen when
+  the desktop ships.
+
+## D-0288 — The desktop's link flags and macOS crates
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: libwebrtc (D-0151) keeps Objective-C categories in a static library, which Apple's
+  linker drops unless told to load every Objective-C member; the device crate's Swift (passkeys,
+  D-0172) names the Swift runtime by `@rpath`. The app also needs AppKit where GPUI has no call
+  (the development driver's accessibility reads, the Dock, menus GPUI doesn't cover).
+- Decision: `apps/desktop/.cargo/config.toml` passes `-ObjC` and `-rpath /usr/lib/swift` on
+  Apple targets, as `apps/ui` does. `objc2`, `objc2-app-kit` and `objc2-foundation` (MIT, already
+  in the tree under GPUI, maintained, no `unsafe` beyond the calls themselves) are macOS
+  dependencies of the app.
+- Consequences: without the flags the app aborts at start (a missing Swift library, missing
+  libwebrtc categories). Any further Apple framework comes as one more `objc2-*` crate, recorded
+  here.
+
+## D-0287 — Development builds of the desktop carry no debug information for dependencies
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the tree under the app (GPUI, LiveKit, libwebrtc's bindings, the core) is large. With
+  full debug information the target directory was three times the size and linking took most
+  of a rebuild, on a Mac where several milestones build side by side.
+- Decision: `[profile.dev.package."*"] debug = false` in `apps/desktop/Cargo.toml`; the app's own
+  crate keeps its line numbers. `chrono` (local times for rows, day separators and "last seen")
+  and `qrcode` (the link code, a username's and a safety number's QR), both MIT or Apache-2.0
+  and already used by the NSH app (D-0110's sibling choice), are the app's only other direct
+  additions besides D-0286's.
+- Consequences: a backtrace into a dependency has no line numbers in a development build. Release
+  builds are unaffected.
+
+## D-0286 — The desktop decodes and scales pictures with the `image` crate
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: a profile or group photo is made small before it is set (at most 640 px square, as the
+  phones do), and a photo's size and blurhash go with it when it is sent.
+- Options considered: the system's image frameworks through objc2 (macOS only); `image`.
+- Decision: `image` 0.25 (MIT or Apache-2.0, maintained, already in the tree under GPUI) with
+  only the JPEG, PNG, GIF and WebP codecs, in `core/picture.rs`.
+- Consequences: one code path on the three systems. These codecs don't read HEIC; what the app
+  does with a HEIC file is decided with the rich messages (later in M5).
+
+## D-0285 — A development driver runs the desktop app from a script
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: M5 had to run every screen on the real core against the development backend, with
+  test peers, and prove it with screenshots and the accessibility tree. The Mac's screen was
+  locked: the window got no frames from the system, `screencapture` and screen recording failed,
+  and nobody could click.
+- Options considered: computer use or AppleScript (impossible while locked); GPUI's test
+  platform (not the real window or the real accessibility tree); a driver inside the app.
+- Decision: `src/dev.rs`, compiled only with `dev-tls` (development builds against the
+  development backend; a release build has none of it). It follows `<SONGBIRD_DEV_DRIVER>/commands`
+  and writes results: presses controls through the NSAccessibility tree VoiceOver reads (so
+  what a screen reader can't reach can't be pressed either), clicks with the mouse at an
+  element, types, sends keys, resizes, opens pages by name, writes the accessibility tree, and
+  draws a frame itself before and after each command. The `dev-shots` feature turns on
+  `gpui-kit/test-support` so `shot` renders the window's last frame into a PNG, which needs no
+  screen-recording permission and shows nothing but the app. Scripts in `apps/desktop/scripts`
+  start the app, headless test peers (a real core each) and the link step.
+- Consequences: every screenshot in `docs/reports/PHX-M5/` comes from the app's own frame. The
+  driver is macOS-only; Windows and Linux are checked with `uia_check` and `atspi_check.py`.
+  A person still has to listen to VoiceOver once.
+
+## D-0284 — How the best of both designs (D-0248) lands on the desktop
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (under D-0248)
+- Context: D-0248 keeps NSH's design where it is Songbird's own and the platform's where NSH only
+  imitated a control. On a desktop GPUI draws everything, so the platform's part is behaviour
+  more than controls.
+- Decision: the platform wins for menus (the menu bar, context menus on right click and the
+  keyboard), window chrome (macOS's hidden title bar with the traffic lights, the system's own
+  title bar on Windows and Linux), keyboard shortcuts with the platform's modifier, scrolling,
+  focus (Tab order, focus rings, Return, Space, Escape), text selection and editing, alerts and
+  file dialogs, hover and tooltips. NSH wins for receipt circles, quiet chat rows, the lists
+  capsule, bubble details, the floating composer, the call screen, the floating panes and the
+  destination bar, its copy, colours and icons. One code path draws three skins (Apple, Fluent,
+  Adwaita) from the generated tokens; quieter wins ties.
+- Consequences: the desktop app behaves like a Mac, Windows or GNOME app around Songbird's own
+  content, and looks the same on the three apart from the skin.
+
+## D-0283 — On Linux with no Secret Service, the vault key is the user's own file, and the app says so
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the vault key lives in the system's secure store (BE-7, D-0172): the Keychain, DPAPI,
+  the Secret Service. A Linux desktop with a bare window manager, or a container, has no Secret
+  Service.
+- Options considered: refuse to start; keep the key in a file readable by this user only.
+- Decision: the key is generated with AWS-LC's randomness into a 0600 file in the app's data
+  directory, and the app says on the Privacy page and in Server connection that the keys aren't
+  under a keyring. macOS and Windows never fall back: if their store fails, the core doesn't
+  start without it.
+- Consequences: on such a Linux machine, anyone who can read the user's files can read the
+  vault. That is said plainly, not hidden.
+
+## D-0282 — Development builds may keep the vault key in a file
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: an unsigned development binary, rebuilt every few minutes, is a new program to the
+  Keychain each time, which then asks for the login password, and nobody can answer under the
+  driver (D-0285).
+- Decision: with `dev-tls` only, `SONGBIRD_DEV_FILE_VAULT_KEY` keeps the key in a 0600 file in
+  the data directory; the development scripts set it. Release builds have no such switch.
+- Consequences: development data directories hold their key beside them; they are test accounts
+  on the development backend only.
+
+## D-0281 — The desktop keeps its own copy of the call media adapter, for now
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the core's `CallMedia` is implemented over LiveKit by the phones' adapter in the FFI
+  crate (`crates/songbird-ffi/src/media.rs`). The desktop calls the core directly and links no
+  bindings (D-0190), so it can't take the adapter from there.
+- Options considered: move the adapter into a shared crate now; copy it into the desktop.
+- Decision: `apps/desktop/src/core/media.rs` is the same adapter, kept in step by hand, with the
+  desktop's own audio input choice (the microphone, or PCM for the headless test peer) and
+  screen sharing through libwebrtc's capturer.
+- Consequences: a change to one adapter must be made to the other until they move to one crate,
+  which is the follow-up once M5 lands.
+
+## D-0280 — The desktop app's shape: one core on the main thread, areas behind small contracts
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: M5 builds the GPUI desktop app (D-0190) on the real core, at parity with NSH, in many
+  parts at once.
+- Decision: `apps/desktop` starts the core once and mirrors its observables into one GPUI entity
+  on the main thread (`core::model`); async core calls run on the core's runtime and answer on
+  the main thread. Each area of the app (onboarding, chats, chat, rich messages, info, spaces,
+  calls, You, settings, plans, backups, help, lock, desktop) lives in its own module behind the
+  few functions its `mod.rs` names, and areas call each other only through them. The design
+  system (`design/`) draws NSH's generated tokens and icons; the shell (`shell/`) owns
+  navigation, the floating panes, layers and the info pane.
+- Consequences: areas could be built side by side and merged without touching each other's
+  files. The shell and design system are the only shared code.
+
+## D-0271 — On Android, each tone's sound and vibration live in its notification channel
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the iOS app keeps the sound, vibration and importance of each tone (messages, groups,
+  calls) in Songbird's settings. Since Android 8, a notification's sound, vibration and importance
+  belong to its channel, and once a channel exists only the user can change them, in the system's
+  settings.
+- Options considered: Songbird's own settings, deleting and remaking channels whenever one
+  changes; the system's channel settings, linked from Songbird.
+- Decision: one channel per tone. Songbird's Notifications page keeps what is Songbird's (which
+  tone, previews, what shows on the lock screen) and links each tone to its channel's system
+  page for sound, vibration and importance. The ring channel itself is silent: the app plays the
+  ringtone, so a new choice applies at once and follows silent and vibrate (D-0251).
+- Consequences: no remade channels, which Android limits and which lose what the user set.
+  Settings synced from another device don't carry a tone's sound to Android.
+
+## D-0270 — Android's app icons are activity aliases
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: NSH has four app icons (SET-12), with every icon but the first for Plus. iOS changes
+  its icon through `setAlternateIconName`. Android has no such call.
+- Options considered: activity aliases, one per icon, with one enabled at a time; a shortcut on
+  the home screen.
+- Decision: one `activity-alias` per icon in the manifest. Changing the icon enables the chosen
+  alias first, then disables the others, all with `DONT_KILL_APP`, so there is never a moment
+  with no launcher entry. Choosing an icon other than the first opens the paywall without Plus.
+- Consequences: some launchers take a few seconds to redraw, and some drop the icon from the
+  home screen when its alias changes. Deep links and the push service are on the activity itself
+  and don't move.
+
+## D-0259 — How the best of both designs (D-0248) lands on Android
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (under D-0248)
+- Context: D-0248 keeps NSH's design where it is Songbird's own and the platform's where NSH only
+  imitated a control. M4 had to say which Material 3 parts replace NSH's drawn ones.
+- Options considered: per element, as D-0248 says.
+- Decision: Material's top app bar on every pushed page, with NSH's `ArrowLeft` and Back calling
+  the app's own navigation; `DropdownMenu` for long presses and choice rows (Material has no
+  submenus, so Mute and Add to list open in place); `AlertDialog` for confirmations, the action in
+  the destructive colour; the docked `SearchBar` for chat search; `ModalBottomSheet` (through
+  `SBSheet`, which shows toasts above itself) without iOS's Done and Cancel bars, since a sheet
+  closes by swipe, scrim or Back, and a committing action is a full-width button at the bottom;
+  Material's floating button for New chat; segmented buttons and switches. NSH keeps the quiet
+  chat rows, the lists capsule, receipt circles, bubble details, the floating composer and the
+  call screen, in NSH's colours and icons.
+- Consequences: the Android app looks like an Android app around Songbird's own content. Pages
+  opened from an info page stack inside the info route with their own Back.
+
+## D-0258 — A Play purchase counts once the core has redeemed it
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: Plus and Family are bought in Google Play (D-0178). Play says a purchase happened;
+  Songbird's billing service decides what the account gets. Between the two, the app can be
+  killed or offline.
+- Options considered: treat Play's purchase as the plan; hand Play's token to the core and wait
+  for its answer.
+- Decision: the token goes to the core as `StorePurchase.Google(token)`. The purchase counts as
+  finished only once the core has redeemed it, which the app tracks by a hash of the token on the
+  device. A token not yet redeemed is handed to the core again whenever the plan state is read.
+  The app acknowledges the purchase after redemption, as a fallback to the billing service's own
+  acknowledgement. Prices come from each plan's base offer; no obfuscated account ids go to Play.
+- Consequences: a purchase made offline or cut short is never lost and never shown as active
+  before the server agrees. Testing needs the Play Console and a licence tester (owner).
+
+## D-0257 — Android's composer camera is Songbird's own, and picked videos lose their metadata
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: MSG-50 asks for photos and videos taken in the composer that no other app touches.
+  Android's usual way is the system camera intent, which hands the shot to a vendor's camera app.
+- Options considered: the camera intent; Songbird's own CameraX surface.
+- Decision: a full-screen CameraX surface of Songbird's own (preview, Flip, photo and video, with
+  `camera-video`). The photo stays in memory. A vendor camera handed an output file can geotag it,
+  keep a copy in the gallery or sync it to its cloud. Videos picked from the gallery are remuxed
+  with `MediaExtractor` and `MediaMuxer`, which drops location, date and device, and renamed
+  `video.mp4`; if the remux fails, the video isn't sent. Videos keep their resolution: iOS's 720p
+  re-encode would need Media3 Transformer.
+- Consequences: the camera needs the CAMERA permission, which the intent needed anyway because the
+  manifest declares it. Large videos go up at full size until a re-encoder is chosen.
+
+## D-0256 — Android's folder backups go through the system's folder picker, and restore asks where the backup is
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the "Encrypted file" backup place (BK-*) writes to a folder the user picks. iOS uses
+  iCloud Drive or Files. Android apps can't write outside their own storage without the Storage
+  Access Framework, and the core writes to a path.
+- Options considered: the core writing through a content URI; the core writing to the app's own
+  folder, copied out by the app.
+- Decision: the user picks a folder with the system's folder picker, and the grant is kept. The
+  core writes to the app's no-backup folder; after each backup the app copies it into "Songbird
+  backups" in the chosen folder (new chunks first, the manifest last, then removes chunks the core
+  dropped). Turning backups off deletes both copies. Restore starts with "Your backup is in":
+  Songbird's servers, a folder, Nextcloud or S3; a folder backup is copied in before restoring.
+  iCloud Drive isn't offered.
+- Consequences: a backup on the phone's own storage or a USB drive can be restored on a new phone,
+  which iOS doesn't need to ask. The copy doubles the space while it runs.
+
+## D-0255 — Android passkeys use the framework's Credential Manager
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: passkeys sign in and protect the account (SET-6, ON-*). The usual Android way is
+  Jetpack's `androidx.credentials`, a new dependency that pulls in Play services for older phones.
+- Options considered: `androidx.credentials`; the framework's `CredentialManager`, built into
+  Android 14.
+- Decision: the framework's `CredentialManager` on Android 14 and later. On older phones the
+  passkey button is hidden and the PIN and recovery key remain.
+- Consequences: no new dependency and no Play services. Passkeys need Digital Asset Links
+  (`assetlinks.json`) for the relying party's domain on the server, which the owner publishes.
+
+## D-0254 — Android's biometric unlock is a Keystore key that needs the user
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: the app lock (LK-*) and locked chats can open with a fingerprint or face. A plain
+  `BiometricPrompt` success is a callback that a hooked process can fake, and it stays valid when
+  someone enrols a new fingerprint.
+- Options considered: the prompt's callback alone; a Keystore key that needs authentication and is
+  checked by using it.
+- Decision: an AES-GCM key in the Android Keystore that needs strong biometric authentication and
+  is invalidated when a new fingerprint or face is enrolled. A match counts only if the key
+  actually decrypts through the prompt's `CryptoObject`. If enrolment invalidated it, biometrics
+  turn off with a toast and the passcode is needed. Android 9 and later only, strong biometrics
+  only, through the framework's `BiometricPrompt`, with no new dependency.
+  Locked chats ask through the same key.
+- Consequences: a new fingerprint opens neither the app nor locked chats until biometric unlock
+  is turned on again with the passcode. Face unlock that isn't "strong" on a phone isn't offered.
+
+## D-0253 — Android's calls give libwebrtc the JavaVM through the core
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: calls on Android connected but carried no audio or video. libwebrtc's native half
+  needs the JavaVM and the app's context, which it normally gets from its own `JNI_OnLoad`. That
+  object is stripped from the core's copy of libwebrtc, because BoltFFI defines `JNI_OnLoad` too
+  (D-0201), and BoltFFI keeps the JavaVM private. libwebrtc's Java half (its package renamed
+  `livekit.org.webrtc` by LiveKit) wasn't in the app at all.
+- Options considered: patch BoltFFI to share the JavaVM; a JNI entry of the core's own.
+- Decision: the core exports one JNI method, `chat.songbird.app.calls.WebRtc.init(context)`
+  (`crates/songbird-ffi/src/android.rs`, with the `jni` crate on Android only; LiveKit's
+  own dependency, pinned at the version already in the lock file), which runs
+  LiveKit's `initialize_android_context` with the calling JavaVM and the application context.
+  The app calls it once at start. `scripts/build-core.sh` copies `libwebrtc.jar` from the same
+  verified libwebrtc build next to the core, and the app depends on it as a file.
+- Consequences: voice and video calls carry media on Android (checked on the emulator with a test
+  peer: playout, recording, the peer's video and our camera). The Java half always matches the
+  native half, since both come from one pinned build. If the call fails, the app logs "WebRTC
+  setup failed" and calls stay silent rather than crashing.
+
+## D-0252 — Android draws and reads QR codes with ZXing's core
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: Android shows QR codes (your link, linking a device, transfer, parental linking,
+  safety numbers) and scans them. iOS uses Core Image and AVFoundation. Android's usual scanner is
+  ML Kit, which needs Play services.
+- Options considered: ML Kit; ZXing's `core` (Apache-2.0, plain Java); the core drawing codes.
+- Decision: `com.google.zxing:core` 3.5.3 for both, on CameraX's frames: the scanner reads the
+  luminance plane and tries again inverted for light-on-dark codes. It unbinds only its own
+  camera use cases, so a call's camera stays bound.
+- Consequences: no Play services, nothing leaves the phone. One small dependency in Gradle's
+  verification metadata.
+
+## D-0251 — Android calls are a self-managed ConnectionService with CallStyle notifications
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent
+- Context: iOS rings through CallKit. Android needs calls to ring over the lock screen, to hold
+  audio focus against the phone app, to show in the system's call surfaces, and to keep running
+  with the screen off.
+- Options considered: a plain foreground service and a full-screen notification; Telecom's
+  self-managed `ConnectionService` with `CallStyle` notifications; Jetpack core-telecom.
+- Decision: a self-managed `ConnectionService` registers each call with Telecom, and the call's
+  notification is a `CallStyle` notification. A foreground service of type `phoneCall` runs while
+  ringing and adds `microphone` and `camera` once answered or the camera is on (Android 11 and
+  later); if Android refuses, it keeps `phoneCall`. `CallActivity` has its own task and shows only
+  the call over the lock screen, so answering doesn't need the app lock; folding it asks the phone
+  to unlock, then opens the app. Answer opens `CallActivity` so the microphone can be asked for;
+  Decline and Hang up go through a receiver. When Telecom refuses an incoming call it is declined
+  in the core, so the caller hears it. In the main app, a call shows above the app lock.
+- Consequences: works at target 36. API 37 deprecates self-managed Telecom
+  (`CAPABILITY_SELF_MANAGED`) in favour of `TelecomManager.addCall` and core-telecom, so a
+  migration is due when the target moves.
+
+## D-0250 — Android push is Web Push through UnifiedPush
+
+- Date: 2026-12-07
+- Status: accepted
+- Decided by: agent (under D-0176)
+- Context: D-0176 rules out Google services for push. Android needs something to wake Songbird
+  when a message or a call comes in.
+- Options considered: Firebase Cloud Messaging; UnifiedPush with Songbird's own payload; UnifiedPush
+  as standard Web Push.
+- Decision: UnifiedPush's connector (3.3.6). The distributor's endpoint and its keys go to
+  Songbird's api through `core.setWebPush(url, p256dh, auth)`, the same Web Push registration the
+  server already speaks, so no Android-only push path exists on the server. A push carries only
+  "fetch your mail" (PROTOCOL §9): the app takes a short wake lock, the core connects and fetches,
+  and shows what came under the notification rules; a ring becomes the call's notification. With
+  one distributor installed it is chosen; with several the person picks on the Notifications page.
+- Consequences: a phone without a distributor gets messages only while Songbird runs. Testing
+  needs a distributor on a real phone (owner).
+
+## D-0249 — The native wallpapers are named for the hue each one shows
+
+- Date: 2026-12-06
+- Status: accepted
+- Decided by: agent
+- Context: NSH names its nine wallpapers out of step with their tints: "Coral" is a blue and
+  "Amber" a purple. VoiceOver and TalkBack read the name aloud, so a blind user is told the wrong
+  colour. The native iOS app had renamed them by hand in `Tokens.swift`, which broke the token
+  generator's drift test (CO-1).
+- Options considered: keep NSH's names; rename only on iOS; rename in the generator.
+- Decision: the generator (`tools/gen-tokens`) names them for their hues: Default, Sky, Iris,
+  Rose, Meadow, Orchid, Indigo, Heather, Lagoon. The tints, their order and the stored index stay
+  NSH's, so a chosen wallpaper doesn't change. NSH itself is frozen and keeps its names.
+- Consequences: iOS, Android and desktop show the same names; a setting synced from NSH maps to
+  the same tint. The drift and parity tests pin the new names.
+
+## D-0248 — The native apps keep the best of NSH's design and the platform's
+
+- Date: 2026-12-06
+- Status: accepted
+- Decided by: owner ("keep best of the two designs"; "I want the design to be very good")
+- Context: M3 matches the iOS app to NSH, the frozen reference. An audit of NSH against the
+  native app found differences of two kinds. Some are Songbird's own design; others are NSH's
+  drawn copies of platform controls, made because NSH couldn't use UIKit.
+- Options considered: copy NSH everywhere; keep the native app as it was; choose per element.
+- Decision: choose per element.
+  - The platform wins where NSH only imitated it: the system switch, segmented controls, system
+    search, section-header insets in line with the rows' text, and list density (52pt rows).
+  - NSH wins where it is Songbird's own design: the receipt circles under the latest message,
+    chat rows without ticks or separators, the lists capsule with the Unread toggle, bubble
+    details, the floating composer, and the call screen.
+  - Where neither is better, the quieter one wins.
+  - Colours and icons stay exactly NSH's (`PHX-features.md` §13–14).
+- Consequences: each M3 design commit names which side it keeps. The audit's checklist is in the
+  session notes; Android (M4) and desktop (M5) follow the same rule against their platforms.
+
+## D-0247 — The native Registered device page has no "Messages waiting" row
+
+- Date: 2026-12-06
+- Status: accepted
+- Decided by: agent
+- Context: SV-3 lists "messages waiting" on the Registered device page. In NSH the row reads
+  `Link.waiting`, which nothing ever sets but the reset to 0 (`apps/ui/src/backend/mod.rs:312`):
+  it always says 0. The core has no such count to give: the delivery service hands a device its
+  envelopes as soon as it connects and deletes them once acknowledged, and the session API
+  exposes no mailbox length.
+- Options considered: show the row with 0 as NSH does; add a mailbox count to the API and the
+  core; leave the row out.
+- Decision: leave it out. A number that is always 0 would tell a person their messages are all
+  delivered when the app doesn't know that, against the no-inert-settings rule. The page keeps
+  account, device, username, Reconnect, Show devices, "Forget on this device" and the device list.
+- Consequences: if the delivery service ever reports what waits for a device that is offline, the
+  row comes back reading that number.
+
+## D-0246 — Location cards and the picker draw Songbird's own map tiles
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-18, BE-23; closes GAP-19 for iOS; supersedes D-0228)
+- Decided by: agent
+- Context: D-0228 left the card without a map because any map service would learn where
+  someone is. D-0142 already gives Songbird its own OpenStreetMap vector tiles, which the NSH app
+  draws, so a map no longer has to ask anyone else.
+- Decision:
+  - The core asks `/v1/maps/v1/<z>/<x>/<y>` unsigned (no account named) and decodes the tile.
+    The app paints the shapes on a canvas with NSH's colours, line widths and label rules.
+  - A location card shows a still map at zoom 15 with the pin. Tapping it opens a map that can
+    be panned and zoomed. "Send a location" uses a fixed pin over a map the person moves.
+  - "Open in Maps" still hands the place to the system maps app, and only on a tap.
+- Consequences:
+  - Only Songbird's server sees which tiles are fetched. It's the same server that carries the
+    messages, and it can't tie a request to an account.
+  - Outside the hosted region the server answers 204, and the map is just background.
+
+## D-0245 — Touch targets follow each platform: 44pt on iOS, 48dp on Android
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, CO-8)
+- Decided by: agent
+- Context: CO-8 asks for a 48 minimum touch target, the NSH app's single number for every
+  platform. 48dp is Material's minimum; Apple's Human Interface Guidelines set 44pt, and every
+  system control on iOS (navigation bar buttons, list rows, the keyboard's keys) is built to it.
+- Decision: the iOS app keeps 44pt as its minimum (`IconButton`, the call screen's corner
+  buttons, the viewer's close and share); the Android app uses 48dp. Each matches the controls
+  around it on its own platform, which is what makes a target easy to hit there.
+- Consequences: CO-8 reads "the platform's minimum": 44pt on iOS, 48dp on Android, never less.
+
+## D-0244 — iPhone voice notes are AAC, not WAV
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, BE-25)
+- Decided by: agent
+- Context: the NSH app records voice notes as 16 kHz mono WAV (`audio/wav`). The iOS app
+  records AAC in `.m4a` (`audio/mp4`, mono, 24 kHz).
+- Decision: keep AAC. A minute of 16 kHz WAV is about 1.9 MB; the same minute in AAC is about
+  0.2 MB, which is less to upload, store and download on mobile data. Every receiver plays it:
+  the NSH app plays voice notes through each platform's player (AVPlayer, Android's
+  MediaPlayer, Media Foundation), and they all decode AAC. iOS plays NSH's WAV notes the same
+  way.
+- Consequences: voice notes from an iPhone are about a tenth the size. The waveform and length
+  travel in the attachment's metadata, as before.
+
+## D-0243 — The native app doesn't claim channel followers can't see each other
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-91)
+- Decided by: agent
+- Context: the NSH app's channel info and New channel say "Followers can't see each other"
+  (`apps/ui/src/features/groups/info.rs:879`, `groups/mod.rs:232`). PROTOCOL §6.10 says the
+  opposite: subscribers see each other's devices in the ratchet tree, as in any MLS group, and
+  public channels aren't built (D-0065).
+- Decision: the iOS app leaves the sentence out and shows the follower list as the core gives
+  it. A privacy claim the protocol doesn't keep is worse than no claim.
+- Consequences: the NSH app's copy is wrong. Fix it there only if `apps/ui` is ever unfrozen.
+  Hiding followers from each other would need channels outside MLS's member list (D-0065 §4).
+
+## D-0242 — Typing in groups goes pairwise, to small groups only
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-3, MSG-10)
+- Decided by: agent
+- Context: `PHX-features.md` shows "Someone is typing…" in groups. PROTOCOL §5.7's
+  `TypingMessage` already has an optional group, but app-core only sent typing in 1:1 chats.
+- Options considered:
+  - an MLS application message to the group: stored on the server's group queue and it advances
+    every member's ratchet, for something that should vanish;
+  - **pairwise ephemeral messages to the group's member devices that already have a session**,
+    chosen;
+  - no group typing.
+- Decision:
+  - Member devices come from the group's own MLS state, with their accounts from the device's
+    cache. No session is started for typing.
+  - Groups of more than 64 member devices get none, and channels get none.
+  - A receiver accepts a group's typing only from a device of that account in that group's MLS
+    state.
+  - `CoreEvent::Typing` names the chat.
+- Consequences: members without a 1:1 session with the typist don't see them typing. Neither the
+  server nor non-members learn anything new: the ephemeral lane already carries 1:1 typing.
+
+## D-0241 — Locked chats open with the app passcode, not the phone's
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-65, MSG-78); supersedes D-0227's first point for
+  locked chats
+- Decided by: agent
+- Context: D-0227 opened Locked chats with Face ID or the phone's passcode. Anyone who knows
+  the phone's passcode, such as a partner or a family member, could then read them, and locked
+  chats exist to keep exactly those people out. The NSH app and `PHX-features.md` (MSG-65,
+  MSG-78) ask for the app passcode.
+- Decision:
+  - Locking a chat needs an app passcode. Without one, nothing changes and the user is told to
+    set one in Privacy → App lock.
+  - The Locked chats page asks for the app passcode. The core counts wrong tries and holds the
+    waits, shared with the lock screen ("Too many wrong tries. Wait N seconds.").
+  - With "Unlock with Face ID" on, Face ID opens the page too, as it opens the app. It is
+    refused if the enrolled faces or fingers have changed since it was turned on.
+  - With no passcode set, the page offers "Set a passcode".
+- Consequences: the phone's passcode alone no longer reveals locked chats. Turning off the app
+  lock leaves the chats locked until a passcode is set again.
+
+## D-0240 — Group photos: a sealed blob in the group's own slot, the key inside the group
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, GAP-20)
+- Decided by: agent
+- Context: Groups had no photo. The NSH app says "Photos come with the media picker", and Edit
+  group info mentions a photo it can't set. The protocol already names an `AvatarChanged`
+  group update, but nothing sent or stored one. Received, it would have been taken for a new
+  title.
+- Options considered:
+  - put the photo in the group's encrypted metadata (`/v1/groups/meta`): at most 16 KiB, too
+    small for a photo, and nothing reads the metadata yet;
+  - send it as an attachment: attachments expire and have fetch limits, so later members would
+    find nothing;
+  - reuse the profile avatar slot: it would replace the uploader's own photo;
+  - **a slot per group, as profile avatars have one per account**, chosen.
+- Decision:
+  - The photo is sealed under a fresh 32-byte key, with the context `songbird.v1/group-photo`,
+    and uploaded with `POST /v1/groups/avatar`. The server allows this only for devices whose
+    role reaches the policy's "edit info". It keeps one current object per group (`gavatar`,
+    in `RustFS` as `g/<id>`) and sweeps replaced ones after an hour, as with avatars.
+  - The object's ID and key reach the members only inside the group, as an `AvatarChanged`
+    update. Members accept it only from someone the roles let edit the info.
+  - `POST /v1/groups/avatar/fetch` serves only the group's current photo, and only to the
+    devices that may read its state. Opened photos are kept on the device, by object ID.
+- Consequences:
+  - The server learns that a group has a photo, its size and when it changed. It never learns
+    the photo, and it already knows the group exists.
+  - Members added later learn the photo the way they learn the title: from the next change.
+  - A photo change can no longer be taken for a new title.
+
+## D-0239 — The app clears its temporary folder at launch
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`)
+- Decided by: agent
+- Context: Some files are decrypted into `tmp` for a moment. That covers a file opened to share or preview, a video picked to send, a voice
+  note being recorded, and an exported recovery key or account report. iOS clears `tmp` when it likes, which may be never.
+- Options considered: delete each file when its share sheet closes (misses crashes and kills);
+  **sweep the whole folder at launch**, chosen. Nothing in it is in use before the app runs.
+- Decision: `TempFiles.sweep()` runs first thing in `didFinishLaunching`, off the main actor.
+- Consequences: a file shared to another app was already copied by it, so nothing breaks.
+
+## D-0238 — The notification extension joins the app as it is; decrypting in it waits
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, NT-3, GAP-4 and GAP-12 in part)
+- Decided by: agent
+- Context: The plan has the iOS extensions join the Xcode project as they are. GAP-4 has two
+  halves:
+  - the App Group preferences were never written;
+  - the extension can't decrypt.
+  Decrypting means opening the store from two processes. The app and the extension would share it, so the store moves into
+  the app group's container. It needs a lock across processes and one delivery connection per device. All of it is security-critical, and none of it can be tried
+  end to end while the development stack is down.
+- Options considered: run the core in the extension now; **bring the extension in as it is,
+  with the preferences mirrored**, chosen; leave it out until decrypting works.
+- Decision:
+  - `SongbirdNotify` compiles `apps/ios/NotificationService` and `NotifyRules` unchanged, Swift 5
+    mode, in the app group. The NSH app's build uses the same files.
+  - The app mirrors `notify.messages`, `notify.sound`, `notify.hide_content` and `notify.tone`
+    into the app group whenever the settings change (`Notices.mirror`). This closes GAP-4's first
+    half.
+  - The app asks for APNs (`aps-environment: development`); a release profile says production.
+  - The extension doesn't connect anywhere, so it doesn't read the proxy or server settings
+    yet. When it fetches, it reads both from the app group, as the app does (D-0231, D-0235).
+- Consequences: a push shows "Songbird / New message", silent when message notifications are off.
+  Decrypting in the extension (a headless pass on a shared store with a cross-process lock) is a
+  follow-up. A device build needs the push capability and the app group in the team's profile:
+  the owner's Xcode account.
+
+## D-0237 — GIFs: only the proxy's own media paths, sent as an encrypted photo
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-57)
+- Decided by: agent
+- Context: GIF search goes through Songbird's privacy proxy (`/v1/gifs/search`, `/trending`).
+  The answer names media paths the device then fetches. A hostile or broken answer must not
+  turn the device into a fetcher of arbitrary URLs.
+- Decision:
+  - The core accepts only `/v1/gifs/media/<[A-Za-z0-9-_.]+>` paths (`is_gif_media`). It fetches them
+    unsigned from the api, with a 30 s deadline and a 15 MB cap.
+  - Searches are at most 64 characters, offsets at most 4999.
+  - A GIF picked is downloaded, then sent like any photo (`gif: true`): end-to-end encrypted, so the
+    provider never learns who sent it to whom.
+- Consequences: the GIF provider sees the proxy, never the device. Built-in stickers are
+  emoji; installed packs' artwork is attached when sent. A received pack sticker still shows
+  its emoji: `MessageBody.sticker` doesn't carry the artwork yet (a core follow-up).
+
+## D-0236 — Nudge lines are this device's chat notices
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, MSG-8)
+- Decided by: agent
+- Context: The NSH app showed "You sent a nudge" and "<name> sent you a nudge" in the chat. A
+  nudge travels on the attention channel and isn't a message.
+- Decision: they're kept as chat notices in app-core's store (kinds 3 and 4, beside the
+  security notices of D-0218), written when a nudge is sent or received, and shown as a quiet
+  line. They don't sync and aren't backed up as messages.
+- Consequences: another linked device doesn't show the line. That's acceptable for a transient
+  signal.
+
+## D-0235 — An account's server is fixed; another server is chosen before signing up
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, SV-1 to SV-4, BE-1)
+- Decided by: agent
+- Context: Songbird can run on a server someone runs themselves. An account, its keys and its
+  groups live on the server it was made on, so switching servers under a live account would
+  strand it.
+- Decision:
+  - Server connection shows the addresses read-only.
+  - Before signing up, onboarding's "Choose a server" takes a domain, which gives `api.`, `ws.:443`, `billing.` and `content.`.
+    Or it takes each address for a server laid out differently.
+  - The addresses are checked: `https` (plain `http` only to this machine), host names, and
+    `host:port`.
+  - The core starts again on the new server and goes back to the old one if it can't.
+  - The choice is kept in the app group (`server`), so the extension can use it.
+  - Development builds always use the Mac's backend (D-0221).
+- Consequences: moving an account between servers is not offered. It would be a migration,
+  not a setting.
+
+## D-0234 — The licences page is generated from what the app links
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, PL-12)
+- Decided by: agent
+- Decision: `apps/ios-native/scripts/gen-licences.py` writes `Support/licences.json` from three sources:
+  - `cargo metadata` for the core's normal dependencies, for iOS, with each crate's LICENSE, COPYING and NOTICE texts;
+  - libwebrtc's notices;
+  - Lucide's.
+  Identical texts are kept once. It's run again when the core's dependencies change.
+- Consequences: the page lists what ships, not a hand-kept list.
+
+## D-0233 — A support request attaches only the scrubbed log, previewed, with consent
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, PL-9 to PL-11)
+- Decided by: agent
+- Decision:
+  - The core keeps a short local log (`applog.rs`) with its version at start.
+  - A support request attaches the log only after its preview and an explicit yes. It attaches exactly the scrubbed text shown. Emails, phone numbers, usernames, IP addresses, ids,
+    tokens, URLs, paths, numbers and quoted text become markers (`[email]`, `[id]`, `"…"`).
+  - The request is end-to-end encrypted to support. An appeal names the account; other requests don't.
+- Consequences: support sees what the user saw and approved, nothing more.
+
+## D-0232 — StoreKit: no account token, finished only once redeemed, Apple's prices only
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, PL-1 to PL-6; follows D-0178)
+- Decided by: agent
+- Decision:
+  - Purchases carry no `appAccountToken`: Apple knows the payment, never the account.
+  - The signed transaction goes to the core, which redeems it with billing for anonymous tokens.
+  - The transaction is finished only after that, so a redemption that failed (offline, server
+    down) comes back from `Transaction.unfinished` at the next start.
+  - Prices shown are only the App Store's (`displayPrice`), never a number in the app.
+  - A subscription bought on a computer through the EU provider is shown and cancelled in the
+    app.
+  - Family seat links are shown and copied on this device only. They're never synced or logged.
+- Consequences: a purchase can't be tied to an account by Apple, and none is lost to a failed
+  redemption.
+
+## D-0231 — The proxy is this device's, kept in the app group, never a silent fallback
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, SET-21)
+- Decided by: agent
+- Context: A proxy is about the network a device is on, and its address is a way around a
+  block.
+- Decision:
+  - The proxy is a device setting, not a synced one. It's kept in the app group (`proxy`,
+    and `proxy.last` to turn it back on), so the notification extension goes through it too.
+  - With the proxy on, the core never falls back to a direct connection: it fails closed (D-0164).
+  - A `songbird://proxy#…` link only fills in the field; the user turns it on.
+  - Development builds refuse a proxy: their pinned LAN backend (D-0221) isn't reachable through one.
+- Consequences: someone who is blocked can't set a proxy before onboarding (the NSH app had none
+  either). That's a follow-up.
+
+## D-0230 — Call video stays in the media layer, beside the core's call state
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, CL-6, CL-11 to CL-13; closes GAP-15 for the native apps)
+- Decided by: agent
+- Context: The core's call controller (`crates/session/src/calls.rs`) speaks to call media
+  through an audio-only `Room` trait: who is in the room, mute, keys, data. The NSH app sent
+  the camera, showed others' video and shared a phone's screen from its own backend
+  (`apps/ui/src/backend/calls.rs`). The native shells had none of it.
+- Options considered:
+  - Video in the call state: a `video` flag per participant, frames through the session crate.
+    Frames are not state. Every frame would go through the controller, and the trait every
+    media backend implements would grow.
+  - **Video in `LiveKitMedia`**, beside the state: chosen. The core keeps deciding who joins
+    which room with which keys. The media layer that joined the room also sends the camera and
+    hands back frames.
+- Decision:
+  - **Camera:** `set_camera` publishes the camera track (1280×720, VP8, simulcast, encrypted
+    like the rest) the first time, then mutes or unmutes it. The app sends NV12 frames with
+    their rotation (`send_camera_frame`); the camera is never turned in the app.
+  - **Others' video:** `call_media` streams `Frame` (RGBA, with the rotation to show it at,
+    camera or screen), `Off`, `Speaking` (who, and this device's level) and `Sharing`. Frames
+    are the newest only, at most 24 a second. A full buffer drops a frame rather than queue it,
+    and the app keeps one frame per feed.
+  - **A track's frames end when it leaves the call.** `calls-media` ends a remote video's
+    frame stream on `TrackUnsubscribed`, so a tile clears instead of freezing on its last frame
+    (GAP-15, D-0189). The public `Event` enum is unchanged, so the NSH app still builds.
+  - **A phone's screen** (D-0180): `share_screen(socket)` publishes a screen-share track,
+    listens on a socket in the app group's container (mode 0600), and feeds the broadcast
+    extension's NV12 frames into it. Either side stopping ends the broadcast and takes the
+    track out of the call. The extension is the NSH app's, unchanged.
+  - The app group `group.chat.songbird.app` joins the app's entitlements for it.
+- Consequences:
+  - The shells draw frames straight into views, never through their UI state.
+  - The simulator can't share a screen: its app-group path is longer than a Unix socket
+    allows, and ReplayKit doesn't broadcast there. Sharing is checked on a phone.
+  - A device build needs the app group in the team's provisioning profile (the owner's Xcode
+    account).
+
+## D-0229 — Backups written to a folder land in Files
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`, BK-1)
+- Decided by: agent
+- Decision: a backup to "a folder on this phone" is written to `Documents/Backups`, and the app
+  sets `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`. The file shows in Files
+  under On My iPhone › Songbird, where it can be moved off the phone. The file is encrypted with
+  the backup key either way.
+- Consequences: Files shows the app's Documents folder; nothing else is kept there.
+
+## D-0228 — A location card fetches no map
+
+- Date: 2026-12-06
+- Status: superseded by D-0246 (M3 of `PHX-plan.md`, MSG-18)
+- Decided by: agent
+- Context: Drawing a map tile in the chat would tell a map service where someone is, every time
+  the chat is opened.
+- Decision: the card shows the place's name and coordinates. "Open in Maps" hands them to the
+  maps app (`MKMapItem.openInMaps`) only on a tap.
+- Consequences: no map service learns a location unless the person chooses to open it.
+
+## D-0227 — Locked chats and the app lock use the device's own check
+
+- Date: 2026-12-06
+- Status: accepted; superseded for locked chats by D-0241 (M3 of `PHX-plan.md`, MSG-7, SET-10)
+- Decided by: agent
+- Decision:
+  - Locked chats open behind Face ID or the device passcode (`LAContext`,
+    `deviceOwnerAuthentication`). The app lock uses that check or the app's own passcode, whose
+    guesses and timing the core keeps.
+  - If the lock's status can't be read, the app stays locked.
+  - Locked chats stay out of the list and search.
+- Consequences: no Songbird-specific secret is needed to open locked chats on a phone that
+  already has a passcode.
+
+## D-0226 — An avatar's colour comes from its id, the same on every platform
+
+- Date: 2026-12-06
+- Status: accepted (M3 of `PHX-plan.md`)
+- Decided by: agent
+- Decision: of the theme's eight avatar hues, an id (16 bytes) takes the one at its first eight
+  bytes as a big-endian number, modulo 8. The Android and desktop shells use the same rule.
+- Consequences: a person has the same colour on every device and app.
+
+## D-0225 — Plans, Family seats, support, invites and the Plus gate on chat themes move into the core
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`; closes GAP-8)
+- Decided by: agent (port of the NSH app's `backend/plans.rs`, on D-0126–D-0134 and D-0178)
+- Context: The NSH app read the plan, sold it, filled Family seats, opened support tickets
+  and showed invite codes through `backend/plans.rs`. The core had none of it, so the native
+  shells had no plan to show and nothing to gate. GAP-8 in `PHX-plan.md` §15: the catalogue
+  lists chat themes as a Plus feature, but nothing enforced it.
+- Decision:
+  - **The entitlement** (`GET /v1/entitlements`: level, last day, standing) is kept and shown
+    as `plan_states`. It is read 5 s after the session opens and every hour after. A kept
+    token is redeemed once its moment comes.
+  - **Buying**: desktop checkout goes through billing with a random **subscriber secret** kept
+    on the device. Billing never learns the account, and the api never learns the payment.
+  - **Store purchases**: the shells hand the core `StoreKit` 2's signed transaction or Play
+    Billing's purchase token (`use_store_proof`).
+  - **Renewal**: this month's tokens are fetched blinded against the pinned token key (D-0224's
+    `tokens.rs`). One is redeemed on the account and one is sealed into each Family seat. Next
+    month's own token is kept and redeemed at a random moment of that month's first two days
+    (D-0134).
+  - **The plan after a redemption** is the redemption's own answer, shown at once. The api's
+    entitlement snapshot catches up within its poll (1 s by default). A token already spent (a
+    retry after a lost answer) is no error, and the plan is read instead.
+  - **Family seats are registered when they're made, even before anything is paid**, with an
+    empty box. In the NSH app, a seat made before the first payment answered 404 until the next
+    renewal. Its member then read "no longer in the family". A member of an unpaid seat now
+    reads "nothing yet" (`claim_seat` → `false`). The seat counts toward the five from the
+    start. The server learns nothing new: it already held the seat's bearer hash once filled.
+  - **Support tickets** are sealed to the support key. A release build trusts only the key it
+    ships (`SHIPPED_SUPPORT_KEY`, filled at release). A development build pins the first key it
+    sees, as with token keys. Each ticket keeps its own reply key on the device. An appeal
+    attaches the account.
+  - **Invites**: the link carries the account's ID, profile key and identity fingerprint in the
+    fragment, so only the main phone makes one. Codes are made up to the allowance and their
+    status is asked by hash.
+  - **GAP-8**: `set_chat_theme` refuses any theme but the default unless the plan is Plus
+    ("Chat themes come with Plus."). The check reads the plan the core last read, so it works
+    offline. A theme already set stays when Plus ends: only setting a new one is refused.
+- Consequences:
+  - The shells show the plan, sell it, manage the family, open tickets and share invites
+    through the core. They keep no plan logic of their own.
+  - The headless test (`crates/songbird-ffi/tests/plans.rs`) runs the real api, delivery and
+    billing on the stack, with no payment provider configured. It covers:
+    - checkout and renewal refused in plain words;
+    - a seat made, joined, emptied and removed;
+    - a seat filled with a plan token issued as billing issues it, then claimed: Plus, and a
+      theme allowed;
+    - tickets opened, read and closed;
+    - invites.
+  - CI builds `songbird-billing` for it.
+  - Not covered on the stack: the payment providers' own paths (Mollie, App Store, Play).
+    They need sandbox accounts, and their webhooks need public URLs.
+
+## D-0224 — Backups, restore, account recovery and the transfer move into the core
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent (port of the NSH app's `backend/backup.rs`, on D-0121–D-0125, D-0130,
+  D-0134 and D-0165)
+- Context: The NSH app backed up, restored and transferred through `backend/backup.rs` over
+  `songbird-backup-format` and `songbird-backup-storage`. The core had none of it, and no way
+  to recover an account on a new phone. The api's vault and blinded vault tokens were built
+  (D-0121, D-0130) but no client of the core asked for them.
+- Decision:
+  - **The recovery key** is made the first time it's asked for and kept in the vault
+    (`recovery_secret`). Everything a backup holds is encrypted under keys derived from it.
+  - **Destinations**: Songbird's vault, a folder, Nextcloud (`WebDAV`) and S3 work now. iCloud
+    Drive, Google Drive, `OneDrive` and Dropbox are listed with the reason they wait (GAP-7:
+    Songbird's own sign-in with each service). Settings are checked before they're kept:
+    `https` only, except a loopback address, and an S3 bucket name.
+  - **What a backup holds**, in PROTOCOL §11.5's order:
+    - the account: its ID, the account identity key's seed on the main phone, the record store's
+      key, the username and the server's name;
+    - the profile;
+    - every synced record and every device-only setting (`d/<name>`);
+    - every chat and message app-core keeps, with this device's files when "Include media" is
+      on, read from a second connection to the store (D-0165).
+    The records are synced first, so a backup and the account's records agree.
+  - **The vault's passes** are asked of the api as this account, blinded, and checked against
+    the token key: a release build trusts only the keys it ships; a development build pins the
+    first key it sees and refuses any other (`tokens.rs`). Day passes are fetched a week ahead
+    when backups go to the vault (D-0134).
+  - **Scheduled backups** are checked a minute after the session opens and every ten minutes
+    after, and run when the chosen period (a day, a week, a month) has passed. The progress,
+    the last backup and the last problem are an `Observable` the screens follow. Each
+    destination's last generation is kept, so an older backup there is refused (rollback).
+  - **Restoring** verifies the whole backup before anything changes.
+    - On a device with no account, the account is **recovered** first (PROTOCOL §4.11): the
+      backup's account identity key signs this device in as the main phone, with the account's
+      PIN if it has one. A backup from a linked device, or from another server, is refused.
+      The record store's key comes back, so the records follow by sync; the vault marks the
+      account recovered, and publishing then leaves its profile alone.
+    - A recovered session never shares a blank profile or its own profile key before the sync:
+      the account's come with it.
+    - With an account, the backup must be the same account's.
+    - Then: the records the server lacks, the device's own settings, every chat, message and
+      file, and the groups joined again by external commit. The key becomes this device's
+      recovery key, and backups go on where they were.
+  - **The transfer** (PROTOCOL §11.7): the new phone listens and shows a code, the old one
+    connects, both show the same six digits, and nothing is answered or applied before the new
+    phone's user says they match (D-0125). The old phone sends a one-time backup with a
+    hand-over, so the new phone recovers the account without a PIN.
+  - **The FFI** gains the backup settings, the recovery key, `back_up_now`, `delete_backup`,
+    `restore_backup`, the transfer's four calls, and the backup and transfer streams.
+- Consequences:
+  - The test harness runs the api with `[api.vault]` (its bucket on the stack's `RustFS`) and
+    `[api.tokens]`.
+  - Tests: `tests/backups.rs` on the compose stack:
+    - backups to the vault (with blinded passes), a folder and an S3 bucket;
+    - a mistyped key is refused;
+    - a new phone restores from the vault: the account is recovered as its main phone, the
+      messages, chat and profile come back, and it writes to and hears from a contact;
+    - the folder's and the bucket's backups open too;
+    - the transfer moves the account to another new phone once the digits match.
+  - The iPhone shell needs a local-network usage description before the transfer runs there.
+  - A records edit made right after registration could wait for the 30-second sync period; a
+    backup no longer depends on that, but the delay is left as a follow-up.
+
+## D-0223 — The core joins call links' calls, as the NSH app did
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent (port of D-0153's design)
+- Context: M2 made, listed and revoked call links but couldn't join one's room. The NSH app's
+  `backend/calls.rs` did, with the lobby, per-participant keys and sealed data from D-0153.
+  The core's call controller had only 1:1 and group keys. The FFI also had no way to start a
+  group call.
+- Decision:
+  - **Joining.** `Core::join_call_link(url)` (FFI `join_call_link`) asks app-core for a ticket.
+    - The link's maker, or anyone when there is no lobby, joins straight in.
+    - Otherwise the call waits in `CallPhase::Lobby` under a placeholder id. The core asks the
+      lobby every 3 s until let in, when the room's id replaces the placeholder. A refusal ends
+      the call with `EndReason::NotAdmitted`.
+    - A revoked or expired link is `CallError::LinkGone`; a full lobby is
+      `CallError::LobbyFull`.
+    - The card gives the profile name.
+  - **The maker** sees the lobby in `CallState.link.waiting`, read every 3 s, and calls
+    `admit(handle, let_in)`. Each joiner gets the link's name, sealed (`LINK_NAME_TOPIC`, now in
+    app-core beside the other topics).
+  - **Keys.** Each device draws its own random sender key (`Keys::Link`):
+    - it goes to each participant whose card arrived, in a Signal session to the device that
+      card names, on `KEY_TOPIC`;
+    - a received key is installed only when it came from the device the sender's card names. A
+      key that comes before its card waits for it;
+    - the key rotates on every join and leave (the next of LiveKit's 16 indexes), and the device
+      sends with it a second later, as with group epochs.
+  - **The data channel** of a link call isn't LiveKit-encrypted (`CallMedia::join`'s
+    `encrypt_data`). Cards, the name and raised hands are sealed under the link key. A link
+    call has no hello and no shared code.
+  - **Participants** carry their card's `name` (unverified). `account` is set once their key
+    came from their card's device, so the app names a contact by their contact name and anyone
+    else by their card's name, marked unverified.
+  - **Raised hands** (`set_hand`) work in every call: one byte on the encrypted data channel,
+    sealed in a link call. A raised hand is sent again to each newcomer.
+  - **The FFI** gains `start_group_call`, `join_call_link`, `admit`, `set_hand`, the lobby stage,
+    the not-admitted end, and `CallInfo.link` and `hand`.
+- Consequences:
+  - Link calls aren't in the call history: it records a chat's calls, and a link has no chat.
+  - Tests: `tests/call_links.rs` on the compose stack, with real LiveKit:
+    - the maker joins straight in;
+    - a stranger waits in the lobby and is let in;
+    - each names the other by the account whose device sent the key;
+    - audio decrypts both ways;
+    - a raised hand and the link's name arrive;
+    - someone turned away ends `NotAdmitted`;
+    - a revoked link is `LinkGone`.
+
+## D-0222 — Link previews are fetched through Songbird's content relay (GAP-2)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: owner (choice: "Content relay"), agent (design)
+- Context: GAP-2. Previews were cards made from the URL alone. PROTOCOL said apps build them,
+  but no app fetched a page. A device fetching directly, as WhatsApp does, shows the site the
+  sender's IP. A server fetching the page would read every link people share. The owner chose a
+  Signal-style content relay.
+- Decision:
+  - **The relay.** `songbird-proxy` gains `mode = "content"` (`content.rs`, PROTOCOL §1.4). It
+    takes one `CONNECT <host>:443` inside its own TLS:
+    - only DNS names on port 443;
+    - only when every address the name resolves to is public unicast. It connects to one of
+      those addresses, never resolving again, so a second lookup can't redirect it;
+    - each tunnel is capped at 30 s and 4 MiB, both settable within bounds;
+    - nothing is logged.
+    The test-only switch that lets tests reach 127.0.0.1 has no configuration key.
+  - **The device.** The session's `preview.rs` fetches the first `https` link of a text:
+    - through the relay named by `Endpoint.content_relay` (`content.<domain>` by default; the
+      FFI's `CoreConfig.content_relay`);
+    - with its own TLS 1.3 to the site against Mozilla's roots;
+    - up to 3 redirects and the first 256 KiB of an HTML page, within 10 s;
+    - reading the title and description from Open Graph, Twitter cards or `<title>`.
+    `Core::link_preview(text)` gives the composer the card. `send_text` puts the same card in
+    `Message.previews`, waiting up to 4 s for one the composer didn't fetch.
+  - **When nothing is fetched:**
+    - when "Link previews" is off;
+    - with no relay named;
+    - while a censorship proxy is set: the relay isn't reached through it, and the device
+      doesn't go around the proxy.
+  - **Recipients** show a card only for a link the text contains, so a sender can't present one
+    link as another. They never fetch anything.
+- Consequences:
+  - Songbird runs a new service at `content.<domain>`. `deploy/proxy/README.md` has its
+    configuration. The api and delivery are unchanged.
+  - Previews carry no image yet. The schema's `image` (an attachment) stays empty until the
+    app's attachment path uploads one with the message (M3).
+  - Tests:
+    - unit tests for the request parser, the address ranges, link choice, the head parser and
+      redirects;
+    - `services/proxy/tests/content.rs` runs the relay end to end: a page fetched, refusals,
+      the byte budget;
+    - `preview.rs` fetches through a real relay from a local site (a page, a redirect,
+      non-HTML, an untrusted certificate);
+    - with the LAN backend running, `dev_tls.rs` fetched a public page's preview through the
+      relay, sent it, and saw it on the recipient's side.
+  - The M6 security review should look at the address checks.
+
+## D-0221 — Development TLS on the LAN, built as D-0215 decided
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`); builds D-0215
+- Decided by: owner (D-0215, option A), agent (design)
+- Context: phones testing against the Mac's backend need TLS (D-0215). The core trusted Mozilla's
+  roots alone. `songbird_client::web_tls` already reads a build-time `SONGBIRD_DEV_CA`, but it
+  adds that CA for every host. D-0215 rules that out: the CA is pinned to the endpoint.
+- Decision:
+  - **The CA and certificate.** `songbird-admin ca dev-lan --out target/dev-tls --ip <addr>`
+    (rcgen on aws-lc-rs) makes the machine's development CA once. It is self-signed, may issue
+    only end certificates (path length 0), and is name-constrained to private and loopback
+    ranges. The command makes a 30-day certificate for the given addresses on every run.
+    The keys are 0600 and the folder 0700, under `target/`, never committed.
+  - **The servers.** `scripts/dev-app-backend.sh --lan` runs the command for en0's address (or
+    `SONGBIRD_LAN_IP`). The api and delivery listen there with `[api.tls]` and
+    `[delivery.tls]`. Delivery's `server_name` is the address, which the device's exporter
+    signature binds. It writes `target/dev-tls/endpoint.json`.
+    - Ports and the database can be set (`SONGBIRD_DEV_*`), so it runs beside another
+      checkout's backend.
+    - The api starts before delivery, because both define a new database's schema.
+  - **The core.** `Endpoint.dev_ca` (PEM or DER) is taken only by a core built with the
+    `dev-tls` feature. Without it, both `validate` and the TLS setup refuse it
+    (`EndpointError::DevCa`).
+    - With it, the api, billing and delivery addresses that are private IP addresses are
+      checked against the development CA alone. Every other name is checked against Mozilla's
+      roots alone (`tls.rs`, a rustls verifier over two `WebPkiServerVerifier`s).
+    - The api and delivery must be private addresses, over TLS, with no proxy. Delivery is
+      reached over TLS even on loopback when a CA is set.
+    - Plain connections stay limited to this machine.
+  - **The builds.** `SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh ios|android`
+    turns on `dev-tls` and bakes the endpoint in (`SONGBIRD_DEV_ENDPOINT`).
+    `SongbirdCore.devConfig(dataDir, media)` gives it to the shells, which use it before
+    Songbird's public servers. Any build without the feature answers `nil`.
+- Consequences:
+  - The FFI's `CoreConfig` gains `dev_ca`.
+  - Tests:
+    - unit tests check the CA's constraints and the verifier's routing (another address,
+      another CA, a public name signed by the development CA: all refused);
+    - `dev_tls.rs` runs the real api and delivery over TLS on the stack: two cores register,
+      exchange a text and a file, and a core without the CA is refused. It runs in CI's core
+      job with `--features dev-tls`.
+  - Calls against a LAN backend use LiveKit's own connection settings, which this doesn't
+    change.
+  - `web_tls`'s `SONGBIRD_DEV_CA` stays for the NSH app, which is frozen.
+
+## D-0220 — The core drops the IP setting, and retries a leave's commit
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent, following D-0177 and D-0214
+- Context: two loose ends of M2. First, the session's settings still stored
+  `protect_ip_in_calls`, an NSH-era toggle that nothing read. D-0177 already turned it into a
+  plain statement in the app: every call's media goes through Songbird's call server, so nobody
+  in a call sees anyone else's IP. Second, D-0214 left a leave's commit unretried: it runs once,
+  on receipt, and its error (a 429 from the per-device commit budget, or no connection) was
+  dropped.
+- Decision:
+  - **The IP setting goes.** `AppSettings` loses `protect_ip_in_calls`, in the session and in
+    the FFI. The settings screens (M3) show D-0177's statement and store nothing. A stored
+    `s/protect_ip` key is ignored. Forcing relay-only ICE through TURN would hide the IP from
+    the SFU node, but not from Songbird's own TURN, and costs latency. It's not offered.
+  - **A leave's commit is retried.** openmls keeps a received `SelfRemove` among the group's
+    pending proposals until a commit takes it in. app-core's `commit_pending_all` commits every
+    group's pending proposals. It runs after each reconnect's flush (`flush_queued`, in app-core,
+    so the NSH host gets it too) and on the core's 60-second tick. It stops at the first network
+    failure. A group with nothing pending costs one store read.
+- Consequences: no change on the wire or in what members accept. Two members retrying the same
+  leave race as any two commits do: the server takes one, and the other device's proposal is
+  gone once it processes that commit. The stack test can't force a 429, so the retry path is
+  checked by the existing leave tests running it on every reconnect, not by a failure.
+
+## D-0219 — Uploads show how far they've gone, and go on after a reconnect (GAP-24)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: owner (direction: every §15 gap implemented), agent (design)
+- Context: GAP-24. The NSH app's upload ring (Sending %, Paused, Resume) was never fed. The PHX
+  core also had a bug the ring would have shown. A file message sent without a connection
+  stayed in app-core's pending media, and on reconnect the core flushed only texts and group
+  messages (`flush_queued`). Such a message stayed "Sending" for good. `media.rs` claimed the
+  outbox finished it.
+- Decision:
+  - **Counting bytes.** The core's HTTP client hands a request body to hyper in 64 KiB frames
+    and counts each frame as it goes (`Request::on_progress`). Through the proxy the count
+    comes once, when the answer is in.
+  - **app-core.** `Net::upload_progress` defaults to the plain upload, so the NSH app's host is
+    unchanged. `attachments::upload_with` adds the parts already sent. `UploadJob` tells its
+    file's index, the message's file count and its size.
+  - **The session.** `uploads` is an Observable of `Upload` (message, file, files, sent, size,
+    paused), changed once per percent. A file message enters when its upload starts. It
+    leaves when the message is sent or fails. Without a connection it stays, paused.
+  - **Resume.** Every connect starts the pending file messages again, off the actor, each from
+    the file it stopped at. `resume_uploads` does the same at once. A message already uploading
+    isn't started twice.
+- Consequences: the FFI has `uploads`/`upload_lists` and `resume_uploads`. Cancelling an upload
+  isn't offered: deleting the message is the way to stop one, which app-core already does. A
+  unit test checks the byte count against a local server. `services.rs` checks a 400 KB file
+  showing in `uploads` and leaving it once sent. The paused path is unit-tested only: the stack
+  test has no way to drop one device's connection.
+
+## D-0218 — Security notices: chat lines kept on the device, account alerts always (GAP-3)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: owner (direction: every §15 gap implemented, no inert settings), agent (design)
+- Context: GAP-3. app-core queues key-transparency and device-list notices (D-0168:
+  `NewDevices`, `ListNotInLog`, `Fork`), but the PHX core never took them. In the NSH app the
+  "Security notifications" switch changed nothing. Two more things kept a linked device from
+  noticing its own account's new devices:
+  - the session opens app-core with no system key, so the server's signed `DeviceListChanged`
+    is dropped. That was already so in the NSH app; pinning the system key is left open;
+  - a linked device sent its sync copies only to the own devices it had stored (none, just
+    after linking), and a device mismatch on them was never refreshed.
+- Decision:
+  - **Chat lines.** A contact's new devices become a line in your direct chat with them, only
+    while Security notifications is on. A device list the key log doesn't vouch for becomes a
+    line whatever the setting: it may mean the server lies about someone's devices, and no
+    switch should hide that. A line goes only into a direct chat that already exists, as in the
+    NSH app.
+  - **Where lines live.** Migration 12 adds `chat_notices` to app-core's store (chat, time,
+    kind, count), keeping the newest 100 per chat. They are this device's own: never sent or
+    synced, and removed when the chat is cleared or deleted. The conversation carries them in
+    `notices`, from its oldest loaded message on. The screen places them by time.
+  - **Account alerts.** This account's own new devices and a key-log fork are always
+    `CoreEvent::Security`. A fork also stays in `key_log_forked` for the session.
+  - **When.** The views loop takes the notices on each rebuild: after any change, and every
+    minute.
+  - **Own devices.** `send_own` fetches this account's list when none is kept. When the server
+    reports a mismatch, it fetches the list again and retries once, as ordinary sends do. So a
+    linked device gets its sync copies to a new device right, and notices that device.
+  - **Also.** Deleting a message or a chat now deletes its RSVPs (D-0217 left them).
+- Consequences: the wire is unchanged, and the store gains one table. The NSH app keeps its own
+  `show_notices`, and its sync copies now reach a newly linked device. `linking.rs` checks a
+  new laptop's copy reaching the desktop, Ben's chat line, and the desktop's alert. The store
+  test checks the 100-line cap and clearing. Pinning the server's system key (so
+  `DeviceListChanged` and "key packages low" work) is left for a later milestone.
+
+## D-0217 — Event answers (RSVPs) are kept in app-core's store (GAP-16)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: owner (direction: every §15 gap implemented), agent (design)
+- Context: GAP-16. In the NSH app, answering an event never left the device. The content schema
+  already defines `Rsvp` (an event reference, going/maybe/declined, a counter; validated in
+  `songbird-content`), but app-core neither sent nor applied it. `PHX-plan.md` expected no store
+  change. Keeping each person's answer needs one.
+- Decision:
+  - **Store.** Migration 11 adds an `rsvps` table: author, id, responder, answer, counter. Each
+    person's last answer wins by their counter, as reactions do.
+  - **app-core.** `rsvp` sends the existing message and applies it here through `own_event`. A
+    received answer is kept only for an event of that chat, with a known answer and a newer
+    counter, and it emits `Received::RsvpChanged`. Deleting an event deletes its answers.
+  - **Session.** `MessageBody::Event` carries the counts and this account's answer.
+- Consequences: the wire is unchanged, and the store gains one table, migrated forward. The NSH
+  app opens the same store, and its `Ok(_)` arm ignores the new event. `services.rs` checks
+  answers reaching the event's author, the last answer winning, and a non-event refused.
+
+## D-0216 — Moderators delete others' group messages for everyone (GAP-22)
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`); supersedes D-0213
+- Decided by: owner (direction: every gap in `PHX-features.md` §15 implemented), agent (design)
+- Context: D-0213 left GAP-22 for an owner decision. Recipients took a `Delete` only from the
+  message's author. The owner's direction, relayed by the PHX coordinator, is to close the
+  core's gaps in M2. The roles already define the cell: `Roles::may_delete_others` lets
+  moderators and above delete others' messages (clients only, like pins). The NSH app shows
+  "Admins can delete others' messages" as fixed by the protocol.
+- Decision:
+  - **Sending.** app-core's `delete_member_message(group, author, id)` sends the existing
+    `Delete` for someone else's message of that group, when this account's role allows it. The
+    core checks first, so it can refuse in words. `GroupInfo.may_moderate` tells screens when to
+    offer it.
+  - **Receiving.** A `Delete` from someone other than the author is taken only in a group, only
+    for a message of that group, and only when the sender's role there allows it. The same
+    roles check the pin path runs. Anything else is dropped, as before.
+- Consequences: the wire format is unchanged (the same `Delete` message). What recipients
+  accept widens to the protocol's moderators, so the M6 security review should look at this
+  rule. `group_admin.rs` checks both sides against the stack: an admin's delete reaches
+  everyone, and a member's is refused.
+
+## D-0215 — Phones test against a LAN backend over development TLS, never plain HTTP
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`); built later in M2, before phone testing needs it
+- Decided by: owner
+- Context: a phone testing against a development backend on the Mac's LAN address is refused,
+  because `Endpoint` allows plain connections only to this machine (loopback). PHX-M1 asked how
+  phones should reach a LAN backend.
+- Options considered:
+  - (A) Development TLS on the LAN: a per-machine development CA, a certificate for the Mac's
+    LAN IP, the api and delivery serving TLS, and development builds trusting that CA for that
+    endpoint only.
+  - (B) A development-only Cargo feature allowing plain HTTP to RFC1918 addresses.
+- Decision: (A), the owner's choice ("Dev TLS on the LAN", the recommended option).
+  - The CA's key and the LAN certificate are made per machine under `target/` and are never
+    committed.
+  - The api and delivery serve TLS on the LAN with that certificate.
+  - Development builds trust that CA only for that endpoint. It is pinned to it, not added to
+    the platform's trust store, and doesn't apply to any other host.
+  - No build has a plaintext path. Plain connections stay limited to this machine (loopback),
+    as now.
+- Consequences: `Endpoint::validate` keeps refusing plain HTTP to anything but loopback. The
+  endpoint gains an optional development CA that release builds never carry. The local stack
+  scripts gain making the CA and certificate. The phones' development builds take the CA from
+  the build, not from the repository.
+
+## D-0214 — A member's leaving is committed with the roles it changes
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: M2's stack test of leaving a group found that an admin's or owner's leave was never
+  committed. When a member leaves (a `SelfRemove`), the device that receives it commits it at
+  once, with no role needed (§6.7). The roles rule (`songbird_groups::roles::authorize`, run by
+  the server and by every member) refuses roles that still name an account no longer in the
+  group, and refuses a group left without an owner. app-core's `commit_pending` committed the
+  leave with the roles unchanged. Every such commit got 403 ("role"), and app-core dropped the
+  error. The leaver stayed in everyone's tree. This happens in the NSH app too.
+- Options considered:
+  - Change the roles rule so that it drops a leaver's entry itself. That changes what the server
+    and every member accept. It is a protocol change, and the M6 review covers it.
+  - Have the committer send the roles the rule already asks for. The rule's own doc and tests
+    describe exactly that: "a departed account's entry may be dropped by whoever commits its
+    departure", and, with no owner left, "the committer names the next owner(s), from the
+    highest role that remains".
+- Decision: the second. `commit_pending` drops the entries of accounts with no device left in
+  the group. When no owner remains, it names one heir: the remaining account with the highest
+  role, the lowest account ID among equals, so every member that commits the leave names the
+  same one. If the roles are unchanged (a plain member leaving), the commit is as before.
+- Consequences: no change on the wire, in the store or in what anyone accepts. A unit test
+  checks the new roles against `authorize`. `group_admin.rs` checks an admin leaving against
+  the stack. Errors from `commit_pending` are still dropped when it runs on receipt (a 429 from
+  the server's per-device commit budget, for one). The leave is then committed with that
+  member's next commit, or by another member. PHX-M2.md lists retrying it as a follow-up.
+
+## D-0213 — Admins deleting others' messages (GAP-22) waits for an app-core rule
+
+- Date: 2026-12-06
+- Status: superseded by D-0216 (the owner asked for every §15 gap to be closed)
+- Decided by: agent
+- Context: GAP-22. The NSH app shows "Admins can delete others' messages" but never uses it.
+  app-core's receiver takes a `Delete` only from the message's author
+  (`messenger.rs`, `Kind::Delete`: `author != *account` is dropped).
+- Options considered:
+  - Send the delete anyway from the core. Every recipient drops it, so it would be a button that
+    does nothing: refused by the no-mocks rule.
+  - Change app-core's receive rule: take a group delete from an admin when the group's policy
+    allows it. The wire stays the same, but what a recipient accepts changes. `PHX-plan.md`
+    says nothing changes on the wire or in the store, and the M6 security review covers what
+    the core accepts.
+- Decision: not in M2. The core offers delete for everyone on this account's own messages only,
+  as the NSH app does. The app-core rule is an owner decision. PHX-M2.md lists it.
+- Consequences: the permission stays visible but unused, as in the NSH app, until the owner
+  decides.
+
+## D-0212 — Deleting the account erases it by emptying the vault first
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: `delete_account` (main phone) and `forget_this_device` (a linked device logging
+  itself out) must leave nothing readable. The store's file may still be open on the actor's
+  thread when the session closes.
+- Options considered:
+  - Wait for the actor's thread to end, then delete the files. A task still holding the actor
+    would make this hang.
+  - Empty the vault (one write), then remove the store's files. Chosen.
+- Decision: `Core::erase_here` closes the session (calls, delivery, actor handle) and clears
+  the observables. `Vault::clear` writes an empty vault, which takes the store's `SQLCipher` key
+  with it. Then the store's files are removed. The core stays up with no account, so the device
+  can register or be linked again.
+- Consequences:
+  - On Unix, a file still open is unlinked at once and is unreadable without its key.
+  - On Windows (M5) the delete may fail while the file is open. The data stays unreadable
+    either way, and M5 removes what is left at the next start.
+
+## D-0211 — The call history is the core's, recorded from the call state
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the NSH app logged calls in its UI state (`CallState::history`, D-0183). In PHX, the
+  call controller is in the core and three UIs read it.
+- Decision:
+  - A recorder follows the core's `CallState` observable. When a call ends it keeps a
+    `CallRecord` (call, chat, group, video, direction, time, seconds) with the NSH app's rules:
+    - a missed call;
+    - declined counts as incoming;
+    - busy, declined by them or no answer count as outgoing;
+    - failed before connecting counts as failed;
+    - a call answered on another device isn't logged here.
+  - Up to 300 records, in the store's `app.call_history` (device-local, as in the NSH app), and
+    in the `call_history` observable.
+- Consequences: the history is per device. Link calls join the history when M3 brings joining
+  a link's room.
+
+## D-0210 — Notification rules decided in the core
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: NT-1. The NSH app decided notifications in `features/notify.rs`, on the UI side.
+- Options considered:
+  - Each shell decides, three times over.
+  - The core decides and hands the shell a notice. Chosen. The iOS NotificationService
+    extension can't run the core, so it keeps mirroring the same rules from the App Group
+    preferences (NT-3, M3).
+- Decision:
+  - `notify::decide` is the NSH app's rule set, with its tests.
+  - The inbox's hooks turn a message from someone else, or a reaction to this account's
+    message, into a `CoreEvent::Notice` (chat, kind, title, body, silent, tone). This closes
+    GAP-21: the NSH app had the rule but nothing produced the event.
+  - An incoming call (the call observable reaching `Incoming`) becomes a notice too.
+  - The app says when it comes to the front (`set_app_focused`). The open chat is the
+    conversation observable's.
+  - A locked chat notifies as hidden content does: "Songbird" and "New message".
+  - The badge is `badge()`: unread messages in chats that aren't muted, archived or channels.
+- Consequences: supervision's quiet hours (parental rules) aren't in M2's scope. They join with
+  supervision.
+
+## D-0209 — The account's profile and profile key reach its linked devices through the records
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the NSH app never gave a linked device the account's profile key, its own profile,
+  or its username:
+  - The server keeps only the username's hash.
+  - The provisioning message has no field for them.
+  - A desktop with a key of its own would seal its messages with that key. Contacts would store
+    it and then fail to open the profile.
+- Options considered:
+  - A field in the provisioning message: a wire change, which `PHX-plan.md` rules out.
+  - Leave it as the NSH app did: profiles break once a desktop writes.
+  - Two synced records, sealed under the storage key that only the account's devices hold.
+    Chosen.
+- Decision:
+  - `a/profile` holds the account's own profile as JSON (name, about, status, username,
+    photo). `a/profile_key` holds the profile key (hex).
+  - The main phone writes them when none are recorded. Any device writes them when the profile
+    changes or the key rotates (narrowed audiences, a block).
+  - A device that syncs a changed one adopts it: the key goes into app-core's `profile_key`
+    secret, and the profile into the observable and the store.
+  - A linked device never writes the key it drew at creation.
+  - The NSH app applies only the `s/` keys it knows and reloads `k/` and `c/`. It ignores
+    `a/`, so an account shared during the move isn't harmed.
+- Consequences:
+  - Until its first sync, a just-linked desktop seals with its own key. The sync runs when it
+    connects, before anything a user would type.
+  - The linking test shows the desktop's message leaves Ben's view of Ana's profile intact.
+
+## D-0208 — The desktop is linked by the phone; it never registers
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`; the owner's direction)
+- Decided by: owner (direction), agent (design)
+- Context: the owner: "the desktop doesn't register; the phone links it, as WhatsApp does."
+  The NSH app's `backend/link.rs` is the protocol (PROTOCOL §4.6).
+- Decision:
+  - **On the desktop:**
+    - `link_code()` opens a provisioning channel and gives `SONGBIRD:LINK:<channel>:<key>`, the
+      QR code.
+    - `accept_link()` waits for the sealed message, checks the server's name, and makes the
+      device's keys. It proves them with Ed25519, `XEdDSA` and the confirmation tag, then
+      links.
+    - An account with a second factor answers `NeedsFactor`. The desktop then gives the PIN
+      (`link_with_pin`) or a passkey's assertion over `link_passkey_challenge()`
+      (`link_with_passkey`). The shell does the passkey ceremony, as on iOS and Android.
+    - On success it keeps the account in the vault and opens the session under the account's
+      storage key.
+  - **On the phone:** `link_device(code)` gets a link token and seals the provisioning message.
+    It waits for the new device, pending, and checks the confirmation tag. Then it has app-core
+    sign the device list naming it, so app-core keeps that list as the account's own.
+  - **The device list:** `devices()`, `rename_device()` (a label on this device), and
+    `remove_device()`, which signs a list without that device and rotates the storage key when
+    the phone is left alone.
+  - **The keys:**
+    - A linked device's X25519 identity is the key its link request proved (vault item
+      `device_identity`). The NSH app drew a second, unrelated key for app-core's identity, so
+      the list named one key and the sessions used another.
+    - A linked device holds no account identity. It publishes its keys and key packages, but
+      no device list and no profile.
+- Consequences:
+  - `register` stays for the phone.
+  - The linking test covers the code, the link, both devices getting a message, the phone
+    seeing what the desktop sent, a PIN-gated second desktop, logging out, and removal.
+
+## D-0207 — What a screen shows when a command fails
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the screens show the NSH app's own words: its `explain` of the server's answers, and
+  its checks of what was typed.
+- Decision:
+  - `CoreError::Invalid(&'static str)` is a check the core makes before anything leaves.
+  - `CoreError::Refused(String)` is the server's answer in the NSH app's words
+    (`answers::explain`).
+  - They cross as `CoreFailure::Rejected { reason }` and `CoreFailure::Explained { message }`.
+- Consequences: no screen invents its own error text for what the core already knows.
+
+## D-0206 — Long work off the actor
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the `Messenger` is one actor on its own thread (D-0195). Uploads and downloads take
+  seconds. app-core's `Net` futures aren't `Send`, so they can't move to the runtime as they
+  are.
+- Decision:
+  - The actor prepares (`prepare_files_in`, `next_upload`) and finishes (`uploaded`,
+    `finish_media`, `keep_file`).
+  - The transfer itself runs in `spawn_blocking` with `block_on` on the runtime's handle. A
+    network failure leaves the message for the outbox; any other failure abandons it.
+  - Background tasks (the views refresher, the call watcher) hold a `WeakActor` and a
+    `Weak<Records>`, so they don't keep a closed session alive.
+- Consequences: a 100 MB file never holds the actor. Sending and receiving go on during an
+  upload.
+
+## D-0205 — The NSH app's record formats, kept as they are
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: settings, chat state, contacts, stars and groups sync as records (songbird-sync,
+  sealed under the account's storage key).
+- Options considered:
+  - A new schema for PHX.
+  - The NSH app's keys and values, byte for byte. Chosen.
+- Decision: the core reads and writes the NSH app's records as they are:
+  - `s/<setting>`;
+  - `c/<chat hex>/state` (`a=;p=;m=;u=;f=;t=;l=`);
+  - `c/<ui id>/stars` and `c/<ui id>/nudges`, where the ui id is the NSH app's
+    `u64(bytes[..8]) | 1<<63`;
+  - `k/<id>` holds `{name, username, notes, groups}`;
+  - `g/<group hex>`.
+
+  Device-only state (drafts, locked chats, names, the call history, device names) stays in
+  the store under `app.*`.
+- Consequences:
+  - An account used by the NSH app and the native app during the move shares its settings and
+    state.
+  - The NSH-specific ui id stays in two record keys until M6 retires the NSH app.
+
+## D-0204 — The screens' state as observables, rebuilt from the store
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`; D-0190's snapshot plus a stream)
+- Decided by: agent
+- Context: three UIs read the same state.
+- Options considered:
+  - Each screen fetches when it appears and on events.
+  - The core keeps each screen's state as an `Observable` and rebuilds it after changes.
+    Chosen.
+- Decision:
+  - `Views` holds the chat list, the open conversation, settings, profile, saved contacts, the
+    sync problem and the call history.
+  - Anything that may change them calls `touch()`. One rebuild runs per 40 ms burst, on the
+    actor, plus one every 60 s, when mutes and statuses end and disappearing messages go.
+  - Through BoltFFI each crosses as a snapshot method and an `#[ffi_stream]` stream.
+- Consequences: a burst of arriving messages rebuilds the list once. A screen subscribes at
+  launch, before there is an account.
+
+## D-0203 — The services' dependencies
+
+- Date: 2026-12-06
+- Status: accepted (M2 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the services need group roles and policies, keys for linking, the synced records,
+  JSON for the store's own records, and protobuf for reading stored message content.
+- Decision: `crates/session` depends on:
+  - `songbird-groups`, `songbird-keys` and `songbird-sync`: workspace crates the NSH app
+    already used;
+  - `serde` and `prost`: workspace dependencies already audited for app-core and the servers.
+
+  No third-party crate enters either lock file. The FFI workspace's lock gains only the
+  workspace crate `songbird-sync`, whose dependencies (`aws-lc-rs`, `getrandom`, `prost`,
+  `songbird-proto`, `thiserror`, `zeroize`) it already had.
+- Consequences: `cargo deny` sees no new third-party crate.
+
+## D-0202 — The native apps take `chat.songbird.app` now, not at M6
+
+- Date: 2026-12-06
+- Status: accepted. It replaces D-0193's "the phone shells use `chat.songbird.phx`… M6 switches
+  them".
+- Decided by: owner
+- Context: the shells used `chat.songbird.phx` so they could sit beside the NSH app
+  (`chat.songbird.app`) on the same phones. The owner doesn't want a codename on an installed
+  app.
+- Options considered:
+  - Take `chat.songbird.app` now. Chosen.
+  - Another temporary id until M6 (`chat.songbird.next`, `chat.songbird.native`).
+- Decision:
+  - iOS `Songbird` is `chat.songbird.app`, and its core framework is `chat.songbird.app.core`.
+  - Android `applicationId` is `chat.songbird.app`, matching its namespace.
+  - "PHX" stays as the plan's internal name in docs and branches.
+- Consequences:
+  - Installing the native app replaces the NSH app on a phone. Both apps are signed by the
+    same team (iOS) and the same debug key (Android), so it installs as an update, and the
+    NSH app's files stay in the container. The native core keeps its own files
+    (`Songbird/songbird-vault.bin`) and its own vault key (`chat.songbird.vault`), so it never
+    reads the NSH app's.
+  - The NSH app, as the reference, now runs on the simulator or the Mac, or is reinstalled
+    from `apps/ui` when it's needed.
+  - APNs and FCM are set up once, for the final id (P08's push hosts, M3).
+
+## D-0201 — The Android core: one `JNI_OnLoad`, and the C++ runtime linked in
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: with call media in the phones' core (D-0194), `boltffi pack android` failed twice:
+  - **A duplicate `JNI_OnLoad`.** BoltFFI's JNI glue defines it, and so does libwebrtc's
+    `jni_onload.o`. BoltFFI links the core's archive whole, so both are pulled in.
+  - **`dlopen` failed on the emulator** (`__vmi_class_type_info`). BoltFFI links the `.so` with
+    the C driver and only `-lm -llog -ldl`. The static library can't carry webrtc-sys's
+    `c++_static`, `c++abi`, `EGL` and `OpenSLES` into that link.
+- Options considered (the clash):
+  - `-Wl,--allow-multiple-definition`: it would also hide any other duplicate.
+  - Patching BoltFFI's glue.
+  - Removing the one object from a copy of the archive. Chosen.
+- Decision:
+  - `scripts/build-core.sh android` builds the core against
+    `target/libwebrtc/android-arm64-release-core`. It is the verified archive (checked by
+    `fetch-libwebrtc.sh`) with `jni_onload.o` deleted (`llvm-ar d`), and everything else
+    symlinked. The NSH app's build still uses the original.
+  - BoltFFI's `JNI_OnLoad` is the one that runs. libwebrtc's JNI setup (`webrtc::InitAndroid`,
+    through webrtc-sys's `android.cpp`) is called when the first call is joined: M4, with the
+    call screens.
+  - `crates/songbird-ffi/boltffi.toml` passes `-lc++_static -lc++abi -lEGL -lOpenSLES`
+    (`[targets.android.link] extra_args`). The C++ runtime is linked in, not shipped as
+    `libc++_shared.so`.
+  - The NDK's clang for API 26 is named for cc-rs (`CC_`/`CXX_`/`AR_aarch64_linux_android`), as
+    D-0175 did for NSH.
+- Evidence:
+  - The `.so` needs only `libm`, `liblog`, `libdl`, `libEGL`, `libOpenSLES` and `libc`.
+  - Only libc's `__cxa_atexit` and `__cxa_finalize` stay undefined.
+  - The shell reaches Ready on the `songbird-pixel` emulator (Android 16, arm64).
+- Consequences: an Android call fails until M4 calls libwebrtc's JNI setup. Joining a call
+  before that is a known gap, not a crash at load.
+
+## D-0200 — The phones' core ignores curve25519-dalek's AVX-512 advisory
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: RUSTSEC-2026-0620 (published after M0): curve25519-dalek's AVX-512 backend can
+  miscompute a scalar multiplication on an attacker-chosen point, in 1.1.0 to 5.0.0. The
+  phones' core has two copies. 5.0.0 moves to the fixed 5.1.0. 4.1.3 has no fixed 4.x release,
+  and arrives through `akd_core` and `ed25519-dalek` 2.x. The same lock refresh took the fixed
+  `url` 2.5.9 (RUSTSEC-2026-0592) and `pin-project-lite` 0.2.19 (0.2.17 was yanked).
+- Options considered: wait for akd to move to dalek 5; patch akd; ignore with a reason.
+- Evidence: only the AVX-512 backend is affected. On 4.x it is built only with the nightly-only
+  cfg `curve25519_dalek_backend="unstable_avx512"`; on 5.x only with `avx512` or AVX-512 target
+  features. No manifest, `.cargo/config.toml` or build in the repository sets either. The
+  serial and AVX2 backends are fine.
+- Decision: `crates/songbird-ffi/deny.toml` ignores RUSTSEC-2026-0620 with that reason; review
+  by 2027-03-06 or at akd's next release.
+- Consequences: the root workspace's `cargo deny check` fails on the same three findings today
+  (pre-existing, not from M1). It needs the same lock refresh and ignore, as its own change.
+
+## D-0199 — The M1 gate: two cores against the real servers, as processes, in cluster mode
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`: "two cores exchange messages and a call with no UI")
+- Decided by: agent
+- Context: the gate must show the whole core working with no UI against the test stack.
+- Options considered:
+  - The api and delivery in the test process, like `tests/e2e`. Rejected: their crates are
+    the server workspace's. And a test that builds servers from inside the phones' workspace
+    would pull the whole server graph into its lock.
+  - The servers as processes: the real `songbird-api` and `songbird-delivery` binaries, built
+    from the root workspace, started by the test with generated configs. Chosen.
+- Decision (`crates/songbird-ffi/tests/two_cores.rs`):
+  - Three `songbird_session::Core`s (alice, bob, carol), each with its own data directory and
+    vault key, and LiveKit media fed PCM (`AudioInput::Pcm`; there is no sound card in CI).
+  - Fresh secrets per run (files mode 0600), and a SurrealDB database and Iggy stream of its
+    own per run: the stack's database pins other secrets (registry pins), as the services' own
+    live tests found.
+  - Delivery runs as a **one-node cluster on Iggy** with node links over mTLS (a test CA from
+    `rcgen`), and the api has `[api.send]`. That's the deployed shape. The api's 1:1 call route
+    needs the send path for its contact check, and answers 503 without it, so
+    `scripts/dev-app-backend.sh` can't place 1:1 calls.
+  - The api starts first, then delivery: both define the new database's schema, which
+    conflicts when done at once.
+  - Covered:
+    - registration with proof of work, and key publication;
+    - a message with Delivered and Read receipts, and message requests;
+    - a stranger's call, refused by the server (no contact proof) and never ringing;
+    - a 1:1 call: ringing, answer, hellos verified to the other account on both sides, equal
+      codes, and a 440 Hz tone heard both ways through the encrypted media;
+    - busy, then hang-up ending the call on both sides;
+    - a restart over the same vault keeping the account, messages and keys.
+  - The settings come from the environment, named as the compose job names them. Without them
+    the test skips, and `SONGBIRD_REQUIRE_STACK` makes a skip fail.
+  - New dev-dependency: `rcgen` 0.14.10 (already in the root graph).
+- Evidence: passes on this Mac (Apple silicon, the compose stack under Podman) in 8–10 s; four
+  runs in a row all passed.
+- Consequences:
+  - A `core` job in `ci.yml` runs it on Ubuntu, with libwebrtc for linux-x64, after the ffi
+    workspace's fmt, clippy and deny.
+  - libwebrtc has never been built on Linux in CI before. That job is unverified until its
+    first run, and its apt packages (GLib and libva headers) may need adding to.
+
+## D-0198 — Calls: one controller in the core, media behind a trait
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the NSH app's `backend/calls.rs` mixed the call's policy with its UI and with LiveKit.
+  The core must run calls without a screen (ringing from a push, M3) and in tests without a
+  sound card.
+- Options considered: link `songbird-calls-media` into `songbird-session`; or a `CallMedia` and
+  `Room` trait in the session, implemented in `songbird-ffi`. Chosen: the trait.
+- Decision:
+  - `songbird_session::Calls` keeps one call at a time and its policy, carried over from NSH:
+    - a ring only from an accepted 1:1 chat or a group;
+    - never your own offer, and never an expired one;
+    - busy while another call goes on;
+    - ring timeouts (`RING_MS` calling out, the offer's own deadline coming in);
+    - signed hellos checked against the account's device list (in 1:1, only the peer or our
+      own account);
+    - group epochs rekeying the room, with the new key used 1 s later.
+  - Its state is an `Observable<Option<CallState>>`.
+  - Media is `CallMedia::join(url, token, identity, keys)` returning a `Room` and its events.
+    `songbird-ffi::media::LiveKitMedia` implements it over `songbird-calls-media`, with the
+    microphone (platform audio) or PCM the process feeds.
+  - A core without media (the notification extension, `CoreConfig.media = false`) still rings
+    but can't join.
+- Consequences:
+  - `songbird-session` doesn't link libwebrtc, so the root workspace stays free of it (D-0194).
+  - Android's libwebrtc needs its JNI setup before a call is joined. It's not done yet (M3,
+    with the call screens): reaching Ready doesn't touch it.
+
+## D-0197 — The core's HTTP client: hyper over rustls on aws-lc-rs, with deadlines
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`; LOCK-plan.md question 2)
+- Decided by: agent
+- Context: the NSH app used `NSURLSession` on Apple and its own stack elsewhere. Two code paths,
+  and Apple's `URLCache` had to be turned off by hand (D-0188).
+- Options considered:
+  - `reqwest`: it brings its own TLS feature matrix and pulls in `hyper` anyway.
+  - The platforms' clients through the FFI: two paths, with system caches.
+  - `hyper` 1.x with `hyper-util` and `tokio-rustls` on aws-lc-rs: the stack the api already
+    uses. Chosen.
+- Decision (`crates/session/src/http.rs`, `net.rs`):
+  - One client on every platform: Mozilla's roots (`songbird_client::web_tls`), never OpenSSL,
+    and plain HTTP only to this machine.
+  - Up to 4 kept connections per origin, for 30 s. A request that never left on a connection
+    the server had closed is sent again on a new one.
+  - Requests to Songbird's own hosts go through the proxy when one is set (D-0164).
+  - Every request runs on the core's runtime, with a deadline:
+    - API calls: 20 s plus the body at 32 KiB/s;
+    - transfers: 60 s plus the body at 16 KiB/s;
+    - a delivery send unanswered in 15 s reconnects.
+  - Reads sent as POSTs are retried once (signed afresh) when they time out.
+  - New `songbird-session` dependencies, all already in the root graph:
+    - `hyper` (client), `hyper-util`, `http-body-util`, `tokio-rustls` and `bytes`;
+    - `log` 0.4, as app-core uses;
+    - dev: `rcgen`.
+- Consequences: the phones and desktop share one network path with no system cache.
+  Certificate pinning, if ever wanted, goes in one place.
+
+## D-0196 — The vault: one sealed file under the platform's key
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: NSH kept `storage.json` with each secret sealed on its own (D-0172), and everything
+  else in the clear beside it. The core needs the account, the device and its seeds, the store's
+  SQLCipher key and the endpoint before anything else opens.
+- Options considered: each item in the Keychain or Keystore (two implementations, and Android's
+  Keystore doesn't hold arbitrary secrets well); SQLCipher alone (its key must come from
+  somewhere); one file sealed under a single platform key. Chosen: the file.
+- Decision (`crates/session/src/vault.rs`):
+  - `songbird-vault.bin` is `SBV1` | nonce | AES-256-GCM(vault key, items), with fixed AAD. The
+    whole file is one box: not even the item count reads without the key.
+  - The 32-byte vault key comes from the platform (`Platform::vault_key`):
+    - iOS: the Keychain, AfterFirstUnlockThisDeviceOnly;
+    - Android: a Keystore-wrapped key in no-backup files.
+  - Changes go to a temporary file, flushed and renamed over the old one.
+  - A file that doesn't open under the key is never overwritten: the key may be the wrong one
+    for now (another key store, a restore).
+  - The data directory is created owner-only (0700) on first launch.
+  - Items:
+    - `endpoint`, `account`, `device`;
+    - `identity_seed` and `device_seed`;
+    - `store_key`, the random SQLCipher key of `songbird.db`;
+    - `published`.
+- Consequences: one platform secret per app. The store's key never touches the platform's
+  key store. Moving to another device is the backup's job (D-0120), not the vault's.
+
+## D-0195 — The core's shape: one `Messenger` on its own thread, a two-worker runtime
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: app-core's `Net` uses `async fn` in a trait through generics, so `Messenger` futures
+  aren't `Send`. A multi-threaded runtime can't run them, and the FFI calls in from any thread.
+- Options considered:
+  - Make app-core's futures `Send`: a rewrite of app-core, and every store access behind a lock.
+  - A `Mutex<Messenger>` with `block_on` per call: blocks FFI threads, and deadlocks if a
+    callback reenters.
+  - An actor: the `Messenger` on a thread of its own, with a current-thread runtime, taking
+    jobs in order. Chosen.
+- Decision:
+  - The actor (`actor.rs`) runs on the `songbird-messenger` thread. Every store change happens
+    in order there, and nothing else touches the store.
+  - Its jobs' network work runs on the core's runtime (`Http::send` and the delivery client
+    spawn there), so the thread mostly waits.
+  - The core's runtime has 2 worker threads: a phone wants few wake-ups, not a thread per core.
+  - The core is one per process (`Core::start`; the FFI refuses a second start). It starts at
+    launch with or without a screen, and reports its life as an `Observable<Lifecycle>`:
+    Starting, Ready, Failed (platform, vault, store) or Stopped.
+  - State (account, delivery link, call) is in `Observable`s, as M0 found BoltFFI's streams
+    refuse when full. Events go on a broadcast channel of 256, with `Lagged` telling screens
+    to read again.
+- Consequences: no lock around the store, and no reentrancy. A slow job delays the next one,
+  so long work (proof of work, uploads) runs off the actor.
+
+## D-0194 — `songbird-ffi` is a workspace of its own
+
+- Date: 2026-12-06
+- Status: accepted (M1 of `PHX-plan.md`)
+- Decided by: agent
+- Context: the phones' core links call media, and with it libwebrtc. That needs the vendored,
+  patched `webrtc-sys-build` (`[patch.crates-io]`, D-0175), a `-ObjC` link flag for Apple
+  targets, and a verified libwebrtc per target. In the root workspace that would put libwebrtc
+  and its licence exceptions in every server build, and make every `cargo build --workspace`
+  need `LK_CUSTOM_WEBRTC`.
+- Options considered: keep it a root member (libwebrtc everywhere); split it out, as
+  `apps/calls-media` and `apps/ui` already are. Chosen: split out.
+- Decision:
+  - `crates/songbird-ffi` has its own `[workspace]`, `Cargo.lock`, `deny.toml` (the root's
+    policy plus call media's licence exception) and `rust-toolchain.toml` (the root's, 1.99.1).
+  - Its `.cargo/config.toml` sets `-ObjC` and `target-dir = "../../target/ffi"`. Cargo reads
+    that file from where it runs, so `scripts/build-core.sh` builds from the crate's directory.
+  - The root lists it in `exclude`. `boltffi` left the root's workspace dependencies.
+  - `scripts/build-core.sh` fetches the pinned libwebrtc per target (iOS device, iOS
+    simulator, Android) and, for Android, builds AWS-LC's libcrypto for SQLCipher from the
+    ffi lock's `aws-lc-sys` (`AWS_LC_LOCK`).
+  - New dependency: `songbird-calls-media` (path).
+- Consequences:
+  - D-0193's "songbird-ffi in `cargo xtask ci fast`" no longer holds: the root's quality bar
+    covers `songbird-session`, and the new `core` CI job runs the ffi workspace's fmt, clippy,
+    deny and tests (D-0199).
+  - Shared dependencies are resolved twice. Keep their versions in step when the root moves.
+
+## D-0193 — CI builds the native apps; one macOS job
+
+- Date: 2026-12-05
+- Status: accepted (M0 of `PHX-plan.md`: "CI building Swift, Kotlin and GPUI")
+- Decided by: agent, under D-0190's approved plan
+- Context: D-0045 allowed only Ubuntu images. The iOS app builds only with Xcode, which runs only
+  on macOS. Standard GitHub-hosted macOS runners are free for a public repository (D-0046), as
+  Ubuntu's are. The larger macOS runners are billed even there.
+- Decision:
+  - `cargo xtask workflows` also accepts **`macos-NN`**, a standard image pinned by its major
+    version. It still refuses `macos-latest`, `-large`, `-xlarge`, minor versions, self-hosted
+    runners and label lists. Tests cover each.
+  - Three new jobs in `ci.yml`:
+    - `ios` (`macos-26`): builds the core for device and simulator with
+      `scripts/build-core.sh ios dev` and BoltFFI 0.32.1 (`cargo install --locked`). It
+      generates the project with XcodeGen 2.49.0 (the release zip, checked against its
+      SHA-256) and runs `xcodebuild` for the simulator with `CODE_SIGNING_ALLOWED=NO`. It then
+      builds `apps/desktop` on macOS (GPUI on Metal).
+    - `android` (`ubuntu-24.04`): Temurin 21, BoltFFI, then `scripts/build-core.sh android`
+      using the image's NDK. Then `gradle assembleDebug` with Gradle 9.9.1 and strict
+      dependency verification.
+    - `desktop` (`ubuntu-24.04`): GPUI's system libraries, then fmt, clippy `-D warnings`,
+      `cargo test` and `cargo deny check` in `apps/desktop`, on its own Rust 1.100.0.
+  - The new crates (`songbird-session`, `songbird-ffi`, `songbird-design-tokens`) and the
+    generator's drift and icon tests run in the existing quality bar (`cargo xtask ci fast`).
+  - Actions are pinned to commit SHAs: `actions/setup-java` v6.3.0 (`d1374f8…`) and
+    `gradle/actions/setup-gradle` v6.4.1 (`8da46b5…`).
+- Consequences:
+  - Until the first push runs them, these jobs have only been checked locally. On this Mac:
+    the same scripts, `xcodebuild` for the simulator, `gradle assembleDebug`, and the
+    desktop's fmt, clippy, test and deny all pass. GitHub's runners have not run them yet:
+    which Xcode `macos-26` ships, and whether its NDK and compileSdk 37.1 platform are
+    present, show up on the first run.
+  - macOS minutes are the slowest queue on GitHub. Keep one macOS job.
+
+## D-0192 — GPUI passes the screen-reader gate on macOS, Windows and Linux
+
+- Date: 2026-12-05
+- Status: accepted. macOS and Linux were checked 2026-12-05; Windows on 2026-12-06, after the
+  owner raised the Windows VM's disk limit ("Yes, raise it").
+- Decided by: agent, under D-0190's gate ("GPUI must work with screen readers before desktop
+  screens are built")
+- Context:
+  - The desktop is GPUI through `gpui-kit` 0.12.0 (gpui-pre 0.3.15, Apache-2.0). GPUI exposes
+    roles, labels, states and actions through AccessKit 0.24/0.25 (MIT OR Apache-2.0) to
+    NSAccessibility, UI Automation and AT-SPI. AccessKit starts lazily, on a screen reader's
+    first request.
+  - `apps/desktop/src/chats.rs` is the gate: a chat list and a conversation.
+    - The list is a single-choice `ListBox` "Chats" (the chosen chat is the open one). Each
+      row is a `ListBoxOption` whose name reads title, unread count, last message and time,
+      with position, size of set, selected state, focus and
+      click.
+    - The open chat's title is a level-1 heading.
+    - The messages are a `List` "Messages"; each reads author, time and text, so the side of
+      the bubble never carries meaning (CO-10).
+    - The composer is a text field "Message" with a "Send" button. Tab and Shift-Tab move in
+      reading order.
+- Measured:
+  - **macOS 27.2.1:** `SONGBIRD_AX_CHECK=1 cargo run --example a11y_gate` reads the tree as
+    VoiceOver does (NSAccessibility, in process) and presses "Climbing group" through
+    `accessibilityPerformPress`. It finds AXList "Chats", the selected option (AXStaticText),
+    AXHeading
+    "Climbing group", AXList "Messages", the message "Mihai, 17:40: the wall opens at 10",
+    AXTextField "Message" and AXButton "Send". Passed: `docs/reports/PHX-M0/macos-ax-check.log`.
+  - **VoiceOver itself, macOS 27.2.1, 2026-12-06:** the gate was brought to the front with
+    VoiceOver on, and VoiceOver's cursor was moved through it with VoiceOver's AppleScript.
+    That setting was on for this run only, then set back. After each move, the check read
+    VoiceOver's last spoken phrase. Transcript: `docs/reports/PHX-M0/macos-voiceover-speech.log`.
+    - VoiceOver said "Chats list has keyboard focus", then each row with its place, e.g.
+      "Climbing group, Mihai: the wall opens at 10, 17:40 group (2 of 3)".
+    - After VO-Space opened the chat, it said "heading Climbing group" and "Messages list".
+      It read each message with its author, e.g. "Mihai, 17:40: the wall opens at 10 group
+      (2 of 2)", then "Message edit text" and "Send button".
+    - **Found and fixed the same day:** VoiceOver didn't say which chat was open, and called
+      rows "group". The list was `List`/`ListItem`, which AccessKit exposes as AXList of
+      AXGroup. The selection was in the tree (AXSelected), but VoiceOver announces none on a
+      group.
+      - The chat list is now a single-choice `ListBox` of `ListBoxOption`s, which is what it
+        is: one chat chosen, and that chat open. AccessKit exposes that as AXList of
+        AXStaticText with AXSelectedChildren, as browsers do for an ARIA listbox.
+      - On the same run, VoiceOver now says "Chats list 1 item selected. Climbing group,
+        Mihai: the wall opens at 10, 17:40 (2 of 3)", enters the list on the open chat, and
+        reads rows without "group".
+      - AT-SPI reads it as "list box" with "list item"s, and the Linux check passes again.
+        UIA keeps the same List and ListItem control types with SelectionItem, so the
+        Windows check is unaffected; it wasn't re-run, because that VM is paused.
+  - **Linux:** Ubuntu 26.04.1 VM in VMPal, GNOME on Wayland, Orca 50.2 running, AT-SPI
+    2.60.4. `tools/atspi_check.py` reads the tree through AT-SPI as Orca does and clicks the
+    row through the action interface. It finds the same elements and states, the chat list as
+    "list box". Passed again after the fix: `docs/reports/PHX-M0/linux-atspi-check.log`.
+  - **Windows 11 Pro 25H2:** build 26200.9974, ARM64, VMPal VM, Rust 1.100.0, with the
+    patched `accesskit_windows`. `examples/uia_check.rs` reads the tree from another process
+    through UI Automation, as NVDA and Narrator do, and opens "Climbing group" with
+    `SelectionItem.Select`. It finds the same elements and states, with the heading's
+    `HeadingLevel` 1. Passed: `docs/reports/PHX-M0/windows-uia-check.log`.
+    - A selectable list item offers SelectionItem, not Invoke: AccessKit follows the UIA
+      mapping of `aria-selected`, and turns `Select` into the row's click. The check uses
+      Invoke where a control offers it, and Select otherwise.
+- Found and fixed inside our tree (vendored, `[patch.crates-io]` in `apps/desktop`; each
+  vendor folder has `SONGBIRD.md` with the diff, licences kept):
+  - `accesskit_macos` 0.27.2: `Role::Heading` mapped to the string "Heading", not
+    "AXHeading", so VoiceOver didn't announce the heading. It now maps to `AXHeading`, and
+    the role description reads "heading". This is still wrong upstream on main.
+  - `accesskit_windows` 0.35.2: there was no `UIA_HeadingLevelPropertyId`, so NVDA couldn't
+    tell heading levels. It is now added for the Heading role (level clamped 1–9, default 2).
+    Also missing upstream.
+  - Both go upstream as pull requests. The vendored copies leave once upstream releases
+    include them.
+- Desktop workspace audit (`apps/desktop` is its own workspace, as `apps/ui` is):
+  - `cargo audit`: no vulnerabilities, 8 unmaintained warnings: chrono RUSTSEC-2026-0543,
+    instant, paste, rustls-pemfile, ttf-parser, zbus_names, zvariant, zvariant_derive.
+  - `cargo deny check` passes with `apps/desktop/deny.toml`. That is the root policy plus
+    per-crate licence exceptions:
+    - permissive: arrayref (BSD-2-Clause), enum-iterator and enum-iterator-derive (0BSD),
+      notify and tiny-keccak (CC0-1.0), slotmap (Zlib);
+    - MPL-2.0, file-level copyleft, used unmodified: cbindgen (build time only), dwrote
+      (Windows fonts) and option-ext. Their notices go on the licences page in M5.
+  - No OpenSSL in the tree.
+- Decision:
+  - **GPUI stays** for macOS, Windows and Linux, with the vendored AccessKit fixes.
+  - `apps/desktop` pins **Rust 1.100.0**: gpui-pre's macros use `str::trim_prefix`. The rest
+    of the repository stays on 1.99.1 until it is bumped deliberately.
+- Consequences:
+  - Not verified, and why:
+    - Orca's speech: the VM's screen was locked, so key-driven speech couldn't run.
+    - NVDA's and Narrator's speech: NVDA isn't installed in the VM. The UIA check reads what
+      they read.
+    - NVDA was not installed: the Windows VM keeps filling its disk limit while idle, and the
+      owner chose to test only on the Mac for now.
+  - M5 must run all three checks (`a11y_gate`, `atspi_check.py`, `uia_check`) on every screen
+    it adds, plus the VoiceOver run. A list where choosing an item opens it is a
+    single-choice `ListBox`; `List`/`ListItem` are for lists nothing is chosen in, like the
+    messages.
+  - The phone shells use `chat.songbird.phx` while the NSH app (`chat.songbird.app`) is the
+    reference. M6 switches them.
+
+## D-0191 — BoltFFI, not UniFFI, between the core and SwiftUI and Compose, by benchmark
+
+- Date: 2026-12-05
+- Status: accepted
+- Decided by: benchmark on the owner's iPhone (agent), under D-0190's gate
+- Context:
+  - `trials/ffi-bench` binds one shared implementation of the core's API shapes with BoltFFI
+    0.32.1 and with UniFFI 0.33.0, so the binding is the only difference measured.
+  - The SwiftUI bench app ran on an iPhone 18 Pro Max (iPhone19,7) on iOS 27.2.1, through
+    VMPal.
+  - Release profile as shipped: `lto = "fat"`, `codegen-units = 1`, stripped. Each figure is
+    the median of 7 runs. Each binding ran twice:
+    `docs/reports/PHX-M0/iphone18-{boltffi,uniffi}.log`.
+- Measured (run 1 / run 2):
+
+  | Shape | BoltFFI | UniFFI |
+  | --- | --- | --- |
+  | no-op call | 1.42 / 1.47 ns | 5.85 / 3.72 ns |
+  | 64-byte string echo | 170.8 / 173.1 ns | 78.4 / 77.9 ns |
+  | chat list, 1,000 records | 122.4 / 123.3 µs | 862 / 870 µs |
+  | async call on the core's runtime | 10.8 / 9.53 µs | 4.97 / 5.35 µs |
+  | state stream, 100k states | 1.238M / 1.279M per s | 566k / 574k per s |
+  | platform callback | 6.45 / 7.14 ns | 31.4 / 30.9 ns |
+  | vault-key callback, 32 bytes | 112 / 109 ns | 141.5 / 143.5 ns |
+  | video frame out, 1280×720 RGBA | 11,720 / 11,569 MB/s | 2,194 / 2,203 MB/s |
+  | video frame in, 1280×720 RGBA | 29,755 / 29,365 MB/s | 1,342 / 1,344 MB/s |
+  | executable | 1,066,240 B | 1,142,432 B (BoltFFI −6.7%) |
+
+  - BoltFFI wins the shapes that dominate a messenger: lists (7×), streams (2.2×), callbacks
+    (5×) and frames (5–22×).
+  - It loses two:
+    - string arguments: they are wire-encoded, 2.2× slower, about 95 ns per 64 bytes;
+    - async calls: about 2× slower, around 5 µs more.
+  - Neither matters at UI rates: one keystroke, one call per screen.
+- Licences, audits, supply chain:
+  - BoltFFI is MIT. UniFFI is MPL-2.0.
+  - BoltFFI has no audit in our cargo-vet imports. `supply-chain/config.toml` exempts boltffi,
+    boltffi_ast, boltffi_binding, boltffi_core, boltffi_macros and boltffi_scan 0.32.1
+    (safe-to-deploy), with notes. `cargo vet` passes (166 fully audited, 27 partially, 400
+    exempted).
+  - `cargo deny`: bans, licences and sources pass with BoltFFI. Advisories fail only on what
+    the branch base already has: curve25519-dalek 4.1.3 and 5.0.0 (RUSTSEC-2026-0620, fixed
+    in ≥5.1.0) and the yanked pin-project-lite 0.2.17. `cargo audit` reports the same two.
+- Decision:
+  - **BoltFFI 0.32.1**, pinned exactly (`boltffi = "=0.32.1"`), in `crates/songbird-ffi`
+    over `crates/session`.
+  - Bindings are generated at build time by `scripts/build-core.sh` and never committed.
+  - `songbird-ffi` is the one crate that allows `unsafe_code` (`deny`, not `forbid`), only for
+    the `extern "C"` that BoltFFI's macros expand to. It has no hand-written unsafe code.
+- Consequences (M1 must know):
+  - `EventSubscription` (the `#[ffi_stream]` behind `states()`) is single-producer,
+    single-consumer:
+    - `push_event` refuses when the buffer (64) is full, and the feeder retries every 5 ms;
+    - `unsubscribe` drops unread events.
+    The core keeps state in `Observable`s, so a reader catches up from `state()`.
+  - One core per process (`RUNNING`). A second `start` gets `AlreadyRunning`.
+  - Hot paths take `Vec<u8>` or records, not many small strings. Async calls go to the core's
+    own runtime only where waiting is real.
+  - The generated Swift doesn't pass Swift 6 strict concurrency (a global mutable vtable), so
+    it compiles as a Swift 5 static framework (`SongbirdCore`) under the Swift 6 app. Report
+    this upstream.
+  - Android: the generated Kotlin goes in `kotlin.directories` (AGP 9 built-in Kotlin) and
+    needs kotlinx-coroutines.
+  - Android benchmark: VMPal has no Android device, so the numbers are iPhone-only. The
+    BoltFFI core ran on the Android 16 emulator: `docs/reports/PHX-M0/android-emulator-core.png`.
+
+## D-0190 — Leaving NSH: native phone apps and a GPUI desktop on one Rust core
+
+- Date: 2026-12-05
+- Status: accepted; `PHX-plan.md` approved by the owner on 2026-12-05 ("aprove all", every
+  recommendation), with three conditions: "keep the same color scheme", "keep the same icon",
+  and "dont miss any feature we implemented to this day" (`PHX-features.md` is the parity
+  checklist)
+- Decided by: owner ("phoenix path it is. i am sick of mixing native code with nsh and missing
+  things from nsh and their immature ecosystem")
+- Context:
+  - D-0189's phone tests found that a call can't be answered on a locked iPhone. NSH starts
+    its engine only with a window, and the app's logic runs on that engine
+    (`LOCK-plan.md`).
+  - The owner first approved an engine-free core under NSH (`LOCK-plan.md`, "Approve all"),
+    then weighed leaving NSH: 35 wrapper sites in `backend/`, the native code written around
+    NSH's gaps, and its young ecosystem.
+- Options considered:
+  - Stay on NSH with an engine-free core: the fastest, with the screens kept.
+  - Native phone UIs with Compose Multiplatform on desktop: two UI codebases.
+  - Native phone UIs with a GPUI desktop, Discord's Phoenix path: three UI codebases, a Rust
+    desktop.
+  - Flutter: a full rewrite, and the same windowless-engine problem on iOS.
+- Decision:
+  1. **The Phoenix path.** iOS in SwiftUI and Android in Jetpack Compose, both over the Rust
+     core through BoltFFI. macOS, Windows and Linux in GPUI, calling the core directly.
+  2. **One engine-free Rust core** (`crates/session`) owns the runtime, the store, the one
+     `Messenger`, the HTTP client (rustls on aws-lc-rs), delivery and the call controller,
+     and starts at launch with or without a screen.
+  3. **Carried over from the approved `LOCK-plan.md`:** caller names on the lock screen with a
+     setting to hide them; answering while the app is locked, with the app staying locked;
+     Android answering from a `CallStyle` notification, with no app screen over the lock.
+  4. **Two gates in M0:** BoltFFI is chosen by benchmark against UniFFI on the core's real API
+     shapes, and GPUI must work with screen readers (VoiceOver, NVDA, Orca) before desktop
+     screens are built.
+- Consequences:
+  - `apps/ui` (NSH) is retired once the native apps reach parity (M6).
+  - The phones' platform code moves from Rust (objc2, JNI) to Swift and Kotlin.
+  - Three UI codebases replace one, and the shared logic moves into the core to keep them
+    thin.
+  - Prompt 8's deferred push host work (CallKit, PushKit, the Gradle host, the APNs and FCM
+    steps) becomes part of the native apps' milestones.
+  - Revisit GPUI if its accessibility gate fails (`PHX-plan.md` question 3).
+
+## D-0189 — What two iPhones found: calls, screen sharing, profiles, the router's keepalive
+
+- Date: 2026-12-04
+- Status: accepted
+- Decided by: agent, on the owner's request ("continue testing the rest of the checklist")
+- Context: `docs/VERIFY.md` §1 run on two physical iPhones (an iPhone 18 Pro Max and an iPhone 16
+  Pro Max) against the LAN test server. Each failure found was fixed in the app, never in NSH
+  and never by changing the protocol.
+- Evidence: the phones' screens and console logs. The test relay now uses socat instead of
+  busybox `nc`. `nc` didn't pass on the server's close of an idle connection (the API closes
+  them after 10 s), so a reused pooled connection hung until its 20 s deadline: the
+  "server didn't answer in time" and stuck "Connecting…" failures came from the tooling, not
+  the app. A Python keep-alive check confirmed closes now pass through. `cargo test --lib calls`
+  in `apps/ui` passes (14 tests). The new `valkey_live` test
+  (`a_subscribed_connection_survives_its_keepalive`) wasn't run in this pass; it runs in CI
+  against Valkey.
+- Decision:
+  1. **The router's keepalive accepts any reply.** Valkey answers PING on a subscribed connection
+     with `["pong", ""]`, which `ping::<String>()` refused, so every healthy connection was
+     taken for dead each ping interval, reconnected, and every session drained its mailbox.
+  2. **PushKit and CallKit start at launch** (D-0176), from the native module's
+     `ApplicationEvent::Launched`. iOS launches the app for a VoIP push with no window, and the
+     engine starts only with a window. The system's call events wait until the engine takes
+     them (`callkit::install`). A call the system shows but the app never claims ends after the
+     offer's lifetime (60 s).
+  3. **The app's logger is installed in the native module**, before NSH installs its own;
+     installed later it lost on every phone and the support log stayed empty. Lines also go to
+     the unified log. app-core logs fixed reasons for silent drops (`dropped!`): never an
+     account, device, group, key or content (invariant 6).
+  4. **Profiles reach contacts.** A digest of what the server holds is checked at every
+     connection, and an upload that was lost goes again. Uploads run one at a time, and a
+     refused version is read and retried once. Contacts are told about a change by a sealed,
+     silent `profile_changed`. Group messages carry the sender's profile key (PROTOCOL §5.10),
+     except while the group holds a blocked account or a device not yet named. Group members
+     are named from the group itself, not the creator's list.
+  5. **Group calls:**
+     - **Hello replies:** the first time a participant's hello verifies, the reply is sent
+       again, even if one went before. One sent before the peer had the key was dropped, and
+       the peer stayed "Joining…".
+     - **Ring cancelled:** a caller who leaves before anyone joins cancels the ring with a
+       hangup sent as a group MLS body. Before, it rang on for 120 s.
+     - **Audio-only controls:** a group audio call's ticket grants the microphone only
+       (PROTOCOL §8.1, the 128-person audio cap). The call screen hides the camera, the switch
+       to video and screen sharing instead of offering what can't be published.
+  6. **The camera failing to publish turns the camera off again** and says so ("Your camera
+     couldn't be shared."). Before, the preview showed a picture nobody received.
+  7. **Phone screen sharing** (D-0180):
+     - **Entry:** phones get a "Share screen" / "Stop sharing" row in More.
+     - **Picker:** the hidden broadcast picker's button is found at any depth and pressed;
+       recent iOS nests it below a direct subview.
+     - **Sharing state:** "sharing" shows only once capture has started.
+     - **Task ownership:** share and camera tasks run detached (`call_task`). NSH's `spawn`
+       ends with its owner, and a press in the More sheet runs under the sheet. When the sheet
+       closed, the share's task was cancelled, so the app never learned the share had started
+       or ended, while frames kept flowing.
+     - **Frame size:** frames are fitted within the published size, so a phone's whole screen
+       or a 1080p camera isn't encoded at the declared size's bitrate.
+  8. The support log page wraps its lines; sideways scrolling inside the page cut them off.
+- Consequences:
+  - **Locked-phone answer:** answering from the lock screen on iOS is still open. With no
+    window the engine never starts, so CallKit's answer can't join the call. This needs native
+    code that runs the call without the engine; see `VERIFY.md`.
+  - **Remote video tile:** when a participant's screen share or camera track ends, the other
+    side keeps a black tile. `songbird-calls-media` has no event for an unsubscribed track,
+    and the frame loop holds the track. The fix is planned: a `VideoGone` event and a stop
+    handle per track.
+  - **Foreground ring:** a phone in the foreground shows the CallKit banner, an in-app
+    notification and the ring screen at once.
+  - The `PREVIEW_BUILD` diagnostics added for calls stay in preview builds only.
+
 ## D-0188 — NSH 0.7 throughout, and what it replaces
 
 - Date: 2026-11-25
@@ -1703,8 +4655,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 ## D-0142 — Maps from self-hosted OpenStreetMap vector tiles
 
 - Date: 2026-11-19
-- Status: accepted (owner, 2026-11-19: "Self-hosted OSM tiles"); the threat-model row below is
-  proposed, for the owner's approval
+- Status: accepted (owner, 2026-11-19: "Self-hosted OSM tiles"), its storage (§1) superseded by
+  D-0318; the threat-model row below is proposed, for the owner's approval
 - Decided by: owner (the source); agent (the design)
 - Context: sharing a location needs a map. Public OSM tile servers forbid app traffic and would
   learn where every user looks; Apple's and Google's map SDKs would too.

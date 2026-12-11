@@ -1,0 +1,587 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package chat.songbird.app.chat
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import chat.songbird.app.calls.CallCenter
+import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.ChatActions
+import chat.songbird.app.core.Id
+import chat.songbird.app.core.Nav
+import chat.songbird.app.core.ReportReason
+import chat.songbird.app.core.Route
+import chat.songbird.app.core.Times
+import chat.songbird.app.core.avatarPhoto
+import chat.songbird.app.core.copyText
+import chat.songbird.app.core.displayTitle
+import chat.songbird.app.core.firstWord
+import chat.songbird.app.core.isGroup
+import chat.songbird.core.ChatEntry
+import chat.songbird.core.ChatKind
+import chat.songbird.core.ContactPresence
+import chat.songbird.core.GroupRole
+import chat.songbird.core.MessageEntry
+import chat.songbird.core.PresenceState
+import chat.songbird.design.ButtonKind
+import chat.songbird.design.ButtonSize
+import chat.songbird.design.Glyph
+import chat.songbird.design.Icon
+import chat.songbird.design.IconButton
+import chat.songbird.design.LocalReduceMotion
+import chat.songbird.design.PresenceAvatar
+import chat.songbird.design.SBButton
+import chat.songbird.design.SBText
+import chat.songbird.design.sb
+import chat.songbird.design.sbStyle
+import chat.songbird.design.toast
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.sin
+
+/** The timer choices (MSG-59): off, 1 hour, 8 hours, a day, a week, 4 weeks, 90 days. */
+private val convTimerChoices: List<UInt> = listOf(0u, 3600u, 8u * 3600u, 86_400u, 7u * 86_400u, 28u * 86_400u, 90u * 86_400u)
+
+/** The line under a contact's name: "online", "busy", "last seen today at 14:02". */
+private fun presenceLine(p: ContactPresence): String = when (p.state) {
+    PresenceState.ONLINE -> "online"
+    PresenceState.AWAY -> "away"
+    PresenceState.BUSY -> "busy"
+    PresenceState.RECENTLY -> "last seen recently"
+    PresenceState.LAST_SEEN -> when (Times.dayOf(p.lastSeenMs)) {
+        0 -> "last seen today at ${Times.clock(p.lastSeenMs)}"
+        -1 -> "last seen yesterday at ${Times.clock(p.lastSeenMs)}"
+        else -> "last seen ${Times.`when`(p.lastSeenMs)}"
+    }
+}
+
+/**
+ * The conversation (MSG-1..41): the header, the messages, and the composer or what replaces it
+ * (a request's answers, a blocked chat, a channel only admins write in).
+ */
+@Composable
+fun ConversationScreen(chatId: ByteArray) {
+    val t = sb
+    val state = remember(Id.of(chatId)) { ConversationState(chatId) }
+    val chat = AppModel.chat(chatId)
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val reduce = LocalReduceMotion.current
+    val group = chat?.isGroup ?: false
+    val ink = BubbleInk.of(chat?.theme ?: 0u, t)
+    val conv = AppModel.conversation
+    val live = if (conv.chat?.contentEquals(chatId) == true) conv.messages else emptyList()
+    val all = state.messages(live)
+
+    var deleting by remember { mutableStateOf<List<MessageEntry>>(emptyList()) }
+    var forwarding by remember { mutableStateOf<List<MessageEntry>>(emptyList()) }
+    var info by remember { mutableStateOf<MessageEntry?>(null) }
+    var reacting by remember { mutableStateOf<MessageEntry?>(null) }
+    var verified by remember { mutableStateOf(false) }
+    var askNudge by remember { mutableStateOf(false) }
+    var joining by remember { mutableStateOf<String?>(null) }
+    var checkingSafety by remember { mutableStateOf(false) }
+    var pinnedList by remember { mutableStateOf(false) }
+    val shake = remember { Animatable(0f) }
+
+    /** A person or a group, not a request or a blocked contact: it can be called. */
+    val callable = chat != null && (chat.kind == ChatKind.DIRECT || chat.kind == ChatKind.GROUP) && !chat.request && !chat.blocked
+    fun call(video: Boolean) { chat?.let { CallCenter.call(it, video) } }
+
+    /** Asked once per device (MSG-60), then sent straight away. */
+    fun sendNudge() {
+        AppModel.prefs.edit().putBoolean("nudge.asked", true).apply()
+        scope.launch {
+            val left = AppModel.ask { it.nudge(chatId) } ?: return@launch
+            toast(if (left == 0u) "Nudge sent. That's all for today." else "Nudge sent")
+        }
+    }
+
+    /**
+     * Opens a link tapped in a message (MSG-2): Songbird's own links in the app (a group's asks
+     * first), anything else in the system.
+     */
+    fun open(url: String) {
+        val u = runCatching { Uri.parse(url) }.getOrNull()
+        if (u?.scheme == "https" && u.host == "songbird.chat") {
+            if (url.startsWith("https://songbird.chat/g#")) { joining = url; return }
+            if (listOf("u#", "call#", "proxy#").any { url.startsWith("https://songbird.chat/$it") }) { Nav.follow(url); return }
+        }
+        convOpenInSystem(context, url)
+    }
+
+    /**
+     * Does `action` for a message, or for every message of an album held as one (MSG-16):
+     * `messages` starts with the one the row stands for.
+     */
+    fun act(action: MessageAction, messages: List<MessageEntry>) {
+        val m = messages.firstOrNull() ?: return
+        when (action) {
+            MessageAction.Reply -> { state.replyTo = m; state.editing = null }
+            MessageAction.Copy -> copyText(m.copyWords)
+            MessageAction.Forward -> forwarding = messages
+            MessageAction.Star -> {
+                val starred = !m.starred
+                for (x in messages) AppModel.now { it.setStarred(x.chat, x.author, x.id, starred) }
+                toast(if (starred) "Starred" else "Unstarred")
+            }
+            is MessageAction.Pin -> scope.launch {
+                if (AppModel.run { it.pin(m.chat, m.author, m.id, action.secs, m.pinned) }) {
+                    toast(if (m.pinned) "Message unpinned" else "Message pinned")
+                    state.refreshDetails(group)
+                }
+            }
+            MessageAction.Edit -> { state.editing = m; state.replyTo = null }
+            MessageAction.Info -> info = m
+            MessageAction.Select -> { state.selecting = true; state.selected = messages.map { MessageItem.keyOf(it) }.toSet() }
+            MessageAction.Delete -> deleting = messages
+            is MessageAction.React -> AppModel.launch { it.react(m.chat, m.author, m.id, action.emoji) }
+            MessageAction.ReactMore -> reacting = m
+        }
+    }
+
+    fun delete(everyone: Boolean) {
+        val gone = deleting
+        deleting = emptyList()
+        state.selecting = false
+        state.selected = emptySet()
+        scope.launch {
+            for (m in gone) {
+                when {
+                    everyone && !m.mine && group -> AppModel.run { it.deleteMemberMessage(m.chat, m.author, m.id) }
+                    everyone -> AppModel.run { it.deleteForEveryone(m.chat, m.id) }
+                    else -> AppModel.run { it.deleteForMe(m.author, m.id) }
+                }
+            }
+            state.older = state.older.filter { o -> gone.none { it.id.contentEquals(o.id) } }
+        }
+    }
+
+    LaunchedEffect(Id.of(chatId)) {
+        runCatching { AppModel.core?.openChat(chatId, 80u) }
+        runCatching { AppModel.core?.markRead(chatId) }
+        state.refreshDetails(group)
+        // Opened from its info's Search (MSG-61), or at a message (Starred messages).
+        if (Nav.takeSearch(chatId)) state.searching = true
+        val target = Nav.takeJump(chatId)
+        if (target != null) {
+            delay(350)
+            state.reveal(target)
+        }
+    }
+    DisposableEffect(Id.of(chatId)) {
+        onDispose {
+            if (VoiceNotes.playing != null) VoiceNotes.stop()
+            // Another chat may have opened meanwhile (pushed from this one): only close this one.
+            if (AppModel.conversation.chat?.contentEquals(chatId) != false) runCatching { AppModel.core?.closeChat() }
+        }
+    }
+    LaunchedEffect(Id.of(chatId)) {
+        if (chat?.kind == ChatKind.DIRECT || chat == null) verified = runCatching { AppModel.core?.safetyNumber(chatId)?.verified }.getOrNull() ?: false
+    }
+    LaunchedEffect(live.lastOrNull()?.let { MessageItem.keyOf(it) }) {
+        if (AppModel.inFront) runCatching { AppModel.core?.markRead(chatId) }
+        state.refreshDetails(group)
+    }
+    // An incoming nudge shakes the chat (MSG-8); with reduced motion the buzz carries it alone.
+    LaunchedEffect(AppModel.nudge?.second) {
+        val n = AppModel.nudge ?: return@LaunchedEffect
+        if (n.first != Id.of(chatId) || reduce) return@LaunchedEffect
+        shake.snapTo(0f)
+        shake.animateTo(1f, tween(500, easing = LinearEasing))
+        shake.snapTo(0f)
+    }
+    LaunchedEffect(state.query, state.searching) {
+        if (!state.searching) return@LaunchedEffect
+        delay(250)
+        state.search()
+    }
+    BackHandler(state.selecting || state.searching) {
+        if (state.selecting) { state.selecting = false; state.selected = emptySet() } else state.endSearch()
+    }
+
+    CompositionLocalProvider(
+        LocalConvOpenLink provides ::open,
+        LocalMessageActions provides ::act,
+    ) {
+        Box(Modifier.fillMaxSize().graphicsLayer { translationX = 10.dp.toPx() * sin(shake.value * PI.toFloat() * 6) }) {
+            ChatWallpaper(ink, Modifier.fillMaxSize(), themed = (chat?.theme ?: 0u).toInt() != 0, scene = chat?.scene)
+            Column(Modifier.fillMaxSize().imePadding()) {
+                Header(chatId, chat, state, verified, callable, ::call, onSearch = { state.searching = true }, onNudge = {
+                    if (AppModel.prefs.getBoolean("nudge.asked", false)) sendNudge() else askNudge = true
+                })
+                LiveBanner(chatId)
+                if (state.searching) {
+                    ChatSearchBar(state)
+                } else {
+                    state.pinned.firstOrNull()?.let { first ->
+                        PinnedBar(first, state.pinned.size, jump = { scope.launch { state.reveal(first.id) } }, list = { pinnedList = true })
+                    }
+                }
+                MessageList(
+                    state = state,
+                    messages = all,
+                    security = if (conv.chat?.contentEquals(chatId) == true) conv.security else emptyList(),
+                    changes = state.changes,
+                    calls = AppModel.callHistory.filter { it.chat.contentEquals(chatId) },
+                    group = group,
+                    ink = ink,
+                    onAction = ::act,
+                    onCallBack = if (callable) ({ video: Boolean -> call(video) }) else null,
+                    onSafety = if (chat?.kind == ChatKind.DIRECT) ({ checkingSafety = true }) else null,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+                Bottom(chatId, chat, state, all, onDelete = { deleting = it }, onForward = { forwarding = it })
+            }
+        }
+
+        if (deleting.isNotEmpty()) {
+            val everyone = deleting.all { it.mine && !it.isDeletedBody && convAgeMs(it.sentMs) < 2uL * 86_400_000uL } ||
+                (group && state.details?.mayModerate == true && deleting.size == 1)
+            ConvChoiceDialog(
+                if (deleting.size == 1) "Delete message?" else "Delete ${deleting.size} messages?",
+                null,
+                listOfNotNull(
+                    if (everyone) ConvChoice("Delete for everyone") { delete(true) } else null,
+                    ConvChoice("Delete for me") { delete(false) },
+                ),
+            ) { deleting = emptyList() }
+        }
+        if (forwarding.isNotEmpty()) {
+            ForwardPicker(forwarding) { forwarding = emptyList(); state.selecting = false; state.selected = emptySet() }
+        }
+        info?.let { m -> MessageInfoSheet(m, group) { info = null } }
+        reacting?.let { m -> EmojiSheet(pick = { e -> reacting = null; act(MessageAction.React(e), listOf(m)) }, onDismiss = { reacting = null }) }
+        if (checkingSafety) {
+            SafetyNumberSheet(chatId, chat?.displayTitle ?: AppModel.name(chatId), changed = { verified = it.verified }, onDismiss = { checkingSafety = false })
+        }
+        if (pinnedList) {
+            PinnedList(state.pinned, open = { m -> pinnedList = false; scope.launch { state.reveal(m.id) } }, onDismiss = { pinnedList = false })
+        }
+        joining?.let { link ->
+            AlertDialog(
+                onDismissRequest = { joining = null },
+                title = { Text("Join this group?") },
+                text = { Text("Its members will see that you joined. If its admins approve who gets in, you'll be asked in once they do.") },
+                confirmButton = { TextButton({ joining = null; Nav.follow(link) }) { Text("Join") } },
+                dismissButton = { TextButton({ joining = null }) { Text("Cancel") } },
+            )
+        }
+        if (askNudge) {
+            AlertDialog(
+                onDismissRequest = { askNudge = false },
+                title = { Text("Send a nudge?") },
+                text = {
+                    Text("${firstWord(chat?.displayTitle ?: "They")}'s chat window shakes, or their phone vibrates, to get their attention. They can turn nudges off for you. Songbird only asks this once.")
+                },
+                confirmButton = { TextButton({ askNudge = false; sendNudge() }) { Text("Send nudge") } },
+                dismissButton = { TextButton({ askNudge = false }) { Text("Cancel") } },
+            )
+        }
+    }
+}
+
+// MARK: - Header
+
+/**
+ * The header (MSG-3, MSG-4): Back, the name capsule (avatar with presence, title, marks, the line
+ * under it) opening the chat's info, the voice call, and More. While selecting: Cancel and "N
+ * selected".
+ */
+@Composable
+private fun Header(
+    chatId: ByteArray,
+    chat: ChatEntry?,
+    state: ConversationState,
+    verified: Boolean,
+    callable: Boolean,
+    call: (Boolean) -> Unit,
+    onSearch: () -> Unit,
+    onNudge: () -> Unit,
+) {
+    val t = sb
+    val wide = LocalConfiguration.current.screenWidthDp >= 600
+    var more by remember { mutableStateOf(false) }
+    val colors = TopAppBarDefaults.topAppBarColors(containerColor = t.bg, titleContentColor = t.fg, navigationIconContentColor = t.fg, actionIconContentColor = t.fg)
+    Column {
+        if (state.selecting) {
+            TopAppBar(
+                title = { Text(if (state.selected.isEmpty()) "Select messages" else "${state.selected.size} selected", style = sbStyle(SBText.Body, FontWeight.SemiBold)) },
+                navigationIcon = { IconButton(Icon.Close, "Cancel", { state.selecting = false; state.selected = emptySet() }) },
+                colors = colors,
+            )
+        } else {
+            val name = chat?.displayTitle ?: AppModel.name(chatId)
+            val sub = subtitle(chatId, chat, state)
+            val typing = AppModel.isTyping(chatId)
+            TopAppBar(
+                title = {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button) { Nav.push(Route.ChatInfo(Id.of(chatId))) }
+                            .clearAndSetSemantics { contentDescription = "$name${if (verified) ", verified" else ""}, $sub. Opens chat info" }
+                            .padding(vertical = 4.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val online = chat?.kind == ChatKind.DIRECT && AppModel.contactPresence[Id.of(chatId)]?.state == PresenceState.ONLINE
+                        PresenceAvatar(chat?.displayTitle ?: "", chatId, 34.dp, chat?.avatarPhoto, online, chat?.isGroup ?: false)
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(name, style = sbStyle(SBText.Body, FontWeight.SemiBold), color = t.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                if (verified) Glyph(Icon.ShieldCheck, 13.dp, t.primary)
+                                if (chat?.muted == true) Glyph(Icon.BellOff, 13.dp, t.mutedFg)
+                                if ((chat?.timerSecs ?: 0u) > 0u) Glyph(Icon.Timer, 13.dp, t.mutedFg)
+                            }
+                            if (sub.isNotEmpty()) Text(sub, style = sbStyle(SBText.Caption), color = if (typing) t.primary else t.mutedFg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                },
+                navigationIcon = { IconButton(Icon.ArrowLeft, "Back", { Nav.pop() }) },
+                actions = {
+                    if (callable) {
+                        // Phones keep the row for the name: the voice call here, the video call in
+                        // More (MSG-3). Wide screens show both.
+                        if (wide) IconButton(Icon.Video, "Video call", { call(true) })
+                        IconButton(Icon.Phone, "Voice call", { call(false) }, size = 21.dp)
+                    }
+                    Box {
+                        IconButton(Icon.More, "More options", { more = true })
+                        if (chat != null) {
+                            DropdownMenu(more, { more = false }, containerColor = t.p.popover) {
+                                HeaderMenu(chat, state, callable && !wide, call, onSearch, onNudge) { more = false }
+                            }
+                        }
+                    }
+                },
+                colors = colors,
+            )
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = t.border)
+    }
+}
+
+private fun subtitle(chatId: ByteArray, chat: ChatEntry?, state: ConversationState): String {
+    if (AppModel.isTyping(chatId)) return if (chat?.isGroup == true) "Someone is typing…" else "typing…"
+    chat ?: return ""
+    if (chat.blocked) return "Blocked"
+    return when (chat.kind) {
+        ChatKind.DIRECT -> AppModel.contactPresence[Id.of(chatId)]?.let { presenceLine(it) }
+            ?: if (chat.timerSecs > 0u) "Disappearing messages: ${Times.timer(chat.timerSecs.toULong())}" else "Tap here for contact info"
+        ChatKind.CHANNEL, ChatKind.ANNOUNCEMENT -> {
+            val n = state.details?.members?.size ?: 0
+            if (n == 1) "Channel · 1 follower" else "Channel · $n followers"
+        }
+        ChatKind.GROUP -> {
+            val members = state.details?.members
+            if (members.isNullOrEmpty()) return "Tap here for group info"
+            val online = members.count { !it.me && AppModel.contactPresence[Id.of(it.account)]?.state == PresenceState.ONLINE }
+            val people = if (members.size == 1) "1 person" else "${members.size} people"
+            if (online == 0) people else "$people · $online online"
+        }
+    }
+}
+
+@Composable
+private fun HeaderItem(title: String, icon: Icon?, danger: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
+    val t = sb
+    val ink = if (danger) t.destructive else t.fg
+    DropdownMenuItem(
+        text = { Text(title, style = sbStyle(SBText.Body), color = ink) },
+        leadingIcon = icon?.let { { Glyph(it, 20.dp, ink) } },
+        trailingIcon = if (checked) ({ Glyph(Icon.Check, 18.dp, t.primary) }) else null,
+        onClick = onClick,
+        colors = MenuDefaults.itemColors(textColor = ink, leadingIconColor = ink),
+    )
+}
+
+/** What a dialog the More menu opened asks. */
+private enum class Asking { Clear, Block, Report }
+
+/** More (MSG-4): calls, search, info, select, mute, the timer, a nudge, and the danger zone. */
+@Composable
+private fun HeaderMenu(
+    chat: ChatEntry,
+    state: ConversationState,
+    videoHere: Boolean,
+    call: (Boolean) -> Unit,
+    onSearch: () -> Unit,
+    onNudge: () -> Unit,
+    close: () -> Unit,
+) {
+    val t = sb
+    var timers by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf<Asking?>(null) }
+    val scope = rememberCoroutineScope()
+    if (timers) {
+        HeaderItem("Back", Icon.ArrowLeft) { timers = false }
+        HorizontalDivider(color = t.border, thickness = 0.5.dp)
+        for (secs in convTimerChoices) {
+            HeaderItem(Times.timer(secs.toULong()), null, checked = chat.timerSecs == secs) {
+                close()
+                AppModel.launch { it.setTimer(chat.id, secs) }
+            }
+        }
+        return
+    }
+    if (videoHere) HeaderItem("Video call", Icon.Video) { close(); call(true) }
+    HeaderItem("Search", Icon.Search) { close(); onSearch() }
+    HeaderItem(if (chat.isGroup) "Group info" else "Contact info", Icon.Info) { close(); Nav.push(Route.ChatInfo(Id.of(chat.id))) }
+    HeaderItem("Select messages", Icon.Check) { close(); state.selecting = true }
+    if (chat.muted) {
+        HeaderItem("Unmute notifications", Icon.Bell) { close(); ChatActions.setMuted(chat, null) }
+    } else {
+        HeaderItem("Mute for 8 hours", Icon.BellOff) { close(); ChatActions.setMuted(chat, 8uL * 3600uL); toast("Muted for 8 hours") }
+        HeaderItem("Mute for 1 week", Icon.BellOff) { close(); ChatActions.setMuted(chat, 7uL * 86_400uL); toast("Muted for 1 week") }
+        HeaderItem("Mute always", Icon.BellOff) { close(); ChatActions.setMuted(chat, ULong.MAX_VALUE); toast("Muted until you unmute") }
+    }
+    HeaderItem("Disappearing messages", Icon.Timer) { timers = true }
+    if (chat.kind == ChatKind.DIRECT && (AppModel.settings?.nudges ?: true)) HeaderItem("Send a nudge", Icon.Zap) { close(); onNudge() }
+    HorizontalDivider(color = t.border, thickness = 0.5.dp)
+    HeaderItem("Clear chat", Icon.Trash, danger = true) { asking = Asking.Clear }
+    if (chat.kind == ChatKind.DIRECT) {
+        if (chat.blocked) {
+            HeaderItem("Unblock ${firstWord(chat.displayTitle)}", Icon.Ban) {
+                close()
+                scope.launch { if (AppModel.run { it.unblock(chat.id) }) toast("Unblocked") }
+            }
+        } else {
+            HeaderItem("Block ${firstWord(chat.displayTitle)}", Icon.Ban, danger = true) { asking = Asking.Block }
+        }
+    }
+    HeaderItem("Report", Icon.Flag, danger = true) { asking = Asking.Report }
+
+    when (asking) {
+        Asking.Clear -> ConvChoiceDialog(
+            "Clear this chat?", "Messages will be removed from this device. Starred messages are removed too.",
+            listOf(ConvChoice("Clear chat") { AppModel.scope.launch { if (AppModel.run { it.clearChat(chat.id) }) toast("Chat cleared") } }),
+        ) { asking = null; close() }
+        Asking.Block -> ConvChoiceDialog(
+            "Block ${chat.displayTitle}?", "Blocked contacts can't call you or send you messages. They won't be told you blocked them.",
+            listOf(ConvChoice("Block") { AppModel.scope.launch { if (AppModel.run { it.block(chat.id) }) toast("Blocked") } }),
+        ) { asking = null; close() }
+        Asking.Report -> ConvChoiceDialog(
+            "Report this chat?", "The last five messages are sent to Songbird so we can look into it. Nobody in the chat is told.",
+            ReportReason.entries.map { reason ->
+                ConvChoice(reason.label) {
+                    AppModel.scope.launch {
+                        val n = AppModel.ask { core -> if (chat.isGroup) core.reportGroup(chat.id, reason.code, 5u) else core.report(chat.id, reason.code, 5u) }
+                        if (n != null) toast("Reported. Thank you.")
+                    }
+                }
+            },
+        ) { asking = null; close() }
+        null -> {}
+    }
+}
+
+// MARK: - Bottom
+
+/**
+ * What sits under the messages (MSG-47): the search's steps, the selection's actions, a request's
+ * answers, a blocked chat's Unblock, a channel follower's Mute, "Only admins can send messages",
+ * or the composer.
+ */
+@Composable
+private fun Bottom(
+    chatId: ByteArray,
+    chat: ChatEntry?,
+    state: ConversationState,
+    all: List<MessageEntry>,
+    onDelete: (List<MessageEntry>) -> Unit,
+    onForward: (List<MessageEntry>) -> Unit,
+) {
+    val t = sb
+    val scope = rememberCoroutineScope()
+    val d = state.details
+    @Composable
+    fun Bar(content: @Composable () -> Unit) {
+        Column(Modifier.fillMaxWidth().background(t.bg)) {
+            HorizontalDivider(thickness = 0.5.dp, color = t.border)
+            Box(Modifier.fillMaxWidth().navigationBarsPadding()) { content() }
+        }
+    }
+    when {
+        state.searching -> Bar { ChatSearchSteps(state) }
+        state.selecting -> SelectionBar(state, all, onDelete, onForward)
+        chat != null && chat.request -> RequestBar(chat)
+        chat != null && chat.blocked -> Bar {
+            Text(
+                "You blocked this contact. Tap to unblock.",
+                style = sbStyle(SBText.Small), color = t.mutedFg, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+                    .clickable(role = Role.Button) { scope.launch { if (AppModel.run { it.unblock(chat.id) }) toast("Unblocked") } }
+                    .padding(16.dp),
+            )
+        }
+        // A channel's followers only read: the bar mutes or unmutes it.
+        chat != null && chat.kind == ChatKind.CHANNEL && d != null && (d.myRole == GroupRole.READ_ONLY || d.myRole == GroupRole.MEMBER) -> Bar {
+            SBButton(
+                if (chat.muted) "Unmute" else "Mute",
+                { if (chat.muted) ChatActions.setMuted(chat, null) else ChatActions.setMuted(chat, ULong.MAX_VALUE) },
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                kind = ButtonKind.Ghost, size = ButtonSize.Medium,
+                icon = if (chat.muted) Icon.Bell else Icon.BellOff,
+            )
+        }
+        d != null && (d.myRole == GroupRole.READ_ONLY || (d.myRole == GroupRole.MEMBER && (d.rules.adminsSend || chat?.kind == ChatKind.ANNOUNCEMENT || chat?.kind == ChatKind.CHANNEL))) -> Bar {
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp).semantics(mergeDescendants = true) {},
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Glyph(Icon.Megaphone, 16.dp, t.mutedFg)
+                Text("Only admins can send messages", style = sbStyle(SBText.Small), color = t.mutedFg)
+            }
+        }
+        else -> Composer(state, chat, chatId, Modifier.navigationBarsPadding())
+    }
+}

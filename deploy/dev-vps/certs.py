@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exports ws.<domain> and turn.<domain> from Coolify's Traefik ACME store into
-/opt/songbird/tls/{ws,turn}/{tls.crt,tls.key}, and restarts delivery or LiveKit when one changed.
+"""Exports ws.<domain>, turn.<domain> and content.<domain> from Coolify's Traefik ACME store into
+/opt/songbird/tls/{ws,turn,content}/{tls.crt,tls.key}, and restarts delivery, LiveKit or the
+content relay when one changed.
 Exit 2 if a certificate is not issued yet (deploy.sh waits on it).
     songbird-certs <domain>
 """
@@ -12,7 +13,7 @@ import sys
 
 ACME = "/data/coolify/proxy/acme.json"
 OUT = "/opt/songbird/tls"
-SERVICE_UID = 65532  # delivery runs as nonroot
+SERVICE_UID = 65532  # delivery and the content relay run as nonroot
 
 
 def main() -> int:
@@ -24,7 +25,11 @@ def main() -> int:
         for c in (resolver or {}).get("Certificates") or []:
             certs[c["domain"]["main"]] = c
     missing = 0
-    for name, container in (("ws", "songbird-delivery"), ("turn", "songbird-livekit")):
+    for name, container in (
+        ("ws", "songbird-delivery"),
+        ("turn", "songbird-livekit"),
+        ("content", "songbird-content"),
+    ):
         c = certs.get(f"{name}.{domain}")
         if c is None:
             print(f"{name}.{domain}: not issued yet")

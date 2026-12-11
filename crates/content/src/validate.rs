@@ -8,10 +8,11 @@
 //! "update to see this" when `required_version` asks for it, and otherwise ignore them.
 
 use crate::schema::{
-    AttachmentPointer, CallEvent, ChatRef, ContactCard, Content, DataMessage, EventCreate,
-    GroupUpdate, LinkPreview, LocationPin, Message, MessageRef, PollClose, PollCreate, PollVote,
-    Quote, ReceiptMessage, RequestResponse, SentTranscript, StickerRef, SyncMessage, Text,
-    content::Body, data_message::Kind as DataKind, span, sync_message::Kind as SyncKind,
+    AttachmentPointer, CallEvent, CallLive, ChatRef, ContactCard, Content, DataMessage,
+    EventCreate, GroupUpdate, LinkPreview, LiveLocation, LocationPin, Message, MessageRef,
+    PollClose, PollCreate, PollVote, Quote, ReceiptMessage, RequestResponse, SentTranscript,
+    StickerRef, SyncMessage, Text, content::Body, data_message::Kind as DataKind, span,
+    sync_message::Kind as SyncKind,
 };
 use crate::{Error, ID_LEN, KEY_LEN, MAX_CONTENT};
 
@@ -176,6 +177,7 @@ fn data(d: &DataMessage) -> R {
         }
         DataKind::TimerChange(t) => timer(t.expire_timer_s, "timer.expire_timer_s"),
         DataKind::Nudge(_) | DataKind::ChatPolicy(_) => Ok(()),
+        DataKind::LiveLocation(l) => live_location(l),
         DataKind::CallEvent(c) => call(c),
         DataKind::GroupUpdate(g) => group_update(g),
     }
@@ -318,14 +320,35 @@ fn contact(c: &ContactCard) -> R {
     c.avatar.as_ref().map_or(Ok(()), attachment)
 }
 
+/// How long a live location may be shared (D-0318): 15 minutes, an hour, 8 hours.
+pub const LIVE_DURATIONS_S: [u32; 3] = [900, 3_600, 28_800];
+/// The least precise accuracy carried, metres.
+pub const MAX_ACCURACY_M: u32 = 100_000;
+
 fn location(l: &LocationPin) -> R {
     check(
         l.latitude_e7.unsigned_abs() <= 900_000_000
             && l.longitude_e7.unsigned_abs() <= 1_800_000_000,
         "location.coordinates",
     )?;
+    check(
+        l.live_s == 0 || LIVE_DURATIONS_S.contains(&l.live_s),
+        "location.live_s",
+    )?;
+    check(l.accuracy_m <= MAX_ACCURACY_M, "location.accuracy_m")?;
     len(&l.name, 256, "location.name")?;
     len(&l.address, 1_024, "location.address")
+}
+
+fn live_location(l: &LiveLocation) -> R {
+    id(&l.target_message_id, "live_location.target_message_id")?;
+    check(
+        l.latitude_e7.unsigned_abs() <= 900_000_000
+            && l.longitude_e7.unsigned_abs() <= 1_800_000_000,
+        "live_location.coordinates",
+    )?;
+    check(l.accuracy_m <= MAX_ACCURACY_M, "live_location.accuracy_m")?;
+    check(l.counter >= 1, "live_location.counter")
 }
 
 fn sticker(s: &StickerRef) -> R {
@@ -462,11 +485,60 @@ fn sync(s: &SyncMessage) -> R {
         }
         SyncKind::CallHistory(h) => {
             check(h.calls.len() <= 256, "call_history.calls")?;
-            h.calls.iter().try_for_each(call)
+            ids(&h.removed, 256, "call_history.removed")?;
+            h.calls.iter().try_for_each(|c| {
+                call(c)?;
+                check(
+                    c.peer.is_empty() != c.group_id.is_empty(),
+                    "call_history.calls.chat",
+                )
+            })
         }
         SyncKind::RequestResponse(r) => request_response(r),
         SyncKind::Storage(st) => check(st.key.is_empty() || st.key.len() == KEY_LEN, "storage.key"),
+        SyncKind::CallLive(l) => call_live(l),
+        SyncKind::DeviceName(n) => {
+            check(!n.name.trim().is_empty(), "device_name.name")?;
+            len(&n.name, MAX_DEVICE_NAME, "device_name.name")
+        }
     }
+}
+
+/// Longest device name a call note carries (D-0319).
+pub const MAX_DEVICE_NAME: usize = 64;
+
+/// A call going on on another of this account's devices (D-0319): while live, exactly one of a
+/// 1:1 call (its peer and secret), a group call or a call link's grant.
+fn call_live(l: &CallLive) -> R {
+    id(&l.call_id, "call_live.call_id")?;
+    len(&l.device_name, MAX_DEVICE_NAME, "call_live.device_name")?;
+    opt_id(&l.move_to, "call_live.move_to")?;
+    opt_id(&l.peer, "call_live.peer")?;
+    opt_id(&l.group_id, "call_live.group_id")?;
+    check(
+        l.call_secret.is_empty() || l.call_secret.len() == KEY_LEN,
+        "call_live.call_secret",
+    )?;
+    if let Some(g) = &l.link {
+        check(g.root.len() == KEY_LEN, "call_live.link.root")?;
+        check(
+            g.admin.is_empty() || g.admin.len() == KEY_LEN,
+            "call_live.link.admin",
+        )?;
+        len(&g.name, crate::call::MAX_NAME, "call_live.link.name")?;
+    }
+    if l.ended {
+        return check(l.move_to.is_empty(), "call_live.move_to");
+    }
+    check(l.media != 0, "call_live.media")?;
+    let one_to_one = !l.peer.is_empty() && !l.call_secret.is_empty();
+    let group = !l.group_id.is_empty();
+    let link = l.link.is_some();
+    check(
+        [one_to_one, group, link].iter().filter(|k| **k).count() == 1
+            && (one_to_one || (l.peer.is_empty() && l.call_secret.is_empty())),
+        "call_live.kind",
+    )
 }
 
 /// A sent transcript carries one chat message, never another sync message (so nesting stops at

@@ -47,11 +47,16 @@ use crate::{Error, Result};
 
 /// How many times a send is retried after device mismatches.
 const MISMATCH_RETRIES: usize = 3;
+/// The most member devices a group may have for this device to send it "typing" (D-0242).
+pub const GROUP_TYPING_DEVICES: usize = 64;
 /// One-time prekeys kept on the server (refilled below [`REFILL_BELOW`]).
 pub const ONE_TIME_TARGET: usize = 100;
 /// Refill when fewer than this many one-time keys of a kind are left.
 pub const REFILL_BELOW: usize = 10;
 const LIST_CONTEXT: &[u8] = b"songbird.v1/device-list\0";
+
+/// Told how many bytes of an upload have gone, as they go.
+pub type Progress = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
 
 /// The network, as the pipeline needs it. Requests to `api` are signed by the implementor with
 /// this device's authentication key (`services/api/src/auth.rs`).
@@ -65,6 +70,18 @@ pub trait Net {
     /// A signed `api` request whose body is not covered by the signature (attachment uploads:
     /// the client's own ciphertext, held only to its length, PROTOCOL §7.2).
     async fn upload(&self, method: &str, path: &str, body: Vec<u8>) -> Result<(u16, Vec<u8>)>;
+    /// [`Self::upload`], telling `progress` how many of the body's bytes have gone, as they go
+    /// (GAP-24). A host that can't tell uploads without telling.
+    async fn upload_progress(
+        &self,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        progress: Progress,
+    ) -> Result<(u16, Vec<u8>)> {
+        let _ = progress;
+        self.upload(method, path, body).await
+    }
     /// An unsigned `GET` of an `api` path or a URL the api gave (downloads carry no account,
     /// §7.3): the status, body and any `Location`.
     async fn fetch(&self, path_or_url: &str) -> Result<(u16, Vec<u8>, Option<String>)>;
@@ -125,6 +142,15 @@ pub enum Received {
         /// Its new text.
         text: String,
     },
+    /// A live location moved or ended (D-0318).
+    LiveLocation {
+        /// Its chat.
+        chat: [u8; 16],
+        /// The sharer.
+        author: [u8; 16],
+        /// The message that started it.
+        id: [u8; 16],
+    },
     /// A message was deleted for everyone.
     Deleted {
         /// The author.
@@ -143,12 +169,54 @@ pub enum Received {
         /// What.
         signal: crate::calls::Signal,
     },
+    /// A call going on (or ended) on another of this account's devices (D-0319): kept in
+    /// memory only.
+    CallLive {
+        /// The device it goes on on.
+        device: [u8; 16],
+        /// The note.
+        live: crate::calls::CallNote,
+    },
+    /// Calls that ended on another of this account's devices, or calls it took out of its
+    /// history (D-0319): merged into this device's history by the session.
+    CallHistory {
+        /// The device that sent it.
+        device: [u8; 16],
+        /// What it sent.
+        sync: crate::calls::HistorySync,
+    },
+    /// What another of this account's devices calls itself (D-0319).
+    DeviceName {
+        /// The device.
+        device: [u8; 16],
+        /// Its name, 1 to 64 bytes.
+        name: String,
+    },
+    /// The account's device list changed (a device was linked or removed): this device
+    /// tells the others its name again (D-0319).
+    OwnDevicesChanged,
     /// Someone started or stopped typing (an ephemeral event, never stored).
     Typing {
         /// Who.
         account: [u8; 16],
         /// Started (else stopped).
         started: bool,
+    },
+    /// A group's member started or stopped typing in it (D-0242; ephemeral, never stored).
+    GroupTyping {
+        /// Who.
+        account: [u8; 16],
+        /// Started (else stopped).
+        started: bool,
+        /// The group.
+        group: [u8; 16],
+    },
+    /// A contact's profile changed (PROTOCOL §10.4): fetch it again.
+    ProfileChanged {
+        /// Whose.
+        account: [u8; 16],
+        /// Its new version (0: unknown, fetch anyway).
+        version: u64,
     },
     /// This device joined a group (a Welcome).
     Joined {
@@ -182,6 +250,12 @@ pub enum Received {
     },
     /// A poll's votes changed, or it was closed: read its tally again ([`Messenger::poll_tally`]).
     PollChanged { author: [u8; 16], id: [u8; 16] },
+    /// Someone answered an event (an RSVP) in `chat`.
+    RsvpChanged {
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+    },
     /// A commit in a group broke the group's rules (a change the committer's role does not
     /// allow): this device did not follow it, and stops following the group.
     GroupRulesBroken { group: [u8; 16] },
@@ -212,6 +286,7 @@ pub enum Received {
 pub struct UploadJob {
     id: [u8; 16],
     index: usize,
+    files: usize,
     pointer: schema::AttachmentPointer,
     ciphertext: Vec<u8>,
     fetches: usize,
@@ -224,9 +299,32 @@ impl UploadJob {
         self.id
     }
 
+    /// Which of the message's files it is (from 0).
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// How many files the message has.
+    #[must_use]
+    pub const fn files(&self) -> usize {
+        self.files
+    }
+
+    /// The bytes to upload.
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        u64::try_from(self.ciphertext.len()).unwrap_or(u64::MAX)
+    }
+
     /// Uploads it through `net`: the stored object's id.
     pub async fn upload<N: Net>(&self, net: &N) -> Result<[u8; 32]> {
         crate::attachments::upload(net, &self.ciphertext, self.fetches).await
+    }
+
+    /// [`Self::upload`], telling `progress` how many of [`Self::size`] have gone, as they go.
+    pub async fn upload_with<N: Net>(&self, net: &N, progress: Progress) -> Result<[u8; 32]> {
+        crate::attachments::upload_with(net, &self.ciphertext, self.fetches, Some(progress)).await
     }
 }
 
@@ -1065,6 +1163,7 @@ impl<N: Net> Messenger<N> {
         Ok(Some(UploadJob {
             id: *id,
             index,
+            files: m.attachments.len(),
             pointer,
             ciphertext,
             fetches,
@@ -1164,6 +1263,11 @@ impl<N: Net> Messenger<N> {
             .ok_or(Error::Malformed)
     }
 
+    /// How many of a message's files this device has.
+    pub fn files_kept(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<u32> {
+        self.store.files_kept(author, id)
+    }
+
     /// Keeps a downloaded file (verified and decrypted by [`crate::attachments::download`]).
     pub fn keep_file(
         &mut self,
@@ -1258,6 +1362,67 @@ impl<N: Net> Messenger<N> {
         self.send_event(chat, data_message::Kind::Edit(e)).await
     }
 
+    /// This device's live locations still running: the ones it started (another device of the
+    /// account sees them too, but only the one that started a share sends its moves).
+    pub fn live_here(&self) -> Result<Vec<crate::store::LiveRow>> {
+        let me = self.local.account;
+        let here = self
+            .store
+            .secret("live_here")?
+            .map(|v| v.to_vec())
+            .unwrap_or_default();
+        let ids: Vec<[u8; 16]> = here.as_chunks::<16>().0.to_vec();
+        Ok(self
+            .store
+            .live_locations_by(&me, now_ms())?
+            .into_iter()
+            .filter(|r| ids.contains(&r.id))
+            .collect())
+    }
+
+    /// Notes that this device started live location `id` (it sends its moves).
+    pub fn mark_live_here(&self, id: &[u8; 16]) -> Result<()> {
+        let mut keep: Vec<u8> = self.live_here()?.iter().flat_map(|r| r.id).collect();
+        keep.extend_from_slice(id);
+        self.store.put_secret("live_here", &keep)
+    }
+
+    /// Moves (or, with `stop`, ends) one of this account's live locations and tells the chat
+    /// (D-0318). `Ok(false)` when the share has already ended: nothing is sent.
+    pub async fn update_live_location(
+        &mut self,
+        id: &[u8; 16],
+        lat: f64,
+        lon: f64,
+        accuracy_m: u32,
+        stop: bool,
+    ) -> Result<bool> {
+        let me = self.local.account;
+        let Some(row) = self.store.live_location(&me, id)? else {
+            return Ok(false);
+        };
+        let now = now_ms();
+        if row.ends_ms <= now {
+            return Ok(false);
+        }
+        let counter = row.counter.saturating_add(1);
+        let (lat_e7, lon_e7) = (crate::maps::e7(lat, 90.0), crate::maps::e7(lon, 180.0));
+        let accuracy_m = accuracy_m.min(songbird_content::validate::MAX_ACCURACY_M);
+        self.store
+            .update_live_location(&me, id, lat_e7, lon_e7, accuracy_m, counter, stop, now)?;
+        let l = schema::LiveLocation {
+            target_message_id: id.to_vec(),
+            latitude_e7: lat_e7,
+            longitude_e7: lon_e7,
+            accuracy_m,
+            counter,
+            stop,
+        };
+        self.send_event(&row.chat, data_message::Kind::LiveLocation(l))
+            .await?;
+        Ok(true)
+    }
+
     /// Deletes one of this account's messages for everyone.
     pub async fn delete_for_everyone(&mut self, chat: &[u8; 16], id: &[u8; 16]) -> Result<()> {
         let me = self.local.account;
@@ -1271,6 +1436,80 @@ impl<N: Net> Messenger<N> {
             }),
         };
         self.send_event(chat, data_message::Kind::Delete(d)).await
+    }
+
+    /// Whether this account may delete other people's messages in group `gid` for everyone:
+    /// moderators and above (§6.6; every member checks it as the delete arrives).
+    pub fn may_delete_others(&self, gid: &[u8; 16]) -> Result<bool> {
+        let group = self.load_group(gid)?;
+        let roles =
+            songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)?;
+        Ok(roles.may_delete_others(&songbird_types::AccountId::from_bytes(self.local.account)))
+    }
+
+    /// A received `Delete`: the author deletes their own; in a group, a moderator or above may
+    /// delete anyone's message of that group too (§6.6, checked here as on the sender).
+    fn apply_delete(
+        &mut self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        d: &schema::Delete,
+    ) -> Result<Option<Received>> {
+        let nothing = Ok(Some(Received::Nothing));
+        let Some((author, id)) = d.target.as_ref().and_then(|t| {
+            Some((
+                <[u8; 16]>::try_from(t.author.as_slice()).ok()?,
+                <[u8; 16]>::try_from(t.message_id.as_slice()).ok()?,
+            ))
+        }) else {
+            return nothing;
+        };
+        let Some(row) = self.store.message(&author, &id)? else {
+            return nothing;
+        };
+        if author != *account && !(row.chat == *chat && self.moderates(chat, account)) {
+            return nothing;
+        }
+        self.store.mark_deleted(&author, &id)?;
+        Ok(Some(Received::Deleted { author, id }))
+    }
+
+    /// Whether `account` may delete others' messages in group `gid`, by the roles this device
+    /// holds (false for a chat that isn't a group).
+    fn moderates(&self, gid: &[u8; 16], account: &[u8; 16]) -> bool {
+        self.load_group(gid)
+            .ok()
+            .and_then(|g| songbird_groups::ds::roles_in(g.extensions()).ok())
+            .is_some_and(|r| r.may_delete_others(&songbird_types::AccountId::from_bytes(*account)))
+    }
+
+    /// Deletes another member's message `id` in group `gid` for everyone. Only moderators and
+    /// above ([`Self::may_delete_others`]); the message must be one of this group's.
+    pub async fn delete_member_message(
+        &mut self,
+        gid: &[u8; 16],
+        author: &[u8; 16],
+        id: &[u8; 16],
+    ) -> Result<()> {
+        let me = self.local.account;
+        if !self.moderates(gid, &me) {
+            return Err(Error::Malformed);
+        }
+        if self
+            .store
+            .message(author, id)?
+            .is_none_or(|m| m.chat != *gid)
+        {
+            return Err(Error::Malformed);
+        }
+        self.store.mark_deleted(author, id)?;
+        let d = schema::Delete {
+            target: Some(schema::MessageRef {
+                author: author.to_vec(),
+                message_id: id.to_vec(),
+            }),
+        };
+        self.send_event(gid, data_message::Kind::Delete(d)).await
     }
 
     /// Blocks an account (PROTOCOL §5.11): the server drops its requests and sends to an open
@@ -1287,14 +1526,22 @@ impl<N: Net> Messenger<N> {
         }
         self.store.set_blocked(account, true)?;
         self.store.put_secret("profile_key", new_key)?;
+        self.announce_profile(0).await
+    }
+
+    /// Tells every contact this account's profile changed (PROTOCOL §10.4): sealed, stored and
+    /// silent, with this account's profile key (a rotated one reaches them so), so they fetch
+    /// the profile again. Blocked accounts are not told. Best effort per contact.
+    pub async fn announce_profile(&mut self, version: u64) -> Result<()> {
+        // `contacts` leaves blocked accounts out.
         for contact in self.store.contacts()? {
-            if contact == *account || contact == self.local.account {
+            if contact == self.local.account {
                 continue;
             }
             let Ok(devices) = self.devices_of(&contact, false).await else {
                 continue;
             };
-            let changed = songbird_content::profile::ProfileChanged { version: 0 };
+            let changed = songbird_content::profile::ProfileChanged { version };
             let _ = self
                 .send_silent_with(&contact, &devices, Body::ProfileChanged(changed), true)
                 .await;
@@ -1384,6 +1631,52 @@ impl<N: Net> Messenger<N> {
         Ok(())
     }
 
+    /// Tells group `gid`'s other members this account started or stopped typing (PROTOCOL §5.7,
+    /// D-0242): the same ephemeral message with the group named, sent pairwise to each member
+    /// device of the group's own MLS state that already has a session with this one. Groups of
+    /// more than [`GROUP_TYPING_DEVICES`] devices get none: the fan-out would cost more than
+    /// "typing" is worth.
+    pub async fn group_typing(&mut self, gid: &[u8; 16], started: bool) -> Result<()> {
+        let devices = self.group_devices(gid)?;
+        if devices.len() > GROUP_TYPING_DEVICES {
+            return Ok(());
+        }
+        let accounts = self.account_cache(gid)?;
+        let content = Content {
+            version: songbird_content::VERSION,
+            required_version: 1,
+            message_id: random::<16>()?.to_vec(),
+            sent_at_ms: now_ms(),
+            body: Some(Body::Typing(schema::TypingMessage {
+                started,
+                group_id: gid.to_vec(),
+            })),
+        };
+        let (padded, _) = songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
+        for d in devices {
+            let Some(a) = accounts.get(&d).copied() else {
+                continue;
+            };
+            let addr = (a, d);
+            if a == self.local.account || !self.sessions.has(&addr) {
+                continue;
+            }
+            let env = self.sessions.encrypt(&self.local, &addr, &padded)?;
+            self.store.save_sessions(&self.sessions, &addr)?;
+            let _ = self.net.ephemeral(d, env).await;
+        }
+        Ok(())
+    }
+
+    /// Whether `device` of `account` is a member of group `gid` as this device knows it: in the
+    /// group's MLS state, and named for that account.
+    fn device_in_group(&self, gid: &[u8; 16], account: &[u8; 16], device: &[u8; 16]) -> bool {
+        self.group_devices(gid).is_ok_and(|v| v.contains(device))
+            && self
+                .account_cache(gid)
+                .is_ok_and(|c| c.get(device) == Some(account))
+    }
+
     /// Sends a location the user picked on the map (PROTOCOL §5.4 `LocationPin`).
     pub async fn send_location(
         &mut self,
@@ -1397,7 +1690,7 @@ impl<N: Net> Messenger<N> {
                 latitude_e7: crate::maps::e7(lat, 90.0),
                 longitude_e7: crate::maps::e7(lon, 180.0),
                 name: name.into(),
-                address: String::new(),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -1471,7 +1764,9 @@ impl<N: Net> Messenger<N> {
             let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
             self.deliver(idem, &chat, &id, &content).await?;
         }
-        self.flush_group_outbox().await
+        self.flush_group_outbox().await?;
+        // Leaves whose commit failed when they arrived (D-0220).
+        self.commit_pending_all().await
     }
 
     async fn deliver(
@@ -1536,7 +1831,7 @@ impl<N: Net> Messenger<N> {
         self.store.outbox_done(&idem)
     }
 
-    fn on_mismatch(&mut self, to: &[u8; 16], m: &DeviceMismatch) -> Result<()> {
+    pub(crate) fn on_mismatch(&mut self, to: &[u8; 16], m: &DeviceMismatch) -> Result<()> {
         for d in m.stale.iter().chain(&m.extra) {
             if let Ok(d) = <[u8; 16]>::try_from(d.as_slice()) {
                 self.sessions.remove(&(*to, d));
@@ -1575,18 +1870,81 @@ impl<N: Net> Messenger<N> {
         let _ = self.send_own(Body::Sync(sync)).await;
     }
 
-    async fn send_own(&mut self, body: Body) -> Result<()> {
+    /// Sends `body` to this account's other devices. The list is fetched when none is kept (a
+    /// device just linked), and fetched again once when the server says it changed (another
+    /// device was linked or removed since): the device then knows, and notices, its new devices.
+    pub(crate) async fn send_own(&mut self, body: Body) -> Result<()> {
         let me = self.local.account;
-        let mine: Vec<_> = self
-            .store
-            .devices(&me)?
-            .into_iter()
-            .filter(|(d, _)| *d != self.local.device)
-            .collect();
-        if mine.is_empty() {
-            return Ok(());
+        let this = self.local.device;
+        let mut force = false;
+        loop {
+            let mine: Vec<_> = self
+                .devices_of(&me, force)
+                .await?
+                .into_iter()
+                .filter(|(d, _)| *d != this)
+                .collect();
+            if mine.is_empty() {
+                return Ok(());
+            }
+            match self.send_silent(&me, &mine, body.clone()).await {
+                Err(Error::Server(409)) if !force => force = true,
+                other => return other,
+            }
         }
-        self.send_silent(&me, &mine, body).await
+    }
+
+    /// Sends `body` to this account's other devices, silent, kept by the server at most
+    /// `expire_s` undelivered.
+    pub(crate) async fn send_own_expiring(&mut self, body: Body, expire_s: u32) -> Result<()> {
+        let me = self.local.account;
+        let this = self.local.device;
+        let mut force = false;
+        loop {
+            let mine: Vec<_> = self
+                .devices_of(&me, force)
+                .await?
+                .into_iter()
+                // Every other device: a send to this account must reach all its devices, and
+                // the server isn't told which one a note is for (the sealed note names it).
+                .filter(|(d, _)| *d != this)
+                .collect();
+            if mine.is_empty() {
+                return Ok(());
+            }
+            let content = Content {
+                version: songbird_content::VERSION,
+                required_version: 1,
+                message_id: random::<16>()?.to_vec(),
+                sent_at_ms: now_ms(),
+                body: Some(body.clone()),
+            };
+            let (padded, _) =
+                songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
+            self.ensure_sessions(&me, &mine).await?;
+            let mut recipients = Vec::with_capacity(mine.len());
+            for (d, _) in &mine {
+                recipients.push((*d, self.sessions.encrypt(&self.local, &(me, *d), &padded)?));
+            }
+            self.save_sessions_of(&me, &mine)?;
+            let hints = SendHints {
+                expire_after_s: Some(expire_s),
+                silent: true,
+                ..SendHints::default()
+            };
+            match self.net.send(*random::<16>()?, hints, recipients).await? {
+                SendStatus::Accepted => return Ok(()),
+                SendStatus::DeviceMismatch(m) if !force => {
+                    self.on_mismatch(&me, &m)?;
+                    force = true;
+                }
+                SendStatus::DeviceMismatch(m) => {
+                    self.on_mismatch(&me, &m)?;
+                    return Err(Error::Server(409));
+                }
+                SendStatus::Rejected { .. } => return Err(Error::Server(0)),
+            }
+        }
     }
 
     async fn send_silent(
@@ -1639,7 +1997,12 @@ impl<N: Net> Messenger<N> {
         };
         match self.net.send(*random::<16>()?, hints, recipients).await? {
             SendStatus::Accepted => Ok(()),
-            _ => Err(Error::Server(0)),
+            // The devices changed: stale sessions go; the caller may fetch the list and retry.
+            SendStatus::DeviceMismatch(m) => {
+                self.on_mismatch(to, &m)?;
+                Err(Error::Server(409))
+            }
+            SendStatus::Rejected { .. } => Err(Error::Server(0)),
         }
     }
 
@@ -1735,6 +2098,7 @@ impl<N: Net> Messenger<N> {
     /// anything from a blocked account, is nothing.
     pub async fn receive_attention(&mut self, envelope: &[u8]) -> Result<Received> {
         let Ok(inner) = Sessions::open(&self.local, envelope) else {
+            dropped!("a sealed envelope that doesn't open");
             return Ok(Received::Nothing);
         };
         let (account, device) = (inner.account, inner.device);
@@ -1836,16 +2200,8 @@ impl<N: Net> Messenger<N> {
                 }
                 nothing
             }
-            Some(data_message::Kind::Delete(d)) => {
-                let Some((author, id)) = target(d.target.as_ref()) else {
-                    return nothing;
-                };
-                if author != *account || self.store.message(&author, &id)?.is_none() {
-                    return nothing;
-                }
-                self.store.mark_deleted(&author, &id)?;
-                Ok(Some(Received::Deleted { author, id }))
-            }
+            Some(data_message::Kind::Delete(d)) => self.apply_delete(chat, account, d),
+            Some(data_message::Kind::LiveLocation(l)) => self.apply_live(chat, account, l),
             Some(data_message::Kind::TimerChange(t)) => {
                 self.store.set_timer(chat, t.expire_timer_s)?;
                 Ok(Some(Received::TimerChanged {
@@ -1889,10 +2245,49 @@ impl<N: Net> Messenger<N> {
             Some(data_message::Kind::PollVote(_) | data_message::Kind::PollClose(_)) => {
                 self.apply_poll(account, data)
             }
+            Some(data_message::Kind::Rsvp(r)) => self.apply_rsvp(chat, account, r),
             Some(data_message::Kind::Message(_)) | None => Ok(None),
             // Kinds with no behaviour on this device yet are not shown as messages.
             Some(_) => nothing,
         }
+    }
+
+    /// A live location's update (see [`Self::apply_event`]): only the sharer moves their own
+    /// share, in its own chat, while it lasts; an update older than one applied changes nothing
+    /// (the store checks both).
+    fn apply_live(
+        &mut self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        l: &schema::LiveLocation,
+    ) -> Result<Option<Received>> {
+        let nothing = Ok(Some(Received::Nothing));
+        let Ok(id) = <[u8; 16]>::try_from(l.target_message_id.as_slice()) else {
+            return nothing;
+        };
+        let in_chat = self
+            .store
+            .live_location(account, &id)?
+            .is_some_and(|r| r.chat == *chat);
+        if in_chat
+            && self.store.update_live_location(
+                account,
+                &id,
+                l.latitude_e7,
+                l.longitude_e7,
+                l.accuracy_m.min(songbird_content::validate::MAX_ACCURACY_M),
+                l.counter,
+                l.stop,
+                now_ms(),
+            )?
+        {
+            return Ok(Some(Received::LiveLocation {
+                chat: *chat,
+                author: *account,
+                id,
+            }));
+        }
+        nothing
     }
 
     /// A vote or a poll's closing (see [`Self::apply_event`]).
@@ -1956,6 +2351,74 @@ impl<N: Net> Messenger<N> {
     }
 
     /// The `PollCreate` of a stored message.
+    /// A received answer to an event: kept when it names an event of this chat, a known answer
+    /// and a newer counter than the one kept for that person.
+    fn apply_rsvp(
+        &mut self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        r: &schema::Rsvp,
+    ) -> Result<Option<Received>> {
+        let nothing = Ok(Some(Received::Nothing));
+        let Some((author, id)) = r.event.as_ref().and_then(|t| {
+            Some((
+                <[u8; 16]>::try_from(t.author.as_slice()).ok()?,
+                <[u8; 16]>::try_from(t.message_id.as_slice()).ok()?,
+            ))
+        }) else {
+            return nothing;
+        };
+        let known = matches!(
+            schema::rsvp::Answer::try_from(r.answer),
+            Ok(schema::rsvp::Answer::Going
+                | schema::rsvp::Answer::Maybe
+                | schema::rsvp::Answer::Declined)
+        );
+        let Some(row) = self.store.message(&author, &id)? else {
+            return nothing;
+        };
+        if !known || row.chat != *chat || !is_event(&row) {
+            return nothing;
+        }
+        if self
+            .store
+            .rsvp(&author, &id, account, r.answer, r.counter)?
+        {
+            return Ok(Some(Received::RsvpChanged {
+                chat: *chat,
+                author,
+                id,
+            }));
+        }
+        nothing
+    }
+
+    /// Answers event `id` (by `author`) in `chat` for everyone in it: `answer` is
+    /// [`schema::rsvp::Answer`]'s value (going, maybe or declined); the last answer counts.
+    pub async fn rsvp(
+        &mut self,
+        chat: &[u8; 16],
+        author: &[u8; 16],
+        id: &[u8; 16],
+        answer: schema::rsvp::Answer,
+    ) -> Result<()> {
+        let counter = self.next_counter("rsvp_counter")?;
+        let kind = data_message::Kind::Rsvp(schema::Rsvp {
+            event: Some(schema::MessageRef {
+                author: author.to_vec(),
+                message_id: id.to_vec(),
+            }),
+            answer: answer.into(),
+            counter,
+        });
+        self.own_event(chat, kind).await
+    }
+
+    /// An event's answers: each person's last one.
+    pub fn rsvps(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<([u8; 16], i32)>> {
+        self.store.rsvps(author, id)
+    }
+
     fn poll_of(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Option<schema::PollCreate>> {
         let Some(row) = self.store.message(author, id)? else {
             return Ok(None);
@@ -2271,6 +2734,7 @@ impl<N: Net> Messenger<N> {
         let (account, device) = (inner.account, inner.device);
         // A blocked account's messages are dropped here too (sealed senders, old access keys).
         if account != self.local.account && self.store.is_blocked(&account)? {
+            dropped!("a message from a blocked account");
             return Ok(Received::Nothing);
         }
         let mut identity = self
@@ -2295,10 +2759,11 @@ impl<N: Net> Messenger<N> {
             .sessions
             .decrypt(&self.local, &mut self.prekeys, inner, identity)
         else {
-            return match unreachable {
-                Some(e) => Err(e),
-                None => Ok(Received::Nothing),
-            };
+            if let Some(e) = unreachable {
+                return Err(e);
+            }
+            dropped!("a message that doesn't decrypt");
+            return Ok(Received::Nothing);
         };
         self.store
             .save_sessions(&self.sessions, &(account, device))?;
@@ -2306,6 +2771,7 @@ impl<N: Net> Messenger<N> {
             self.store.save_prekeys(&self.prekeys)?;
         }
         let Ok(opened) = songbird_content::open(&dec.plaintext) else {
+            dropped!("a message whose content doesn't open");
             return Ok(Received::Nothing);
         };
         if let Some(pk) = opened.profile_key
@@ -2319,6 +2785,7 @@ impl<N: Net> Messenger<N> {
                 // Visible messages from another account must be franked and the stamp must open.
                 let franked_ok = stamp.is_some_and(|s| opened.franking_matches(&s.commitment));
                 if account != self.local.account && !franked_ok {
+                    dropped!("a message without a valid franking stamp");
                     return Ok(Received::Nothing);
                 }
                 if let Some(r) = self.apply_event(&account, &account, data)? {
@@ -2381,10 +2848,31 @@ impl<N: Net> Messenger<N> {
                 account,
                 presence: p.clone(),
             }),
-            Some(Body::Typing(t)) if account != self.local.account => Ok(Received::Typing {
-                account,
-                started: t.started,
-            }),
+            Some(Body::Typing(t)) if account != self.local.account => {
+                // A group's typing counts only from a member device of that group (D-0242).
+                if t.group_id.is_empty() {
+                    return Ok(Received::Typing {
+                        account,
+                        started: t.started,
+                    });
+                }
+                match <[u8; 16]>::try_from(t.group_id.as_slice()) {
+                    Ok(group) if self.device_in_group(&group, &account, &dec.device) => {
+                        Ok(Received::GroupTyping {
+                            account,
+                            started: t.started,
+                            group,
+                        })
+                    }
+                    _ => Ok(Received::Nothing),
+                }
+            }
+            Some(Body::ProfileChanged(c)) if account != self.local.account => {
+                Ok(Received::ProfileChanged {
+                    account,
+                    version: c.version,
+                })
+            }
             Some(Body::Receipt(r)) => {
                 let status = match receipt_message::Kind::try_from(r.kind) {
                     Ok(receipt_message::Kind::Delivered) => Status::Delivered,
@@ -2439,6 +2927,34 @@ impl<N: Net> Messenger<N> {
                 } else {
                     Ok(Received::Nothing)
                 }
+            }
+            // A call going on on another of this account's devices (D-0319).
+            Some(Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::CallLive(live)),
+            })) if account == self.local.account && dec.device != self.local.device => Ok(
+                crate::calls::CallNote::from_proto(live).map_or(Received::Nothing, |live| {
+                    Received::CallLive {
+                        device: dec.device,
+                        live,
+                    }
+                }),
+            ),
+            // The call history across this account's devices, and their names (D-0319).
+            Some(Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::CallHistory(h)),
+            })) if account == self.local.account && dec.device != self.local.device => {
+                Ok(Received::CallHistory {
+                    device: dec.device,
+                    sync: crate::calls::HistorySync::from_proto(h),
+                })
+            }
+            Some(Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::DeviceName(n)),
+            })) if account == self.local.account && dec.device != self.local.device => {
+                Ok(Received::DeviceName {
+                    device: dec.device,
+                    name: n.name.trim().to_owned(),
+                })
             }
             Some(Body::Sync(SyncMessage {
                 kind: Some(sync_message::Kind::RequestResponse(rr)),
@@ -2500,6 +3016,7 @@ impl<N: Net> Messenger<N> {
             songbird_proto::system::Kind::DeviceListChanged => {
                 let me = self.local.account;
                 let _ = self.devices_of(&me, true).await;
+                return Ok(Received::OwnDevicesChanged);
             }
             // A kind this version does not know: verified, then ignored.
             songbird_proto::system::Kind::Other(_) => {}
@@ -2676,4 +3193,17 @@ pub(crate) fn data_row(
         content: content.encode_to_vec(),
         status,
     })
+}
+/// Whether `row` is an event.
+fn is_event(row: &MessageRow) -> bool {
+    matches!(
+        Content::decode(row.content.as_slice()).map(|c| c.body),
+        Ok(Some(Body::Data(DataMessage {
+            kind: Some(data_message::Kind::Message(schema::Message {
+                event: Some(_),
+                ..
+            })),
+            ..
+        })))
+    )
 }

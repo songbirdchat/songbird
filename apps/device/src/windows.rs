@@ -38,6 +38,12 @@ fn take(out: &CRYPT_INTEGER_BLOB) -> Zeroizing<Vec<u8>> {
         unsafe { std::slice::from_raw_parts(out.pbData, len) }.to_vec()
     };
     if !out.pbData.is_null() {
+        if len > 0 {
+            // DPAPI's own copy (the vault key, when unwrapping) is wiped before it's freed.
+            // SAFETY: the same `cbData` bytes at `pbData`, still DPAPI's and not yet freed.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            zeroize::Zeroize::zeroize(unsafe { std::slice::from_raw_parts_mut(out.pbData, len) });
+        }
         // SAFETY: DPAPI allocated `pbData` with LocalAlloc; it is freed once, here.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
@@ -93,7 +99,9 @@ pub(crate) fn vault_key(keep: &dyn Keep) -> Result<Zeroizing<[u8; 32]>, Error> {
     }
     let k = fresh()?;
     let wrapped = protect(&k[..], true).ok_or(Error::Unavailable)?;
-    keep.save(&wrapped);
+    if !keep.save(&wrapped) {
+        return Err(Error::Unavailable);
+    }
     Ok(k)
 }
 

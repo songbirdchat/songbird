@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use songbird_proxy::config::{Limits, ProxyConfig, TlsConfig, Upstream};
+use songbird_proxy::config::{ContentLimits, Limits, Mode, ProxyConfig, TlsConfig, Upstream};
 use songbird_proxy::relay::{Relay, tls_acceptor};
 use songbird_types::SecretRef;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -101,11 +101,13 @@ async fn proxy(
             cert: cert_path,
             key: SecretRef::File(key_path),
         },
+        mode: Mode::Relay,
         upstream: vec![Upstream {
             sni: "edge.songbird.test".into(),
             address: up.to_string(),
         }],
         limits,
+        content: ContentLimits::default(),
     };
     let acceptor = tls_acceptor(&config.tls).unwrap();
     let listener = TcpListener::bind(config.listen).await.unwrap();

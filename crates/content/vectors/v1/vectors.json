@@ -140,6 +140,66 @@
       "type": "Content"
     },
     {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b13452270a10999999999999999999999999999999995213321108c0f7d7a70310d0b3f7f80128901c300c",
+      "message": {
+        "data": {
+          "groupId": "mZmZmZmZmZmZmZmZmZmZmQ==",
+          "message": {
+            "location": {
+              "accuracyM": 12,
+              "latitudeE7": 444268000,
+              "liveS": 3600,
+              "longitudeE7": 261025000
+            }
+          }
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "live_location_start",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b13452370a1099999999999999999999999999999999ba01220a103333333333333333333333333333333310c89ed8a70318b091f8f80120082804",
+      "message": {
+        "data": {
+          "groupId": "mZmZmZmZmZmZmZmZmZmZmQ==",
+          "liveLocation": {
+            "accuracyM": 8,
+            "counter": 4,
+            "latitudeE7": 444270500,
+            "longitudeE7": 261031000,
+            "targetMessageId": "MzMzMzMzMzMzMzMzMzMzMw=="
+          }
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "live_location_update",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1345225ba01220a103333333333333333333333333333333310c89ed8a70318b091f8f80128053001",
+      "message": {
+        "data": {
+          "liveLocation": {
+            "counter": 5,
+            "latitudeE7": 444270500,
+            "longitudeE7": 261031000,
+            "stop": true,
+            "targetMessageId": "MzMzMzMzMzMzMzMzMzMzMw=="
+          }
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "live_location_stop",
+      "type": "Content"
+    },
+    {
       "hex": "08011a10010101010101010101010101010101012080a0f1c2b13452235221421f0a064c756e63683f120550697a7a6112055375736869120553616c61641801",
       "message": {
         "data": {
@@ -664,6 +724,104 @@
       "type": "Content"
     },
     {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1346a2d422b1210070707070707070707070707070707071210080808080808080808080808080808081880a0f1c2b134",
+      "message": {
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "sync": {
+          "callHistory": {
+            "clearedBeforeMs": "1800000000000",
+            "removed": [
+              "BwcHBwcHBwcHBwcHBwcHBw==",
+              "CAgICAgICAgICAgICAgICA=="
+            ]
+          }
+        },
+        "version": 1
+      },
+      "name": "sync_call_history_removed",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1346a1362110a0f526164752773205468696e6b506164",
+      "message": {
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "sync": {
+          "deviceName": {
+            "name": "Radu's ThinkPad"
+          }
+        },
+        "version": 1
+      },
+      "name": "sync_device_name",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1346a755a730a100707070707070707070707070707070710021a1022222222222222222222222222222222222042424242424242424242424242424242424242424242424242424242424242423a0e526164752773204d6163426f6f6b4a100d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d5080a0f1c2b1345801",
+      "message": {
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "sync": {
+          "callLive": {
+            "callId": "BwcHBwcHBwcHBwcHBwcHBw==",
+            "callSecret": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+            "deviceName": "Radu's MacBook",
+            "media": "KIND_VIDEO",
+            "moveTo": "DQ0NDQ0NDQ0NDQ0NDQ0NDQ==",
+            "outgoing": true,
+            "peer": "IiIiIiIiIiIiIiIiIiIiIg==",
+            "sinceMs": "1800000000000"
+          }
+        },
+        "version": 1
+      },
+      "name": "sync_call_live_1to1",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1346a83015a80010a1007070707070707070707070707070707100132560a205555555555555555555555555555555555555555555555555555555555555555122066666666666666666666666666666666666666666666666666666666666666661a075374616e64757020012880b0ec96bb343a0b796f7572206950686f6e655080a0f1c2b134",
+      "message": {
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "sync": {
+          "callLive": {
+            "callId": "BwcHBwcHBwcHBwcHBwcHBw==",
+            "deviceName": "your iPhone",
+            "link": {
+              "admin": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY=",
+              "expiresMs": "1802592000000",
+              "lobby": true,
+              "name": "Standup",
+              "root": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU="
+            },
+            "media": "KIND_AUDIO",
+            "sinceMs": "1800000000000"
+          }
+        },
+        "version": 1
+      },
+      "name": "sync_call_live_link",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1346a235a210a10070707070707070707070707070707073a0b796f7572206950686f6e654001",
+      "message": {
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "sync": {
+          "callLive": {
+            "callId": "BwcHBwcHBwcHBwcHBwcHBw==",
+            "deviceName": "your iPhone",
+            "ended": true
+          }
+        },
+        "version": 1
+      },
+      "name": "sync_call_live_ended",
+      "type": "Content"
+    },
+    {
       "hex": "08011a10010101010101010101010101010101012080a0f1c2b1346a184a16080312120a1066666666666666666666666666666666",
       "message": {
         "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
@@ -729,6 +887,22 @@
         "version": 1
       },
       "name": "call_answer",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1347a240a10070707070707070707070707070707075a100a0e526164752773204d6163426f6f6b",
+      "message": {
+        "call": {
+          "answer": {
+            "deviceName": "Radu's MacBook"
+          },
+          "callId": "BwcHBwcHBwcHBwcHBwcHBw=="
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "call_answer_named",
       "type": "Content"
     },
     {

@@ -40,7 +40,9 @@ case "$triple" in
   ios-simulator-arm64-*) rust=aarch64_apple_ios_sim ;;
   android-arm64-*) rust=aarch64_linux_android ;;
   linux-x64-*) rust=x86_64_unknown_linux_gnu ;;
+  linux-arm64-*) rust=aarch64_unknown_linux_gnu ;;
   win-x64-*) rust=x86_64_pc_windows_msvc ;;
+  win-arm64-*) rust=aarch64_pc_windows_msvc ;;
   *) rust= ;;
 esac
 # Per target first (apps/vendor/webrtc-sys-build, D-0175): a build of several targets (a phone

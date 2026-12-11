@@ -1,0 +1,122 @@
+[package]
+name = "songbird-desktop"
+description = "Songbird for macOS, Windows and Linux: GPUI over the Rust core (D-0190)"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "LicenseRef-Proprietary"
+
+# Its own workspace, as crates/songbird-ffi is: GPUI's tree stays out of the server's lockfile and its
+# cargo-deny run (D-0192 records the licences).
+[workspace]
+
+[lib]
+name = "songbird_desktop"
+
+# The app itself: `cargo run` from apps/desktop (after `eval "$(scripts/fetch-libwebrtc.sh
+# mac-arm64-release)"` at the repository root, which hands the build a verified libwebrtc).
+[[bin]]
+name = "songbird"
+path = "src/main.rs"
+
+# The headless test peer (a real core with no screen) for checking the app against other
+# accounts on the development backend.
+[[example]]
+name = "test_peer"
+required-features = ["dev-tls"]
+
+[features]
+# Development builds only (D-0215, D-0221): the core may use a development machine's backend,
+# named at run time by SONGBIRD_DEV_ENDPOINT (the path of target/dev-tls/endpoint.json, or the
+# plain loopback backend of scripts/dev-app-backend.sh). Release builds leave it off.
+dev-tls = ["songbird-session/dev-tls"]
+# The development driver's screenshots (D-0285): GPUI renders the window's last frame into an
+# image, so the screenshots in docs/reports need no screen-recording permission and show
+# nothing but the app.
+dev-shots = ["dev-tls", "gpui-kit/test-support"]
+
+[dependencies]
+# GPUI Kit (longbridge, formerly gpui-component): GPUI, GPUI Base and GPUI Component in one.
+gpui-kit = "=0.12.0"
+songbird-design-tokens = { path = "../../crates/design-tokens" }
+# The core, called directly (D-0190: no bindings on desktop).
+songbird-session = { path = "../../crates/session" }
+# Call media (D-0151): LiveKit's Rust SDK over libwebrtc, every frame end-to-end encrypted.
+songbird-calls-media = { path = "../calls-media" }
+# The device's own services (D-0172): the Keychain, DPAPI or the Secret Service for the vault
+# key, Touch ID and Windows Hello, passkeys, screen-capture protection, location.
+songbird-device = { path = "../device" }
+# The voice-note recorder (D-0161): the microphone through cpal.
+songbird-recorder = { path = "../recorder" }
+# An incoming call's ringtone on the default output. Already in the tree under the recorder.
+cpal = "0.16"
+# The core's runtime is tokio; the app awaits its observables and commands from GPUI's executor.
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync", "time"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+log = "0.4"
+zeroize = "1.9.1"
+# Local times for the chat list, day separators and "last seen" (as the NSH app: D-0110's
+# sibling choice; the server tree already carries chrono).
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+# Draws real QR codes: the link code, a username's, a safety number's (D-0110).
+qrcode = { version = "0.14.1", default-features = false }
+# Decodes and scales pictures: a profile or group photo made small before it is set, a photo's
+# size and blurhash before it is sent. Already in the tree under GPUI (D-0286).
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# Voice messages and sound stickers, played: phones record AAC in .m4a, desktops WAV (D-0244).
+# Symphonia decodes both in Rust, so audio that comes from other people never reaches a
+# platform decoder; cpal (above) plays the samples.
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "isomp4", "wav", "pcm"] }
+# Every emoji with its name, group and skin tones (Unicode's emoji-test.txt as a table), for
+# the picker's full, searchable set (GAP-26).
+emojis = "0.9.1"
+# Randomness for a key the system's store can't keep (Linux with no keyring): AWS-LC, as
+# everywhere in Songbird, never OpenSSL.
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+# The system's language, for a place search's answers in it (D-0318). Already in the tree
+# under GPUI.
+sys-locale = "0.3"
+
+# AppKit, for what GPUI has no call for. Already in the tree under GPUI; the development driver
+# reads the accessibility tree VoiceOver reads with them (D-0285).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+# The main window's NSWindow, for what GPUI has no call for (taking it off the screen while
+# the app stays in the menu bar). Already in the tree under GPUI.
+raw-window-handle = "0.6"
+# Where the computer is, once, for the location sheet (D-0174, D-0318): CoreLocation, which
+# songbird-device leaves to the desktop on macOS. Already in the tree under GPUI.
+objc2-core-location = { version = "0.3", default-features = false, features = ["std", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate"] }
+
+# Windows' notification-area icon (DT-5), which GPUI has no call for: the Tauri team's tray-icon
+# (MIT OR Apache-2.0), with its menu crate muda; on Windows only, so macOS (AppKit, above) and
+# Linux (no tray, see src/desktop/tray.rs) don't pull it in.
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = { version = "0.28.0", default-features = false }
+
+[dev-dependencies]
+# The test peer's own runtime and its `select!`.
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
+
+# The gate's check on Windows reads UI Automation from another process, as NVDA does
+# (`cargo run --example uia_check`).
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
+
+# AccessKit's adapters hide headings from screen readers: macOS reports a role VoiceOver does
+# not know, Windows no heading level for NVDA. The copies in vendor/ carry the small fixes
+# (vendor/*/SONGBIRD.md, D-0192).
+[patch.crates-io]
+# libwebrtc per target (D-0175): LiveKit's build helper, patched to read
+# `LK_CUSTOM_WEBRTC_<target>` first (apps/vendor/webrtc-sys-build/PATCH.md).
+webrtc-sys-build = { path = "../vendor/webrtc-sys-build" }
+accesskit_macos = { path = "vendor/accesskit_macos" }
+accesskit_windows = { path = "vendor/accesskit_windows" }
+
+# The tree under the app is large (GPUI, LiveKit, the core): its debug information is left
+# out of development builds, which keeps the target directory a third of the size and links
+# in seconds. The app's own code keeps its line numbers.
+[profile.dev.package."*"]
+debug = false

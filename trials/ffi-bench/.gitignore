@@ -1,0 +1,6 @@
+target/
+bolt/dist/
+uni/dist/
+ios/Generated/
+ios/build/
+ios/FfiBench.xcodeproj/

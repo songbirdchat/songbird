@@ -991,6 +991,9 @@ pub struct MediaSettings {
     /// The GIF search proxy (Prompt 6, M4). Absent: the GIF endpoints answer 503.
     #[serde(default)]
     pub gifs: Option<GifSettings>,
+    /// Place search through a self-hosted Photon (D-0318). Absent: search answers 503.
+    #[serde(default)]
+    pub places: Option<PlaceSettings>,
 }
 
 impl Validate for MediaSettings {
@@ -1000,6 +1003,56 @@ impl Validate for MediaSettings {
         if let Some(g) = &self.gifs {
             v.section("gifs", g);
         }
+        if let Some(p) = &self.places {
+            v.section("places", p);
+        }
+    }
+}
+
+/// `[api.media.places]` (D-0318): Photon on the private network, behind `GET /v1/places/search`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PlaceSettings {
+    /// Photon's origin, plain `http://host:port` on the private network.
+    pub base_url: String,
+    /// Searches per hour per IP range.
+    pub searches_per_hour: u32,
+    /// Their burst.
+    pub search_burst: u32,
+    /// Photon request timeout, seconds.
+    pub timeout_secs: u64,
+}
+
+impl Default for PlaceSettings {
+    fn default() -> Self {
+        Self {
+            base_url: "http://photon:2322".into(),
+            searches_per_hour: 1_200,
+            search_burst: 120,
+            timeout_secs: 5,
+        }
+    }
+}
+
+impl Validate for PlaceSettings {
+    fn validate(&self, v: &mut Validator) {
+        v.check(
+            self.base_url
+                .parse::<hyper::Uri>()
+                .is_ok_and(|u| u.scheme_str() == Some("http") && u.host().is_some()),
+            "base_url",
+            "must be http://host:port (Photon is on the private network)",
+        );
+        v.check(
+            self.searches_per_hour >= 1 && self.search_burst >= 1,
+            "searches_per_hour",
+            "budgets must be at least 1",
+        );
+        v.check(
+            (1..=30).contains(&self.timeout_secs),
+            "timeout_secs",
+            "must be 1 to 30",
+        );
     }
 }
 

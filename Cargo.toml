@@ -30,6 +30,8 @@ members = [
     "crates/tokens",
     "crates/app-core",
     "crates/aws-lc-ext",
+    "crates/design-tokens",
+    "crates/session",
     "services/delivery",
     "services/api",
     "services/push",
@@ -40,12 +42,20 @@ members = [
     "tools/loadgen",
     "tools/admin",
     "tools/maps-import",
+    "tools/gen-tokens",
     "tests/e2e",
     "tests/groups",
     "xtask",
 ]
 # Fuzz targets need nightly and libFuzzer; they live outside the workspace (see fuzz/README.md).
-exclude = ["fuzz", "tools/libsignal-vectors", "tools/openmls-vectors", "tools/calls-harness"]
+# The phones' core links call media (libwebrtc): its own workspace, as apps/calls-media (D-0194).
+exclude = [
+    "fuzz",
+    "tools/libsignal-vectors",
+    "tools/openmls-vectors",
+    "tools/calls-harness",
+    "crates/songbird-ffi",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -58,6 +68,8 @@ repository = "https://github.com/songbirdchat/songbird"
 # Every dependency here has a recorded reason in docs/DECISIONS.md (D-0004).
 [workspace.dependencies]
 songbird-types = { path = "crates/types" }
+songbird-design-tokens = { path = "crates/design-tokens" }
+songbird-session = { path = "crates/session" }
 songbird-telemetry = { path = "crates/telemetry" }
 songbird-service = { path = "crates/service" }
 songbird-proto = { path = "crates/proto" }

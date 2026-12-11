@@ -6,7 +6,7 @@ publish = false
 license = "LicenseRef-Proprietary"
 description = "Songbird's voice-note recorder (D-0161): the microphone through cpal (CoreAudio, WASAPI, ALSA, AAudio), 16 kHz mono PCM, a waveform, WAV out"
 
-# Its own workspace, as apps/ui and apps/camera: the app's crates are outside the server's.
+# Its own workspace, as apps/device: the desktop's crates are outside the server's.
 [workspace]
 
 [dependencies]

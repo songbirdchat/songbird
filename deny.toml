@@ -5,6 +5,13 @@ all-features = false
 [advisories]
 # Every advisory fails the build unless listed here with a reason and an expiry review date.
 ignore = [
+    # D-0200: curve25519-dalek's AVX-512 backend can miscompute a scalar multiplication. Only
+    # that backend is affected, and it is never built here: 4.x needs the nightly-only
+    # `curve25519_dalek_backend="unstable_avx512"` cfg, 5.x the `avx512` cfg or AVX-512 target
+    # features, and no manifest, `.cargo/config.toml` or build sets either (serial and AVX2 are
+    # fine). 4.1.3 has no fixed release and comes through akd_core and ed25519-dalek 2.x; 5.0.0
+    # is pinned in the workspace. Move with akd's next release; review by 2027-03-06 (D-0311).
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend never built (D-0200, D-0311); 4.x has no fix; review by 2027-03-06" },
     # D-0068: crypto-bigint 0.5.5's constant-time arithmetic can branch on secrets. It reaches
     # the tree only through the test harness (tests/groups: OpenMLS's RustCrypto provider, its
     # P-256/P-384 code); no service links it (crates/groups manifest guard), and Songbird groups

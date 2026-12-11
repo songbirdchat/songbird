@@ -10,6 +10,8 @@
 //! - **The built-in pack** ("Songbird friends") is emoji drawn by each device's own font: its
 //!   stickers carry [`BUILTIN_PACK_ID`], an all-zero key that hides nothing, and no data.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
 use songbird_content::pack::{Kind, Manifest, object_key};
 use songbird_content::schema::{self, StickerRef};
 use zeroize::Zeroizing;
@@ -23,6 +25,17 @@ const LINK: &str = "https://songbird.chat/pack#";
 pub const BUILTIN_PACK_ID: [u8; 16] = *b"songbird-friends";
 /// The built-in pack's key: not a secret (the pack is public and has no assets).
 pub const BUILTIN_PACK_KEY: [u8; 32] = [0; 32];
+
+/// How far an install has got, and whether it should stop: shared with whoever shows it.
+#[derive(Debug, Default)]
+pub struct InstallProgress {
+    /// Objects fetched and checked (the manifest, then each asset).
+    pub done: AtomicU32,
+    /// Objects in all (0 until the manifest is read).
+    pub total: AtomicU32,
+    /// Set to stop: nothing is kept.
+    pub cancel: AtomicBool,
+}
 
 /// An installed pack, opened.
 #[derive(Clone)]
@@ -117,7 +130,20 @@ impl<N: Net> Messenger<N> {
 
     /// Installs a pack from its link: fetched, every object opened and checked, and kept.
     pub async fn install_pack(&mut self, link: &str) -> Result<Pack> {
+        self.install_pack_with(link, &InstallProgress::default())
+            .await?
+            .ok_or(Error::Malformed)
+    }
+
+    /// As [`Self::install_pack`], counting objects into `progress` and checking its `cancel`
+    /// between them. `None` when cancelled: the pack is kept only once every object is in.
+    pub async fn install_pack_with(
+        &mut self,
+        link: &str,
+        progress: &InstallProgress,
+    ) -> Result<Option<Pack>> {
         use songbird_content::attachment;
+        let stop = || progress.cancel.load(Ordering::Relaxed);
         let (id, key) = parse_link(link).ok_or(Error::Malformed)?;
         let mct = self.pack_object(&id, 0).await?;
         let k0 = object_key(&key, 0).map_err(|_| Error::Malformed)?;
@@ -131,8 +157,14 @@ impl<N: Net> Messenger<N> {
         attachment::decrypt(&k0[..], &d0, padded, &mut &mct[..], &mut *plain)
             .map_err(|_| Error::Verify)?;
         let manifest = Manifest::open(&plain).map_err(|_| Error::Malformed)?;
+        let total = u32::try_from(manifest.items.len()).map_or(u32::MAX, |n| n.saturating_add(1));
+        progress.total.store(total, Ordering::Relaxed);
+        progress.done.store(1, Ordering::Relaxed);
         let mut items = Vec::with_capacity(manifest.items.len());
         for item in &manifest.items {
+            if stop() {
+                return Ok(None);
+            }
             let n = u16::try_from(item.object).map_err(|_| Error::Malformed)?;
             let ct = self.pack_object(&id, usize::from(n)).await?;
             let k = object_key(&key, n).map_err(|_| Error::Malformed)?;
@@ -140,10 +172,14 @@ impl<N: Net> Messenger<N> {
             attachment::decrypt(&k[..], &item.digest, item.size, &mut &ct[..], &mut out)
                 .map_err(|_| Error::Verify)?;
             items.push((item.object, out));
+            progress.done.fetch_add(1, Ordering::Relaxed);
+        }
+        if stop() {
+            return Ok(None);
         }
         let encoded = prost::Message::encode_to_vec(&manifest);
         self.store.put_pack(&id, &key, &encoded, &items)?;
-        Ok(opened(id, key, &manifest))
+        Ok(Some(opened(id, key, &manifest)))
     }
 
     /// The installed packs, in order.
