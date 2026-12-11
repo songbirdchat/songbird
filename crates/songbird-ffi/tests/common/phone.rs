@@ -77,6 +77,8 @@ impl Phone {
             },
         )
         .unwrap();
+        // The app's in-memory log, so a wait that times out can say what the cores logged.
+        songbird_session::install_app_log();
         let events = core.events();
         let state = until(&mut core.lifecycle().changes(), 20, |s| {
             (*s != Lifecycle::Starting).then(|| s.clone())
@@ -128,7 +130,15 @@ impl Phone {
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("{name} waited {secs} s for an event"))
+        .unwrap_or_else(|_| {
+            let log = songbird_session::support_log();
+            let tail: Vec<&str> = log.lines().rev().take(80).collect();
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            panic!(
+                "{name} waited {secs} s for an event; the cores' last log lines:\n{}",
+                tail.join("\n")
+            )
+        })
     }
 
     /// Waits for a message from `from` and answers its id.
