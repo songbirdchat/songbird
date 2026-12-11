@@ -289,7 +289,8 @@ struct Composer: View {
                 guard let png = KeyboardPictures.png(p.image, side: KeyboardPictures.stickerSide, limit: KeyboardPictures.stickerLimit) else {
                     toast("That sticker couldn't be read."); return
                 }
-                sent = await model.ask { try await $0.sendOwnSticker(chat: id, bytes: png, description: p.description) }
+                let description = p.description
+                sent = await model.ask { try await $0.sendOwnSticker(chat: id, bytes: png, description: description) }
             } else {
                 var out: [PictureToSend] = []
                 for p in pics {
@@ -298,7 +299,8 @@ struct Composer: View {
                     }
                     out.append(PictureToSend(bytes: png, description: p.description))
                 }
-                sent = await model.ask { try await $0.sendTextWithPictures(chat: id, text: body, pictures: out, replyAuthor: reply?.author, replyId: reply?.id) }
+                let pictures = out
+                sent = await model.ask { try await $0.sendTextWithPictures(chat: id, text: body, pictures: pictures, replyAuthor: reply?.author, replyId: reply?.id) }
             }
             if let sent { watch([sent]) }
             try? await model.core?.setDraft(chat: id, draft: "")

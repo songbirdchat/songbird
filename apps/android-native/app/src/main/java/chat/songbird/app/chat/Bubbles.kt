@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Times
+import chat.songbird.app.core.hex
 import chat.songbird.app.media.FileRef
 import chat.songbird.app.media.Files
 import chat.songbird.app.media.MediaCache

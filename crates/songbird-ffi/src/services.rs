@@ -395,6 +395,29 @@ pub struct PollChoice {
 }
 
 impl MessageBody {
+    /// A text, its link card flattened and its pictures placed in UTF-16 code units.
+    fn text(
+        text: String,
+        link: Option<core::LinkCard>,
+        pictures: Vec<core::InlinePicture>,
+    ) -> Self {
+        let (link_url, link_title, link_description) = match link {
+            Some(l) => (Some(l.url), l.title, l.description),
+            None => (None, String::new(), String::new()),
+        };
+        let pictures = pictures
+            .into_iter()
+            .filter_map(|p| InlinePicture::utf16(&text, p))
+            .collect();
+        Self::Text {
+            text,
+            link_url,
+            link_title,
+            link_description,
+            pictures,
+        }
+    }
+
     /// A place, or a live location's state flattened for Swift and Kotlin.
     fn location(place: core::MessageBody) -> Self {
         let core::MessageBody::Location {
@@ -429,23 +452,7 @@ impl From<core::MessageBody> for MessageBody {
                 text,
                 link,
                 pictures,
-            } => {
-                let (link_url, link_title, link_description) = match link {
-                    Some(l) => (Some(l.url), l.title, l.description),
-                    None => (None, String::new(), String::new()),
-                };
-                let pictures = pictures
-                    .into_iter()
-                    .filter_map(|p| InlinePicture::utf16(&text, p))
-                    .collect();
-                Self::Text {
-                    text,
-                    link_url,
-                    link_title,
-                    link_description,
-                    pictures,
-                }
-            }
+            } => Self::text(text, link, pictures),
             B::Image {
                 caption,
                 name,
