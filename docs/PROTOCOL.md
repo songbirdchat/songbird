@@ -1008,6 +1008,7 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 | `GroupUpdate` | A group or channel system message written by a client from what changed (Prompt 5 orders the changes themselves). |
 | `ChatPolicy` | Restricted chat (§5.9). |
 | `LiveLocation` | A live location's new point, or its stop (D-0318), below. |
+| `LocationDecline` | The answer "won't share" to a location request (D-0323), below. |
 
 **Albums** (D-0186). Photos and videos sent together go one message each, so each can be
 answered, reacted to, forwarded or deleted on its own, and each carries the same `Album`: a
@@ -1027,6 +1028,19 @@ applied; a `stop` ends it at once. Authors send a move of 15 m or more at least 
 last, and the same point again every 60 s while still. Only the device that started a share
 sends its updates. A device that doesn't know kind 23 drops the events and shows the pin as a
 place.
+
+**Location requests** (D-0323). A `Message` whose `location_request` is set asks the chat where
+its members are. It is the whole message: with text, attachments, a quote, a forward count,
+contacts, a location, a sticker, a poll, an event, `view_once`, previews or an album it is
+invalid, and it is never forwarded. Anyone in the chat but its author answers once or again:
+with a `Message` whose `LocationPin` names the request in `answers` (a place, `live_s` 0, or a
+live location), or with `LocationDecline` (kind tag 24) naming it. A receiver keeps each
+person's latest answer by `sent_at_ms` and shows only answers from the request's chat by
+someone other than its author; an answer naming a message it doesn't have is kept for when the
+request arrives. Apps offer answers for 24 hours from `min(sent, stored)`; receivers don't
+enforce the window, as nothing an answer carries is more than its own message. An event's
+location never has `answers`. A device that doesn't know `location_request` drops the message
+as empty; one that doesn't know `answers` shows the answer as a plain place or live location.
 
 **Forwarding.** Forwarding a message sets `forward_count` to the original's plus one (a message
 first forwarded has 1). From 5 the app shows "forwarded many times" and lets it be forwarded to

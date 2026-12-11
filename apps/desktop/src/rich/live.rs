@@ -76,7 +76,7 @@ pub fn running(live: &LiveState, now: u64) -> bool {
 }
 
 /// What account `id` is called, and whether it is this account.
-fn who(id: [u8; 16], cx: &mut App) -> (String, bool) {
+pub(super) fn who(id: [u8; 16], cx: &mut App) -> (String, bool) {
     let model = model(cx);
     let (me, mine) = {
         let m = model.read(cx);
@@ -95,7 +95,7 @@ fn who(id: [u8; 16], cx: &mut App) -> (String, bool) {
     clippy::too_many_arguments,
     reason = "who, where, how sure, and how it looks"
 )]
-fn avatar_pin(
+pub(super) fn avatar_pin(
     id: [u8; 16],
     name: &str,
     (x, y): (f32, f32),
@@ -163,7 +163,7 @@ fn avatar_pin(
     clippy::cast_possible_truncation,
     reason = "points on a screen, at most 400"
 )]
-fn halo(accuracy_m: u32, at: Geo, zoom: f64) -> Option<f32> {
+pub(super) fn halo(accuracy_m: u32, at: Geo, zoom: f64) -> Option<f32> {
     (accuracy_m > HALO_FROM_M)
         .then(|| (f64::from(accuracy_m) / map::metres_per_point(at.lat, zoom)).min(400.) as f32)
 }

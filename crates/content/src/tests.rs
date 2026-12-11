@@ -245,3 +245,85 @@ fn albums_are_checked() {
     assert!(check(with(album(16, 0, 2), Vec::new(), false)).is_err());
     assert!(check(with(album(16, 0, 2), vec![photo()], true)).is_err());
 }
+
+#[test]
+fn a_location_request_is_the_whole_message_and_answers_name_it() {
+    use crate::schema::{EventCreate, LocationDecline, LocationPin, LocationRequest};
+    let check = |m: Message| validate::message_for_tests(&m);
+    let request = || Message {
+        location_request: Some(LocationRequest {}),
+        ..Default::default()
+    };
+    assert!(check(request()).is_ok(), "a request alone is a message");
+    // Nothing goes with it: no text, place, quote, or forward.
+    assert!(
+        check(Message {
+            text: Some(Text {
+                body: "where are you?".into(),
+                spans: Vec::new(),
+            }),
+            ..request()
+        })
+        .is_err()
+    );
+    assert!(
+        check(Message {
+            location: Some(LocationPin::default()),
+            ..request()
+        })
+        .is_err()
+    );
+    assert!(
+        check(Message {
+            forward_count: 1,
+            ..request()
+        })
+        .is_err()
+    );
+    let reference = |n: usize| MessageRef {
+        author: vec![1; 16],
+        message_id: vec![2; n],
+    };
+    let answer = |r: MessageRef| Message {
+        location: Some(LocationPin {
+            latitude_e7: 444_268_000,
+            longitude_e7: 261_025_000,
+            answers: Some(r),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(check(answer(reference(16))).is_ok());
+    assert!(check(answer(reference(15))).is_err(), "a whole message id");
+    // An event's place answers nothing.
+    assert!(
+        check(Message {
+            event: Some(EventCreate {
+                title: "Lunch".into(),
+                location: Some(LocationPin {
+                    answers: Some(reference(16)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    // A decline names the request.
+    let decline = |request: Option<MessageRef>| {
+        let c = Content {
+            version: 1,
+            message_id: vec![3; 16],
+            sent_at_ms: 1,
+            body: Some(Body::Data(DataMessage {
+                kind: Some(Kind::LocationDecline(LocationDecline { request })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        validate::content(&c)
+    };
+    assert!(decline(Some(reference(16))).is_ok());
+    assert!(decline(None).is_err());
+}

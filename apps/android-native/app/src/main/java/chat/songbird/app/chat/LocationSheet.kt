@@ -47,6 +47,7 @@ import androidx.core.content.ContextCompat
 import chat.songbird.app.R
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.location.LiveLocation
+import chat.songbird.core.ChatKind
 import chat.songbird.core.FoundPlace
 import chat.songbird.design.Icon
 import chat.songbird.design.RadioRow
@@ -333,6 +334,18 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
                             glyph = Icon.MapPin.res,
                             enabled = state != Fix.Finding,
                         ) { if (here != null) sendPoint(here, null) else turnOn() }
+                    }
+                    item {
+                        val group = AppModel.chat(chatId)?.let { it.kind != ChatKind.DIRECT } ?: false
+                        ActionRow(
+                            "Request location",
+                            if (group) "Ask everyone here to share where they are" else "Ask ${AppModel.name(chatId)} to share where they are",
+                            filled = false,
+                            glyph = R.drawable.sb_icon_place_navigation,
+                        ) {
+                            done()
+                            AppModel.launch { it.requestLocation(chatId) }
+                        }
                     }
                     if (offFix) {
                         item {

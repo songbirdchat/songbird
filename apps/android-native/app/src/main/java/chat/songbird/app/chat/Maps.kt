@@ -485,10 +485,17 @@ internal fun PinMark(x: Double, y: Double) {
     }
 }
 
-/** A place's still map (MSG-37): zoom 15, its pin at the centre. */
+/**
+ * A place's still map (MSG-37): zoom 15, its pin at the centre; with `person`, the sender's
+ * photo (or initials) marks it instead (D-0323).
+ */
 @Composable
-fun StillMap(place: GeoPoint, modifier: Modifier = Modifier) {
-    SongbirdMap(place, 15.0, modifier, interactive = false, pin = place)
+fun StillMap(place: GeoPoint, modifier: Modifier = Modifier, person: ByteArray? = null) {
+    if (person == null) SongbirdMap(place, 15.0, modifier, interactive = false, pin = place)
+    else SongbirdMap(place, 15.0, modifier, interactive = false, overlay = { view ->
+        val (x, y) = view.at(place)
+        AvatarPin(x, y, person, 0.0, ended = false)
+    })
 }
 
 /**
@@ -511,14 +518,23 @@ internal fun openInMaps(c: Context, place: GeoPoint, label: String) {
  * the maps app. With `onDismiss`, its bar has Done.
  */
 @Composable
-fun PlaceMap(label: String, place: GeoPoint, modifier: Modifier = Modifier, onDismiss: (() -> Unit)? = null) {
+fun PlaceMap(label: String, place: GeoPoint, modifier: Modifier = Modifier, onDismiss: (() -> Unit)? = null, person: ByteArray? = null) {
     val t = sb
     val context = LocalContext.current
     var center by remember(place) { mutableStateOf(place) }
     var zoom by remember(place) { mutableDoubleStateOf(15.0) }
     Column(modifier.fillMaxSize().background(t.bg)) {
         ComposerTopBar(label.ifEmpty { "Location" }, action = onDismiss?.let { { ComposerBarAction("Done", onClick = it) } })
-        SongbirdMap(center, zoom, Modifier.weight(1f).fillMaxWidth(), interactive = true, pin = place, onCenter = { center = it }, onZoom = { zoom = it })
+        SongbirdMap(
+            center, zoom, Modifier.weight(1f).fillMaxWidth(), interactive = true, pin = place.takeIf { person == null },
+            onCenter = { center = it }, onZoom = { zoom = it },
+            overlay = person?.let { who ->
+                { view ->
+                    val (x, y) = view.at(place)
+                    AvatarPin(x, y, who, 0.0, ended = false)
+                }
+            },
+        )
         SBButton(
             "Open in Maps",
             { openInMaps(context, place, label) },

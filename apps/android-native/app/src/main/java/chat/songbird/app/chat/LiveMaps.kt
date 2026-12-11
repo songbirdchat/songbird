@@ -1,6 +1,22 @@
 package chat.songbird.app.chat
 
 import android.location.Location
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.content.ContextCompat
+import chat.songbird.design.LocalReduceMotion
+import chat.songbird.design.RadioRow
+import chat.songbird.design.toast
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import android.os.Build
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
@@ -189,6 +205,13 @@ internal fun BoxScope.YouDot(x: Double, y: Double, accuracyDp: Double) {
     )
 }
 
+/** `account`'s avatar on a map or by an answer: this account's own name and photo, not "You". */
+@Composable
+internal fun PersonAvatar(account: ByteArray, size: Dp) {
+    if (AppModel.me?.contentEquals(account) == true) Avatar(AppModel.profile.name, account, size, AppModel.myPhoto)
+    else Avatar(AppModel.name(account), account, size, AppModel.photoOf(account))
+}
+
 /**
  * A person's live location: their round avatar (photo, else initials) on a pin whose tip is on
  * the place, an accuracy halo past 30 m; grey once it ended. `x`, `y` in dp.
@@ -220,7 +243,7 @@ internal fun BoxScope.AvatarPin(x: Double, y: Double, account: ByteArray, accura
             Modifier.size(46.dp).shadow(4.dp, CircleShape).background(ring, CircleShape).padding(3.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Avatar(AppModel.name(account), account, 40.dp, AppModel.photoOf(account))
+            PersonAvatar(account, 40.dp)
         }
         Box(Modifier.size(3.dp, 6.dp).background(ring, RoundedCornerShape(50)))
     }
@@ -239,7 +262,7 @@ internal fun LiveLocationCard(m: MessageEntry, b: MessageBody.Location, ink: Col
     val now = rememberNow()
     var open by remember { mutableStateOf(false) }
     val running = b.liveRunning && b.liveEndsMs > now
-    val place = GeoPoint(b.lat, b.lon)
+    val place = rememberGlide(GeoPoint(b.lat, b.lon))
     val who = AppModel.name(m.author)
     Column(
         modifier.width(240.dp).semantics(mergeDescendants = true) {
@@ -261,7 +284,7 @@ internal fun LiveLocationCard(m: MessageEntry, b: MessageBody.Location, ink: Col
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(if (running) "Live location" else "Live location ended", style = sbStyle(SBText.Small, FontWeight.Medium), color = ink)
             if (running) {
-                Text("Until ${Times.clock(b.liveEndsMs)}", style = sbStyle(SBText.Small), color = ink.copy(alpha = 0.85f))
+                Text(leftText(b.liveEndsMs, now).replaceFirstChar { it.uppercase() } + " · until ${Times.clock(b.liveEndsMs)}", style = sbStyle(SBText.Small), color = ink.copy(alpha = 0.85f))
                 Text(updatedText(b.liveUpdatedMs, now), style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.7f))
             }
         }
@@ -285,21 +308,28 @@ internal fun LiveMapDialog(chatId: ByteArray, focus: ByteArray? = null, onDismis
 }
 
 /**
- * Everyone sharing their live location in a chat now (`live_shares_in`): their avatar pins on the
- * map, a list under it (who, updated when, until when, how far from here when this device knows
- * where it is); a tap on a person centres on them, the button on the map shows everyone. This
- * device's own shares have Stop sharing. Ended shares leave the map.
+ * Everyone sharing their live location in a chat now (`live_shares_in`), on one map as WhatsApp
+ * has it (D-0318, D-0323): their avatar pins gliding as they move, a list under it (who, updated
+ * when, how long their share has left, how far from here when this device knows where it is); a
+ * tap on a person centres on them and follows them until the map is moved by hand; the buttons
+ * on the map show everyone and centre on this device. At the bottom, this device's own share with
+ * Stop sharing, or Share live location to join. Ended shares leave the map.
  */
 @Composable
 private fun LiveMap(chatId: ByteArray, focus: ByteArray?, onDismiss: () -> Unit) {
     val t = sb
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val now = rememberNow()
     var shares by remember { mutableStateOf<List<LiveShare>?>(null) }
     var fix by remember { mutableStateOf<Location?>(null) }
     var center by remember { mutableStateOf<GeoPoint?>(null) }
     var zoom by remember { mutableDoubleStateOf(15.0) }
     var fitted by remember { mutableStateOf(false) }
+    var following by remember { mutableStateOf(focus) }
+    var choosingLive by remember { mutableStateOf(false) }
+    var liveSeconds by remember { mutableStateOf(3_600u) }
+    var starting by remember { mutableStateOf(false) }
     // The map's size in dp, as last laid out, for fitting everyone in.
     val size = remember { doubleArrayOf(360.0, 480.0) }
 
@@ -314,22 +344,62 @@ private fun LiveMap(chatId: ByteArray, focus: ByteArray?, onDismiss: () -> Unit)
         onDispose { watch?.stop() }
     }
     val running = shares.orEmpty().filter { it.endsMs > now }
+    val mine = running.firstOrNull { it.here } ?: LiveLocation.hereIn(chatId).firstOrNull()
+    // Each person glides to where they moved.
+    val shown = running.associate { s -> key(s.id.toList()) { s.id.toList() to rememberGlide(GeoPoint(s.lat, s.lon)) } }
+    if (following != null && running.none { it.author sameAs following }) following = null
     fun everyone() {
         val places = running.map { GeoPoint(it.lat, it.lon) } + listOfNotNull(fix?.let { GeoPoint(it.latitude, it.longitude) })
         if (places.isEmpty()) return
         val (c, z) = WebMercator.fit(places, size[0], size[1])
+        following = null
         center = c
         zoom = z
     }
     fun centreOn(s: LiveShare) {
-        center = GeoPoint(s.lat, s.lon)
-        zoom = maxOf(zoom, 15.0)
+        following = s.author
+        zoom = maxOf(zoom, 16.0)
+    }
+    fun centreOnMe() {
+        val m = mine
+        val f = fix
+        if (m != null) centreOn(m) else if (f != null) {
+            following = null
+            center = GeoPoint(f.latitude, f.longitude)
+            zoom = maxOf(zoom, 16.0)
+        }
     }
     LaunchedEffect(shares != null) {
         if (shares == null || fitted) return@LaunchedEffect
         fitted = true
         val first = focus?.let { f -> running.firstOrNull { it.author sameAs f } }
-        if (first != null && running.size == 1) centreOn(first) else everyone()
+        if (first != null) centreOn(first) else everyone()
+    }
+    fun startLive() {
+        val f = fix ?: return
+        starting = true
+        scope.launch {
+            if (!LiveLocation.start(context, chatId, f.latitude, f.longitude, if (f.hasAccuracy()) f.accuracy else 0f, liveSeconds)) {
+                toast("Live location couldn't start. Try again.")
+            }
+            starting = false
+        }
+    }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { startLive() }
+    val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it } || LocationFix.allowed(context)) {
+            scope.launch {
+                when (val a = LocationFix.locate(context)) {
+                    is LocationFix.Answer.Found -> {
+                        fix = Location("songbird").apply { latitude = a.lat; longitude = a.lon; accuracy = a.accuracy }
+                        choosingLive = true
+                    }
+                    else -> toast("Your location isn't available right now. Try again.")
+                }
+            }
+        } else {
+            toast("Songbird isn't allowed to use your location.")
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -337,25 +407,43 @@ private fun LiveMap(chatId: ByteArray, focus: ByteArray?, onDismiss: () -> Unit)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             size[0] = maxWidth.value.toDouble()
             size[1] = maxHeight.value.toDouble()
-            val shown = center ?: running.firstOrNull()?.let { GeoPoint(it.lat, it.lon) } ?: fix?.let { GeoPoint(it.latitude, it.longitude) }
-            if (shown != null) {
-                SongbirdMap(shown, zoom, Modifier.fillMaxSize(), interactive = true, onCenter = { center = it }, onZoom = { zoom = it }, overlay = { view ->
-                    fix?.let { f ->
-                        val (x, y) = view.at(GeoPoint(f.latitude, f.longitude))
-                        YouDot(x, y, if (f.hasAccuracy()) f.accuracy / view.metersPerDp else 0.0)
+            val followed = following?.let { f -> running.firstOrNull { it.author sameAs f } }?.let { shown[it.id.toList()] }
+            val at = followed ?: center ?: running.firstOrNull()?.let { shown[it.id.toList()] } ?: fix?.let { GeoPoint(it.latitude, it.longitude) }
+            if (at != null) {
+                SongbirdMap(
+                    at, zoom, Modifier.fillMaxSize(), interactive = true,
+                    onCenter = { center = it },
+                    onZoom = { zoom = it },
+                    onMoving = { if (it) { center = at; following = null } },
+                    overlay = { view ->
+                        if (mine == null) {
+                            fix?.let { f ->
+                                val (x, y) = view.at(GeoPoint(f.latitude, f.longitude))
+                                YouDot(x, y, if (f.hasAccuracy()) f.accuracy / view.metersPerDp else 0.0)
+                            }
+                        }
+                        // The followed person last, so they're drawn on top.
+                        for (s in running.sortedBy { it.author sameAs following }) {
+                            val p = shown[s.id.toList()] ?: GeoPoint(s.lat, s.lon)
+                            val (x, y) = view.at(p)
+                            val accuracy = if (s.accuracyM > 30u) s.accuracyM.toDouble() / view.metersPerDp else 0.0
+                            AvatarPin(x, y, s.author, accuracy, ended = false) { centreOn(s) }
+                        }
+                    },
+                )
+                Column(
+                    Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (running.size > 1) IconButton(Icon.Users, "Show everyone", ::everyone, filled = true)
+                    if (mine != null || fix != null) {
+                        Box(
+                            Modifier.size(40.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(t.card)
+                                .clickable(role = Role.Button) { centreOnMe() }
+                                .semantics { contentDescription = "Centre on me" },
+                            contentAlignment = Alignment.Center,
+                        ) { DrawableGlyph(R.drawable.sb_icon_place_navigation, 18.dp, t.link) }
                     }
-                    for (s in running) {
-                        val (x, y) = view.at(GeoPoint(s.lat, s.lon))
-                        val accuracy = if (s.accuracyM > 30u) s.accuracyM.toDouble() / view.metersPerDp else 0.0
-                        AvatarPin(x, y, s.author, accuracy, ended = false) { centreOn(s) }
-                    }
-                })
-                if (running.isNotEmpty()) {
-                    IconButton(
-                        Icon.Users, "Show everyone", ::everyone,
-                        Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 16.dp),
-                        filled = true,
-                    )
                 }
             } else {
                 Text(
@@ -367,11 +455,11 @@ private fun LiveMap(chatId: ByteArray, focus: ByteArray?, onDismiss: () -> Unit)
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = t.border)
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp).navigationBarsPadding()) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
             if (shares != null && running.isEmpty()) {
                 item {
                     Text(
-                        "Live locations here have ended.",
+                        "No one is sharing their live location here now.",
                         style = sbStyle(SBText.Small),
                         color = t.mutedFg,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
@@ -379,33 +467,110 @@ private fun LiveMap(chatId: ByteArray, focus: ByteArray?, onDismiss: () -> Unit)
                 }
             }
             items(running, key = { it.id.toList() }) { s ->
-                val name = AppModel.name(s.author)
-                val far = fix?.let { distanceText(WebMercator.distance(GeoPoint(it.latitude, it.longitude), GeoPoint(s.lat, s.lon))) }
+                val name = if (s.author sameAs AppModel.me) "You" else AppModel.name(s.author)
+                val far = fix?.takeIf { !s.here }?.let { distanceText(WebMercator.distance(GeoPoint(it.latitude, it.longitude), GeoPoint(s.lat, s.lon))) }
                 Row(
                     Modifier.fillMaxWidth().clickable(role = Role.Button) { centreOn(s) }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Avatar(name, s.author, 40.dp, AppModel.photoOf(s.author))
+                    PersonAvatar(s.author, 40.dp)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(name, style = sbStyle(SBText.Body, FontWeight.Medium), color = t.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            listOfNotNull(updatedText(s.updatedMs, now), "until ${Times.clock(s.endsMs)}", far?.let { "$it away" }).joinToString(" · "),
+                            listOfNotNull(updatedText(s.updatedMs, now), leftText(s.endsMs, now), far?.let { "$it away" }).joinToString(" · "),
                             style = sbStyle(SBText.Small),
                             color = t.mutedFg,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (s.here) {
-                        SBButton("Stop sharing", { LiveLocation.stop(s.id) }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
+                    if (following sameAs s.author) {
+                        DrawableGlyph(R.drawable.sb_icon_place_navigation, 16.dp, t.primary, Modifier.semantics { contentDescription = "Following" })
                     }
                 }
             }
         }
+        HorizontalDivider(thickness = 0.5.dp, color = t.border)
+        Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            if (mine != null) {
+                SBButton("Stop sharing", { LiveLocation.stop(mine.id) }, kind = ButtonKind.Destructive)
+            } else {
+                SBButton(
+                    "Share live location",
+                    {
+                        if (fix != null) choosingLive = true else askLocation.launch(LocationFix.permissions)
+                    },
+                    busy = starting,
+                )
+            }
+        }
+    }
+    if (choosingLive) {
+        AlertDialog(
+            onDismissRequest = { choosingLive = false },
+            containerColor = t.raised,
+            title = { Text("Share live location") },
+            text = {
+                Column {
+                    Text(
+                        "Only people in this chat see where you are, end-to-end encrypted. Updates stop at the end, or when you stop them.",
+                        style = sbStyle(SBText.Small),
+                        color = t.mutedFg,
+                    )
+                    for ((secs, title) in LiveLocation.lengths) RadioRow(title, liveSeconds == secs, { liveSeconds = secs })
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    choosingLive = false
+                    val needs = Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    if (needs) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else startLive()
+                }) { Text("Share", color = t.primary) }
+            },
+            dismissButton = { TextButton({ choosingLive = false }) { Text("Cancel", color = t.primary) } },
+        )
     }
 }
+
+/** "12 min left", "1 h 20 min left", "8 h left". */
+internal fun leftText(endsMs: ULong, now: ULong): String {
+    val mins = if (endsMs > now) ((endsMs - now + 59_999uL) / 60_000uL).toLong() else 0L
+    return when {
+        mins < 1 -> "ending"
+        mins < 60 -> "$mins min left"
+        mins % 60 == 0L -> "${mins / 60} h left"
+        else -> "${mins / 60} h ${mins % 60} min left"
+    }
+}
+
+/**
+ * Where a person shows on a map: gliding from where they were to `target` over 1.8 s, eased, as
+ * the eye expects (D-0323), rather than jumping each update. A jump of more than ~50 km, or
+ * reduced motion, moves them at once.
+ */
+@Composable
+internal fun rememberGlide(target: GeoPoint): GeoPoint {
+    val reduce = LocalReduceMotion.current
+    var from by remember { mutableStateOf(target) }
+    var to by remember { mutableStateOf(target) }
+    val progress = remember { Animatable(1f) }
+    LaunchedEffect(target) {
+        if (target == to) return@LaunchedEffect
+        val here = lerp(from, to, progress.value)
+        val far = abs(here.lat - target.lat) + abs(here.lon - target.lon) > 0.5
+        from = if (far || reduce) target else here
+        to = target
+        progress.snapTo(0f)
+        progress.animateTo(1f, tween(1_800, easing = FastOutSlowInEasing))
+    }
+    return lerp(from, to, progress.value)
+}
+
+private fun lerp(a: GeoPoint, b: GeoPoint, f: Float): GeoPoint =
+    GeoPoint(a.lat + (b.lat - a.lat) * f, a.lon + (b.lon - a.lon) * f)
 
 // MARK: - The chat's banner
 

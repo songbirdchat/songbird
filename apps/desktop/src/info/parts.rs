@@ -415,6 +415,7 @@ pub fn line_of(m: &MessageItem) -> String {
             }
         }
         MessageBody::Poll { question, .. } => format!("Poll: {question}"),
+        MessageBody::LocationRequest { .. } => "Location request".to_owned(),
         MessageBody::Event { title, .. } => format!("Event: {title}"),
         MessageBody::Contact { name, .. } => format!("Contact: {name}"),
         MessageBody::Location { label, .. } => {

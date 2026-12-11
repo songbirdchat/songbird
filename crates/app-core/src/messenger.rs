@@ -256,6 +256,13 @@ pub enum Received {
         author: [u8; 16],
         id: [u8; 16],
     },
+    /// Someone declined a location request (`author`'s message `id`) in `chat` (D-0323). An
+    /// answer with a location arrives as its own message.
+    LocationDeclined {
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+    },
     /// A commit in a group broke the group's rules (a change the committer's role does not
     /// allow): this device did not follow it, and stops following the group.
     GroupRulesBroken { group: [u8; 16] },
@@ -2154,6 +2161,7 @@ impl<N: Net> Messenger<N> {
         chat: &[u8; 16],
         account: &[u8; 16],
         data: &DataMessage,
+        sent_ms: u64,
     ) -> Result<Option<Received>> {
         let target = |t: Option<&schema::MessageRef>| {
             t.and_then(|t| {
@@ -2202,6 +2210,12 @@ impl<N: Net> Messenger<N> {
             }
             Some(data_message::Kind::Delete(d)) => self.apply_delete(chat, account, d),
             Some(data_message::Kind::LiveLocation(l)) => self.apply_live(chat, account, l),
+            Some(data_message::Kind::LocationDecline(d)) => {
+                let Some(request) = target(d.request.as_ref()) else {
+                    return nothing;
+                };
+                self.apply_decline(chat, account, request, sent_ms)
+            }
             Some(data_message::Kind::TimerChange(t)) => {
                 self.store.set_timer(chat, t.expire_timer_s)?;
                 Ok(Some(Received::TimerChanged {
@@ -2250,6 +2264,40 @@ impl<N: Net> Messenger<N> {
             // Kinds with no behaviour on this device yet are not shown as messages.
             Some(_) => nothing,
         }
+    }
+
+    /// A decline of location request `request` (D-0323), by `account` in `chat`, sent at
+    /// `sent_ms` (see [`Self::apply_event`]).
+    fn apply_decline(
+        &self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        (author, id): ([u8; 16], [u8; 16]),
+        sent_ms: u64,
+    ) -> Result<Option<Received>> {
+        // Only someone asked declines, and only a request of this chat (one not here yet is
+        // kept against its chat; the card reads only its own chat's answers).
+        if author == *account
+            || self
+                .store
+                .message(&author, &id)?
+                .is_some_and(|r| r.chat != *chat || !is_location_request(&r))
+        {
+            return Ok(Some(Received::Nothing));
+        }
+        // Its time is when it was sent, as an answer's is, so a decline that arrives late
+        // doesn't hide a place sent after it.
+        if self
+            .store
+            .decline_location(&author, &id, account, chat, sent_ms)?
+        {
+            return Ok(Some(Received::LocationDeclined {
+                chat: *chat,
+                author,
+                id,
+            }));
+        }
+        Ok(Some(Received::Nothing))
     }
 
     /// A live location's update (see [`Self::apply_event`]): only the sharer moves their own
@@ -2414,6 +2462,22 @@ impl<N: Net> Messenger<N> {
         self.own_event(chat, kind).await
     }
 
+    /// Declines location request `id` (by `author`) in `chat` for everyone in it (D-0323).
+    pub async fn decline_location(
+        &mut self,
+        chat: &[u8; 16],
+        author: &[u8; 16],
+        id: &[u8; 16],
+    ) -> Result<()> {
+        let kind = data_message::Kind::LocationDecline(schema::LocationDecline {
+            request: Some(schema::MessageRef {
+                author: author.to_vec(),
+                message_id: id.to_vec(),
+            }),
+        });
+        self.own_event(chat, kind).await
+    }
+
     /// An event's answers: each person's last one.
     pub fn rsvps(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<([u8; 16], i32)>> {
         self.store.rsvps(author, id)
@@ -2573,7 +2637,7 @@ impl<N: Net> Messenger<N> {
             ..Default::default()
         };
         if matches!(
-            self.apply_event(chat, &me, &data)?,
+            self.apply_event(chat, &me, &data, now_ms())?,
             None | Some(Received::Nothing)
         ) {
             return Err(Error::Malformed);
@@ -2788,7 +2852,7 @@ impl<N: Net> Messenger<N> {
                     dropped!("a message without a valid franking stamp");
                     return Ok(Received::Nothing);
                 }
-                if let Some(r) = self.apply_event(&account, &account, data)? {
+                if let Some(r) = self.apply_event(&account, &account, data, content.sent_at_ms)? {
                     return Ok(r);
                 }
                 let row = data_row(&content, data, account, account, Status::Delivered)?;
@@ -3177,7 +3241,21 @@ pub(crate) fn data_row(
             .map(|t| t.body.clone())
             .filter(|t| !t.is_empty())
             .or_else(|| m.attachments.first().map(attachment_label))
-            .or_else(|| m.location.as_ref().map(|_| "Location".to_owned()))
+            .or_else(|| {
+                m.location.as_ref().map(|l| {
+                    if l.live_s > 0 {
+                        "Live location"
+                    } else {
+                        "Location"
+                    }
+                    .to_owned()
+                })
+            })
+            .or_else(|| {
+                m.location_request
+                    .as_ref()
+                    .map(|_| "Location request".to_owned())
+            })
             .or_else(|| m.sticker.as_ref().map(|s| format!("{} Sticker", s.emoji)))
             .or_else(|| m.poll.as_ref().map(|p| format!("Poll: {}", p.question)))
             .unwrap_or_default(),
@@ -3195,6 +3273,21 @@ pub(crate) fn data_row(
     })
 }
 /// Whether `row` is an event.
+/// Whether a stored message is a location request (D-0323).
+#[must_use]
+pub fn is_location_request(row: &MessageRow) -> bool {
+    matches!(
+        Content::decode(row.content.as_slice()).map(|c| c.body),
+        Ok(Some(Body::Data(DataMessage {
+            kind: Some(data_message::Kind::Message(schema::Message {
+                location_request: Some(_),
+                ..
+            })),
+            ..
+        })))
+    )
+}
+
 fn is_event(row: &MessageRow) -> bool {
     matches!(
         Content::decode(row.content.as_slice()).map(|c| c.body),

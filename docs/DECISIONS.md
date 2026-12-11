@@ -199,6 +199,78 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0323 — Asking for someone's location, and one live map for everyone sharing
+
+- Date: 2026-12-11
+- Status: accepted for the beta (owner, 2026-12-11: "implement request location … avatar
+  drawn … see both of us on the map how we move live like whatsapp … same for groups"); the
+  threat-model rows below are proposed, for the owner's approval
+- Decided by: owner (scope); agent (the design)
+- Context: D-0318 shipped live location, but no way to ask someone for theirs, a plain pin on
+  every map but the live one, and a live map that jumped from point to point. The owner wants
+  WhatsApp's behaviour, groups included.
+- Evidence (WhatsApp, December 2026): a location request is in Android beta 2.26.48.4
+  (WABetaInfo): a third choice in the location sheet beside live and current location; the
+  person asked sees a "Location request" bubble with a button to share and may ignore it.
+  Nothing is published on expiry, groups, or a declined state. Live location in a group shows
+  everyone sharing on one map, each with their photo; each share has its own length and Stop
+  ends only this device's. Pins move between updates rather than jumping.
+- Options considered:
+  - **The request:** a text message ("Where are you?": no answer in one tap, no answered
+    state); a new message kind with a typed answer (chosen). As its own `DataMessage` kind it
+    couldn't be quoted, starred or deleted like a message, so it is a `Message` part,
+    `location_request` (field 13), alone in its message.
+  - **The answer:** a new kind carrying a position (a second path for positions to be checked);
+    the existing place or live-location message naming the request (chosen: `LocationPin.answers`,
+    field 7, so an old client still shows the place); "won't share" as `LocationDecline` (kind
+    tag 24), with no position.
+  - **Expiry:** none (a month-old request answered by surprise); enforced by receivers (they
+    would drop real answers from slow devices); offered by the answering app for 24 hours from
+    `min(sent, stored)` (chosen: the answer is an ordinary message the person chose to send).
+  - **The map's motion:** jump to each update; glide over the update interval (lags the truth);
+    an eased 1.8 s glide to each new point (chosen), at once with reduced motion or past ~50 km.
+- Decision:
+  1. **Protocol** (PROTOCOL §5.4): `Message.location_request` asks the chat; it is invalid with
+     any other part and never forwarded. Answers are a `Message` whose `LocationPin.answers`
+     names the request (a place, or a live location) or a `LocationDecline`. An event's location
+     never has `answers`. Test vectors `location_request`, `location_request_answer_live` and
+     `location_decline`.
+  2. **Core** (`songbird_app_core`, schema 15): `location_replies` keeps each person's latest
+     answer by sent time (a decline included, so one delivered late doesn't hide a place sent
+     after it), dropped with its request, its answer or its chat. The card shows only answers in
+     the request's chat from someone other than its author. `songbird_session` adds
+     `request_location`, `answer_location_request` (seconds 0 for a place, else 900, 3,600 or
+     28,800 for live) and `decline_location_request`, which refuse the asker's own request,
+     another chat's, and one more than a day old; `MessageBody::LocationRequest` carries
+     `open_until_ms` and the answers.
+  3. **Apps:** "Request location" in the location sheet (1:1 and groups). The card says who
+     asked; for the others "Share live location" (15 minutes, 1 hour or 8 hours), "Send current
+     location" and "Decline", then their answer; for everyone each answer with its avatar (a
+     live one opens the live map on that person) and "This request has expired" after a day. The
+     desktop answers with its current location or declines; live location is the phone's, as
+     on WhatsApp.
+  4. **Avatars on every map:** a sent place, a live bubble and the live map draw the sender's
+     profile photo in a ring as the pin, initials when there is none.
+  5. **One live map** per chat: everyone sharing now, each pin gliding to its new point; a list
+     with "Updated 2 min ago · 43 min left · 1.2 km away"; a tap centres on that person and
+     follows them until the map is moved by hand; "Show everyone" and "Centre on me"; at the
+     bottom this device's share with "Stop sharing", or "Share live location" to join. One
+     share per person per chat, as WhatsApp: a new share (a live answer included) first ends
+     the one this device runs there, and the map keeps each person's latest-moved share when
+     two of their devices, or an old client, run more than one.
+  6. **Threat-model rows (proposed):** (a) a request, an answer and a decline are end-to-end
+     encrypted messages; the server sees only their timing and size, as any message's, so it
+     can't tell a request from a short text; (b) a person asked learns nothing they don't choose
+     to send: no position leaves the device until they press a button; (c) answers are
+     authenticated by their message's sender, so no one can answer, or decline, in another
+     person's name; a member can answer a request only in the request's own chat.
+- Consequences:
+  - A device without D-0323 drops a request as an empty message (the asker sees no answer from
+    it) and shows an answer as a plain place or live location. Acceptable in the beta, where
+    every app updates together.
+  - Nothing new runs on the server; tiles and search are unchanged (D-0318).
+  - Answers to a request deleted for everyone, or gone with a disappearing timer, go with it.
+
 ## D-0320 — CI green again for the native-app stack
 
 - Date: 2026-12-10

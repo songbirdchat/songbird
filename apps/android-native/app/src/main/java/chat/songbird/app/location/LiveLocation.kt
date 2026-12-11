@@ -66,6 +66,17 @@ object LiveLocation {
         return true
     }
 
+    /**
+     * Answers location request `request` (by `author`) in `chat` with a live location for
+     * `seconds` (D-0323), then follows it in the service. Answers whether it started.
+     */
+    suspend fun answer(c: Context, chat: ByteArray, author: ByteArray, request: ByteArray, lat: Double, lon: Double, accuracy: Float, seconds: UInt): Boolean {
+        val id = AppModel.ask { it.answerLocationRequest(chat, author, request, lat, lon, accuracy.toDouble(), seconds, "") } ?: return false
+        refresh()
+        if (here.any { it.id sameAs id }) LiveLocationService.start(c)
+        return true
+    }
+
     /** Stops one of this device's live locations (a bubble's Stop sharing). */
     fun stop(id: ByteArray) {
         AppModel.scope.launch {

@@ -102,6 +102,7 @@ impl Core {
     /// Starts sharing this device's location with `chat` for `seconds` (900, 3,600 or 28,800):
     /// a live location message at `(lat, lon)`. Answers its message ID; the app then hands each
     /// position fix to [`Self::live_location_moved`] until [`Self::live_shares_here`] is empty.
+    /// One share per chat (D-0323): one this device already runs in `chat` ends first.
     ///
     /// # Errors
     /// [`CoreError::Invalid`] for another length or a point off the map; the send's.
@@ -112,6 +113,19 @@ impl Core {
         lon: f64,
         accuracy_m: f64,
         seconds: u32,
+    ) -> Result<[u8; 16], CoreError> {
+        self.start_live(chat, lat, lon, accuracy_m, seconds, None)
+            .await
+    }
+
+    async fn start_live(
+        &self,
+        chat: [u8; 16],
+        lat: f64,
+        lon: f64,
+        accuracy_m: f64,
+        seconds: u32,
+        answers: Option<schema::MessageRef>,
     ) -> Result<[u8; 16], CoreError> {
         if !LIVE_DURATIONS_S.contains(&seconds) {
             return Err(CoreError::Invalid(
@@ -127,10 +141,16 @@ impl Core {
                 longitude_e7: crate::conversation::e7(lon),
                 live_s: seconds,
                 accuracy_m: accuracy(accuracy_m),
+                answers,
                 ..Default::default()
             }),
             ..Default::default()
         };
+        for old in self.live_shares_here().await? {
+            if old.chat == chat {
+                self.stop_live_location(old.id).await?;
+            }
+        }
         let s = self.session()?;
         let id = s
             .actor
@@ -148,6 +168,121 @@ impl Core {
         }
         self.shared().views.touch();
         Ok(id)
+    }
+
+    /// Asks the people in `chat` where they are (D-0323): a location request, which each can
+    /// answer with where they are, once or live, or decline, for 24 hours.
+    ///
+    /// # Errors
+    /// The send's.
+    pub async fn request_location(&self, chat: [u8; 16]) -> Result<[u8; 16], CoreError> {
+        let message = schema::Message {
+            location_request: Some(schema::LocationRequest {}),
+            ..Default::default()
+        };
+        self.send(chat, message, "Location request".into()).await
+    }
+
+    /// Answers location request `id` (by `author`) in `chat` with this device's position: once
+    /// (`seconds` 0, `name` the place's name from the map tiles), or live for 900, 3,600 or
+    /// 28,800 seconds. Answers the new message's id; for a live one, hand every fix to
+    /// [`Self::live_location_moved`] after.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] when it isn't a request in that chat from someone else, it's past
+    /// its 24 hours, or for a point off the map; the send's.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the request and the answer's fields"
+    )]
+    pub async fn answer_location_request(
+        &self,
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+        lat: f64,
+        lon: f64,
+        accuracy_m: f64,
+        seconds: u32,
+        name: String,
+    ) -> Result<[u8; 16], CoreError> {
+        self.open_request(chat, author, id).await?;
+        let answers = Some(schema::MessageRef {
+            author: author.to_vec(),
+            message_id: id.to_vec(),
+        });
+        if seconds > 0 {
+            return self
+                .start_live(chat, lat, lon, accuracy_m, seconds, answers)
+                .await;
+        }
+        if !on_earth(lat, lon) {
+            return Err(CoreError::Invalid("that place isn't on the map"));
+        }
+        let message = schema::Message {
+            location: Some(schema::LocationPin {
+                latitude_e7: crate::conversation::e7(lat),
+                longitude_e7: crate::conversation::e7(lon),
+                name: name.trim().chars().take(200).collect(),
+                accuracy_m: accuracy(accuracy_m),
+                answers,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        self.send(chat, message, "Location".into()).await
+    }
+
+    /// Declines location request `id` (by `author`) in `chat`: everyone in the chat sees it.
+    ///
+    /// # Errors
+    /// As [`Self::answer_location_request`]; the send's.
+    pub async fn decline_location_request(
+        &self,
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+    ) -> Result<(), CoreError> {
+        self.open_request(chat, author, id).await?;
+        let s = self.session()?;
+        s.actor
+            .run(move |m| Box::pin(async move { m.decline_location(&chat, &author, &id).await }))
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
+    /// Checks that `(author, id)` is a location request in `chat` this account may still answer.
+    async fn open_request(
+        &self,
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+    ) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let (row, me) = s
+            .actor
+            .with(move |m| {
+                Ok::<_, songbird_app_core::Error>((
+                    m.store.message(&author, &id)?,
+                    m.local().account,
+                ))
+            })
+            .await??;
+        let row = row
+            .filter(|r| r.chat == chat && songbird_app_core::messenger::is_location_request(r))
+            .ok_or(CoreError::Invalid(
+                "that location request isn't in this chat",
+            ))?;
+        if row.author == me {
+            return Err(CoreError::Invalid("you asked for this location yourself"));
+        }
+        if crate::chats::now_ms() >= crate::conversation::request_open_until(&row) {
+            return Err(CoreError::Invalid(
+                "this location request is more than a day old",
+            ));
+        }
+        Ok(())
     }
 
     /// A new position of this device: sent to each of its running shares that is due one.
@@ -263,7 +398,8 @@ impl Core {
     }
 
     /// Everyone sharing their live location in `chat` now, this account included, most
-    /// recently moved first (the group map's people).
+    /// recently moved first (the group map's people): one each, their latest-moved share, when
+    /// two of someone's devices (or an old client) run more than one.
     ///
     /// # Errors
     /// No session.
@@ -277,8 +413,14 @@ impl Core {
                 Ok::<_, songbird_app_core::Error>((rows, here))
             })
             .await??;
+        let mut seen = Vec::new();
         Ok(rows
             .iter()
+            .filter(|r| {
+                let first = !seen.contains(&r.author);
+                seen.push(r.author);
+                first
+            })
             .map(|r| share(r, here.contains(&r.id)))
             .collect())
     }

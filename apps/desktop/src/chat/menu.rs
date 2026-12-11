@@ -62,11 +62,14 @@ pub(super) fn copy_text(message: &MessageItem) -> String {
 }
 
 /// Whether `message` can be forwarded: not a view-once photo or video, nor a live location
-/// (it moves only in its own chat, as WhatsApp has it).
+/// (it moves only in its own chat, as WhatsApp has it), nor a location request (it asks its
+/// own chat, D-0323).
 fn forwardable(message: &MessageItem) -> bool {
     !matches!(
         message.body,
-        MessageBody::ViewOnce { .. } | MessageBody::Location { live: Some(_), .. }
+        MessageBody::ViewOnce { .. }
+            | MessageBody::Location { live: Some(_), .. }
+            | MessageBody::LocationRequest { .. }
     )
 }
 

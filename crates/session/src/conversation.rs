@@ -59,6 +59,28 @@ pub struct LiveState {
     pub running: bool,
 }
 
+/// How someone answered a location request (D-0323).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationAnswer {
+    /// Sent where they are, once.
+    Place,
+    /// Shared their live location.
+    Live,
+    /// Won't share.
+    Declined,
+}
+
+/// One person's answer to a location request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocationReply {
+    /// Who answered.
+    pub who: [u8; 16],
+    /// How.
+    pub answer: LocationAnswer,
+    /// The message that carried it (their place or live location); `None` for a decline.
+    pub reply: Option<[u8; 16]>,
+}
+
 /// What a message is, as the screens show it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MessageBody {
@@ -163,6 +185,13 @@ pub enum MessageBody {
         lon: f64,
         /// A live location's state; `None` for a place.
         live: Option<LiveState>,
+    },
+    /// Asks the chat where they are (D-0323).
+    LocationRequest {
+        /// Until when it can be answered (this device's clock).
+        open_until_ms: u64,
+        /// Each person's answer so far, first answered first.
+        replies: Vec<LocationReply>,
     },
     /// A sticker.
     Sticker {
@@ -301,6 +330,14 @@ fn degrees(e7: i32) -> f64 {
     f64::from(e7) / 1e7
 }
 
+/// Until when a location request can be answered: 24 hours from when it was sent, never past
+/// that from when it arrived here (D-0323).
+pub(crate) fn request_open_until(row: &MessageRow) -> u64 {
+    row.sent_ms
+        .min(row.stored_ms)
+        .saturating_add(songbird_content::validate::LOCATION_REQUEST_WINDOW_MS)
+}
+
 /// A stored message's body (`body_of` in the NSH app). `opened`: a view-once was shown here.
 #[must_use]
 #[allow(
@@ -367,6 +404,12 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
                 size: p.size,
                 mime: p.content_type,
             }
+        };
+    }
+    if message_in(&row.content).is_some_and(|m| m.location_request.is_some()) {
+        return MessageBody::LocationRequest {
+            open_until_ms: request_open_until(row),
+            replies: Vec::new(),
         };
     }
     if let Some(p) = poll_in(&row.content) {
@@ -491,6 +534,7 @@ pub fn preview(body: &MessageBody) -> String {
         MessageBody::Contact { name, .. } => format!("Contact: {name}"),
         MessageBody::Location { live: Some(_), .. } => "Live location".into(),
         MessageBody::Location { label, .. } => format!("Location · {label}"),
+        MessageBody::LocationRequest { .. } => "Location request".into(),
         MessageBody::Sticker { emoji, .. } => format!("{emoji} Sticker"),
         MessageBody::ViewOnce { photo: true, .. } => "View once photo".into(),
         MessageBody::ViewOnce { photo: false, .. } => "View once video".into(),
@@ -574,6 +618,34 @@ fn tally_rsvps(
     Ok(())
 }
 
+/// A location request's answers as this device has them now (D-0323): only from someone
+/// other than its author, in its own chat.
+fn replies_now(
+    m: &Messenger,
+    row: &MessageRow,
+    body: &mut MessageBody,
+) -> songbird_app_core::Result<()> {
+    use songbird_app_core::store::LocationAnswer as A;
+    if let MessageBody::LocationRequest { replies, .. } = body {
+        *replies = m
+            .store
+            .location_replies(&row.author, &row.id)?
+            .into_iter()
+            .filter(|r| r.chat == row.chat && r.responder != row.author)
+            .map(|r| LocationReply {
+                who: r.responder,
+                answer: match r.answer {
+                    A::Place => LocationAnswer::Place,
+                    A::Live => LocationAnswer::Live,
+                    A::Declined => LocationAnswer::Declined,
+                },
+                reply: r.reply,
+            })
+            .collect();
+    }
+    Ok(())
+}
+
 /// A live location's position and state as this device has them now (D-0318).
 fn live_now(
     m: &Messenger,
@@ -637,6 +709,7 @@ pub(crate) fn items(
         }
         tally_rsvps(m, &row, me, &mut body)?;
         live_now(m, &row, &mut body)?;
+        replies_now(m, &row, &mut body)?;
         let reply_to = quote_in(&row.content).map(|(author, id)| QuoteItem {
             author,
             id,
@@ -856,7 +929,7 @@ impl Core {
     }
 
     /// Sends `message` to `chat` (1:1 or group), shown as `preview` in lists.
-    async fn send(
+    pub(crate) async fn send(
         &self,
         chat: [u8; 16],
         message: schema::Message,
@@ -1387,6 +1460,16 @@ impl Core {
             .ok_or(CoreError::Invalid("that message can't be forwarded"))?;
         if message.view_once {
             return Err(CoreError::Invalid("a view once message can't be forwarded"));
+        }
+        // A request asks this chat, and a live location moves only in its own (D-0323).
+        if message.location_request.is_some() {
+            return Err(CoreError::Invalid("a location request can't be forwarded"));
+        }
+        if let Some(l) = &mut message.location {
+            if l.live_s > 0 {
+                return Err(CoreError::Invalid("a live location can't be forwarded"));
+            }
+            l.answers = None;
         }
         message.quote = None;
         message.album = None;

@@ -109,6 +109,7 @@ mod locate;
 mod map;
 mod packs;
 mod picker;
+mod request;
 mod sound;
 mod store;
 mod text;

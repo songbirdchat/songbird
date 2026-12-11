@@ -115,6 +115,10 @@ pub fn body(
         | MessageBody::Event { .. }
         | MessageBody::Contact { .. }
         | MessageBody::Location { .. } => super::cards::card(chat, message, ink, l, cx),
+        MessageBody::LocationRequest {
+            open_until_ms,
+            replies,
+        } => super::request::card(chat, message, *open_until_ms, replies, ink, l, cx),
     })
 }
 

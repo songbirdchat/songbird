@@ -200,6 +200,64 @@
       "type": "Content"
     },
     {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b13452160a109999999999999999999999999999999952026a00",
+      "message": {
+        "data": {
+          "groupId": "mZmZmZmZmZmZmZmZmZmZmQ==",
+          "message": {
+            "locationRequest": {}
+          }
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "location_request",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b134523b5239323708c0f7d7a70310d0b3f7f80128840730143a240a1022222222222222222222222222222222121033333333333333333333333333333333",
+      "message": {
+        "data": {
+          "message": {
+            "location": {
+              "accuracyM": 20,
+              "answers": {
+                "author": "IiIiIiIiIiIiIiIiIiIiIg==",
+                "messageId": "MzMzMzMzMzMzMzMzMzMzMw=="
+              },
+              "latitudeE7": 444268000,
+              "liveS": 900,
+              "longitudeE7": 261025000
+            }
+          }
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "location_request_answer_live",
+      "type": "Content"
+    },
+    {
+      "hex": "08011a10010101010101010101010101010101012080a0f1c2b1345229c201260a240a1022222222222222222222222222222222121033333333333333333333333333333333",
+      "message": {
+        "data": {
+          "locationDecline": {
+            "request": {
+              "author": "IiIiIiIiIiIiIiIiIiIiIg==",
+              "messageId": "MzMzMzMzMzMzMzMzMzMzMw=="
+            }
+          }
+        },
+        "messageId": "AQEBAQEBAQEBAQEBAQEBAQ==",
+        "sentAtMs": "1800000000000",
+        "version": 1
+      },
+      "name": "location_decline",
+      "type": "Content"
+    },
+    {
       "hex": "08011a10010101010101010101010101010101012080a0f1c2b13452235221421f0a064c756e63683f120550697a7a6112055375736869120553616c61641801",
       "message": {
         "data": {

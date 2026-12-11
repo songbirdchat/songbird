@@ -915,7 +915,8 @@ impl Conversation {
             | Received::Edited { author, id, .. }
             | Received::Deleted { author, id }
             | Received::PollChanged { author, id }
-            | Received::LiveLocation { author, id, .. } => {
+            | Received::LiveLocation { author, id, .. }
+            | Received::LocationDeclined { author, id, .. } => {
                 self.refresh_one((*author, *id), cx);
                 if self.paged {
                     self.read_latest(cx);

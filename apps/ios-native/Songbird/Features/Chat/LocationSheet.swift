@@ -188,6 +188,7 @@ struct LocationPicker: View {
             SBRow("Send your current location", icon: .mapPin, subtitle: currentSubtitle) {
                 if denied { openSettings() } else if let fix { sendCurrent(fix) } else { Task { await locate() } }
             }
+            SBRow("Request location", icon: .placeNavigation, subtitle: requestSubtitle) { requestLocation() }
             if moved, zoom >= 10 {
                 SBRow("Send this location", icon: .mapPin, subtitle: pinnedName.isEmpty ? coordinates(center) : pinnedName) {
                     send(name: pinnedName, address: "", at: center)
@@ -219,6 +220,11 @@ struct LocationPicker: View {
             .sbFont(.caption)
             .foregroundStyle(sb.mutedFg)
             .padding(.vertical, 16)
+    }
+
+    private var requestSubtitle: String {
+        let group = model.chats.first { $0.id == chatId }.map { $0.kind != .direct } ?? false
+        return group ? "Ask everyone here to share where they are" : "Ask \(model.name(of: chatId)) to share where they are"
     }
 
     private var currentSubtitle: String {
@@ -322,6 +328,13 @@ struct LocationPicker: View {
         }
     }
 
+    /// Asks the chat where they are (D-0323): a card each person answers in one tap.
+    private func requestLocation() {
+        let id = chatId
+        done()
+        Task { await AppModel.shared.run { _ = try await $0.requestLocation(chat: id) } }
+    }
+
     private func startLive(_ seconds: UInt32) {
         guard let fix else { return }
         let id = chatId
@@ -389,6 +402,8 @@ struct LiveLocationCard: View {
     let running: Bool
     let ink: Color
     @State private var open = false
+    @State private var glides = Glides()
+    @State private var settled = 0
     @Environment(\.sb) private var sb
 
     private var model: AppModel { AppModel.shared }
@@ -397,13 +412,16 @@ struct LiveLocationCard: View {
         TimelineView(.periodic(from: .now, by: 30)) { _ in
             let live = running && endsMs > Times.nowMs
             let here = LiveLocationService.shared.shares.contains { $0.id == m.id }
-            let at = GeoPoint(lat: lat, lon: lon)
             VStack(alignment: .leading, spacing: 8) {
                 Button { open = true } label: {
-                    SongbirdMap(center: .constant(at), zoom: .constant(15), interactive: false, marks: [mark(at, ended: !live)])
-                        .grayscale(live ? 0 : 0.9)
-                        .frame(width: 240, height: 140)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    let _ = settled
+                    TimelineView(.animation(minimumInterval: 1 / 30, paused: !glides.moving(.now))) { t in
+                        let at = glides.position("live", t.date) ?? GeoPoint(lat: lat, lon: lon)
+                        SongbirdMap(center: .constant(at), zoom: .constant(15), interactive: false, marks: [mark(at, ended: !live)])
+                    }
+                    .grayscale(live ? 0 : 0.9)
+                    .frame(width: 240, height: 140)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(PressDim())
                 .accessibilityElement(children: .ignore)
@@ -412,7 +430,7 @@ struct LiveLocationCard: View {
                 .accessibilityHint("Opens the live map")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(live ? "Live location" : "Live location ended").sbFont(.small, .medium).foregroundStyle(ink)
-                    Text(live ? "Until \(Times.clock(endsMs)) · updated \(agoText(updatedMs))" : "Last updated \(Times.clock(updatedMs))")
+                    Text(live ? "\(leftText(endsMs, capital: true)) · updated \(agoText(updatedMs))" : "Last updated \(Times.clock(updatedMs))")
                         .sbFont(.caption)
                         .foregroundStyle(ink.opacity(0.7))
                 }
@@ -426,6 +444,17 @@ struct LiveLocationCard: View {
         .fullScreenCover(isPresented: $open) {
             LiveMapScreen(chatId: m.chat, focus: m.author, fallback: GeoPoint(lat: lat, lon: lon))
         }
+        .task(id: GeoKey(lat: lat, lon: lon)) {
+            glides.aim("live", at: GeoPoint(lat: lat, lon: lon))
+            guard glides.moving(.now) else { return }
+            try? await Task.sleep(for: .seconds(Glides.seconds + 0.1))
+            settled &+= 1
+        }
+    }
+
+    private struct GeoKey: Equatable {
+        let lat: Double
+        let lon: Double
     }
 
     private var name: String { m.mine ? "you" : model.name(of: m.author) }
@@ -437,9 +466,12 @@ struct LiveLocationCard: View {
     }
 }
 
-/// Everyone sharing their live location in a chat, on one map (a group shows each member who
-/// shares): their photos where they are, a list under it with when each last moved, until
-/// when, and how far from here; a tap centres on them. Shares that end leave the map.
+/// Everyone sharing their live location in a chat, on one map (D-0318, D-0323), as WhatsApp's:
+/// each person's photo (or initials) where they are, gliding as they move; a list under it with
+/// when each last moved, how long their share has left and how far from here; a tap centres on
+/// them and follows them until the map is moved by hand. "Show everyone" fits them all, "Centre
+/// on me" finds this device. At the bottom, this device's own share with Stop sharing, or Share
+/// live location to join. Shares that end leave the map.
 struct LiveMapScreen: View {
     let chatId: Data
     let focus: Data?
@@ -450,6 +482,12 @@ struct LiveMapScreen: View {
     @State private var size = CGSize(width: 390, height: 500)
     @State private var placed = false
     @State private var fix: CLLocation?
+    @State private var glides = Glides()
+    /// Bumps when a glide ends, so the map stops redrawing every frame.
+    @State private var settled = 0
+    /// The person the map follows (a tapped row, or who it opened on), until it's moved by hand.
+    @State private var following: Data?
+    @State private var askingLive = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sb) private var sb
 
@@ -458,31 +496,52 @@ struct LiveMapScreen: View {
         self.focus = focus
         self.fallback = fallback
         _center = State(initialValue: fallback)
+        _following = State(initialValue: focus)
     }
 
     private var model: AppModel { AppModel.shared }
+    private var mine: LiveShare? { shares.first { $0.here } ?? LiveLocationService.shared.share(in: chatId) }
+
+    /// Changes whenever a live location in the open chat moves or ends, without waiting for the
+    /// poll.
+    private var liveStamp: UInt64 {
+        model.conversation.messages.reduce(UInt64(model.conversation.messages.count)) { sum, m in
+            if case .location(_, _, _, _, let secs, let ends, let updated, _, _) = m.body, secs > 0 { return sum &+ ends &+ updated }
+            return sum
+        }
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ZStack(alignment: .bottomLeading) {
-                    SongbirdMap(center: $center, zoom: $zoom, interactive: true, marks: marks)
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-                    if shares.count > 1 {
-                        IconButton(.users, "Show everyone", filled: true) { fitAll() }
-                            .padding(10)
+                ZStack(alignment: .topLeading) {
+                    let _ = settled
+                    TimelineView(.animation(minimumInterval: 1 / 30, paused: !glides.moving(.now))) { t in
+                        SongbirdMap(center: centre(at: t.date), zoom: $zoom, interactive: true, marks: marks(at: t.date),
+                                    onPan: { following = nil })
                     }
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+                    VStack(spacing: 8) {
+                        if shares.count > 1 {
+                            IconButton(.users, "Show everyone", filled: true) { following = nil; fitAll() }
+                        }
+                        if fix != nil || mine != nil {
+                            IconButton(.placeNavigation, "Centre on me", filled: true) { centreOnMe() }
+                        }
+                    }
+                    .padding(10)
                 }
                 list
+                bottom
             }
             .background(sb.bg.ignoresSafeArea())
             .navigationTitle("Live location")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .task(id: model.conversation.messages.count) { await load() }
+        .task(id: liveStamp) { await load() }
         .task {
-            // Who moved, and shares ending, without a message to say so.
+            // Who moved in another chat's screen, and shares ending, without a message to say so.
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 await load()
@@ -495,15 +554,31 @@ struct LiveMapScreen: View {
                 fix = CLLocation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon), altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: -1, timestamp: Date())
             }
         }
+        .confirmationDialog("Share live location", isPresented: $askingLive, titleVisibility: .visible) {
+            Button("For 15 minutes") { startLive(900) }
+            Button("For 1 hour") { startLive(3_600) }
+            Button("For 8 hours") { startLive(28_800) }
+        } message: {
+            Text("Only people in this chat see where you are, end-to-end encrypted. Updates stop at the end, or when you stop them.")
+        }
     }
 
-    private var marks: [MapMark] {
+    /// The map's centre: on the person it follows, where they show now; else where it was left.
+    private func centre(at now: Date) -> Binding<GeoPoint> {
+        let followed = following.flatMap { who in shares.first { $0.author == who } }
+            .flatMap { glides.position($0.id.base64EncodedString(), now) }
+        return Binding(get: { followed ?? center }, set: { center = $0; following = nil })
+    }
+
+    private func marks(at now: Date) -> [MapMark] {
         var all: [MapMark] = []
         if let fix, !shares.contains(where: { $0.here }) {
             all.append(MapMark(id: "you", at: GeoPoint(lat: fix.coordinate.latitude, lon: fix.coordinate.longitude), accuracyM: fix.horizontalAccuracy, kind: .you))
         }
-        for s in shares {
-            all.append(MapMark(id: s.id.base64EncodedString(), at: GeoPoint(lat: s.lat, lon: s.lon), accuracyM: Double(s.accuracyM),
+        // The followed person last, so they're drawn on top.
+        for s in shares.sorted(by: { a, _ in a.author != following }) {
+            let key = s.id.base64EncodedString()
+            all.append(MapMark(id: key, at: glides.position(key, now) ?? GeoPoint(lat: s.lat, lon: s.lon), accuracyM: Double(s.accuracyM),
                                kind: .person(name: name(s), account: s.author, photo: photo(s), ended: false)))
         }
         return all
@@ -522,14 +597,13 @@ struct LiveMapScreen: View {
                     }
                     ForEach(shares, id: \.id) { s in
                         SBRow(title: s.author == model.me ? "You" : name(s), subtitle: detail(s), action: {
-                            center = GeoPoint(lat: s.lat, lon: s.lon)
+                            following = s.author
                             zoom = max(zoom, 16)
                         }, leading: {
                             Avatar(name: name(s), id: s.author, size: 40, photo: photo(s))
                         }, trailing: {
-                            if s.here {
-                                Button("Stop") { Task { await LiveLocationService.shared.stop(s.id); await load() } }
-                                    .buttonStyle(.sb(.secondary, .small))
+                            if following == s.author {
+                                Glyph(.placeNavigation, size: 16).foregroundStyle(sb.primary).accessibilityLabel("Following")
                             }
                         })
                     }
@@ -541,6 +615,30 @@ struct LiveMapScreen: View {
         }
     }
 
+    /// This device's own share and its Stop, or a way to join the people sharing.
+    @ViewBuilder private var bottom: some View {
+        VStack(spacing: 0) {
+            Divider()
+            if let mine {
+                Button("Stop sharing") { Task { await LiveLocationService.shared.stop(mine.id); await load() } }
+                    .buttonStyle(.sb(.destructive, .large))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            } else {
+                Button("Share live location") {
+                    if LiveLocationService.shared.denied {
+                        toast("Songbird isn't allowed to use your location.", action: "Settings") { openSettings() }
+                    } else {
+                        Task { await locateThenAsk() }
+                    }
+                }
+                .buttonStyle(.sb(.primary, .large))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+        }
+    }
+
     private func name(_ s: LiveShare) -> String {
         s.author == model.me ? (model.profile.name.isEmpty ? "You" : model.profile.name) : model.name(of: s.author)
     }
@@ -548,7 +646,7 @@ struct LiveMapScreen: View {
     private func photo(_ s: LiveShare) -> UIImage? { s.author == model.me ? model.myPhoto : model.photo(of: s.author) }
 
     private func detail(_ s: LiveShare) -> String {
-        var parts = ["Updated \(agoText(s.updatedMs))", "until \(Times.clock(s.endsMs))"]
+        var parts = ["Updated \(agoText(s.updatedMs))", leftText(s.endsMs)]
         if let fix, !s.here {
             parts.append(distanceText(CLLocation(latitude: s.lat, longitude: s.lon).distance(from: fix)))
         }
@@ -557,12 +655,23 @@ struct LiveMapScreen: View {
 
     private func load() async {
         guard let core = model.core else { return }
-        shares = (try? await core.liveSharesIn(chat: chatId)) ?? []
-        guard !placed, !shares.isEmpty else { return }
+        let now = (try? await core.liveSharesIn(chat: chatId)) ?? []
+        for s in now { glides.aim(s.id.base64EncodedString(), at: GeoPoint(lat: s.lat, lon: s.lon)) }
+        glides.keep(Set(now.map { $0.id.base64EncodedString() }))
+        shares = now
+        if glides.moving(.now) {
+            Task {
+                try? await Task.sleep(for: .seconds(Glides.seconds + 0.1))
+                settled &+= 1
+            }
+        }
+        if let following, !now.contains(where: { $0.author == following }) { self.following = nil }
+        guard !placed, !now.isEmpty else { return }
         placed = true
-        if let focus, let s = shares.first(where: { $0.author == focus }) {
+        if let focus, let s = now.first(where: { $0.author == focus }) {
             center = GeoPoint(lat: s.lat, lon: s.lon)
         } else {
+            following = nil
             fitAll()
         }
     }
@@ -578,6 +687,54 @@ struct LiveMapScreen: View {
         let fit = log2(Double(min(size.width, size.height)) * 0.7 / span)
         zoom = min(max(fit.rounded(.down), 2), 17)
     }
+
+    private func centreOnMe() {
+        if let mine {
+            following = mine.author
+        } else if let fix {
+            following = nil
+            center = GeoPoint(lat: fix.coordinate.latitude, lon: fix.coordinate.longitude)
+        }
+        zoom = max(zoom, 16)
+    }
+
+    private func locateThenAsk() async {
+        if fix == nil || LiveLocationService.shared.fix == nil {
+            switch await LocationFinder(accuracy: kCLLocationAccuracyNearestTenMeters).locate() {
+            case .found(let lat, let lon, let accuracy):
+                fix = CLLocation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon), altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: -1, timestamp: Date())
+            case .denied:
+                toast("Songbird isn't allowed to use your location.", action: "Settings") { openSettings() }
+                return
+            default:
+                toast("Your location isn't available right now. Try again.")
+                return
+            }
+        }
+        askingLive = true
+    }
+
+    private func startLive(_ seconds: UInt32) {
+        guard let fix else { return }
+        let id = chatId
+        Task {
+            if await LiveLocationService.shared.start(chat: id, at: fix, seconds: seconds) == false {
+                toast("Live location couldn't start. Try again.")
+            }
+            await load()
+        }
+    }
+}
+
+/// "12 min left", "1 h 20 min left", "8 h left".
+func leftText(_ endsMs: UInt64, capital: Bool = false) -> String {
+    let mins = endsMs > Times.nowMs ? (endsMs - Times.nowMs + 59_999) / 60_000 : 0
+    let text = switch mins {
+    case ..<1: "ending"
+    case ..<60: "\(mins) min left"
+    default: mins % 60 == 0 ? "\(mins / 60) h left" : "\(mins / 60) h \(mins % 60) min left"
+    }
+    return capital ? text.prefix(1).uppercased() + text.dropFirst() : text
 }
 
 /// Over a chat this device shares its location with: until when, and a way to stop.

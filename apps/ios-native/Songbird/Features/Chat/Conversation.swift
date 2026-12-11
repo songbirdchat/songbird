@@ -529,6 +529,15 @@ extension MessageEntry {
     }
 
     var isText: Bool { if case .text = body { true } else { false } }
+
+    /// A location request asks its own chat, and a live location moves only there (D-0323).
+    var forwardable: Bool {
+        switch body {
+        case .locationRequest: false
+        case .location(_, _, _, _, let liveSeconds, _, _, _, _): liveSeconds == 0
+        default: true
+        }
+    }
 }
 
 /// What a message's menu does.
@@ -807,7 +816,9 @@ struct MessageMenu: View {
         if !m.copyText.isEmpty {
             Button { onAction(.copy) } label: { Label("Copy", image: Icon.copy.rawValue) }
         }
-        Button { onAction(.forward) } label: { Label("Forward", image: Icon.forward.rawValue) }
+        if m.forwardable {
+            Button { onAction(.forward) } label: { Label("Forward", image: Icon.forward.rawValue) }
+        }
         Button { onAction(.star) } label: { Label(m.starred ? "Unstar" : "Star", image: Icon.star.rawValue) }
         if m.pinned {
             Button { onAction(.pin(0)) } label: { Label("Unpin", image: Icon.pin.rawValue) }

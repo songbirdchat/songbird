@@ -1508,7 +1508,7 @@ impl<N: Net> Messenger<N> {
                     return Ok(Received::Nothing);
                 }
                 if !matches!(data.kind, Some(data_message::Kind::GroupUpdate(_)))
-                    && let Some(r) = self.apply_event(&gid, account, data)?
+                    && let Some(r) = self.apply_event(&gid, account, data, content.sent_at_ms)?
                 {
                     return Ok(r);
                 }

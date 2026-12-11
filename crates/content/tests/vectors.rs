@@ -19,12 +19,12 @@ use songbird_content::schema::{
     AttachmentPointer, BlockListSync, CallAnswer, CallEvent, CallHangup, CallHistorySync,
     CallLinkGrant, CallLive, CallMessage, CallOffer, CallSenderKey, ChatPolicy, ChatRef, ChatState,
     ChatStateSync, ContactCard, Content, DataMessage, Delete, DeviceNameSync, Edit, EventCreate,
-    GroupUpdate, LinkPreview, LiveLocation, LocationPin, Message, MessageRef, Nudge, Pin,
-    Plaintext, PollClose, PollCreate, PollVote, Quote, ReadMark, ReadSync, ReceiptMessage,
-    RequestResponse, Rsvp, SentTranscript, SettingsSync, Span, StarredSync, StickerRef,
-    SyncMessage, Text, TimerChange, TypingMessage, VoteHead, call_event, call_hangup, call_message,
-    content::Body, data_message::Kind, group_update, receipt_message, request_response, rsvp, span,
-    sync_message,
+    GroupUpdate, LinkPreview, LiveLocation, LocationDecline, LocationPin, LocationRequest, Message,
+    MessageRef, Nudge, Pin, Plaintext, PollClose, PollCreate, PollVote, Quote, ReadMark, ReadSync,
+    ReceiptMessage, RequestResponse, Rsvp, SentTranscript, SettingsSync, Span, StarredSync,
+    StickerRef, SyncMessage, Text, TimerChange, TypingMessage, VoteHead, call_event, call_hangup,
+    call_message, content::Body, data_message::Kind, group_update, receipt_message,
+    request_response, rsvp, span, sync_message,
 };
 
 fn b(byte: u8, n: usize) -> Vec<u8> {
@@ -270,6 +270,37 @@ fn vectors() -> Vec<(&'static str, Content)> {
                 accuracy_m: 0,
                 counter: 5,
                 stop: true,
+            })),
+        ),
+        (
+            "location_request",
+            data_in(
+                Kind::Message(Message {
+                    location_request: Some(LocationRequest {}),
+                    ..Message::default()
+                }),
+                b(0x99, 16),
+                0,
+            ),
+        ),
+        (
+            "location_request_answer_live",
+            data(Kind::Message(Message {
+                location: Some(LocationPin {
+                    latitude_e7: 444_268_000,
+                    longitude_e7: 261_025_000,
+                    live_s: 900,
+                    accuracy_m: 20,
+                    answers: Some(r(0x22, 0x33)),
+                    ..LocationPin::default()
+                }),
+                ..Message::default()
+            })),
+        ),
+        (
+            "location_decline",
+            data(Kind::LocationDecline(LocationDecline {
+                request: Some(r(0x22, 0x33)),
             })),
         ),
         (

@@ -133,6 +133,7 @@ message DataMessage {
     GroupUpdate group_update = 21;
     ChatPolicy chat_policy = 22;
     LiveLocation live_location = 23;
+    LocationDecline location_decline = 24;
   }
 }
 
@@ -150,6 +151,7 @@ message Message {
   bool view_once = 10;                        // attachments are shown once, then deleted
   repeated LinkPreview previews = 11;         // at most 4
   Album album = 12;                           // photos and videos sent together (§5.4)
+  LocationRequest location_request = 13;      // asks the chat where they are; alone (§5.4)
 }
 
 // One of the photos and videos sent together, each its own message (D-0186): the receiver
@@ -231,6 +233,18 @@ message LocationPin {
   string address = 4;      // at most 1,024 bytes
   uint32 live_s = 5;       // 0 a place; else a live location shared for 900, 3,600 or 28,800 s
   uint32 accuracy_m = 6;   // 0 unknown; at most 100,000
+  MessageRef answers = 7;  // the location request this answers (D-0323); never in an event
+}
+
+// Asks the people in the chat where they are (PROTOCOL §5.4, D-0323). Each answers with a
+// LocationPin naming it in `answers` (a place or a live location) or a LocationDecline, within
+// 24 hours of the request. It has no fields: the request is the whole message.
+message LocationRequest {}
+
+// The person asked won't share where they are (D-0323): only from someone other than the
+// request's author, in its chat, within 24 hours of it.
+message LocationDecline {
+  MessageRef request = 1; // the LocationRequest message
 }
 
 // A live location's next position, or its end (PROTOCOL §5.4, D-0318): only from the author of

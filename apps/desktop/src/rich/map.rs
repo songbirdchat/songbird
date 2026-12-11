@@ -491,11 +491,6 @@ fn pin_mark(x: f32, y: f32, l: Look) -> gpui_kit::Div {
         .child(div().w(px(3.)).h(px(7.)).rounded_full().bg(c(l.p.primary)))
 }
 
-/// A place's still map (MSG-37): zoom 15, its pin at the centre.
-pub fn still(place: Geo, w: f32, h: f32, l: Look, cx: &mut App) -> gpui_kit::Div {
-    map(place, 15., w, h, Some(place), false, l, cx)
-}
-
 /// What the map's keys and wheel do to a centre and a zoom; answers whether it took the key.
 fn key_moves(key: &str, center: &mut Geo, zoom: &mut f64) -> bool {
     const STEP: f64 = 64.;

@@ -83,8 +83,8 @@ pub use crate::codes::{Scanned as ScannedCode, parse as parse_code, safety_code,
 pub use crate::contacts::{DEFAULT_GROUPS, Safety, SavedContact};
 pub use crate::contacts::{MAX_NAME_CHARS as MAX_CONTACT_NAME_CHARS, MAX_NOTES_CHARS};
 pub use crate::conversation::{
-    AlbumPlace, Conversation, LinkCard, LiveState, MessageBody, MessageItem, PollOption, QuoteItem,
-    ReactionItem, Rsvp, preview,
+    AlbumPlace, Conversation, LinkCard, LiveState, LocationAnswer, LocationReply, MessageBody,
+    MessageItem, PollOption, QuoteItem, ReactionItem, Rsvp, preview,
 };
 pub use crate::conversation::{MAX_OPTIONS, MAX_PAGE, MAX_QUESTION_CHARS, MAX_TEXT_CHARS};
 pub use crate::core::{
