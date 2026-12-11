@@ -25,6 +25,7 @@ uid of its own (`billing_uid`).
 | Symptom | Likely cause | Action |
 | --- | --- | --- |
 | Token requests answer 503 `provider` | Apple, Google or Mollie unreachable | Check the provider's status page. Nothing to do: apps retry, plans in force keep working until their month's end and grace |
+| The app says the server "doesn't take App Store payments yet" (404 `apple`) | No `[billing.apple]` in billing's configuration | Configure it (the test server's `setup.sh` does, D-0321); the app keeps the purchase unfinished and hands it over again at its next start |
 | Every Apple request is 403 `proof` | The pinned root, the bundle ID or the environment in `[billing.apple]` | Check `root_ca` (Apple Root CA - G3; billing refuses to start in production with another), `bundle_id`, `environment` |
 | Apple notifications answer 400 | Sandbox notifications sent to production (or the reverse), or another app's | Check the URLs registered in App Store Connect for each environment |
 | Google notifications answer 401 | The Pub/Sub push subscription's audience or service account differs from `push_audience` / `push_email` | Fix the subscription or the configuration; Pub/Sub retries |
@@ -48,6 +49,47 @@ redeemable for its month and the one before), then drop the old ID from both.
   `push_email`, the audience `push_audience`).
 - Mollie: a test-mode API key for the sandbox, then a live key; the webhook URL is per request.
 - Counsel: VAT records for direct sales (Mollie): Songbird is the merchant of record.
+
+## Buying in TestFlight against the test server (D-0321)
+
+TestFlight builds buy in Apple's sandbox: each tester uses their own Apple Account, nothing is
+charged, and TestFlight renews a subscription about once a day, up to six times, whatever its
+period. There is no mock anywhere: the app asks the real App Store, billing checks Apple's
+real signature. What has to exist, in order (the owner's, in App Store Connect; an agent never
+accepts agreements or creates accounts):
+
+1. **Agreements, Tax, and Banking → Paid Apps**: accepted by the Account Holder, with a bank
+   account and the tax forms, until its status is **Active**. Until then StoreKit returns no
+   products, even in the sandbox, and the app says the test build "found no plans in App Store
+   Connect".
+2. **Apps → Songbird (`chat.songbird.app`) → Monetization → Subscriptions**: one subscription
+   group (reference name "Songbird", with a display name in at least one localization), and
+   in it four auto-renewable subscriptions whose **Product IDs are exactly** `plus.monthly`,
+   `plus.yearly`, `family.monthly`, `family.yearly` (1 month, 1 year, 1 month, 1 year). Levels:
+   Family above Plus, so moving between them is an upgrade or downgrade, never two
+   subscriptions at once. Family Sharing **off** (Songbird's Family is its own seats, D-0130).
+3. For each subscription: **Availability** (the countries the testers are in), a **price**
+   (the Mollie prices for comparison: Plus €2.99 / €29.99, Family €4.99 / €49.99), a
+   **localization** (display name and description), and the **Review Information** (a
+   screenshot of the Subscription page and a note). Each must reach **Ready to Submit**;
+   "Missing Metadata" products are not returned to the app.
+4. **App Information → App Store Server Notifications → Sandbox Server URL**:
+   `https://billing.songbird.chat/v1/billing/apple`, **Version 2**. (The production URL waits
+   for the production server.)
+5. Optional, recommended: **Users and Access → Integrations → In-App Purchase**: generate a key,
+   note the Issuer ID and Key ID, download the `.p8` (once), keep it outside the repository,
+   and deploy with `SONGBIRD_APPLE_IAP_KEY=… SONGBIRD_APPLE_IAP_KEY_ID=… SONGBIRD_APPLE_IAP_ISSUER_ID=…
+   deploy/dev-vps/deploy.sh …`. Without it billing trusts each signed transaction until its
+   expiry and learns of renewals and refunds from the notifications alone.
+6. Redeploy the test server (`deploy/dev-vps/deploy.sh <ssh-target> songbird.chat <ip>`):
+   billing then runs with `[billing.apple]` (bundle `chat.songbird.app`, Apple's root) and
+   the four products.
+
+No new app build is needed: the products load at run time. Check: You → Subscription shows the
+App Store's prices and "This is a test build: purchases go through Apple's sandbox and cost
+nothing"; Get Plus opens Apple's sheet marked [Environment: Sandbox]; afterwards the page says
+"You're on Plus". Sandbox accounts (Users and Access → Sandbox) are needed only for builds run
+from Xcode, not for TestFlight.
 
 ## Webhook floods (D-0134)
 

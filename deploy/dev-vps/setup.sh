@@ -7,6 +7,7 @@
 #   /opt/songbird/secrets       root:65532 0750; keys 0640 (services run as 65532); env files 0600
 #   /opt/songbird/secrets/link  the internal mTLS leaves (api, delivery, worker) and the CA root
 #   /opt/songbird/push-secrets  push providers' credentials, mounted into push alone (D-0097)
+#   /opt/songbird/billing-secrets  the stores' credentials and Apple's root, mounted into billing alone
 #   /opt/songbird/ca            the stack's internal CA (root and intermediate), root only
 #   /opt/songbird/offline       private keys no service holds (moderation, support), root only
 #   /opt/songbird/config        service configs (no secrets: they reference /run/songbird or env)
@@ -14,9 +15,9 @@
 set -euo pipefail
 domain=${1:?domain}; ip=${2:?public ipv4}
 base=/opt/songbird
-sec=$base/secrets; cfg=$base/config; push_sec=$base/push-secrets
+sec=$base/secrets; cfg=$base/config; push_sec=$base/push-secrets; bill_sec=$base/billing-secrets
 install -d -m 0755 "$base" "$cfg" "$base/tls"
-install -d -m 0750 -o root -g 65532 "$sec" "$sec/link" "$push_sec"
+install -d -m 0750 -o root -g 65532 "$sec" "$sec/link" "$push_sec" "$bill_sec"
 install -d -m 0700 "$base/ca" "$base/offline"
 install -d -m 0700 -o 65532 -g 65532 "$base/admin" "$base/mailbox-keys"
 
@@ -62,6 +63,13 @@ own "$sec/push-key.hex"; chmod 0644 "$sec/push-public.hex"
 [ -s "$push_sec/vapid.pem" ] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$push_sec/vapid.pem" 2>/dev/null
 own "$push_sec/vapid.pem"
 for f in apns.p8 fcm.json; do [ ! -e "$push_sec/$f" ] || own "$push_sec/$f"; done
+# Apple Root CA - G3 (D-0321): the root every App Store transaction chains to, sandbox and
+# production alike. Shipped with this directory and checked against the hash billing pins.
+here=$(cd "$(dirname "$0")" && pwd)
+echo "63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179  $here/apple-root-ca-g3.cer" \
+  | sha256sum -c --quiet - || { echo "apple-root-ca-g3.cer is not Apple Root CA - G3" >&2; exit 1; }
+install -m 0640 -o root -g 65532 "$here/apple-root-ca-g3.cer" "$bill_sec/apple-root-ca-g3.cer"
+[ ! -e "$bill_sec/apple-iap.p8" ] || own "$bill_sec/apple-iap.p8"
 
 # The stack's internal CA, once; leaves (at most 90 days) re-issued every run, so a redeploy renews them.
 if [ ! -s "$base/ca/int/intermediate.key" ]; then
@@ -308,6 +316,27 @@ database = "billing"
 [billing.tokens]
 secret = { file = "/run/songbird/tokens.hex" }
 EOF
+  # The plans the apps sell (D-0178): the same IDs in App Store Connect and the Play Console.
+  for p in plus.monthly:plus plus.yearly:plus family.monthly:family family.yearly:family; do
+    printf '[[billing.products]]\nid = "%s"\nplan = "%s"\n' "${p%%:*}" "${p#*:}"
+  done
+  # Apple's sandbox (D-0321): TestFlight and development builds buy there, at no cost. Billing
+  # checks each signed transaction against Apple's root itself; with an In-App Purchase key it
+  # also asks Apple's sandbox API for the subscription's current state (renewals, refunds).
+  cat <<EOF
+[billing.apple]
+bundle_id = "chat.songbird.app"
+root_ca = "/run/songbird-billing/apple-root-ca-g3.cer"
+EOF
+  if [ -s "$bill_sec/apple-iap.p8" ] && [ -s "$bill_sec/apple-iap.env" ]; then
+    . "$bill_sec/apple-iap.env"
+    cat <<EOF
+[billing.apple.api]
+issuer_id = "$APPLE_IAP_ISSUER_ID"
+key_id = "$APPLE_IAP_KEY_ID"
+key = { file = "/run/songbird-billing/apple-iap.p8" }
+EOF
+  fi
 } > "$cfg/billing.toml"
 
 cat > "$cfg/content.toml" <<EOF

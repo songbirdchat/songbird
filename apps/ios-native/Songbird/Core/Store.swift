@@ -32,9 +32,23 @@ final class Store {
         var every: PayEvery { self == .plusMonth || self == .familyMonth ? .month : .year }
     }
 
-    enum Loading: Equatable { case loading, loaded, unavailable }
+    /// Why the App Store sells nothing here (D-0321), so the page says so instead of going quiet.
+    enum Unavailable: Equatable {
+        /// Screen Time's restrictions turned purchases off on this device.
+        case restricted
+        /// The App Store answered with none of the four products: not set up in App Store
+        /// Connect, not ready for this build, or not sold in this storefront.
+        case notOnSale
+        /// The App Store couldn't be asked (offline, or it failed).
+        case unreachable
+    }
+
+    enum Loading: Equatable { case loading, loaded, unavailable(Unavailable) }
 
     private(set) var loading: Loading = .loading
+    /// A TestFlight or development build: purchases go to Apple's sandbox and cost nothing.
+    private(set) var testBuild = false
+    private var environmentKnown = false
     private(set) var products: [Item: Product] = [:]
     /// The subscription this Apple account pays now, if any (any device's purchase).
     private(set) var current: Item?
@@ -63,14 +77,48 @@ final class Store {
 
     func load() async {
         if loading == .loaded, !products.isEmpty { return }
-        do {
-            let found = try await Product.products(for: Item.allCases.map(\.rawValue))
-            products = Dictionary(found.compactMap { p in Item(rawValue: p.id).map { ($0, p) } }, uniquingKeysWith: { a, _ in a })
-            loading = products.isEmpty ? .unavailable : .loaded
-        } catch {
-            loading = .unavailable
+        if !environmentKnown {
+            testBuild = await Self.isTestBuild()
+            environmentKnown = true
+        }
+        if !AppStore.canMakePayments {
+            loading = .unavailable(.restricted)
+        } else {
+            do {
+                let found = try await Product.products(for: Item.allCases.map(\.rawValue))
+                products = Dictionary(found.compactMap { p in Item(rawValue: p.id).map { ($0, p) } }, uniquingKeysWith: { a, _ in a })
+                loading = products.isEmpty ? .unavailable(.notOnSale) : .loaded
+            } catch {
+                loading = .unavailable(.unreachable)
+            }
         }
         await refreshCurrent()
+    }
+
+    /// Why nothing is for sale, if nothing is.
+    var unavailable: Unavailable? {
+        if case .unavailable(let why) = loading { return why }
+        return nil
+    }
+
+    /// Why nothing is for sale, in a line: a test build names what App Store Connect lacks.
+    var unavailableLine: String? {
+        switch unavailable {
+        case nil: nil
+        case .restricted: "Purchases are turned off on this iPhone in Screen Time. Everything that keeps you safe stays free."
+        case .unreachable: "Couldn't reach the App Store. Check your connection and try again."
+        case .notOnSale where testBuild:
+            "This test build found no plans in App Store Connect (\(Item.allCases.map(\.rawValue).joined(separator: ", "))). Once they're ready there, they show here, and buying them costs nothing."
+        case .notOnSale: "The App Store isn't selling Songbird's plans here right now. Everything that keeps you safe stays free."
+        }
+    }
+
+    /// TestFlight and Xcode builds are signed for Apple's sandbox; the App Store's for production.
+    private static func isTestBuild() async -> Bool {
+        guard let result = try? await AppTransaction.shared else { return false }
+        switch result {
+        case .verified(let t), .unverified(let t, _): return t.environment != .production
+        }
     }
 
     /// The price as the App Store shows it, in the person's currency.

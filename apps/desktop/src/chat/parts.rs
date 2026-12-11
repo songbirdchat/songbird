@@ -39,13 +39,33 @@ pub(super) fn status_words(status: Status) -> &'static str {
     }
 }
 
+/// The timer's choices (MSG-31), as on the phone: off, 1 hour, 8 hours, 24 hours, 7 days,
+/// 4 weeks, 90 days.
+pub(super) const TIMER_CHOICES: [u32; 7] =
+    [0, 3_600, 28_800, 86_400, 604_800, 2_419_200, 7_776_000];
+
 /// How long messages last, in the timer sheet's own words: "24 hours", "7 days", "4 weeks".
-pub(super) fn timer_words(secs: u32) -> &'static str {
+/// A length set elsewhere that isn't one of the choices is said as it is, never rounded to one.
+pub(super) fn timer_words(secs: u32) -> String {
+    const HOUR: u32 = 3_600;
+    const DAY: u32 = 86_400;
+    let plural = |n: u32, one: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {one}s")
+        }
+    };
     match secs {
-        0 => "Off",
-        1..=86_400 => "24 hours",
-        86_401..=604_800 => "7 days",
-        _ => "4 weeks",
+        0 => "Off".to_owned(),
+        s if s % (7 * DAY) == 0 && (2..=4).contains(&(s / (7 * DAY))) => {
+            plural(s / (7 * DAY), "week")
+        }
+        s if s % DAY == 0 && s > DAY => plural(s / DAY, "day"),
+        DAY => "24 hours".to_owned(),
+        s if s % HOUR == 0 => plural(s / HOUR, "hour"),
+        s if s % 60 == 0 => plural(s / 60, "minute"),
+        s => plural(s, "second"),
     }
 }
 
@@ -237,5 +257,24 @@ impl Render for Choices {
                     .on_click(|_, window, cx| overlay::close_sheet(window, cx)),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_timer_is_said_as_it_is() {
+        let said: Vec<String> = TIMER_CHOICES.iter().map(|s| timer_words(*s)).collect();
+        assert_eq!(
+            said,
+            [
+                "Off", "1 hour", "8 hours", "24 hours", "7 days", "4 weeks", "90 days"
+            ]
+        );
+        // Set on another device, not one of the choices: never rounded to one.
+        assert_eq!(timer_words(300), "5 minutes");
+        assert_eq!(timer_words(2 * 86_400), "2 days");
     }
 }

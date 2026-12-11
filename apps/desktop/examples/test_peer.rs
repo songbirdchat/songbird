@@ -434,7 +434,7 @@ async fn run() {
                         ("read", Some(c)) => core.mark_read(c).await
                             .map(|()| "marked read".to_owned()).map_err(|e| e.to_string()),
                         ("location", Some(c)) => core
-                            .send_location(c, 44.4268, 26.1025, "Piața Universității, Bucharest".into()).await
+                            .send_location(c, 44.4268, 26.1025, "Piața Universității".into(), "Bucharest".into()).await
                             .map(|_| "sent a place".to_owned()).map_err(|e| e.to_string()),
                         ("poll", Some(c)) => {
                             let mut parts = rest.split('|').map(str::to_owned);

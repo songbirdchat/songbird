@@ -5,8 +5,8 @@
 //! player. Also the one showing of a view-once photo (MSG-39).
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, KeyDownEvent,
-    ObjectFit, Role, SharedString, Window, div, img, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, ObjectFit, Role, SharedString, Window, div, img, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{MAX_PAGE, MessageBody, MessageItem};
@@ -40,11 +40,14 @@ pub struct Viewer {
     at: usize,
     zoom: f32,
     focus: FocusHandle,
+    /// The chat's own window it covers; `None` in the main window, where it is a page.
+    covering: Option<AnyWindowHandle>,
 }
 
 /// Opens `message` in the viewer, among the chat's other photos and videos.
 pub fn open(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx: &mut App) {
     let first = message.clone();
+    let covering = crate::desktop::is_chat_window(window, cx).then(|| window.window_handle());
     let view = cx.new(|cx| {
         let mut this = Viewer {
             chat,
@@ -52,6 +55,7 @@ pub fn open(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx: &mut
             at: 0,
             zoom: 1.,
             focus: cx.focus_handle(),
+            covering,
         };
         // The open conversation has them at once; the chat's older ones come from the core.
         let open = store(cx).read(cx).open.clone();
@@ -77,7 +81,12 @@ pub fn open(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx: &mut
         this
     });
     let focus = view.read(cx).focus.clone();
-    nav::push(KEY, view, cx);
+    if covering.is_some() {
+        // In a chat's own window it covers that window, not the main one.
+        crate::desktop::cover(window, Some(view.into()), cx);
+    } else {
+        nav::push(KEY, view, cx);
+    }
     window.focus(&focus, cx);
 }
 
@@ -117,8 +126,17 @@ impl Viewer {
         cx.notify();
     }
 
-    fn close(cx: &mut App) {
-        nav::pop(cx);
+    fn close(covering: Option<AnyWindowHandle>, cx: &mut App) {
+        match covering {
+            // After the event: the window is busy with it now.
+            Some(handle) => cx.defer(move |cx| {
+                let _gone =
+                    handle.update(cx, |_, window, cx| crate::desktop::cover(window, None, cx));
+            }),
+            None => {
+                nav::pop(cx);
+            }
+        }
     }
 
     /// Why saving is off for this chat, if it is.
@@ -167,7 +185,7 @@ impl Viewer {
                                 cx.notify();
                             });
                             if this.read(cx).items.is_empty() {
-                                Viewer::close(cx);
+                                Viewer::close(this.read(cx).covering, cx);
                             }
                         }
                         Err(e) => {
@@ -181,6 +199,7 @@ impl Viewer {
     }
 
     fn top_bar(&self, l: Look, cx: &mut Context<Self>) -> AnyElement {
+        let covering = self.covering;
         let ink = l.p.call_foreground;
         let (who, when) = match self.current() {
             Some(m) => {
@@ -217,7 +236,7 @@ impl Viewer {
             .px_2()
             .child(
                 dark_button("viewer-close", Icon::Close, "Close", false, l)
-                    .on_click(|_, _, cx| Viewer::close(cx)),
+                    .on_click(move |_, _, cx| Viewer::close(covering, cx)),
             )
             .child(
                 div()
@@ -373,6 +392,7 @@ impl Viewer {
     }
 
     fn actions(&self, l: Look, cx: &mut Context<Self>) -> AnyElement {
+        let covering = self.covering;
         let Some(m) = self.current().cloned() else {
             return div().into_any_element();
         };
@@ -392,7 +412,7 @@ impl Viewer {
                 el.child(action("viewer-reply", Icon::Reply, "Reply", l).on_click(
                     move |_, window, cx| {
                         let hook = store(cx).read(cx).reply.clone();
-                        Viewer::close(cx);
+                        Viewer::close(covering, cx);
                         if let Some(hook) = hook {
                             hook(&reply_m, window, cx);
                         }
@@ -546,7 +566,7 @@ impl Render for Viewer {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 match event.keystroke.key.as_str() {
-                    "escape" => Viewer::close(cx),
+                    "escape" => Viewer::close(this.covering, cx),
                     "left" => this.step(-1, cx),
                     "right" => this.step(1, cx),
                     "+" | "=" => this.zoom_by(ZOOM_STEP, cx),

@@ -532,15 +532,30 @@ fn bar(live: &LiveElsewhere, who: &Option<String>, top: f32, still: bool, l: Loo
                 .small()
                 .on_click(|_, _, cx| state::switch_here(cx)),
         );
-    div()
-        .absolute()
-        .top(px(top + 8.))
-        .left_0()
-        .right_0()
+    // In the band the traffic lights sit in, where it hides nothing (over the panes it covered
+    // the chat's name); at the bottom, above the composer, where there is no such band.
+    let in_band = top >= 36.;
+    let holder = if in_band {
+        div()
+            .absolute()
+            .top(px(4.))
+            .left(px(80.))
+            .right(px(12.))
+            .h(px(32.))
+    } else {
+        div().absolute().bottom(px(88.)).left_0().right_0()
+    };
+    holder
         .flex()
+        .items_center()
         .justify_center()
         .px_6()
-        .child(arrive(div().child(pill), "call-elsewhere-in", -8., still))
+        .child(arrive(
+            div().child(pill.when(in_band, |el| el.h(px(32.)).py_0())),
+            "call-elsewhere-in",
+            -8.,
+            still,
+        ))
         .into_any_element()
 }
 

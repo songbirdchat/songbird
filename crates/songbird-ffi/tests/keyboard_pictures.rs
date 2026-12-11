@@ -47,7 +47,10 @@ fn pictures(m: &MessageItem) -> (String, Vec<(String, u32)>) {
     let places = pictures
         .iter()
         .map(|p| {
-            let (start, len) = (p.start as usize, p.len as usize);
+            let (start, len) = (
+                usize::try_from(p.start).unwrap(),
+                usize::try_from(p.len).unwrap(),
+            );
             (text[start..start + len].to_owned(), p.file)
         })
         .collect();

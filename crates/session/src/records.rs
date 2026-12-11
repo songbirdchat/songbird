@@ -378,7 +378,11 @@ impl Remote for Store<'_> {
 #[must_use]
 pub(crate) fn explain(e: SyncError) -> &'static str {
     match e {
-        SyncError::Remote => "Settings couldn't sync: the server isn't reachable.",
+        // Unreachable, or it answered with an error (a 503 while it restarts): either way it
+        // syncs again by itself.
+        SyncError::Remote => {
+            "Settings couldn't sync with the server just now. They'll sync again by themselves."
+        }
         SyncError::Full => "Settings couldn't sync: your settings storage is full.",
         SyncError::KeyChanged => "Settings sync is waiting for the new key from your main phone.",
         SyncError::Rollback | SyncError::Tampered => {

@@ -30,6 +30,7 @@ mod delivery;
 mod endpoint;
 mod groups;
 mod help;
+mod history;
 mod http;
 mod kv;
 mod leaving;
@@ -99,6 +100,7 @@ pub use crate::groups::{
     MAX_TITLE_CHARS as MAX_GROUP_TITLE_CHARS,
 };
 pub use crate::help::{Article, help_article, search_help};
+pub use crate::history::HistoryState;
 pub use crate::http::{Http, HttpError};
 pub use crate::leaving::{Factors, PasskeyRegistration};
 pub use crate::link::{
