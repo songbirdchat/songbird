@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use songbird_app_core::messenger::Received;
+use songbird_app_core::messenger::{Received, attachments_of};
 use songbird_app_core::store::MessageRow;
 
 use crate::actor::Actor;
@@ -257,11 +257,15 @@ impl Hooks {
         );
         tokio::spawn(async move {
             let Ok(me) = actor.with(|m| m.local().account).await else {
+                log::info!("a file isn't downloaded by itself: the core stopped");
                 return;
             };
             let settings = views.settings.get();
             let wanted = crate::autoload::to_fetch(&row, &me, &settings, views.metered.get());
             if wanted.is_empty() {
+                if row.author != me && !attachments_of(&row.content).is_empty() {
+                    log::info!("a file waits for a tap: the auto-download settings keep it");
+                }
                 return;
             }
             let handle = tokio::runtime::Handle::current();
@@ -394,17 +398,24 @@ async fn save_to_photos(
     let video = match crate::autoload::kind_of(&conversation::body_of(row, false)) {
         Some(crate::autoload::Kind::Photo) => false,
         Some(crate::autoload::Kind::Video) => true,
-        _ => return,
+        _ => {
+            log::info!("a file isn't saved to photos: it isn't a photo or a video");
+            return;
+        }
     };
     let chat = row.chat;
-    let kept = actor
+    let Ok(kept) = actor
         .with(move |m| {
             let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
             !locked.contains(&crate::wire::hex(&chat)) && m.timer(&chat).unwrap_or(0) == 0
         })
         .await
-        .unwrap_or(false);
+    else {
+        log::info!("a file isn't saved to photos: the core stopped");
+        return;
+    };
     if !kept {
+        log::info!("a file isn't saved to photos: its chat is locked or has disappearing messages");
         return;
     }
     for &idx in idxs {

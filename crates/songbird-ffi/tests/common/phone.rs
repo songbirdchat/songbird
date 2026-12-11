@@ -116,6 +116,8 @@ impl Phone {
         mut pick: impl FnMut(&CoreEvent) -> Option<T>,
     ) -> T {
         let name = self.name;
+        // Events a lagging receiver missed: one of them may have been the one waited for.
+        let mut missed = 0u64;
         timeout(Duration::from_secs(secs), async {
             loop {
                 match self.events.recv().await {
@@ -124,7 +126,7 @@ impl Phone {
                             return t;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Lagged(n)) => missed += n,
                     Err(broadcast::error::RecvError::Closed) => panic!("{name}'s core stopped"),
                 }
             }
@@ -135,7 +137,8 @@ impl Phone {
             let tail: Vec<&str> = log.lines().rev().take(80).collect();
             let tail: Vec<&str> = tail.into_iter().rev().collect();
             panic!(
-                "{name} waited {secs} s for an event; the cores' last log lines:\n{}",
+                "{name} waited {secs} s for an event ({missed} missed by lagging); the cores' \
+                 last log lines:\n{}",
                 tail.join("\n")
             )
         })
