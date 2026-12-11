@@ -484,7 +484,7 @@ internal fun PinMark(x: Double, y: Double) {
 
 /**
  * A place's still map (MSG-37): zoom 15, its pin at the centre; with `person`, the sender's
- * photo (or initials) marks it instead (D-0323).
+ * photo (or initials) marks it instead (D-0325).
  */
 @Composable
 fun StillMap(place: GeoPoint, modifier: Modifier = Modifier, person: ByteArray? = null) {

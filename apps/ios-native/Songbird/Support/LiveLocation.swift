@@ -60,7 +60,7 @@ final class LiveLocationService: NSObject, CLLocationManagerDelegate {
     }
 
     /// Answers location request `request` (by `author`) in `chat` with a live location for
-    /// `seconds` from the fix `at` (D-0323); following starts with it.
+    /// `seconds` from the fix `at` (D-0325); following starts with it.
     func answer(chat: Data, author: Data, request: Data, at: CLLocation, seconds: UInt32) async -> Bool {
         let ok = await AppModel.shared.run { core in
             _ = try await core.answerLocationRequest(

@@ -59,7 +59,7 @@ pub struct LiveState {
     pub running: bool,
 }
 
-/// How someone answered a location request (D-0323).
+/// How someone answered a location request (D-0325).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationAnswer {
     /// Sent where they are, once.
@@ -186,7 +186,7 @@ pub enum MessageBody {
         /// A live location's state; `None` for a place.
         live: Option<LiveState>,
     },
-    /// Asks the chat where they are (D-0323).
+    /// Asks the chat where they are (D-0325).
     LocationRequest {
         /// Until when it can be answered (this device's clock).
         open_until_ms: u64,
@@ -331,7 +331,7 @@ fn degrees(e7: i32) -> f64 {
 }
 
 /// Until when a location request can be answered: 24 hours from when it was sent, never past
-/// that from when it arrived here (D-0323).
+/// that from when it arrived here (D-0325).
 pub(crate) fn request_open_until(row: &MessageRow) -> u64 {
     row.sent_ms
         .min(row.stored_ms)
@@ -618,7 +618,7 @@ fn tally_rsvps(
     Ok(())
 }
 
-/// A location request's answers as this device has them now (D-0323): only from someone
+/// A location request's answers as this device has them now (D-0325): only from someone
 /// other than its author, in its own chat.
 fn replies_now(
     m: &Messenger,
@@ -1461,7 +1461,7 @@ impl Core {
         if message.view_once {
             return Err(CoreError::Invalid("a view once message can't be forwarded"));
         }
-        // A request asks this chat, and a live location moves only in its own (D-0323).
+        // A request asks this chat, and a live location moves only in its own (D-0325).
         if message.location_request.is_some() {
             return Err(CoreError::Invalid("a location request can't be forwarded"));
         }

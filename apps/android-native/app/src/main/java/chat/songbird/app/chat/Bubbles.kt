@@ -144,7 +144,7 @@ internal val MessageBody.Location.words: String
 
 val MessageEntry.isTextBody: Boolean get() = body is MessageBody.Text
 
-/** A location request asks its own chat, and a live location moves only there (D-0323). */
+/** A location request asks its own chat, and a live location moves only there (D-0325). */
 val MessageEntry.forwardable: Boolean
     get() = when (val b = body) {
         is MessageBody.LocationRequest -> false

@@ -648,7 +648,7 @@ pub(super) const SHEET_W: f32 = 640.;
 struct PlaceMap {
     label: String,
     place: Geo,
-    /// Who sent it: their avatar marks the place, as in the bubble (D-0323).
+    /// Who sent it: their avatar marks the place, as in the bubble (D-0325).
     who: Option<[u8; 16]>,
     moving: Moving,
 }

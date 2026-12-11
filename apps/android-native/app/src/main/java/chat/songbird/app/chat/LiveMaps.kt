@@ -342,7 +342,7 @@ internal fun LiveMapDialog(chatId: ByteArray, focus: ByteArray? = null, fallback
 
 /**
  * Everyone sharing their live location in a chat now (`live_shares_in`), on one map as WhatsApp
- * has it (D-0318, D-0323): their avatar pins gliding as they move, a list under it (who, updated
+ * has it (D-0318, D-0325): their avatar pins gliding as they move, a list under it (who, updated
  * when, how long their share has left, how far from here when this device knows where it is); a
  * tap on a person centres on them and follows them until the map is moved by hand; the buttons
  * on the map show everyone and centre on this device. At the bottom, this device's own share with
@@ -562,7 +562,7 @@ private val Smoothstep = Easing { it * it * (3 - 2 * it) }
 
 /**
  * Where a person shows on a map: gliding from where they were to where they moved over 1.8 s,
- * eased, as the eye expects (D-0323), rather than jumping each update. A jump of more than
+ * eased, as the eye expects (D-0325), rather than jumping each update. A jump of more than
  * ~50 km, or reduced motion, moves them at once. [now] reads the animation: read in a layout or
  * draw lambda, only that runs again each frame.
  */

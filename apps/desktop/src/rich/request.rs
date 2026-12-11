@@ -1,4 +1,4 @@
-//! A location request (D-0323): someone asking the chat where they are, as WhatsApp's. The
+//! A location request (D-0325): someone asking the chat where they are, as WhatsApp's. The
 //! card says who asked and lists each person's last answer (where they are, their live
 //! location, or that they won't share). Someone else in the chat answers in one press with
 //! where this computer is, once, or declines; a computer has no live location to share (as

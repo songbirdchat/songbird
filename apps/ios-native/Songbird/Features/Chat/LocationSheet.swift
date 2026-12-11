@@ -328,7 +328,7 @@ struct LocationPicker: View {
         }
     }
 
-    /// Asks the chat where they are (D-0323): a card each person answers in one tap.
+    /// Asks the chat where they are (D-0325): a card each person answers in one tap.
     private func requestLocation() {
         let id = chatId
         done()
@@ -466,7 +466,7 @@ struct LiveLocationCard: View {
     }
 }
 
-/// Everyone sharing their live location in a chat, on one map (D-0318, D-0323), as WhatsApp's:
+/// Everyone sharing their live location in a chat, on one map (D-0318, D-0325), as WhatsApp's:
 /// each person's photo (or initials) where they are, gliding as they move; a list under it with
 /// when each last moved, how long their share has left and how far from here; a tap centres on
 /// them and follows them until the map is moved by hand. "Show everyone" fits them all, "Centre

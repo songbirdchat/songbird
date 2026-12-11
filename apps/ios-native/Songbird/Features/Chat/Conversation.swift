@@ -530,7 +530,7 @@ extension MessageEntry {
 
     var isText: Bool { if case .text = body { true } else { false } }
 
-    /// A location request asks its own chat, and a live location moves only there (D-0323).
+    /// A location request asks its own chat, and a live location moves only there (D-0325).
     var forwardable: Bool {
         switch body {
         case .locationRequest: false

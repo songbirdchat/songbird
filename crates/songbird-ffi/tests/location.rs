@@ -1,4 +1,4 @@
-//! Location requests and live locations between real cores (D-0318, D-0323), against the real
+//! Location requests and live locations between real cores (D-0318, D-0325), against the real
 //! `songbird-api` and `songbird-delivery` on the compose stack: someone asks a contact or a group
 //! where they are; the person asked answers once or live, or declines; everyone sharing in a chat
 //! shows on its one live map, moving as they move, until they stop.

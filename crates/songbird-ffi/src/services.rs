@@ -337,7 +337,7 @@ pub enum MessageBody {
         /// Still running.
         live_running: bool,
     },
-    /// Asks the chat where they are (D-0323): answerable until `open_until_ms` (this
+    /// Asks the chat where they are (D-0325): answerable until `open_until_ms` (this
     /// device's clock); each person's answer so far, first answered first.
     LocationRequest {
         open_until_ms: u64,
@@ -355,7 +355,7 @@ pub enum MessageBody {
     Deleted,
 }
 
-/// How someone answered a location request (D-0323).
+/// How someone answered a location request (D-0325).
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationAnswer {

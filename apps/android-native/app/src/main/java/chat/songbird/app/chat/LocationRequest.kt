@@ -53,7 +53,7 @@ import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
 import kotlinx.coroutines.launch
 
-// Location requests (D-0323): someone asks a contact or a group where they are; each person
+// Location requests (D-0325): someone asks a contact or a group where they are; each person
 // asked answers in one tap with where they are now, their live location, or Decline. The request
 // and its answers are end-to-end encrypted messages like any other.
 

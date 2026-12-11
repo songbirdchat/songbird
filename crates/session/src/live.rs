@@ -102,7 +102,7 @@ impl Core {
     /// Starts sharing this device's location with `chat` for `seconds` (900, 3,600 or 28,800):
     /// a live location message at `(lat, lon)`. Answers its message ID; the app then hands each
     /// position fix to [`Self::live_location_moved`] until [`Self::live_shares_here`] is empty.
-    /// One share per chat (D-0323): one this device already runs in `chat` ends first.
+    /// One share per chat (D-0325): one this device already runs in `chat` ends first.
     ///
     /// # Errors
     /// [`CoreError::Invalid`] for another length or a point off the map; the send's.
@@ -170,7 +170,7 @@ impl Core {
         Ok(id)
     }
 
-    /// Asks the people in `chat` where they are (D-0323): a location request, which each can
+    /// Asks the people in `chat` where they are (D-0325): a location request, which each can
     /// answer with where they are, once or live, or decline, for 24 hours.
     ///
     /// # Errors

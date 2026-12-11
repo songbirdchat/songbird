@@ -643,7 +643,7 @@ fn location(
     } else {
         label.to_owned()
     };
-    // The sender's avatar marks the place, as on the live map (D-0323).
+    // The sender's avatar marks the place, as on the live map (D-0325).
     let (who, _) = super::live::who(message.author, cx);
     let picture = map::map(place, 15., CARD_W, 140., None, false, l, cx).child(
         super::live::avatar_pin(message.author, &who, (CARD_W / 2., 70.), None, false, l, cx),

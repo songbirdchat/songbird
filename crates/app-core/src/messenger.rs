@@ -256,7 +256,7 @@ pub enum Received {
         author: [u8; 16],
         id: [u8; 16],
     },
-    /// Someone declined a location request (`author`'s message `id`) in `chat` (D-0323). An
+    /// Someone declined a location request (`author`'s message `id`) in `chat` (D-0325). An
     /// answer with a location arrives as its own message.
     LocationDeclined {
         chat: [u8; 16],
@@ -2266,7 +2266,7 @@ impl<N: Net> Messenger<N> {
         }
     }
 
-    /// A decline of location request `request` (D-0323), by `account` in `chat`, sent at
+    /// A decline of location request `request` (D-0325), by `account` in `chat`, sent at
     /// `sent_ms` (see [`Self::apply_event`]).
     fn apply_decline(
         &self,
@@ -2462,7 +2462,7 @@ impl<N: Net> Messenger<N> {
         self.own_event(chat, kind).await
     }
 
-    /// Declines location request `id` (by `author`) in `chat` for everyone in it (D-0323).
+    /// Declines location request `id` (by `author`) in `chat` for everyone in it (D-0325).
     pub async fn decline_location(
         &mut self,
         chat: &[u8; 16],
@@ -3273,7 +3273,7 @@ pub(crate) fn data_row(
     })
 }
 /// Whether `row` is an event.
-/// Whether a stored message is a location request (D-0323).
+/// Whether a stored message is a location request (D-0325).
 #[must_use]
 pub fn is_location_request(row: &MessageRow) -> bool {
     matches!(

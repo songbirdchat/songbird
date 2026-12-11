@@ -199,7 +199,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
-## D-0323 — Asking for someone's location, and one live map for everyone sharing
+## D-0325 — Asking for someone's location, and one live map for everyone sharing
 
 - Date: 2026-12-11
 - Status: accepted for the beta (owner, 2026-12-11: "implement request location … avatar
@@ -269,7 +269,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
      authenticated by their message's sender, so no one can answer, or decline, in another
      person's name; a member can answer a request only in the request's own chat.
 - Consequences:
-  - A device without D-0323 drops a request as an empty message (the asker sees no answer from
+  - A device without D-0325 drops a request as an empty message (the asker sees no answer from
     it) and shows an answer as a plain place or live location. Acceptable in the beta, where
     every app updates together.
   - Nothing new runs on the server; tiles and search are unchanged (D-0318).

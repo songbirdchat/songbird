@@ -260,7 +260,7 @@ fn live_start(content: &[u8]) -> Option<(i32, i32, u32, u32)> {
     (l.live_s > 0).then_some((l.latitude_e7, l.longitude_e7, l.accuracy_m, l.live_s))
 }
 
-/// The location request a message answers (D-0323), if it does: (its author, its id, the
+/// The location request a message answers (D-0325), if it does: (its author, its id, the
 /// answer: [`LocationAnswer::Place`] or [`LocationAnswer::Live`]).
 fn answer_in(content: &[u8]) -> Option<([u8; 16], [u8; 16], LocationAnswer)> {
     use songbird_content::schema::{content::Body, data_message::Kind};
@@ -284,7 +284,7 @@ fn answer_in(content: &[u8]) -> Option<([u8; 16], [u8; 16], LocationAnswer)> {
     ))
 }
 
-/// How someone answered a location request (D-0323).
+/// How someone answered a location request (D-0325).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationAnswer {
     /// Sent where they are, once.
@@ -649,7 +649,7 @@ impl Store {
         Ok(())
     }
 
-    /// Answers to location requests (D-0323): each person's last one, with the message that
+    /// Answers to location requests (D-0325): each person's last one, with the message that
     /// carried it (none for a decline).
     fn migrate_15(&mut self) -> Result<()> {
         let tx = db(self.db.transaction())?;
@@ -1920,7 +1920,7 @@ impl Store {
         Ok(n == 1)
     }
 
-    /// Keeps `responder`'s decline of location request `(author, id)` in `chat` (D-0323),
+    /// Keeps `responder`'s decline of location request `(author, id)` in `chat` (D-0325),
     /// unless they answered later. Answers whether it changed.
     pub fn decline_location(
         &self,

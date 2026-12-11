@@ -205,7 +205,7 @@ fn message(m: &Message) -> R {
         || m.location_request.is_some();
     check(visible, "message.empty")?;
     if m.location_request.is_some() {
-        // A request is the whole message (D-0323): nothing to quote, forward or open.
+        // A request is the whole message (D-0325): nothing to quote, forward or open.
         check(
             m.text.is_none()
                 && m.attachments.is_empty()
@@ -344,7 +344,7 @@ fn contact(c: &ContactCard) -> R {
 pub const LIVE_DURATIONS_S: [u32; 3] = [900, 3_600, 28_800];
 /// The least precise accuracy carried, metres.
 pub const MAX_ACCURACY_M: u32 = 100_000;
-/// How long a location request can be answered, from when it was sent (D-0323).
+/// How long a location request can be answered, from when it was sent (D-0325).
 pub const LOCATION_REQUEST_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 
 fn location(l: &LocationPin) -> R {

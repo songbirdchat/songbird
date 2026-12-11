@@ -349,7 +349,7 @@ struct LocationCard: View {
     let lat: Double
     let lon: Double
     let ink: Color
-    /// The message, whose author's photo marks the place (D-0323); nil: a plain pin.
+    /// The message, whose author's photo marks the place (D-0325); nil: a plain pin.
     var by: MessageEntry?
     @State private var open = false
     @Environment(\.sb) private var sb

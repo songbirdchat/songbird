@@ -26,7 +26,7 @@
 //! goto <lat> <lon>            move this account's live locations there
 //! unlive                      stop them
 //! ingroup                     the next commands go to the last group made
-//! ask                         ask the chat where everyone is (D-0323)
+//! ask                         ask the chat where everyone is (D-0325)
 //! poll <question>|<a>|<b>     a poll
 //! nudge                       a nudge
 //! group <title>               a group with the chat's account, with three messages

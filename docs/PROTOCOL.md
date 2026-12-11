@@ -1008,7 +1008,7 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 | `GroupUpdate` | A group or channel system message written by a client from what changed (Prompt 5 orders the changes themselves). |
 | `ChatPolicy` | Restricted chat (§5.9). |
 | `LiveLocation` | A live location's new point, or its stop (D-0318), below. |
-| `LocationDecline` | The answer "won't share" to a location request (D-0323), below. |
+| `LocationDecline` | The answer "won't share" to a location request (D-0325), below. |
 
 **Albums** (D-0186). Photos and videos sent together go one message each, so each can be
 answered, reacted to, forwarded or deleted on its own, and each carries the same `Album`: a
@@ -1029,7 +1029,7 @@ last, and the same point again every 60 s while still. Only the device that star
 sends its updates. A device that doesn't know kind 23 drops the events and shows the pin as a
 place.
 
-**Location requests** (D-0323). A `Message` whose `location_request` is set asks the chat where
+**Location requests** (D-0325). A `Message` whose `location_request` is set asks the chat where
 its members are. It is the whole message: with text, attachments, a quote, a forward count,
 contacts, a location, a sticker, a poll, an event, `view_once`, previews or an album it is
 invalid, and it is never forwarded. Anyone in the chat but its author answers once or again:

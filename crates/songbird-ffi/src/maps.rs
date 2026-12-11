@@ -272,7 +272,7 @@ impl SongbirdCore {
         .map(|id| id.to_vec())
     }
 
-    /// Asks the people in `chat` where they are (D-0323): its message id.
+    /// Asks the people in `chat` where they are (D-0325): its message id.
     pub async fn request_location(&self, chat: Vec<u8>) -> Result<Vec<u8>, CoreFailure> {
         let chat = crate::id16(&chat, "the chat")?;
         self.on_core(move |core| async move { core.request_location(chat).await })

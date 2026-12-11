@@ -313,7 +313,7 @@ struct SongbirdMap: View {
     }
 }
 
-/// People on a map glide from where they were to where they moved (D-0323), as the eye expects,
+/// People on a map glide from where they were to where they moved (D-0325), as the eye expects,
 /// rather than jumping every update: 1.8 s, eased. A jump of more than ~50 km, or Reduce Motion,
 /// moves them at once. Read `position` inside a `TimelineView(.animation)` while `moving`.
 @MainActor
@@ -447,7 +447,7 @@ private struct PinMark: View {
 }
 
 /// A place's still map (MSG-37): zoom 15, its pin at the centre; with `person`, their photo
-/// (or initials) marks it instead (D-0323).
+/// (or initials) marks it instead (D-0325).
 struct StillMap: View {
     let place: GeoPoint
     var person: MapMark.Kind?
@@ -558,7 +558,7 @@ struct OpenInMapsButton: View {
 struct PlaceMap: View {
     let label: String
     let place: GeoPoint
-    /// Who sent it: their photo marks the place (D-0323).
+    /// Who sent it: their photo marks the place (D-0325).
     var person: MapMark.Kind?
     @State private var center: GeoPoint
     @State private var zoom = 15.0

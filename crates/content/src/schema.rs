@@ -173,7 +173,7 @@ pub struct Message {
     pub previews: Vec<LinkPreview>,
     #[prost(message, optional, tag = "12")]
     pub album: Option<Album>,
-    /// Asks the chat where they are (D-0323); alone in its message.
+    /// Asks the chat where they are (D-0325); alone in its message.
     #[prost(message, optional, tag = "13")]
     pub location_request: Option<LocationRequest>,
 }
@@ -327,17 +327,17 @@ pub struct LocationPin {
     pub live_s: u32,
     #[prost(uint32, tag = "6")]
     pub accuracy_m: u32,
-    /// The location request this answers (D-0323).
+    /// The location request this answers (D-0325).
     #[prost(message, optional, tag = "7")]
     pub answers: Option<MessageRef>,
 }
 
-/// Asks the people in a chat where they are (D-0323): the whole message.
+/// Asks the people in a chat where they are (D-0325): the whole message.
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct LocationRequest {}
 
-/// Won't share where they are, in answer to a location request (D-0323).
+/// Won't share where they are, in answer to a location request (D-0325).
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct LocationDecline {
