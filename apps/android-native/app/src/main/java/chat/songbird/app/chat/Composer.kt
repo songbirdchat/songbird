@@ -129,10 +129,12 @@ import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import chat.songbird.design.settle
 import chat.songbird.design.toast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 
@@ -229,6 +231,30 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             if (files.isEmpty()) { toast("That image couldn't be read."); return@launch }
             if (files.size < uris.size) toast("Some images couldn't be read.")
             pasted = files
+        }
+    }
+
+    /**
+     * What a keyboard sent (D-0323): a GIF goes as a GIF, any other image as a sticker (made a
+     * PNG or WebP up to 1 MiB), each at once, as WhatsApp sends a keyboard's sticker.
+     */
+    fun keyboardImages(uris: List<android.net.Uri>, label: String) {
+        scope.launch {
+            for (uri in uris) {
+                val data = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                }
+                if (data == null) { toast("That image couldn't be read."); continue }
+                val gif = data.size > 3 && data[0] == 0x47.toByte() && data[1] == 0x49.toByte() && data[2] == 0x46.toByte()
+                if (gif) {
+                    val file = Outgoing.photo(data, false) ?: continue
+                    AppModel.ask { it.sendFiles(chatId, listOf(file), "") }?.let { watch(it) }
+                } else {
+                    val sticker = Outgoing.sticker(data)
+                    if (sticker == null) { toast("That sticker couldn't be read."); continue }
+                    AppModel.ask { it.sendOwnSticker(chatId, sticker, label) }?.let { watch(listOf(it)) }
+                }
+            }
         }
     }
 
@@ -452,6 +478,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                         onSend = { send() },
                         // While a message is being edited, as Attach is off then.
                         onImages = if (editing == null) ({ pastedImages(it) }) else null,
+                        onKeyboardImages = if (editing == null) ({ uris, label -> keyboardImages(uris, label) }) else null,
                         modifier = Modifier.weight(1f),
                     )
                     CapsuleButton(Icon.Smile, "Emoji") { choosingEmoji = true }
@@ -575,13 +602,14 @@ private fun MessageField(
     onFocus: (Boolean) -> Unit,
     onSend: () -> Unit,
     onImages: ((List<android.net.Uri>) -> Unit)?,
+    onKeyboardImages: ((List<android.net.Uri>, String) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val t = sb
     val pad = (CapsuleHeight - 22.dp) / 2
     val receive = if (onImages != null) {
         @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-        Modifier.contentReceiver { takePastedImages(it, onImages) }
+        Modifier.contentReceiver { takePastedImages(it, onImages, onKeyboardImages) }
     } else Modifier
     BasicTextField(
         state = state,
@@ -790,7 +818,7 @@ private fun MessageEntry.composerText(): String = when (val b = body) {
     is MessageBody.Event -> listOf(b.title, b.place).filter { it.isNotEmpty() }.joinToString(" · ")
     is MessageBody.Contact -> if (b.username.isEmpty()) b.name else "${b.name} (@${b.username})"
     is MessageBody.Location -> b.words
-    is MessageBody.Sticker -> b.emoji
+    is MessageBody.Sticker -> b.emoji.ifEmpty { b.description }
     else -> ""
 }
 

@@ -487,6 +487,8 @@ struct StickerBubble: View {
     let emoji: String
     /// The artwork's media type: `image/…`, `audio/…`, or empty for a built-in emoji sticker.
     let art: String
+    /// What it shows, for VoiceOver (a sticker made on a phone has no emoji, D-0323).
+    var description = ""
     @State private var image: UIImage?
     @State private var sound: Data?
     @Environment(\.sb) private var sb
@@ -499,7 +501,7 @@ struct StickerBubble: View {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(width: 160, height: 160)
                     .padding(4)
-                    .accessibilityLabel("Sticker \(emoji)")
+                    .accessibilityLabel(description.isEmpty ? "Sticker \(emoji)" : "Sticker: \(description)")
             } else {
                 HStack(alignment: .bottom, spacing: 4) {
                     Text(emoji).font(.system(size: 96)).padding(4)

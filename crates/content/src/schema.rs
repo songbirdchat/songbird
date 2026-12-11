@@ -173,9 +173,31 @@ pub struct Message {
     pub previews: Vec<LinkPreview>,
     #[prost(message, optional, tag = "12")]
     pub album: Option<Album>,
+    /// Pictures inside the text (D-0323), at most [`crate::validate::MAX_INLINE_IMAGES`].
+    #[prost(message, repeated, tag = "13")]
+    pub inline_images: Vec<InlineImage>,
+    /// Their pictures, at most [`crate::validate::MAX_INLINE_FILES`].
+    #[prost(message, repeated, tag = "14")]
+    pub inline_files: Vec<AttachmentPointer>,
     /// Asks the chat where they are (D-0325); alone in its message.
-    #[prost(message, optional, tag = "13")]
+    #[prost(message, optional, tag = "15")]
     pub location_request: Option<LocationRequest>,
+}
+
+/// A picture inside the text (D-0323): it stands for `length` UTF-8 bytes of the body from
+/// `start`, its description, which a reader that can't draw it shows instead.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct InlineImage {
+    /// UTF-8 byte offset into the text's body.
+    #[prost(uint32, tag = "1")]
+    pub start: u32,
+    /// UTF-8 bytes, at least 1.
+    #[prost(uint32, tag = "2")]
+    pub length: u32,
+    /// Its picture: an index into `Message::inline_files`.
+    #[prost(uint32, tag = "3")]
+    pub file: u32,
 }
 
 /// One of the photos and videos sent together, each its own message (D-0186).
@@ -375,6 +397,9 @@ pub struct StickerRef {
     pub emoji: String,
     #[prost(message, optional, tag = "5")]
     pub data: Option<AttachmentPointer>,
+    /// What the artwork shows, for screen readers (D-0323): at most 256 bytes.
+    #[prost(string, tag = "6")]
+    pub description: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -979,6 +1004,7 @@ pub struct CallLinkCard {
 redacted_debug!(
     Plaintext,
     Album,
+    InlineImage,
     Content,
     content::Body,
     MessageRef,

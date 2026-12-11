@@ -227,6 +227,7 @@ impl<N: Net> Messenger<N> {
                 sticker_id: object,
                 emoji: emoji.to_owned(),
                 data: None,
+                description: String::new(),
             },
             Some(id) => {
                 let p = self
@@ -263,6 +264,7 @@ impl<N: Net> Messenger<N> {
                     sticker_id: object,
                     emoji: emoji.chars().take(8).collect(),
                     data: Some(ptr),
+                    description: String::new(),
                 }
             }
         };

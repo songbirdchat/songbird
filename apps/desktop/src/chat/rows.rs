@@ -260,6 +260,7 @@ mod tests {
             body: MessageBody::Text {
                 text: "hi".to_owned(),
                 link: None,
+                pictures: Vec::new(),
             },
             reply_to: None,
             reactions: Vec::new(),

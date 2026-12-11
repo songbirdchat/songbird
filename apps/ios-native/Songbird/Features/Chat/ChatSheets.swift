@@ -434,7 +434,7 @@ enum StarredBook {
         case .contact(let name, _, _): return "Contact: \(name)"
         case .location(let label, _, _, _, let liveSeconds, _, _, _, _): return liveSeconds > 0 ? "Live location" : (label.isEmpty ? "Location" : label)
         case .locationRequest: return "Location request"
-        case .sticker(let emoji, _, _): return "\(emoji) Sticker"
+        case .sticker(let emoji, _, _, _): return emoji.isEmpty ? "Sticker" : "\(emoji) Sticker"
         case .viewOnce(let photo, _): return photo ? "View-once photo" : "View-once video"
         case .deleted: return "Deleted message"
         case .text: return "Message"
@@ -457,7 +457,7 @@ enum ChatShelf {
     }
 
     static func isLink(_ m: MessageEntry) -> Bool {
-        if case .text(_, let url, _, _) = m.body { return url?.isEmpty == false }
+        if case .text(_, let url, _, _, _) = m.body { return url?.isEmpty == false }
         return false
     }
 
@@ -536,7 +536,7 @@ struct ChatMediaPage: View {
                         } else {
                             LazyVStack(alignment: .leading) {
                                 ForEach(links, id: \.id) { m in
-                                    if case .text(_, let url, let title, let description) = m.body, let url {
+                                    if case .text(_, let url, let title, let description, _) = m.body, let url {
                                         LinkCard(url: url, title: title, description: description, ink: sb.fg).padding(.horizontal, 16).padding(.vertical, 4)
                                     }
                                 }

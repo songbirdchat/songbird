@@ -247,6 +247,151 @@ fn albums_are_checked() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one case per rule")]
+fn pictures_inside_text_are_checked() {
+    use crate::schema::{AttachmentPointer, InlineImage, StickerRef, Text};
+    let png = |size: u64, content_type: &str| AttachmentPointer {
+        object_id: vec![1; 32],
+        key: vec![2; 64],
+        digest: vec![3; 32],
+        size,
+        content_type: content_type.into(),
+        ..Default::default()
+    };
+    let at = |start: u32, length: u32, file: u32| InlineImage {
+        start,
+        length,
+        file,
+    };
+    // "hi " then a 9-byte description, " and " then it again: "hi smiling… and smiling…".
+    let body = "hi cat in 🕶 and cat in 🕶";
+    let first = u32::try_from(body.find("cat").unwrap()).unwrap();
+    let second = u32::try_from(body.rfind("cat").unwrap()).unwrap();
+    let span = u32::try_from("cat in 🕶".len()).unwrap();
+    let with = |images: Vec<InlineImage>, files: Vec<AttachmentPointer>| Message {
+        text: Some(Text {
+            body: body.into(),
+            spans: Vec::new(),
+        }),
+        inline_images: images,
+        inline_files: files,
+        ..Default::default()
+    };
+    let check = |m: Message| validate::message_for_tests(&m);
+    let ok = || {
+        with(
+            vec![at(first, span, 0), at(second, span, 0)],
+            vec![png(900, "image/png")],
+        )
+    };
+    assert!(check(ok()).is_ok());
+    assert!(
+        check(with(
+            vec![at(first, span, 0), at(second, span, 1)],
+            vec![png(900, "image/png"), png(900, "image/webp")]
+        ))
+        .is_ok()
+    );
+    // Out of order, overlapping, past the end, empty, off a character boundary.
+    assert!(
+        check(with(
+            vec![at(second, span, 0), at(first, span, 0)],
+            vec![png(9, "image/png")]
+        ))
+        .is_err()
+    );
+    assert!(
+        check(with(
+            vec![at(first, span, 0), at(first + 1, 2, 0)],
+            vec![png(9, "image/png")]
+        ))
+        .is_err()
+    );
+    assert!(
+        check(with(
+            vec![at(second, span + 1, 0)],
+            vec![png(9, "image/png")]
+        ))
+        .is_err()
+    );
+    assert!(check(with(vec![at(first, 0, 0)], vec![png(9, "image/png")])).is_err());
+    assert!(
+        check(with(
+            vec![at(second, span - 1, 0)],
+            vec![png(9, "image/png")]
+        ))
+        .is_err()
+    );
+    // A missing picture, an unused one, too large, empty, not a PNG or WebP, none at all.
+    assert!(check(with(vec![at(first, span, 1)], vec![png(9, "image/png")])).is_err());
+    assert!(
+        check(with(
+            vec![at(first, span, 0)],
+            vec![png(9, "image/png"), png(9, "image/png")]
+        ))
+        .is_err()
+    );
+    assert!(
+        check(with(
+            vec![at(first, span, 0)],
+            vec![png(validate::MAX_INLINE_FILE + 1, "image/png")]
+        ))
+        .is_err()
+    );
+    assert!(check(with(vec![at(first, span, 0)], vec![png(0, "image/png")])).is_err());
+    assert!(
+        check(with(
+            vec![at(first, span, 0)],
+            vec![png(9, "image/svg+xml")]
+        ))
+        .is_err()
+    );
+    assert!(check(with(vec![at(first, span, 0)], Vec::new())).is_err());
+    assert!(check(with(Vec::new(), vec![png(9, "image/png")])).is_err());
+    // Never beside attachments or a sticker, nor without text.
+    let mut m = ok();
+    m.attachments = vec![png(9, "image/png")];
+    assert!(check(m).is_err());
+    let mut m = ok();
+    m.sticker = Some(StickerRef {
+        pack_id: vec![0; 16],
+        pack_key: vec![0; 32],
+        ..Default::default()
+    });
+    assert!(check(m).is_err());
+    let mut m = ok();
+    m.text = None;
+    m.contacts = vec![schema::ContactCard::default()];
+    assert!(check(m).is_err());
+    // Too many places.
+    let many = (0..=u32::try_from(validate::MAX_INLINE_IMAGES).unwrap())
+        .map(|i| at(i, 1, 0))
+        .collect();
+    let mut m = with(many, vec![png(9, "image/png")]);
+    m.text = Some(Text {
+        body: "x".repeat(100),
+        spans: Vec::new(),
+    });
+    assert!(check(m).is_err());
+}
+
+#[test]
+fn a_stickers_description_is_bounded() {
+    use crate::schema::StickerRef;
+    let with = |description: String| Message {
+        sticker: Some(StickerRef {
+            pack_id: vec![0; 16],
+            pack_key: vec![0; 32],
+            description,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(validate::message_for_tests(&with("a cat in sunglasses".into())).is_ok());
+    assert!(validate::message_for_tests(&with("x".repeat(257))).is_err());
+}
+
+#[test]
 fn a_location_request_is_the_whole_message_and_answers_name_it() {
     use crate::schema::{EventCreate, LocationDecline, LocationPin, LocationRequest};
     let check = |m: Message| validate::message_for_tests(&m);

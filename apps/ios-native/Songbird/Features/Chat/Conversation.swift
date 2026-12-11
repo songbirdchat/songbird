@@ -515,7 +515,7 @@ extension MessageEntry {
     /// The words a copy takes.
     var copyText: String {
         switch body {
-        case .text(let text, _, _, _): text
+        case .text(let text, _, _, _, _): text
         case .image(let caption, _, _, _, _, _): caption
         case .video(let caption, _): caption
         case .file(let name, _, _): name
@@ -523,7 +523,7 @@ extension MessageEntry {
         case .event(let title, _, _, _, let place, _, _, _, _): [title, place].filter { !$0.isEmpty }.joined(separator: " · ")
         case .contact(let name, _, let username): username.isEmpty ? name : "\(name) (@\(username))"
         case .location(let label, let address, let lat, let lon, _, _, _, _, _): [label, address, "\(lat), \(lon)"].filter { !$0.isEmpty }.joined(separator: "\n")
-        case .sticker(let emoji, _, _): emoji
+        case .sticker(let emoji, _, _, let description): emoji.isEmpty ? description : emoji
         default: ""
         }
     }

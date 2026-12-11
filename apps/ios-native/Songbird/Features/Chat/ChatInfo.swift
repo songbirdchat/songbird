@@ -262,7 +262,7 @@ struct ChatShelfCard: View {
                 .accessibilityLabel("Video, \(Times.duration(UInt64(secs)))")
         case .file(let name, _, _):
             doc(.file, name, label: "File: \(name)")
-        case .text(_, let url, let title, _):
+        case .text(_, let url, let title, _, _):
             let site = URL(string: url ?? "")?.host() ?? (url ?? "")
             doc(.link, title.isEmpty ? site : title, label: "Link: \(title.isEmpty ? site : title)")
         default:

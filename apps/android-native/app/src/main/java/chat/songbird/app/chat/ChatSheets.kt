@@ -487,7 +487,7 @@ private fun starPreview(m: MessageEntry): String {
         is MessageBody.Contact -> "Contact: ${b.name}"
         is MessageBody.Location -> if (b.liveSeconds > 0u) "Live location" else b.label.ifEmpty { "Location" }
         is MessageBody.LocationRequest -> "Location request"
-        is MessageBody.Sticker -> "${b.emoji} Sticker"
+        is MessageBody.Sticker -> if (b.emoji.isEmpty()) "Sticker" else "${b.emoji} Sticker"
         is MessageBody.ViewOnce -> if (b.photo) "View-once photo" else "View-once video"
         MessageBody.Deleted -> "Deleted message"
         is MessageBody.Text -> "Message"

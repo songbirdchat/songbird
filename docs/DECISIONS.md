@@ -277,7 +277,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   - **The request:** a text message ("Where are you?": no answer in one tap, no answered
     state); a new message kind with a typed answer (chosen). As its own `DataMessage` kind it
     couldn't be quoted, starred or deleted like a message, so it is a `Message` part,
-    `location_request` (field 13), alone in its message.
+    `location_request` (field 15; #85 took 13 and 14 first), alone in its message.
   - **The answer:** a new kind carrying a position (a second path for positions to be checked);
     the existing place or live-location message naming the request (chosen: `LocationPin.answers`,
     field 7, so an old client still shows the place); "won't share" as `LocationDecline` (kind
@@ -381,6 +381,56 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Consequences: Android and iOS get the core changes (badge, group delete, request receipts) with
   no app change. Open items and the Android-vs-iOS list are in the report; history for a newly
   linked device needs its own design.
+
+## D-0323 — Pictures from the keyboard: Genmoji in the text, stickers made on the phone
+
+- Date: 2026-12-11
+- Status: proposed (waiting for the owner)
+- Decided by: agent
+- Context: the owner found that Genmoji and the stickers the iOS emoji keyboard makes from photos
+  showed on neither phone. The composer's text view didn't take adaptive image glyphs, so iOS
+  never offered Genmoji, and its stickers (iOS 18 inserts those as glyphs too) went nowhere. The
+  content format had no way to carry a picture inside a text.
+- Decision:
+  - **Content** (PROTOCOL §5.4): `Message.inline_images` (at most 64) and `inline_files` (at most
+    16). Each `InlineImage` covers the bytes of its picture's description in the text body, as a
+    `start` and `length`, and names its picture in `inline_files`. The places come in order and
+    never overlap. Every file is used, and each is a PNG or WebP of 1 byte to 256 KiB, encrypted
+    and uploaded like any attachment. They come only with text, never beside attachments, a
+    sticker or view once. New fields rather than a new `Span` kind: today's readers refuse a span
+    they don't know, but they ignore new fields and show the description. Notifications, the chat
+    list and search read the same words.
+  - **A sticker made on the phone** is a `StickerRef` of no pack: an all-zero pack ID and key
+    (`OWN_PACK_ID`, hiding nothing) with its artwork attached (PNG or WebP, at most 1 MiB, drawn
+    borderless). The new `description` (at most 256 bytes) gives screen readers what it shows.
+  - **The core** (`songbird_app_core::inline`): the screens hand over their text with U+FFFC
+    where each picture sits, plus the pictures in order. The core puts each description in
+    place, bounds it (one line, at most 128 bytes, "image" when it has none), and sends a
+    picture used twice only once. Such a text is stored and uploaded like a photo message
+    (D-0186/D-0187), so it survives a restart and a retry never makes a second one. File numbers
+    are the attachments, else the sticker's artwork, else the inline pictures. An edit's new
+    words carry no pictures, and the pictures show only over the text as sent. Forwarding
+    uploads the pictures again.
+  - **iOS**: the field takes adaptive image glyphs (iOS 18+) and keeps them beside its text.
+    One picture alone goes as a sticker, as Messages and WhatsApp send it (at most 512 px).
+    Otherwise each picture goes inside the text (a PNG of at most 160 px). Received pictures
+    are drawn a line high in the words. A draft or an edit keeps the descriptions.
+  - **Android**: content the keyboard commits (Gboard stickers, Emoji Kitchen, GIFs;
+    `TransferableContent.Source.Keyboard`) goes at once. A GIF goes as a GIF; anything else goes
+    as a sticker (a PNG or WebP kept as it is up to 1 MiB, otherwise redrawn as a PNG). Pasted
+    and dropped images still open the look-before-sending sheet. Pictures inside a text are
+    drawn as inline content.
+  - **Desktop** draws both: pictures inside a text flow with its words, and stickers.
+- Evidence: `songbird-content` `pictures_inside_text_are_checked`,
+  `a_stickers_description_is_bounded`; `songbird-app-core` `inline::tests` (places,
+  descriptions, de-duplication, bounds, a composed message passes validation);
+  `crates/songbird-ffi/tests/keyboard_pictures.rs` against the stack: a Genmoji text arrives
+  with its pictures, the same bytes on both sides, the chat list reads the words; a sticker
+  of no pack arrives with its artwork and description; both forward; wrong input is refused.
+- Consequences: iOS 17 has no adaptive image glyphs. A keyboard sticker there is pasted, and
+  goes through the photo sheet as a photo. The desktop field can't make these pictures (GPUI
+  text input has no glyphs); it only shows them. An animated WebP sticker shows its first frame
+  on iOS.
 
 ## D-0322 — A message the server refuses for now waits and goes again, instead of failing
 
