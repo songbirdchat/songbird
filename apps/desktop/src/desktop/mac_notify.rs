@@ -1,5 +1,5 @@
 //! A message's notification on macOS, posted here rather than through GPUI so it carries its
-//! tone as the notification's own sound (D-0325): the system then plays it, or doesn't when a
+//! tone as the notification's own sound (D-0326): the system then plays it, or doesn't when a
 //! Focus or Do Not Disturb is on, as it does for every app. GPUI's notifications have no
 //! sound, and a tone played by the app itself can't know about Focus (the API that tells,
 //! `INFocusStatusCenter`, needs an entitlement Developer ID builds can't carry).

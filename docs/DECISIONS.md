@@ -199,7 +199,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
-## D-0325 — A linked device gets the phone's history; the desktop's other open items
+## D-0326 — A linked device gets the phone's history; the desktop's other open items
 
 - Date: 2026-12-11
 - Status: accepted by the agent (the owner asked for every item still open after D-0324 fixed)

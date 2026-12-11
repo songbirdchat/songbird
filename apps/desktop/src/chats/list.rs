@@ -116,7 +116,7 @@ pub struct List {
     typing: HashMap<[u8; 16], ([u8; 16], Instant)>,
     /// The records' last sync problem, in the core's words.
     sync_problem: Option<String>,
-    /// The main phone's history coming to this device, just linked (D-0325).
+    /// The main phone's history coming to this device, just linked (D-0326).
     history: HistoryState,
     /// The asks for the search field this list has answered (⌘F).
     search_asks: u64,
@@ -447,7 +447,7 @@ impl List {
                     .into_any_element(),
             );
         }
-        // The main phone's chats on their way here, or why they didn't come (D-0325).
+        // The main phone's chats on their way here, or why they didn't come (D-0326).
         match self.history {
             HistoryState::Coming { messages } if messages > 0 => out.push(
                 banner(

@@ -110,7 +110,7 @@ pub trait Net {
 /// A device ID's 16 bytes.
 pub type DeviceIdBytes = [u8; 16];
 
-/// Where the history for a device just linked is, and what opens it (D-0325). `Debug` prints
+/// Where the history for a device just linked is, and what opens it (D-0326). `Debug` prints
 /// neither: the pointer holds the archive's key.
 #[derive(Clone, PartialEq)]
 pub struct HistoryArchive {
@@ -215,7 +215,7 @@ pub enum Received {
     /// The account's device list changed (a device was linked or removed): this device
     /// tells the others its name again (D-0319).
     OwnDevicesChanged,
-    /// The chats and messages this device, just linked, starts with (D-0325): an archive
+    /// The chats and messages this device, just linked, starts with (D-0326): an archive
     /// another of this account's devices uploaded for this device alone.
     History(HistoryArchive),
     /// Someone started or stopped typing (an ephemeral event, never stored).
@@ -1926,7 +1926,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Tells this account's other devices where the history for `device`, just linked, is
-    /// (D-0325): only that device acts on it.
+    /// (D-0326): only that device acts on it.
     ///
     /// # Errors
     /// The server's or the network's.
@@ -3008,7 +3008,7 @@ impl<N: Net> Messenger<N> {
                     sync: crate::calls::HistorySync::from_proto(h),
                 })
             }
-            // History for a device just linked (D-0325): only the device it names acts on it.
+            // History for a device just linked (D-0326): only the device it names acts on it.
             Some(Body::Sync(SyncMessage {
                 kind: Some(sync_message::Kind::History(h)),
             })) if account == self.local.account && dec.device != self.local.device => {

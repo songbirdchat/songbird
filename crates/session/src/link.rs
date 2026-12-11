@@ -549,7 +549,7 @@ impl Core {
                             .map(|d| d.device)
                             .collect();
                         sign_list(&s.actor, identity, keep).await?;
-                        // Its chats and messages follow, from a few seconds on (D-0325).
+                        // Its chats and messages follow, from a few seconds on (D-0326).
                         crate::history::send_after_link(shared, s, device);
                         return Ok(());
                     }

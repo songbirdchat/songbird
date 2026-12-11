@@ -841,7 +841,7 @@ pub struct DeviceNameSync {
     pub name: String,
 }
 
-/// The chats and messages a device just linked starts with (D-0325).
+/// The chats and messages a device just linked starts with (D-0326).
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct HistoryTransfer {

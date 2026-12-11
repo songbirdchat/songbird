@@ -750,7 +750,7 @@ pub(crate) fn write_all(
             archived: state.is_some_and(|s| s.1),
             pinned: state.is_some_and(|s| s.2),
             muted_until_ms: state.map_or(0, |s| s.3),
-            // Not a message request when it comes back (D-0325).
+            // Not a message request when it comes back (D-0326).
             accepted: !group && st.is_accepted(&id).unwrap_or(false),
             ..schema::Chat::default()
         }))?;

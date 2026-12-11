@@ -51,7 +51,7 @@ done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Songbird.icns"
 rm -rf "$(dirname "$icons")"
 
-# The tones, where the notification centre looks for a notification's sound (D-0325).
+# The tones, where the notification centre looks for a notification's sound (D-0326).
 cp "$here"/assets/sounds/*.wav "$app/Contents/Resources/"
 
 python3 - "$here/scripts/macos.json" "$app/Contents/Info.plist" "$out/Songbird.entitlements" "$version" <<'EOF'

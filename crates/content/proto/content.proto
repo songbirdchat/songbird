@@ -458,7 +458,7 @@ message SyncMessage {
   }
 }
 
-// The chats and messages a device just linked starts with (D-0325): the main phone writes them
+// The chats and messages a device just linked starts with (D-0326): the main phone writes them
 // once the signed device list names the new device and every sender has seen that list, as a
 // one-time backup (§11) in the single-file form (§11.8) under a fresh recovery key, uploads it as
 // an attachment (§7.1) and sends this to its own devices. Only `device` acts on it, at most once;

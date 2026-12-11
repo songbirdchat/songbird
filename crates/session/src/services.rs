@@ -202,7 +202,7 @@ fn watch_calls(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, view
 /// What the inbox does besides storing and passing events on.
 #[derive(Clone)]
 pub(crate) struct Hooks {
-    /// Where the history from the main phone waits while it is read (D-0325).
+    /// Where the history from the main phone waits while it is read (D-0326).
     pub(crate) history_dir: std::path::PathBuf,
     pub(crate) views: Arc<Views>,
     pub(crate) records: Arc<Records>,

@@ -1,4 +1,4 @@
-//! The chats and messages a device just linked starts with (D-0325, PROTOCOL §11.10).
+//! The chats and messages a device just linked starts with (D-0326, PROTOCOL §11.10).
 //!
 //! **On the main phone**, once the signed device list names the new device: a few seconds
 //! later, when every sender's server has the new list (so from then on every message reaches
@@ -363,7 +363,7 @@ async fn take_once(t: &Taker, archive: &HistoryArchive) -> Result<u32, CoreError
 }
 
 impl crate::core::Core {
-    /// The history coming from the main phone to this device, just linked (D-0325), now and
+    /// The history coming from the main phone to this device, just linked (D-0326), now and
     /// from now on.
     #[must_use]
     pub fn history(&self) -> &crate::observable::Observable<HistoryState> {

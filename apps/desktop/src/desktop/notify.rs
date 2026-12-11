@@ -107,7 +107,7 @@ fn show(notice: &Notice, cx: &mut App) {
     };
     let message = notice.kind == NoticeKind::Message;
     // On macOS a message's notification carries its tone as its own sound, which Focus and Do
-    // Not Disturb silence (D-0325). The system plays a notification's sound only while the app
+    // Not Disturb silence (D-0326). The system plays a notification's sound only while the app
     // is behind another; in front, the app plays the tone itself.
     #[cfg(target_os = "macos")]
     if notice.kind != NoticeKind::Call && super::mac_notify::available() {

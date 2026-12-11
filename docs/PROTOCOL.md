@@ -2774,7 +2774,7 @@ connects over TCP and streams a backup straight to it (`crates/backup-storage::t
   specification by `vectors/transfer_check.py` (X25519, ChaCha20-Poly1305 and HMAC written from
   RFC 7748, RFC 8439 and RFC 2104 with the Python standard library).
 
-### 11.10 History for a device just linked (D-0325)
+### 11.10 History for a device just linked (D-0326)
 
 Once the primary's signed device list names a new device (§4.6), the primary waits 5 s (longer
 than the server's device directory takes to reach every node) and then:

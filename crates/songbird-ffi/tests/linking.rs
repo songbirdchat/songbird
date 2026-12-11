@@ -3,7 +3,7 @@
 //! `songbird-delivery` on the compose stack: the code, the link, the signed device list, messages
 //! reaching both devices and the phone seeing what the desktop sent, the account's profile and
 //! profile key reaching the desktop through the synced records, the phone's history coming over
-//! to a device linked later (D-0325), and logging the desktop out.
+//! to a device linked later (D-0326), and logging the desktop out.
 //!
 //! Needs the stack and its settings in the environment (see `common`); skipped without them
 //! unless `SONGBIRD_REQUIRE_STACK` is set.
@@ -189,7 +189,7 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     assert_eq!(d2.id, a.id);
     assert_eq!(ana.core.devices().await.unwrap().len(), 3);
 
-    // The phone's chats come over to the laptop (D-0325), and a message Ben sends the moment it
+    // The phone's chats come over to the laptop (D-0326), and a message Ben sends the moment it
     // is linked, before his server may know the laptop, reaches it too: directly or with them.
     let at_link = ben
         .core

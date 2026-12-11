@@ -51,7 +51,7 @@ pub(crate) struct Views {
     pub(crate) backup: Observable<crate::backup::BackupStatus>,
     /// The transfer to a new phone.
     pub(crate) transfer: Observable<crate::backup::TransferState>,
-    /// The history coming from the main phone to this device, just linked (D-0325).
+    /// The history coming from the main phone to this device, just linked (D-0326).
     pub(crate) history: Observable<crate::history::HistoryState>,
     /// The plan as last read (`plans.rs`).
     pub(crate) plan: Observable<crate::plans::Entitlement>,

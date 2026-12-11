@@ -1135,7 +1135,7 @@ impl CoreInbox {
             Received::CallLive { device, live } => calls.on_call_live(device, live).await,
             // One history and the devices' names across this account's devices (D-0319).
             Received::DeviceName { device, name } => calls.remember_name(device, &name).await,
-            // The history for this device, just linked (D-0325).
+            // The history for this device, just linked (D-0326).
             Received::History(archive) => crate::history::take(
                 crate::history::Taker {
                     actor: hooks.actor.clone(),
