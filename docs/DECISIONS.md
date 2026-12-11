@@ -23,7 +23,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Prompt 11 gate (`P11-gate.md`, D-0127 to D-0134): **approved by the owner on 2026-11-19**
   ("Approve all"), with the threat-model rows (§1, §3.27, §3.28, §4, §6). PR #70 waits for the
   owner to merge. Still the owner's: App Store Connect, Google Play and Mollie test accounts
-  (the real sandbox runs); counsel on VAT records and the legal-request process; before release,
+  (the real sandbox runs; the App Store's steps for TestFlight are in `docs/runbooks/billing.md`,
+  D-0321); counsel on VAT records and the legal-request process; before release,
   the shipped token and support keys and the Apple root's hash.
 - Prompt 11 plan (`P11-plan.md`, D-0126): **approved by the owner on 2026-11-19** ("Approve
   all"), every recommendation: a separate `billing` service, anonymous monthly tokens, the plans
@@ -198,6 +199,52 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   (`docker buildx imagetools inspect rustfs/rustfs:1.0.5`).
 
 ## Decisions
+
+## D-0321 — TestFlight buys in Apple's real sandbox, redeemed by the test server
+
+- Date: 2026-12-11
+- Status: proposed (waiting for the owner's App Store Connect steps)
+- Decided by: agent
+- Context: the owner asked how to buy a subscription from a TestFlight build, suggesting mock
+  data in development builds. The project's rule is no mocks (D-0184), and none is needed:
+  TestFlight purchases already go through Apple's sandbox and cost nothing. They failed for
+  three reasons: App Store Connect has no products yet, so StoreKit returns none and the app
+  showed only "The App Store isn't selling Songbird's plans here"; the test server's billing
+  had no `[billing.apple]` and no products, so a purchase would answer 404 `apple`, which the
+  app read as "No subscription found for this device"; and billing's App Store Server API URL
+  defaulted to production's, which answers 404 for every sandbox transaction.
+- Options considered: a mock catalogue or a StoreKit configuration file in test builds (refused:
+  a mock, and billing rightly rejects Xcode-signed transactions); Apple's real sandbox end to
+  end (chosen).
+- Decision:
+  - **Test server** (`deploy/dev-vps`): billing runs in `sandbox` with the four products
+    (`plus.monthly`, `plus.yearly`, `family.monthly`, `family.yearly`) and `[billing.apple]`
+    for `chat.songbird.app` with Apple Root CA - G3, shipped as `apple-root-ca-g3.cer` and
+    checked by `setup.sh` against the SHA-256 billing pins. It needs no credential to redeem:
+    it verifies each signed transaction itself. An In-App Purchase key, when given to
+    `deploy.sh`, adds Apple's sandbox Server API for renewals and refunds. Store credentials
+    live in `/opt/songbird/billing-secrets`, mounted into billing alone (as push's are, D-0097).
+  - **Billing**: `[billing.apple.api] base_url` defaults to the environment's host (sandbox's
+    for `sandbox`), and setting the other environment's host is refused at start.
+  - **iOS**: the Subscription page and paywall say why nothing is for sale: purchases turned
+    off in Screen Time; the App Store unreachable (with Try again); or no products, which a
+    TestFlight or Xcode build (`AppTransaction`'s environment) explains by naming the four IDs
+    App Store Connect lacks. A test build also says its purchases are the sandbox's and free.
+  - **Core**: 404 `apple` / `google` read "This Songbird server doesn't take App Store (Google
+    Play) payments yet. Your purchase is kept and counts once it does" (the transaction stays
+    unfinished and is handed over at the next start); 403 `proof` reads that the server
+    couldn't confirm the purchase.
+- Evidence: `services/billing` `apple_api_follows_the_environment`,
+  `apple_api_of_the_other_environment_is_refused`; `songbird-session`
+  `billing_answers_read_in_plain_words`; the generated `billing.toml` passes
+  `songbird-billing --check-config`; the Swift files type-check against the iOS 17 simulator
+  SDK. Not yet run: a purchase on a phone, which needs the owner's steps below.
+- Consequences: the owner's App Store Connect steps (Paid Apps agreement, the subscription
+  group and four products at Ready to Submit, the sandbox notification URL, optionally an
+  In-App Purchase key) are in `docs/runbooks/billing.md`; then a redeploy, and no new app
+  build. Android testers buy the same way through a Play testing track with licence testers
+  once the Play side is set up. The production deploy (Ansible) still lacks `[billing.apple]`
+  and the products; add them with the production server.
 
 ## D-0320 — CI green again for the native-app stack
 

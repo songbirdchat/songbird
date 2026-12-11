@@ -19,6 +19,12 @@ SONGBIRD_FCM_SERVICE_ACCOUNT=<service-account.json> \
   deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4>
 ```
 
+Billing takes TestFlight's App Store purchases with no credentials: it checks each signed
+transaction against Apple Root CA - G3 (`apple-root-ca-g3.cer` here, its hash checked on the
+server). With `SONGBIRD_APPLE_IAP_KEY=<.p8> SONGBIRD_APPLE_IAP_KEY_ID=… SONGBIRD_APPLE_IAP_ISSUER_ID=…`
+it also asks Apple's sandbox API for renewals and refunds; the key goes to
+`/opt/songbird/billing-secrets`, mounted into billing alone (D-0321).
+
 `SONGBIRD_APNS_SANDBOX=true` (the default) suits development builds from Xcode; TestFlight and
 App Store builds need a production key and `false`. Web Push (UnifiedPush) needs nothing: the
 VAPID key is made on the server.
@@ -31,7 +37,7 @@ Before the first run: A records (DNS only, not proxied) for `api.`, `ws.`, `bill
 | --- | --- | --- |
 | `api.<domain>` | api | Traefik |
 | `ws.<domain>:443` | delivery | delivery itself (SNI passthrough: the device signs the TLS exporter, D-0018) |
-| `billing.<domain>` | billing (sandbox: no store credentials, so purchases resolve to no plan) | Traefik |
+| `billing.<domain>` | billing in Apple's sandbox: TestFlight purchases (free) redeem once App Store Connect has the plans (`docs/runbooks/billing.md`, D-0321) | Traefik |
 | `content.<domain>:443` | the link-preview relay (`songbird-proxy`, content mode, D-0222) | the relay itself (SNI passthrough) |
 | `livekit.<domain>` | LiveKit signalling | Traefik |
 | `turn.<domain>:5349` | LiveKit TURN | LiveKit |

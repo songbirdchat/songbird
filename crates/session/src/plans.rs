@@ -252,6 +252,15 @@ fn billing_problem(status: u16, body: &[u8]) -> CoreError {
             "The payment provider needs you to pay again. Choose a plan to start again."
         }
         (429, "cap") => "This subscription has had all its plans for this month.",
+        // The store charged, but this server takes none of its payments (D-0321): the proof
+        // is kept, and the app hands it over again once the server does.
+        (404, "apple") => {
+            "This Songbird server doesn't take App Store payments yet. Your purchase is kept and counts once it does."
+        }
+        (404, "google") => {
+            "This Songbird server doesn't take Google Play payments yet. Your purchase is kept and counts once it does."
+        }
+        (403, "proof") => "Songbird's server couldn't confirm this purchase with the store.",
         (404, _) => "No subscription found for this device.",
         (503, _) => "The payment provider isn't answering. Try again in a moment.",
         _ => return explain(status, body),
@@ -1332,6 +1341,16 @@ mod tests {
         assert_eq!(
             billing_problem(409, br#"{"error":"renews"}"#),
             refused("Your plan already renews.")
+        );
+        assert_eq!(
+            billing_problem(404, br#"{"error":"apple"}"#),
+            refused(
+                "This Songbird server doesn't take App Store payments yet. Your purchase is kept and counts once it does."
+            )
+        );
+        assert_eq!(
+            billing_problem(404, br#"{"error":"none"}"#),
+            refused("No subscription found for this device.")
         );
     }
 }

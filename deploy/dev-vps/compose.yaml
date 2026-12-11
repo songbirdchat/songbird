@@ -217,6 +217,7 @@ services:
     volumes:
       - /opt/songbird/config/billing.toml:/etc/songbird/config.toml:ro
       - /opt/songbird/secrets:/run/songbird:ro
+      - /opt/songbird/billing-secrets:/run/songbird-billing:ro
     depends_on:
       surrealdb: { condition: service_healthy }
 
