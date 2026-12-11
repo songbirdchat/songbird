@@ -15,6 +15,9 @@ use songbird_content::validate::{
 use crate::attachments::FileMeta;
 use crate::{Error, Result};
 
+/// A message's distinct pictures: bytes and what they are.
+pub type Files = Vec<(Vec<u8>, FileMeta)>;
+
 /// Where a picture sits in the text the screens send.
 pub const PLACEHOLDER: char = '\u{FFFC}';
 /// The longest description kept, in bytes (a Genmoji's is a short phrase).
@@ -99,7 +102,7 @@ pub fn description(raw: &str) -> String {
 /// # Errors
 /// [`Error::Malformed`] when the placeholders and the pictures don't match one for one, for too
 /// many pictures, or for a picture that isn't a PNG or WebP up to [`MAX_INLINE_FILE`] bytes.
-pub fn compose(text: &str, pictures: &[Picture]) -> Result<(Message, Vec<(Vec<u8>, FileMeta)>)> {
+pub fn compose(text: &str, pictures: &[Picture]) -> Result<(Message, Files)> {
     let places = text.chars().filter(|c| *c == PLACEHOLDER).count();
     if places != pictures.len() || places > MAX_INLINE_IMAGES {
         return Err(Error::Malformed);
@@ -119,9 +122,10 @@ pub fn compose(text: &str, pictures: &[Picture]) -> Result<(Message, Vec<(Vec<u8
         if !(1..=MAX_INLINE_FILE).contains(&size) || !INLINE_TYPES.contains(&content_type) {
             return Err(Error::Malformed);
         }
-        let file = match files.iter().position(|(b, _)| *b == p.bytes) {
-            Some(i) => i,
-            None => {
+        let file = if let Some(i) = files.iter().position(|(b, _)| *b == p.bytes) {
+            i
+        } else {
+            {
                 let (width, height) = dimensions(&p.bytes);
                 files.push((
                     p.bytes.clone(),

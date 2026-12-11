@@ -1071,8 +1071,8 @@ impl<N: Net> Messenger<N> {
         } else {
             text.to_owned()
         };
-        let files = files.into_iter().map(|(b, _)| b).collect();
-        self.store_pending(chat, is_group, timer, id, sent_at, message, files, &shown)
+        let files: Vec<Vec<u8>> = files.into_iter().map(|(b, _)| b).collect();
+        self.store_pending(chat, is_group, timer, id, sent_at, message, &files, &shown)
     }
 
     /// Stores a message whose files are still to upload (D-0186), with `id`: its content (each
@@ -1091,7 +1091,7 @@ impl<N: Net> Messenger<N> {
         id: [u8; 16],
         sent_at: u64,
         message: schema::Message,
-        files: Vec<Vec<u8>>,
+        files: &[Vec<u8>],
         shown: &str,
     ) -> Result<[u8; 16]> {
         let me = self.local.account;
@@ -1160,8 +1160,8 @@ impl<N: Net> Messenger<N> {
             .map(|t| t.body.clone())
             .unwrap_or_default();
         let id = *random::<16>()?;
-        let files = files.into_iter().map(|(b, _)| b).collect();
-        self.store_pending(chat, is_group, timer, id, now_ms(), message, files, &shown)
+        let files: Vec<Vec<u8>> = files.into_iter().map(|(b, _)| b).collect();
+        self.store_pending(chat, is_group, timer, id, now_ms(), message, &files, &shown)
     }
 
     /// Stores a sticker made on this device (D-0323: a keyboard's sticker from a photo, a
@@ -1174,16 +1174,16 @@ impl<N: Net> Messenger<N> {
     pub fn prepare_own_sticker(
         &mut self,
         chat: &[u8; 16],
-        bytes: Vec<u8>,
+        bytes: &[u8],
         description: &str,
     ) -> Result<[u8; 16]> {
-        let content_type = crate::inline::image_type(&bytes).ok_or(Error::Malformed)?;
+        let content_type = crate::inline::image_type(bytes).ok_or(Error::Malformed)?;
         if bytes.len() > crate::inline::MAX_OWN_STICKER {
             return Err(Error::Malformed);
         }
         let is_group = self.is_group(chat);
         let timer = if is_group { 0 } else { self.store.timer(chat)? };
-        let bytes = crate::metadata::strip(&bytes);
+        let bytes = crate::metadata::strip(bytes);
         let (width, height) = crate::inline::dimensions(&bytes);
         let meta = crate::attachments::FileMeta {
             content_type: content_type.to_owned(),
@@ -1220,7 +1220,7 @@ impl<N: Net> Messenger<N> {
             id,
             now_ms(),
             message,
-            vec![bytes],
+            &[bytes],
             "Sticker",
         )
     }

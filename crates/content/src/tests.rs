@@ -247,6 +247,7 @@ fn albums_are_checked() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one case per rule")]
 fn pictures_inside_text_are_checked() {
     use crate::schema::{AttachmentPointer, InlineImage, StickerRef, Text};
     let png = |size: u64, content_type: &str| AttachmentPointer {
@@ -360,7 +361,7 @@ fn pictures_inside_text_are_checked() {
     assert!(check(m).is_err());
     let mut m = ok();
     m.text = None;
-    m.contacts = vec![crate::schema::ContactCard::default()];
+    m.contacts = vec![schema::ContactCard::default()];
     assert!(check(m).is_err());
     // Too many places.
     let many = (0..=u32::try_from(validate::MAX_INLINE_IMAGES).unwrap())

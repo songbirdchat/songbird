@@ -280,7 +280,7 @@ impl Core {
         let s = self.session()?;
         let id = s
             .actor
-            .with(move |m| m.prepare_own_sticker(&chat, bytes, &description))
+            .with(move |m| m.prepare_own_sticker(&chat, &bytes, &description))
             .await??;
         self.shared().views.touch();
         self.upload_and_send(vec![id])?;
