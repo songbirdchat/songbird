@@ -103,6 +103,11 @@ impl Uploads {
     }
 }
 
+/// How many times an upload is tried before it waits for the next connect, and the first wait
+/// between tries (doubled each time after).
+const TRIES: u32 = 4;
+const RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Uploads pending message `id`'s files, showing how far they go, then sends it. Ends paused
 /// when offline. Does nothing when `id`'s upload is already running.
 pub(crate) async fn run(
@@ -115,7 +120,24 @@ pub(crate) async fn run(
     if !views.uploads.start(id) {
         return Ok(());
     }
-    let out = crate::media::finish(handle, actor, net, views, id).await;
+    // A network failure is tried again a few times, waiting longer each time, before the
+    // upload waits for the next connect: one failed request while still connected must not
+    // leave the message unsent until then (D-0320).
+    let mut wait = RETRY;
+    let mut tries = 1;
+    let out = loop {
+        let out = crate::media::finish(handle, actor, net, views, id).await;
+        if !matches!(out, Ok(true)) || tries >= TRIES {
+            break out;
+        }
+        log::info!("an upload met a network failure, trying again");
+        tokio::time::sleep(wait).await;
+        wait = wait.saturating_mul(2);
+        tries += 1;
+    };
+    if matches!(out, Ok(true)) {
+        log::info!("an upload is paused until the next connect");
+    }
     views.uploads.stop(&id);
     match &out {
         Ok(true) => views.uploads.pause(&id),
