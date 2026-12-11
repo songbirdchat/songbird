@@ -24,13 +24,13 @@ Rating: **ahead** (better than WhatsApp Desktop), **par**, **behind** (works, ro
 
 | Area | Before | Now | Notes |
 |---|---|---|---|
-| Onboarding and linking | behind | behind | Linking by QR works. A new desktop starts empty: no history comes over (WhatsApp sends recent history). A message sent within ~1 s of linking never reached the new desktop (the server's device directory polls every second). Core/protocol follow-up. |
+| Onboarding and linking | behind | par | Linking by QR works. A new desktop started empty, and a message sent within ~1 s of linking never reached it. Fixed (D-0325): the phone sends its chats and messages, written after the linking window, as an E2E-encrypted one-fetch attachment; the list says "Bringing N messages from your phone…" meanwhile. |
 | Chat list | par | par | Filters, lists, pin, archive, lock, mute all there. An album's preview says just "Photo". The list isn't virtualised (fine at hundreds of chats, not at thousands). "No chats yet" shows when every chat is archived. |
 | Text, replies, reactions | par | par | Live: send, reply, react all right. |
 | Edits | behind | par | Saving an edit threw the reader to the bottom. Fixed. |
 | Deletes | par | par | |
 | Photos and albums | gap | ahead | The desktop missed D-0317: albums of 2–3 drew as separate photos, and Copy/Forward/Star/Delete on an album acted on its first photo only. Fixed: grid from 2, layouts by count as on iOS, bare photos without a plate, actions on the whole album, the grid built from the messages around it (pop-outs and old history too). |
-| Files | par | par | Checked in code. A stalled download spins for a long time before Retry shows (open). |
+| Files | behind | par | Checked in code. A stalled download spun for up to ~36 h before Retry showed; now 45 s of silence fails it and Retry shows (D-0325). |
 | Voice notes | par | par | A paused note kept a 15 Hz timer running: stopped now. |
 | Stickers, GIFs, emoji | behind | par | The composer's Emoji button opened the Stickers tab. Fixed. |
 | Read receipts | gap | ahead | Messages were marked read (receipts sent) while the window was behind another app, the list scrolled up, the app locked, or a page covered the chat; and opening a message request sent receipts. Now read only when someone can see it; a request's receipts wait until it is accepted and then go. WhatsApp marks read on window focus alone. |
@@ -39,14 +39,14 @@ Rating: **ahead** (better than WhatsApp Desktop), **par**, **behind** (works, ro
 | Groups | behind | par | "Delete chat" on a group you're still in deleted it locally while you stayed a member, so it came back with the next message. Core now leaves first (all three apps). |
 | Calls | par | ahead | Incoming card, answer, and moving the call to the phone (D-0319) worked live. The "On a call … Switch here" bar covered the chat header; it now sits in the title band. |
 | Settings | par | par | "Settings couldn't sync: the server isn't reachable" showed when the server answered 503. Words now say what is known. |
-| Notifications | behind | par | Fired for archived chats kept archived; delivered ones stayed in Notification Centre after the chat was read. Both fixed. Open: the message tone ignores Focus / Do Not Disturb. |
+| Notifications | behind | par | Fired for archived chats kept archived; delivered ones stayed in Notification Centre after the chat was read. Both fixed. The message tone ignored Focus / Do Not Disturb: in the bundled app it is now the notification's own system sound, so macOS silences it (D-0325). |
 | Badge | behind | par | Counted locked chats and message requests, and ignored "marked unread". Fixed in the core (all apps). The Dock badge still shows a number while the app is locked, which WhatsApp does too: a count is not content. |
 | Tray | par | par | |
 | Keyboard shortcuts | gap | ahead | ⌘⇧U marked every chat read when none was open. Missing: new group, archive, mute, delete. In a chat's own window the commands acted on the main window. Now ⌘⇧U toggles read/unread of the chat in front; ⌘⇧N, ⌘E, ⌘⇧M, ⌘⌫ added (⌘⌫ left to text fields); a pop-out's commands act on its chat. All in the menu bar and cheat sheet. |
 | Search | par | par | Checked in code. |
-| Multiple windows | behind | behind | Commands fixed (above). Open: the photo viewer opens in the main window from a pop-out; a locked chat's pop-out stays open. |
+| Multiple windows | behind | par | Commands fixed (above). The photo viewer opened in the main window from a pop-out, and a locked chat's pop-out stayed open; now the viewer covers the chat's own window and a locked chat closes when Songbird leaves the front (D-0325). |
 | Offline and wake | gap | par | After the Mac slept, the socket looked open and messages waited up to 90 s; the HTTP pool reused connections that died during sleep (its clock stops while asleep). Now: a wake reconnects at once, and kept connections are aged by the wall clock too. Open: the offline banner shows only over the chat list. |
-| Performance and memory | behind | par | Timers: the app-lock watch ticked every second whenever the app was in the background, even with the lock off; screen-capture protection polled every 500 ms. Both gone (the lock wakes when its time is up, at least every 30 s). The photo cache dropped everything at 96 pictures, so scrolling back refetched all of them: now least-recently-drawn first. Open: GIF and avatar textures are never released; `redraw()` refreshes every window; avatars are re-fetched while offline. |
+| Performance and memory | behind | par | Timers: the app-lock watch ticked every second whenever the app was in the background, even with the lock off; screen-capture protection polled every 500 ms. Both gone (the lock wakes when its time is up, at least every 30 s). The photo cache dropped everything at 96 pictures, so scrolling back refetched all of them: now least-recently-drawn first. GIF, avatar and GIF-picker images are now released, and a failed avatar is asked again after 30 s, not every draw (D-0325). Open: `redraw()` refreshes every window. |
 
 ## Fixed here
 
@@ -66,16 +66,16 @@ older-messages read retries after 3 s instead of never; `test_peer` compiles aga
 
 ## Still open (desktop), worst first
 
-1. No history for a newly linked device, and the message lost at the linking moment (core and
-   protocol: its own session).
-2. A stalled download spins for hours before Retry can be pressed.
-3. Message tone ignores Focus / Do Not Disturb (macOS gives no public read of Focus; needs
-   `UNUserNotificationCenter` sounds instead of our own tone, which D-0292 chose).
-4. Sending a link can stall up to 4 s while its preview is fetched.
-5. Photo viewer from a pop-out opens in the main window; a locked chat's pop-out stays open.
-6. GIF and avatar textures never released; `redraw()` refreshes every window; the chat list
-   isn't virtualised; avatars re-fetched offline.
-7. Offline banner only over the list; "No chats yet" with everything archived; an album's list
+Fixed in a second pass (D-0325): history for a newly linked device and the message lost at the
+linking moment; a stalled download now fails after 45 s of silence and shows Retry; the message
+tone goes through the system's notification sound in the bundled app, so Focus and Do Not
+Disturb silence it; the photo viewer opens in the chat's own window; a locked chat closes when
+Songbird leaves the front; GIF, avatar and picker images are released; avatars aren't
+re-fetched on every draw while offline.
+
+1. Sending a link can stall up to 4 s while its preview is fetched.
+2. `redraw()` refreshes every window; the chat list isn't virtualised.
+3. Offline banner only over the list; "No chats yet" with everything archived; an album's list
    preview says "Photo"; the Linked devices page has a large empty area; one emoji in the picker
    draws as a box (the font lacks it).
 

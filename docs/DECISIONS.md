@@ -199,6 +199,63 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0325 — A linked device gets the phone's history; the desktop's other open items
+
+- Date: 2026-12-11
+- Status: accepted by the agent (the owner asked for every item still open after D-0324 fixed)
+- Decided by: agent
+- Context: D-0324 left seven desktop items open, two of them in the core and the protocol.
+- Options considered and decisions:
+  - **History for a device just linked** (PROTOCOL §11.10). WhatsApp sends recent history to a
+    new companion; ours started empty. Three transports were weighed. The Songbird vault allows
+    two creations per account per 180 days, which a single relink would use up. The §11.9
+    transfer needs both devices on one network. The **attachment path** fits: key-committing E2E
+    encryption, a digest in the pointer, one fetch, deleted on confirmation, 256 MiB cap.
+    - The phone writes its chats and messages as a one-time backup (§11) under a fresh recovery
+      key, in the single-file form, using the backup writer as it is. It holds no account seed,
+      no settings (those come through the synced records the link already shares) and no
+      disappearing or view-once messages.
+    - It uploads that as an attachment for one fetch and sends its own devices a
+      `HistoryTransfer` sync message (content.proto field 13) naming the new device, the pointer
+      and the key. Only the named device acts on it, and only once.
+    - The new device verifies it whole (the attachment's digest, then every chunk and the
+      manifest under the key) and merges it. A message already there stays as it is. Files come
+      too while the archive stays under 128 MiB; past that, messages only.
+    - Signal asks the user on the phone first. We don't: the person just approved this device
+      with the phone (and its PIN or passkey, when set), and it receives every message from now
+      on anyway. Quieter wins the tie.
+  - **The message lost at the linking moment.** It wasn't lost on the server. Between the new
+    device linking (pending) and the phone signing the list, plus the server's one-second
+    directory refresh, senders don't address the new device. The phone now writes the history
+    5 s after it signs the list, so anything that arrived in that window is in the history.
+    Changing the server's send check would have changed every sender for a seconds-long window.
+  - **Accepted chats stay accepted.** The backup's `Chat` record gains `accepted` (backup.proto
+    field 10), so a chat restored from history or from a backup isn't shown as a message
+    request.
+  - **A stalled download** spun until the transfer deadline (about 36 h for the 2 GiB ceiling)
+    before Retry appeared. An answer that sends nothing for 45 s now fails as a timeout, which
+    is what shows Retry. A small request also gets 45 s for its headers. Long polls (25 s) stay
+    under it.
+  - **The message tone and Focus.** macOS has no public read of Focus without an entitlement
+    that needs a provisioning profile (Developer ID apps can't have one). So, in the bundled app,
+    message notifications are posted through `UNUserNotificationCenter` with the chosen tone as
+    the notification's own sound (copied into the bundle). macOS then silences it under Focus and
+    Do Not Disturb as it does for every app. In front, the app plays the tone itself, as before.
+    Development builds, which have no bundle identifier, keep the old path.
+  - **Pop-out windows.** The photo viewer opened from a chat's own window now covers that window,
+    not the main one. A locked chat closes everywhere when Songbird leaves the front (its own
+    window goes; the main window goes back to the list), so it asks for the device check again,
+    as on the phone.
+  - **Memory.** GIFs leaving the photo cache, avatars replaced or forgotten, and the GIF
+    picker's stills now release their decoded frames and textures (GPUI keeps them for the app's
+    life otherwise). A failed avatar fetch is asked again after 30 s, not on every draw.
+- Tests: the history round trip (written, wrong key and a changed byte refused, merged with a
+  message already there, accepted state and photo carried, disappearing message left out,
+  nothing left on disk); a stalled answer failing long before its deadline; the content vector
+  `sync_history_transfer`, checked by the independent encoder; every tone naming a bundled
+  file; the stack test `linking.rs` now has a laptop linked later receive Ana's history and a
+  message sent the moment it linked.
+
 ## D-0324 — The desktop, audited against WhatsApp Desktop, and what it fixed
 
 - Date: 2026-12-11

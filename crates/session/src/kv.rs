@@ -42,6 +42,8 @@ pub(crate) mod key {
     pub(crate) const USERNAME_LINK: &str = "app.username_link";
     /// The call history.
     pub(crate) const CALL_HISTORY: &str = "app.call_history";
+    /// Whether the history from the main phone was taken here (D-0325): once only.
+    pub(crate) const HISTORY_TAKEN: &str = "app.history_taken";
     /// The backup settings (device-only, with the destination's sign-in).
     pub(crate) const BACKUP: &str = "app.backup";
     /// Each backup's last generation and manifest hash seen, against rollback (D-0165).

@@ -484,6 +484,7 @@ impl Core {
             .and_then(|v| v.get_array::<32>(item::IDENTITY_SEED))
             .ok_or_else(|| refused("Only your main phone can link devices."))?;
         let server = self.endpoint_name();
+        let shared = self.shared_arc();
         self.handle()
             .spawn(async move {
                 let identity_key =
@@ -547,7 +548,10 @@ impl Core {
                             .filter(|d| !d.pending || d.device == device)
                             .map(|d| d.device)
                             .collect();
-                        return sign_list(&s.actor, identity, keep).await;
+                        sign_list(&s.actor, identity, keep).await?;
+                        // Its chats and messages follow, from a few seconds on (D-0325).
+                        crate::history::send_after_link(shared, s, device);
+                        return Ok(());
                     }
                     tokio::time::sleep(WATCH_EVERY).await;
                 }

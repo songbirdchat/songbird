@@ -125,6 +125,15 @@ pub(super) fn open(
             group: emojis::Group::SmileysAndEmotion,
         };
         this.load_packs(cx);
+        // A search's stills are many and seen once: they go with the picker.
+        cx.on_release(|this: &mut Picker, cx| {
+            for (_, still) in this.stills.drain() {
+                if let Some(still) = still {
+                    crate::core::model::release_image(still, cx);
+                }
+            }
+        })
+        .detach();
         this
     });
     overlay::sheet_wide(tab_label(first), view.into(), SHEET_W, window, cx);

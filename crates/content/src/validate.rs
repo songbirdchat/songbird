@@ -501,6 +501,11 @@ fn sync(s: &SyncMessage) -> R {
             check(!n.name.trim().is_empty(), "device_name.name")?;
             len(&n.name, MAX_DEVICE_NAME, "device_name.name")
         }
+        SyncKind::History(h) => {
+            check(h.device.len() == 16, "history.device")?;
+            check(h.secret.len() == KEY_LEN, "history.secret")?;
+            attachment(some(h.archive.as_ref(), "history.archive")?)
+        }
     }
 }
 

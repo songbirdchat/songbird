@@ -88,26 +88,13 @@ fn chat_of(tag: &str) -> Option<[u8; 16]> {
 
 /// Shows `notice` with the system.
 fn show(notice: &Notice, cx: &mut App) {
-    let actions = if notice.kind == NoticeKind::Message {
-        vec![SystemNotificationAction {
-            id: MARK_READ.into(),
-            label: "Mark as read".into(),
-        }]
-    } else {
-        Vec::new()
-    };
     let up = &mut cx.global_mut::<Notices>().up;
     if !up.iter().any(|(chat, _)| *chat == notice.chat) {
         up.push((notice.chat, false));
     }
-    cx.show_system_notification(SystemNotification {
-        tag: tag(&notice.chat).into(),
-        title: notice.title.clone().into(),
-        body: notice.body.clone().into(),
-        actions,
-    });
-    // A call rings with the call's own sound; a message or a reaction gets the message tone.
-    if !notice.silent && notice.kind != NoticeKind::Call {
+    // A call rings with the call's own sound; a message or a reaction gets the message tone,
+    // once for an album's photos.
+    let tone = (!notice.silent && notice.kind != NoticeKind::Call) && {
         let now = std::time::Instant::now();
         let notices = cx.global_mut::<Notices>();
         let again = notices
@@ -115,9 +102,51 @@ fn show(notice: &Notice, cx: &mut App) {
             .is_some_and(|(chat, at)| chat == notice.chat && now.duration_since(at) < TONE_GAP);
         if !again {
             notices.last_tone = Some((notice.chat, now));
-            // Songbird's own tones through cpal, the same on the three systems (D-0292).
-            let _started = crate::prefs::play_tone(&notice.tone);
         }
+        !again
+    };
+    let message = notice.kind == NoticeKind::Message;
+    // On macOS a message's notification carries its tone as its own sound, which Focus and Do
+    // Not Disturb silence (D-0325). The system plays a notification's sound only while the app
+    // is behind another; in front, the app plays the tone itself.
+    #[cfg(target_os = "macos")]
+    if notice.kind != NoticeKind::Call && super::mac_notify::available() {
+        let in_front = cx.active_window().is_some();
+        let posted = super::mac_notify::post(super::mac_notify::Post {
+            tag: tag(&notice.chat),
+            title: notice.title.clone(),
+            body: notice.body.clone(),
+            mark_read: message.then_some((MARK_READ, "Mark as read")),
+            sound: (tone && !in_front)
+                .then(|| crate::prefs::tone_file(&notice.tone))
+                .flatten(),
+        });
+        if posted {
+            if tone && in_front {
+                let _started = crate::prefs::play_tone(&notice.tone);
+            }
+            #[cfg(feature = "dev-tls")]
+            cx.global_mut::<Notices>().shown.push(notice.clone());
+            return;
+        }
+    }
+    let actions = if message {
+        vec![SystemNotificationAction {
+            id: MARK_READ.into(),
+            label: "Mark as read".into(),
+        }]
+    } else {
+        Vec::new()
+    };
+    cx.show_system_notification(SystemNotification {
+        tag: tag(&notice.chat).into(),
+        title: notice.title.clone().into(),
+        body: notice.body.clone().into(),
+        actions,
+    });
+    if tone {
+        // Songbird's own tones through cpal, the same on the three systems (D-0292).
+        let _started = crate::prefs::play_tone(&notice.tone);
     }
     #[cfg(feature = "dev-tls")]
     cx.global_mut::<Notices>().shown.push(notice.clone());

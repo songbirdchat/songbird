@@ -266,6 +266,8 @@ impl Lock {
         }
         self.active = false;
         self.away_from_now(cx);
+        // A locked chat asks for the device's check again once Songbird was left.
+        cx.defer(crate::desktop::close_locked_chats);
         cx.refresh_windows();
     }
 

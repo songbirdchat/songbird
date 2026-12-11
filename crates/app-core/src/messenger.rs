@@ -110,6 +110,26 @@ pub trait Net {
 /// A device ID's 16 bytes.
 pub type DeviceIdBytes = [u8; 16];
 
+/// Where the history for a device just linked is, and what opens it (D-0325). `Debug` prints
+/// neither: the pointer holds the archive's key.
+#[derive(Clone, PartialEq)]
+pub struct HistoryArchive {
+    /// The archive, encrypted as an attachment.
+    pub pointer: schema::AttachmentPointer,
+    /// The one-time recovery key's secret that opens it.
+    pub secret: Zeroizing<[u8; 32]>,
+    /// How many messages it holds.
+    pub messages: u32,
+}
+
+impl Eq for HistoryArchive {}
+
+impl std::fmt::Debug for HistoryArchive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HistoryArchive { .. }")
+    }
+}
+
 /// What a received envelope produced, for the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Received {
@@ -195,6 +215,9 @@ pub enum Received {
     /// The account's device list changed (a device was linked or removed): this device
     /// tells the others its name again (D-0319).
     OwnDevicesChanged,
+    /// The chats and messages this device, just linked, starts with (D-0325): an archive
+    /// another of this account's devices uploaded for this device alone.
+    History(HistoryArchive),
     /// Someone started or stopped typing (an ephemeral event, never stored).
     Typing {
         /// Who.
@@ -1902,6 +1925,30 @@ impl<N: Net> Messenger<N> {
         }
     }
 
+    /// Tells this account's other devices where the history for `device`, just linked, is
+    /// (D-0325): only that device acts on it.
+    ///
+    /// # Errors
+    /// The server's or the network's.
+    pub async fn send_history(
+        &mut self,
+        device: [u8; 16],
+        archive: schema::AttachmentPointer,
+        secret: &[u8; 32],
+        messages: u32,
+    ) -> Result<()> {
+        use songbird_content::schema::HistoryTransfer;
+        self.send_own(Body::Sync(SyncMessage {
+            kind: Some(sync_message::Kind::History(HistoryTransfer {
+                device: device.to_vec(),
+                archive: Some(archive),
+                secret: secret.to_vec(),
+                messages,
+            })),
+        }))
+        .await
+    }
+
     /// Sends `body` to this account's other devices, silent, kept by the server at most
     /// `expire_s` undelivered.
     pub(crate) async fn send_own_expiring(&mut self, body: Body, expire_s: u32) -> Result<()> {
@@ -2960,6 +3007,24 @@ impl<N: Net> Messenger<N> {
                     device: dec.device,
                     sync: crate::calls::HistorySync::from_proto(h),
                 })
+            }
+            // History for a device just linked (D-0325): only the device it names acts on it.
+            Some(Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::History(h)),
+            })) if account == self.local.account && dec.device != self.local.device => {
+                let (Some(archive), Ok(secret)) =
+                    (h.archive.clone(), <[u8; 32]>::try_from(h.secret.as_slice()))
+                else {
+                    return Ok(Received::Nothing);
+                };
+                if h.device.as_slice() != self.local.device.as_slice() {
+                    return Ok(Received::Nothing);
+                }
+                Ok(Received::History(HistoryArchive {
+                    pointer: archive,
+                    secret: Zeroizing::new(secret),
+                    messages: h.messages,
+                }))
             }
             Some(Body::Sync(SyncMessage {
                 kind: Some(sync_message::Kind::DeviceName(n)),

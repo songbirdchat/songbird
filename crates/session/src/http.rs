@@ -55,6 +55,17 @@ pub(crate) type Progress = Arc<dyn Fn(u64) + Send + Sync>;
 pub(crate) const MAX_BODY: usize = songbird_client::https::MAX_BODY;
 /// TCP connect and TLS handshake.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an answer may go without a byte before it counts as stalled: a dead transfer
+/// fails here, where a request's own deadline (sized for the largest body, up to a day and a
+/// half for a 2 GiB file) would keep it spinning. The answer's head gets as long once a small
+/// request is sent; a large upload's head waits for its body, so only its deadline applies.
+const STALL: Duration = if cfg!(test) {
+    Duration::from_millis(600)
+} else {
+    Duration::from_secs(45)
+};
+/// Up to this much request body, the answer's head must start within [`STALL`].
+const SMALL_REQUEST: usize = 64 * 1024;
 
 /// One request.
 #[derive(Clone, Default)]
@@ -460,7 +471,15 @@ impl Inner {
                 progress: req.progress.clone(),
             })
             .map_err(|_| Exchange::Failed(HttpError::Request))?;
-        let res = match sender.send_request(request).await {
+        let sending = sender.send_request(request);
+        let answered = if req.body.len() <= SMALL_REQUEST {
+            tokio::time::timeout(STALL, sending)
+                .await
+                .map_err(|_| Exchange::Failed(HttpError::Timeout))?
+        } else {
+            sending.await
+        };
+        let res = match answered {
             Ok(res) => res,
             Err(e) if e.is_canceled() => return Err(Exchange::NotSent),
             Err(_) => return Err(Exchange::Failed(HttpError::Request)),
@@ -471,11 +490,33 @@ impl Inner {
             .iter()
             .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
             .collect();
-        let body = Limited::new(res.into_body(), MAX_BODY)
-            .collect()
+        let body = read_body(res.into_body()).await.map_err(Exchange::Failed)?;
+        self.keep(origin, sender);
+        Ok(Response {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+/// Reads a whole answer body, up to [`MAX_BODY`], failing when no byte comes for [`STALL`].
+async fn read_body(body: hyper::body::Incoming) -> Result<Vec<u8>, HttpError> {
+    let mut body = Limited::new(body, MAX_BODY);
+    let mut out = Vec::new();
+    loop {
+        let frame = tokio::time::timeout(STALL, body.frame())
             .await
-            .map_err(|e| {
-                Exchange::Failed(
+            .map_err(|_| HttpError::Timeout)?;
+        match frame {
+            None => return Ok(out),
+            Some(Ok(frame)) => {
+                if let Ok(data) = frame.into_data() {
+                    out.extend_from_slice(&data);
+                }
+            }
+            Some(Err(e)) => {
+                return Err(
                     if e.downcast_ref::<http_body_util::LengthLimitError>()
                         .is_some()
                     {
@@ -483,16 +524,9 @@ impl Inner {
                     } else {
                         HttpError::Request
                     },
-                )
-            })?
-            .to_bytes()
-            .to_vec();
-        self.keep(origin, sender);
-        Ok(Response {
-            status,
-            headers,
-            body,
-        })
+                );
+            }
+        }
     }
 }
 
@@ -605,6 +639,42 @@ mod tests {
 
     fn web() -> Arc<rustls::ClientConfig> {
         http_tls(&songbird_client::web_tls().unwrap())
+    }
+
+    /// A server that sends an answer's head and its first bytes, then nothing.
+    async fn stalls() -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = tcp.read(&mut buf).await;
+                    let _ = tcp
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100000\r\n\r\nfirst bytes")
+                        .await;
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    drop(tcp);
+                });
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn a_stalled_answer_fails_long_before_its_deadline() {
+        let rt = rt();
+        let addr = rt.block_on(stalls());
+        let http = Http::new(rt.handle().clone(), web(), None);
+        let started = Instant::now();
+        // A download's deadline, sized for the largest body, is hours; the stall ends it.
+        let r = rt.block_on(http.send(
+            Request::new("GET", format!("http://{addr}/file")),
+            Duration::from_secs(3600),
+        ));
+        assert_eq!(r.err(), Some(HttpError::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

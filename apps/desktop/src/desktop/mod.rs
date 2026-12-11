@@ -92,6 +92,21 @@ pub fn shortcuts(window: &mut Window, cx: &mut App) {
     settings::shortcuts(window, cx);
 }
 
+/// Whether `window` is a chat's own window rather than the main one.
+pub fn is_chat_window(window: &Window, cx: &mut App) -> bool {
+    shell::is_chat_window(window, cx)
+}
+
+/// Covers a chat's own window with `view`, or uncovers it with `None`.
+pub fn cover(window: &mut Window, view: Option<gpui_kit::AnyView>, cx: &mut App) {
+    shell::cover(window, view, cx);
+}
+
+/// Closes every locked chat that is open: Songbird left the front.
+pub fn close_locked_chats(cx: &mut App) {
+    shell::close_locked_chats(cx);
+}
+
 /// Opens `chat` in a window of its own (DT-6).
 pub fn pop_out(chat: [u8; 16], cx: &mut App) {
     shell::pop_out(chat, cx);
@@ -118,6 +133,8 @@ mod keys;
 mod login;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod mac_notify;
 mod name;
 mod notify;
 mod palette;

@@ -89,6 +89,11 @@ raw-window-handle = "0.6"
 # Where the computer is, once, for the location sheet (D-0174, D-0318): CoreLocation, which
 # songbird-device leaves to the desktop on macOS. Already in the tree under GPUI.
 objc2-core-location = { version = "0.3", default-features = false, features = ["std", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate"] }
+# A message's notification posted with its tone as the notification's own sound, so Focus and
+# Do Not Disturb silence it as they silence every app's (D-0325). Both already in the tree
+# under GPUI, at these versions.
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNUserNotificationCenter"] }
+block2 = "0.6"
 
 # Windows' notification-area icon (DT-5), which GPUI has no call for: the Tauri team's tray-icon
 # (MIT OR Apache-2.0), with its menu crate muda; on Windows only, so macOS (AppKit, above) and

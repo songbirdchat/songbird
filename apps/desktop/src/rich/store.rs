@@ -277,8 +277,10 @@ impl Store {
     /// Forgets a failed fetch, so the next ask tries again.
     pub fn forget(&mut self, file: FileRef, cx: &mut Context<Self>) {
         for big in [false, true] {
-            if let Some(Slot::Ready(Pic::Still(image))) = self.pics.remove(&(file, big)) {
-                cx.drop_image(image, None);
+            match self.pics.remove(&(file, big)) {
+                Some(Slot::Ready(Pic::Still(image))) => cx.drop_image(image, None),
+                Some(Slot::Ready(Pic::Moving(gif))) => crate::core::model::release_image(gif, cx),
+                _ => {}
             }
         }
     }
@@ -300,8 +302,10 @@ impl Store {
         let over = self.pics.len().saturating_sub(KEPT * 3 / 4);
         for (key, _) in done.into_iter().take(over) {
             self.used.remove(&key);
-            if let Some(Slot::Ready(Pic::Still(image))) = self.pics.remove(&key) {
-                cx.drop_image(image, None);
+            match self.pics.remove(&key) {
+                Some(Slot::Ready(Pic::Still(image))) => cx.drop_image(image, None),
+                Some(Slot::Ready(Pic::Moving(gif))) => crate::core::model::release_image(gif, cx),
+                _ => {}
             }
         }
         let pics = &self.pics;

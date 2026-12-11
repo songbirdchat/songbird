@@ -56,9 +56,15 @@ enum Photo {
     Loading,
     /// They have none, or haven't shared it.
     None,
+    /// The fetch failed (offline, most likely): asked again once [`PHOTO_AGAIN`] has passed,
+    /// not on every draw.
+    Failed(std::time::Instant),
     /// The picture.
     Some(Arc<Image>),
 }
+
+/// How long after a failed fetch a photo is asked for again.
+const PHOTO_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What every screen reads: the core's state, mirrored on the main thread.
 pub struct AppModel {
@@ -95,10 +101,14 @@ impl AppModel {
         follow(cx, core.lifecycle().changes(), |this, v, _| {
             this.lifecycle = v
         });
-        follow(cx, core.account().changes(), |this, v, _| {
+        follow(cx, core.account().changes(), |this, v, cx| {
             // Another account's photos are never shown under this one.
             if this.account.map(|a| a.id) != v.map(|a| a.id) {
-                this.photos.clear();
+                for (_, photo) in this.photos.drain() {
+                    if let Photo::Some(image) = photo {
+                        release_image(image, cx);
+                    }
+                }
             }
             this.account = v;
         });
@@ -107,12 +117,12 @@ impl AppModel {
         follow(cx, core.settings().changes(), |this, v, _| {
             this.settings = v
         });
-        follow(cx, core.profile().changes(), |this, v, _| {
+        follow(cx, core.profile().changes(), |this, v, cx| {
             // This account's own photo follows its profile.
             if this.profile.avatar != v.avatar
                 && let Some(me) = this.account
             {
-                this.photos.remove(&me.id);
+                this.drop_photo(me.id, cx);
             }
             this.profile = v;
         });
@@ -135,7 +145,7 @@ impl AppModel {
                 match events.recv().await {
                     Ok(event) => {
                         let alive = this.update(cx, |this, cx| {
-                            this.heard(&event);
+                            this.heard(&event, cx);
                             cx.emit(event);
                         });
                         if alive.is_err() {
@@ -168,15 +178,15 @@ impl AppModel {
     }
 
     /// What an event changes in what this model keeps.
-    fn heard(&mut self, event: &CoreEvent) {
+    fn heard(&mut self, event: &CoreEvent, cx: &mut App) {
         use songbird_session::Received;
         match event {
             CoreEvent::Received(Received::ProfileChanged { account, .. }) => {
-                self.photos.remove(account);
+                self.drop_photo(*account, cx);
             }
             // A group's photo may be what changed.
             CoreEvent::Received(Received::GroupUpdated { group, .. }) => {
-                self.photos.remove(group);
+                self.drop_photo(*group, cx);
             }
             _ => {}
         }
@@ -210,7 +220,8 @@ impl AppModel {
         match self.photos.get(&id) {
             Some(Photo::Some(image)) => return Some(Arc::clone(image)),
             Some(Photo::Loading | Photo::None) => return None,
-            None => {}
+            Some(Photo::Failed(at)) if at.elapsed() < PHOTO_AGAIN => return None,
+            Some(Photo::Failed(_)) | None => {}
         }
         self.photos.insert(id, Photo::Loading);
         // A group keeps its photo in its own encrypted state, not in a profile.
@@ -230,13 +241,12 @@ impl AppModel {
                 let photo = match bytes {
                     Ok(Some(bytes)) => image_of(bytes).map_or(Photo::None, Photo::Some),
                     Ok(None) => Photo::None,
-                    Err(_) => {
-                        // Not kept: the next ask tries again (offline now, online later).
-                        this.photos.remove(&id);
-                        return;
-                    }
+                    // Asked again a little later (offline now, online later).
+                    Err(_) => Photo::Failed(std::time::Instant::now()),
                 };
-                this.photos.insert(id, photo);
+                if let Some(Photo::Some(old)) = this.photos.insert(id, photo) {
+                    release_image(old, cx);
+                }
                 cx.notify();
             },
         );
@@ -245,9 +255,34 @@ impl AppModel {
 
     /// Forgets the photo kept for `id`, so the next ask fetches it again.
     pub fn forget_photo(&mut self, id: [u8; 16], cx: &mut Context<Self>) {
-        self.photos.remove(&id);
+        self.drop_photo(id, cx);
         cx.notify();
     }
+
+    /// Drops the photo kept for `id`, its decoded picture with it.
+    fn drop_photo(&mut self, id: [u8; 16], cx: &mut App) {
+        if let Some(Photo::Some(image)) = self.photos.remove(&id) {
+            release_image(image, cx);
+        }
+    }
+}
+
+/// Lets go of a picture GPUI decoded for drawing: its frames leave the asset cache and its
+/// textures the atlas. GPUI keeps both for as long as the app runs otherwise, so a picture no
+/// longer kept here (an avatar replaced, a GIF scrolled out of the cache, a search's stills)
+/// is released through this. Done once the frame being drawn is over.
+pub fn release_image(image: Arc<Image>, cx: &mut App) {
+    cx.defer(move |cx| {
+        if let Some(window) = cx.windows().into_iter().next() {
+            let image = Arc::clone(&image);
+            let _gone = window.update(cx, |_, window, cx| {
+                if let Some(frames) = Arc::clone(&image).get_render_image(window, cx) {
+                    cx.drop_image(frames, Some(window));
+                }
+            });
+        }
+        image.remove_asset(cx);
+    });
 }
 
 /// Encoded picture bytes as an image GPUI draws, by their first bytes.
