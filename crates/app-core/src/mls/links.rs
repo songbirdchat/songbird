@@ -203,6 +203,51 @@ impl<N: Net> Messenger<N> {
         Ok(())
     }
 
+    /// Sets or takes away a group's photo (GAP-20, D-0240): `photo` is the uploaded object's id
+    /// and the key it's sealed under, which travel only inside the group, in an `AvatarChanged`
+    /// update (`hex(id) || hex(key)`, empty for none). For those the roles let edit the info.
+    pub async fn set_group_photo(
+        &mut self,
+        gid: &[u8; 16],
+        photo: Option<([u8; 32], [u8; 32])>,
+    ) -> Result<()> {
+        use songbird_content::schema::{DataMessage, GroupUpdate, data_message, group_update};
+        let me = songbird_types::AccountId::from_bytes(self.local.account);
+        if !self.group_roles(gid)?.may_edit_info(&me) {
+            return Err(Error::Server(403));
+        }
+        let value = photo
+            .map(|(id, key)| {
+                let mut v = hex(&id);
+                v.push_str(&hex(&key));
+                v
+            })
+            .unwrap_or_default();
+        let update = GroupUpdate {
+            kind: group_update::Kind::AvatarChanged.into(),
+            actor: self.local.account.to_vec(),
+            subjects: Vec::new(),
+            value: value.clone(),
+            log_key: Vec::new(),
+        };
+        let data = DataMessage {
+            group_id: gid.to_vec(),
+            kind: Some(data_message::Kind::GroupUpdate(update)),
+            ..Default::default()
+        };
+        self.send_group_data(gid, data, "").await?;
+        self.store
+            .put_secret(&format!("group_photo.{}", hex(gid)), value.as_bytes())
+    }
+
+    /// A group's photo as this device knows it: the object's id and its key.
+    pub fn group_photo(&self, gid: &[u8; 16]) -> Result<Option<([u8; 32], [u8; 32])>> {
+        Ok(self
+            .store
+            .secret(&format!("group_photo.{}", hex(gid)))?
+            .and_then(|v| parse_photo(&String::from_utf8_lossy(&v))))
+    }
+
     /// The link this device made for a group, if any.
     pub fn group_link(&self, gid: &[u8; 16]) -> Result<Option<String>> {
         Ok(self
@@ -475,5 +520,36 @@ pub fn joined_by_link(group: [u8; 16]) -> Received {
     Received::GroupUpdated {
         group,
         title: String::new(),
+    }
+}
+
+/// A group photo update's value: `hex(id [32]) || hex(key [32])`; anything else is none.
+pub(crate) fn parse_photo(v: &str) -> Option<([u8; 32], [u8; 32])> {
+    if v.len() != 128 || !v.is_ascii() {
+        return None;
+    }
+    let (id, key) = v.split_at(64);
+    Some((
+        crate::messenger::unhex::<32>(id).ok()?,
+        crate::messenger::unhex::<32>(key).ok()?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+
+    #[test]
+    fn a_photo_value_is_an_id_and_a_key_or_nothing() {
+        let mut v = hex(&[1; 32]);
+        v.push_str(&hex(&[2; 32]));
+        assert_eq!(parse_photo(&v), Some(([1; 32], [2; 32])));
+        assert_eq!(parse_photo(""), None);
+        assert_eq!(parse_photo(&v[..127]), None);
+        assert_eq!(parse_photo("A family photo"), None);
+        let mut bad = v.clone();
+        bad.replace_range(0..2, "zz");
+        assert_eq!(parse_photo(&bad), None);
     }
 }

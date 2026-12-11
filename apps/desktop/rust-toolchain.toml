@@ -1,0 +1,6 @@
+# GPUI (gpui-pre 0.3.15) uses `str::trim_prefix`, stable from Rust 1.100. The desktop builds
+# with 1.100.0; the rest of the repository stays on the root pin until it is bumped (D-0192).
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

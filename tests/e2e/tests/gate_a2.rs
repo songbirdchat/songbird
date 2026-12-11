@@ -327,6 +327,11 @@ async fn pump(p: &mut Person) -> Received {
         if let Event::Deliver { seq, envelope } = ev {
             let r = p.core.receive(&envelope).await.unwrap();
             p.core.net().ws.ack(seq).await.unwrap();
+            // The server's notice that this account's devices changed is a system message
+            // here; the app hears it as `OwnDevicesChanged` (D-0319).
+            if r == Received::OwnDevicesChanged {
+                return Received::System;
+            }
             return r;
         }
     }
@@ -1262,7 +1267,7 @@ async fn map_tiles_come_from_our_storage_and_decode_on_the_device() {
     let Some((app, alice, _bob, _stop)) = stack().await else {
         return;
     };
-    // What `tools/maps-import` stores: a raw vector tile at maps/v1/z/x/y.mvt.
+    // What `tools/maps-import` stores: one PMTiles archive, its tiles gzip (D-0318).
     let tile = Tile {
         layers: vec![Layer {
             name: "water".into(),
@@ -1281,18 +1286,34 @@ async fn map_tiles_come_from_our_storage_and_decode_on_the_device() {
         }],
     }
     .encode_to_vec();
+    let archive = songbird_api::pmtiles::write(&[(12, 2316, 1440, tile.clone())]);
     app.s3
-        .put_object_bytes(
-            &songbird_api::maps::object_name(12, 2316, 1440),
-            Bytes::from(tile),
-        )
+        .put_object_bytes(songbird_api::maps::ARCHIVE, Bytes::from(archive))
         .await
         .unwrap();
     let net = alice.core.net();
+    // A client that doesn't take gzip gets the tile inflated by the server.
     let (status, body, _) = net.fetch("/v1/maps/v1/12/2316/1440").await.unwrap();
     assert_eq!(status, 200);
+    assert_eq!(body, tile);
     let s = shapes(&body, 12).unwrap();
     assert_eq!(s[0].class, Class::Water);
+    // The app's own path asks for gzip and inflates on the device.
+    let (status, headers, gz) = songbird_api::client::unsigned_full(
+        net.addr,
+        API,
+        "GET",
+        "/v1/maps/v1/12/2316/1440",
+        &[("accept-encoding", "gzip".to_owned())],
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(headers.get("content-encoding").unwrap(), "gzip");
+    assert_eq!(gz[..2], [0x1f, 0x8b], "gzip on the wire");
+    assert_eq!(songbird_app_core::maps::inflate(&gz).unwrap(), tile);
+    // Place search answers 503 where no geocoder is set up, and refuses a bad query first.
+    assert_eq!(net.fetch("/v1/places/search?q=Cluj").await.unwrap().0, 503);
     // An empty tile is 204; outside the grid is 404. No account is named in any of it.
     assert_eq!(net.fetch("/v1/maps/v1/12/2316/1441").await.unwrap().0, 204);
     assert_eq!(net.fetch("/v1/maps/v1/12/9999/1440").await.unwrap().0, 404);
@@ -1315,6 +1336,168 @@ async fn a_picked_place_arrives_as_that_place() {
     let (lat, lon, name) = songbird_app_core::messenger::location_of(&m.content).unwrap();
     assert!((lat - 46.769_7).abs() < 1e-7 && (lon - 23.589_6).abs() < 1e-7);
     assert_eq!(name, "Piața Unirii");
+}
+
+/// A live location (D-0318): it starts as a pin that lasts, moves only by its author's later
+/// updates, and stops for everyone; in a group, every member sees it move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_location_moves_and_stops_for_everyone() {
+    let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    let pin = |latitude_e7: i32, longitude_e7: i32| songbird_content::schema::Message {
+        location: Some(songbird_content::schema::LocationPin {
+            latitude_e7,
+            longitude_e7,
+            live_s: 900,
+            accuracy_m: 12,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    // 1:1. Alice starts sharing for 15 minutes.
+    let id = alice
+        .core
+        .send_message(&bob.account, pin(444_325_000, 261_003_000), "Live location")
+        .await
+        .unwrap();
+    let Received::Message(m) = pump(&mut bob).await else {
+        panic!("the pin")
+    };
+    assert_eq!(m.id, id);
+    let row = bob
+        .core
+        .store
+        .live_location(&alice.account, &id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.chat, row.lat_e7, row.accuracy_m, row.counter),
+        (alice.account, 444_325_000, 12, 0)
+    );
+    let left = row.ends_ms - now();
+    assert!((890_000..=900_000).contains(&left), "{left}");
+    // She moves: Bob's copy follows.
+    assert!(
+        alice
+            .core
+            .update_live_location(&id, 44.435, 26.102, 8, false)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        pump(&mut bob).await,
+        Received::LiveLocation {
+            chat: alice.account,
+            author: alice.account,
+            id
+        }
+    );
+    let row = bob
+        .core
+        .store
+        .live_location(&alice.account, &id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.lat_e7, row.lon_e7, row.accuracy_m, row.counter),
+        (444_350_000, 261_020_000, 8, 1)
+    );
+    assert_eq!(
+        bob.core
+            .store
+            .live_locations_in(&alice.account, now())
+            .unwrap()
+            .len(),
+        1
+    );
+    // Bob can't move Alice's share: his own update names no share of his.
+    assert!(
+        !bob.core
+            .update_live_location(&id, 0.0, 0.0, 1, false)
+            .await
+            .unwrap()
+    );
+    // She stops: it ends for both, and nothing more goes out.
+    assert!(
+        alice
+            .core
+            .update_live_location(&id, 44.435, 26.102, 8, true)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        pump(&mut bob).await,
+        Received::LiveLocation {
+            chat: alice.account,
+            author: alice.account,
+            id
+        }
+    );
+    assert_eq!(
+        bob.core
+            .store
+            .live_locations_in(&alice.account, now())
+            .unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        alice
+            .core
+            .store
+            .live_locations_in(&bob.account, now())
+            .unwrap(),
+        Vec::new()
+    );
+    assert!(
+        !alice
+            .core
+            .update_live_location(&id, 1.0, 1.0, 1, false)
+            .await
+            .unwrap()
+    );
+
+    // A group: the pin and every move go to the members through MLS.
+    let gid = group_of_two(&mut alice, &mut bob).await;
+    let gl = alice
+        .core
+        .send_message(&gid, pin(467_697_000, 235_896_000), "Live location")
+        .await
+        .unwrap();
+    let Received::Message(m) = pump_app(&mut bob).await else {
+        panic!("the group's pin")
+    };
+    assert_eq!(m.id, gl);
+    assert!(
+        alice
+            .core
+            .update_live_location(&gl, 46.77, 23.59, 5, false)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        pump_app(&mut bob).await,
+        Received::LiveLocation {
+            chat: gid,
+            author: alice.account,
+            id: gl
+        }
+    );
+    let shares = bob.core.store.live_locations_in(&gid, now()).unwrap();
+    assert_eq!(shares.len(), 1);
+    assert_eq!(
+        (shares[0].author, shares[0].lat_e7, shares[0].counter),
+        (alice.account, 467_700_000, 1)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1792,18 +1975,21 @@ async fn calls_ring_answer_and_agree_on_keys() {
     // Bob answers: his own ticket for the same room; Alice hears the answer.
     let bt = bob
         .core
-        .answer_call(&alice.account, &call, None)
+        .answer_call(&alice.account, &call, None, "Bob's phone")
         .await
         .unwrap();
     assert_eq!(bt.call, ticket.call);
     assert_ne!(bt.identity, ticket.identity, "one identity per device");
-    assert!(matches!(
-        pump_app(&mut alice).await,
-        Received::Call {
-            signal: Signal::Answer,
-            ..
-        }
-    ));
+    assert!(
+        matches!(
+            pump_app(&mut alice).await,
+            Received::Call {
+                signal: Signal::Answer { device_name },
+                ..
+            } if device_name.is_empty()
+        ),
+        "the caller hears the answer, never the answering device's name"
+    );
     // Both derive the same media key for each sender, and different keys for different senders.
     let a_on_a = one_to_one_key(&call, &secret[..], &ticket.identity).unwrap();
     let a_on_b = one_to_one_key(&call, &got, &ticket.identity).unwrap();
@@ -1875,7 +2061,7 @@ async fn calls_ring_answer_and_agree_on_keys() {
     assert_eq!((g, call), (gid, gt.call));
     let bt = bob
         .core
-        .answer_call(&alice.account, &call, Some(&gid))
+        .answer_call(&alice.account, &call, Some(&gid), "Bob's phone")
         .await
         .unwrap();
     assert_eq!(bt.call, gt.call);

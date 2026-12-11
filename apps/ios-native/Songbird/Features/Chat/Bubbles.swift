@@ -1,0 +1,873 @@
+import AVFoundation
+import QuickLook
+import SongbirdCore
+import SwiftUI
+
+/// How a conversation's bubbles are coloured: the chat's theme, else the app's.
+struct BubbleInk {
+    let outFill: Color
+    let outText: Color
+    let inFill: Color
+    let inText: Color
+    let canvas: Color
+    let meta: Color
+
+    @MainActor static func of(theme: UInt8, sb: SBTheme) -> BubbleInk {
+        if let t = sb.chatTheme(Int(theme)) {
+            return BubbleInk(outFill: t.bubble, outText: t.onBubble, inFill: sb.p.bubbleIn.color, inText: sb.p.bubbleInForeground.color, canvas: t.canvas, meta: sb.p.bubbleMeta.color)
+        }
+        return BubbleInk(outFill: sb.p.bubbleOut.color, outText: sb.p.bubbleOutForeground.color, inFill: sb.p.bubbleIn.color, inText: sb.p.bubbleInForeground.color, canvas: sb.chatBg, meta: sb.p.bubbleMeta.color)
+    }
+}
+
+/// A message as the list draws it: its place in a run, and whether a time label goes above it.
+struct MessageItem: Identifiable, Equatable {
+    var m: MessageEntry
+    /// The album's photos and videos, in album order, when this row draws an album (MSG-31).
+    var album: [MessageEntry] = []
+    /// The album's places: its items, and those still on their way.
+    var places = 0
+    var first = true
+    var last = true
+    var dayBreak = false
+    var pause = false
+    var id: Data { m.id }
+}
+
+/// The bubble's corners (no tails): the side facing the run's other bubbles turns small.
+struct BubbleShape: Shape {
+    var mine: Bool
+    var first: Bool
+    var last: Bool
+    var radius: CGFloat = 20
+    var joined: CGFloat = 6
+
+    func path(in rect: CGRect) -> Path {
+        let tl = !mine && !first ? joined : radius
+        let bl = !mine && !last ? joined : radius
+        let tr = mine && !first ? joined : radius
+        let br = mine && !last ? joined : radius
+        return UnevenRoundedRectangle(topLeadingRadius: tl, bottomLeadingRadius: bl, bottomTrailingRadius: br, topTrailingRadius: tr, style: .continuous).path(in: rect)
+    }
+}
+
+/// One message (MSG-10..20): its bubble, what it holds, its marks and reactions.
+/// A bubble's column: as wide as its widest piece, so a bubble hugs its text. Pieces that would
+/// stretch to any width (a reply quote, the marks row) are measured at their own width and then
+/// stretched to the column's, like CSS's fit-content.
+struct HugColumn: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = columnWidth(proposal, subviews)
+        let height = subviews.reduce(0) { $0 + $1.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            view.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: size.height))
+            y += size.height
+        }
+    }
+
+    private func columnWidth(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
+        let most = proposal.width ?? .infinity
+        return subviews.map { view in
+            let asked = view[Hugs.self] ? ProposedViewSize(width: nil, height: nil) : ProposedViewSize(width: most, height: nil)
+            return min(view.sizeThatFits(asked).width, most)
+        }.max() ?? 0
+    }
+}
+
+private struct Hugs: LayoutValueKey { static let defaultValue = false }
+
+extension View {
+    /// In a `HugColumn`: measured at its own width, not the most it could take.
+    func hugs() -> some View { layoutValue(key: Hugs.self, value: true) }
+}
+
+struct MessageBubble: View {
+    let item: MessageItem
+    let group: Bool
+    let ink: BubbleInk
+    let latestMine: Bool
+    var onReply: (MessageEntry) -> Void
+    var onJump: (Data) -> Void
+    @Environment(\.sb) private var sb
+    @Environment(\.colorScheme) private var scheme
+
+    private var m: MessageEntry { item.m }
+
+    var body: some View {
+        let model = AppModel.shared
+        let bare = isBare
+        VStack(alignment: m.mine ? .trailing : .leading, spacing: 2) {
+            if group && !m.mine && item.first {
+                // On the canvas, not in the bubble (NSH): the avatar's hue, softened and made
+                // legible on the chat's background.
+                Text(model.name(of: m.author))
+                    .sbFont(.caption, .semibold)
+                    .foregroundStyle(Legible.sender(hue: sb.avatar(m.author), quiet: sb.mutedFg, canvas: ink.canvas, scheme: scheme))
+                    .lineLimit(1)
+                    .padding(.leading, 48)
+                    .padding(.bottom, 2)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                if m.mine { Spacer(minLength: 48) }
+                if group && !m.mine {
+                    if item.last {
+                        Avatar(name: model.name(of: m.author), id: m.author, size: 28, photo: model.photo(of: m.author))
+                    } else {
+                        Color.clear.frame(width: 28, height: 28)
+                    }
+                }
+                HugColumn {
+                    if m.forwarded {
+                        HStack(spacing: 4) {
+                            Glyph(.forward, size: 11)
+                            Text("Forwarded").italic()
+                        }
+                        .sbFont(.caption)
+                        .foregroundStyle(textInk.opacity(0.7))
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                    }
+                    if let replyId = m.replyId, let replyAuthor = m.replyAuthor {
+                        Button { onJump(replyId) } label: {
+                            QuoteCard(author: model.name(of: replyAuthor), authorId: replyAuthor, text: m.replyText.isEmpty ? "Message not found" : m.replyText, ink: textInk, under: fill, mine: m.mine)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 4)
+                        .hugs()
+                        .accessibilityLabel("Reply to \(model.name(of: replyAuthor)): \(m.replyText)")
+                    }
+                    MessageContent(item: item, ink: textInk, fill: fill, bare: bare)
+                    if marked {
+                        HStack(spacing: 4) {
+                            if m.starred { Glyph(.star, size: 11).accessibilityLabel("Starred") }
+                            if m.pinned { Glyph(.pin, size: 11).accessibilityLabel("Pinned") }
+                            if m.edited, m.body != .deleted { Text("Edited").font(.system(size: 11)) }
+                        }
+                        .foregroundStyle(textInk.opacity(0.65))
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .hugs()
+                    }
+                }
+                .background(bare ? Color.clear : fill, in: BubbleShape(mine: m.mine, first: item.first, last: item.last))
+                // A hairline round a picture without a bubble: a dark screenshot of a chat
+                // otherwise reads as the chat itself.
+                .overlay {
+                    if bare && m.isVisual {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(sb.border, lineWidth: 0.5)
+                    }
+                }
+                .frame(minWidth: 44, alignment: .leading)
+                .containerRelativeFrame(.horizontal, alignment: m.mine ? .trailing : .leading) { w, _ in w * 0.72 }
+                .fixedSize(horizontal: false, vertical: true)
+                if !m.mine { Spacer(minLength: 48) }
+            }
+            if !m.reactions.isEmpty {
+                // Half the chip over the bubble's bottom edge, from its text edge (NSH).
+                ReactionChips(m: m, canvas: ink.canvas)
+                    .padding(m.mine ? .trailing : .leading, 10 + (group && !m.mine ? 36 : 0))
+                    .padding(.top, -14)
+            }
+            if m.mine && (latestMine || m.status == .failed) {
+                StatusLine(m: m, group: group, ink: ink)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, item.first ? 10 : 2)
+    }
+
+    /// Drawn without a bubble: a sticker, and a photo, video or album with nothing beside it
+    /// (no caption, quote, "Forwarded" or marks), which shows as the picture alone with rounded
+    /// corners, as iMessage and Telegram draw them, not inside a frame of the bubble's colour.
+    private var isBare: Bool {
+        if case .sticker = m.body { return true }
+        return m.isVisual && m.copyText.isEmpty && m.replyId == nil && !m.forwarded && !marked
+    }
+
+    private var marked: Bool { m.starred || m.pinned || (m.edited && m.body != .deleted) }
+    private var fill: Color { m.mine ? ink.outFill : ink.inFill }
+    private var textInk: Color { m.mine ? ink.outText : ink.inText }
+}
+
+/// The quoted message inside a reply.
+struct QuoteCard: View {
+    let author: String
+    let authorId: Data
+    let text: String
+    let ink: Color
+    /// The bubble it sits in: the name's hue is made legible on it.
+    let under: Color
+    let mine: Bool
+    @Environment(\.sb) private var sb
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let hue = Legible.sender(hue: sb.avatar(authorId), quiet: ink, canvas: under, scheme: scheme)
+        HStack(spacing: 0) {
+            Rectangle().fill(hue).frame(width: 3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(author).font(.system(size: 13, weight: .semibold)).foregroundStyle(hue).lineLimit(1)
+                Text(text).font(.system(size: 13)).foregroundStyle(ink).lineLimit(2)
+            }
+            .padding(.vertical, 5)
+            .padding(.horizontal, 8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(mine ? ink.opacity(0.14) : sb.fg.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+/// What a message holds, by kind.
+struct MessageContent: View {
+    let item: MessageItem
+    let ink: Color
+    let fill: Color
+    /// No bubble around it: the picture goes edge to edge.
+    var bare = false
+    @Environment(\.sb) private var sb
+
+    private var m: MessageEntry { item.m }
+    private var inset: CGFloat { bare ? 0 : 3 }
+
+    var body: some View {
+        if item.album.count > 1 {
+            VStack(alignment: .leading, spacing: 0) {
+                AlbumGrid(items: item.album, places: item.places)
+                if !m.copyText.isEmpty {
+                    RichText(text: m.copyText, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 9.5)
+                }
+            }
+            .padding(inset)
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch m.body {
+        case .text(let text, let linkUrl, let linkTitle, let linkDescription):
+            VStack(alignment: .leading, spacing: 6) {
+                if let linkUrl, !linkUrl.isEmpty, !(linkTitle.isEmpty && linkDescription.isEmpty) {
+                    LinkCard(url: linkUrl, title: linkTitle, description: linkDescription, ink: ink)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 4)
+                }
+                RichText(text: text, ink: ink, big: isEmojiOnly(text))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9.5)
+            }
+        case .image(let caption, let name, let width, let height, let gif, let blurhash):
+            VStack(alignment: .leading, spacing: 0) {
+                PhotoTile(ref: FileRef(m), aspect: aspect(width, height), label: gif ? "GIF" : Self.isHD(width, height) ? "HD" : nil, name: name, blurhash: blurhash, message: m)
+                if !caption.isEmpty {
+                    RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 9.5)
+                }
+            }
+            .padding(inset)
+        case .video(let caption, let secs):
+            VStack(alignment: .leading, spacing: 0) {
+                VideoTile(ref: FileRef(m), secs: secs, message: m)
+                if !caption.isEmpty {
+                    RichText(text: caption, ink: ink, big: false).padding(.horizontal, 12).padding(.vertical, 9.5)
+                }
+            }
+            .padding(inset)
+        case .voice(let secs, let played, let waveform):
+            VoiceNote(ref: FileRef(m), secs: secs, played: played, waveform: waveform, mine: m.mine, ink: ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+        case .file(let name, let size, let mime):
+            FileCard(ref: FileRef(m), name: name, size: size, ink: ink, mime: mime).padding(8)
+        case .poll(let question, let options, let mine, let multiple, let closed):
+            PollCard(m: m, question: question, options: options, mineVotes: mine, multiple: multiple, closed: closed, ink: ink)
+                .padding(12)
+        case .event(let title, let description, let startMs, let endMs, let place, let going, let maybe, let declined, let mine):
+            EventCard(m: m, title: title, description: description, startMs: startMs, endMs: endMs, place: place, going: going, maybe: maybe, declined: declined, answer: mine, ink: ink)
+                .padding(12)
+        case .contact(let name, let account, let username):
+            ContactCard(name: name, account: account, username: username, ink: ink).padding(12)
+        case .location(let label, let address, let lat, let lon, let liveSeconds, let endsMs, let updatedMs, let accuracyM, let running):
+            if liveSeconds > 0 {
+                LiveLocationCard(m: m, lat: lat, lon: lon, endsMs: endsMs, updatedMs: updatedMs, accuracyM: accuracyM, running: running, ink: ink).padding(12)
+            } else {
+                LocationCard(label: label, address: address, lat: lat, lon: lon, ink: ink).padding(12)
+            }
+        case .sticker(let emoji, _, let art):
+            StickerBubble(m: m, emoji: emoji, art: art)
+                .popIn(Times.nowMs &- m.storedMs < 8_000)
+        case .viewOnce(let photo, let opened):
+            ViewOnceCard(m: m, photo: photo, opened: opened, ink: ink).padding(.horizontal, 12).padding(.vertical, 10)
+        case .deleted:
+            HStack(spacing: 6) {
+                Glyph(.ban, size: 14)
+                Text(m.mine ? "You deleted this message" : "This message was deleted").italic()
+            }
+            .sbFont(.small)
+            .foregroundStyle(ink.opacity(0.6))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+    }
+
+    /// A photo sent in HD (GAP-23): larger than the standard 1600px a side, which only HD
+    /// uploads keep (MSG-49), whoever sent it.
+    static func isHD(_ w: UInt32, _ h: UInt32) -> Bool { max(w, h) > 1600 }
+
+    /// The picture's shape, kept between 3:4 and 2:1: a tall screenshot is cropped to 3:4
+    /// (the viewer shows all of it) instead of filling the screen.
+    private func aspect(_ w: UInt32, _ h: UInt32) -> CGFloat? {
+        guard w > 0, h > 0 else { return 4.0 / 3.0 }
+        return min(max(CGFloat(w) / CGFloat(h), 0.75), 2.0)
+    }
+}
+
+extension MessageEntry {
+    var isVideo: Bool { if case .video = body { true } else { false } }
+    /// A photo or video (not one seen once): what albums and the viewer hold.
+    var isVisual: Bool {
+        switch body {
+        case .image, .video: true
+        default: false
+        }
+    }
+}
+
+/// Only emoji, three at most: drawn large.
+func isEmojiOnly(_ s: String) -> Bool {
+    let t = s.trimmingCharacters(in: .whitespaces)
+    guard !t.isEmpty, t.count <= 3 else { return false }
+    return t.allSatisfy { $0.unicodeScalars.first?.properties.isEmojiPresentation == true || ($0.unicodeScalars.count > 1 && $0.unicodeScalars.first?.properties.isEmoji == true) }
+}
+
+/// A message's text: links tappable (opened only on tap, through the system), mentions marked,
+/// selectable from the menu.
+struct RichText: View {
+    let text: String
+    let ink: Color
+    let big: Bool
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        Text(attributed)
+            .font(big ? .system(size: 44) : .system(size: Tokens.FontSize.bodyMobile))
+            .lineSpacing(big ? 0 : 3)
+            .foregroundStyle(ink)
+            .tint(ink)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var attributed: AttributedString {
+        let size = Tokens.FontSize.bodyMobile
+        var a = AttributedString()
+        for run in Self.emphasis(text) {
+            var piece = AttributedString(run.text)
+            if run.bold { piece.font = .system(size: big ? 44 : size, weight: .bold) }
+            if run.italic { piece.font = .system(size: big ? 44 : size).italic() }
+            a += piece
+        }
+        let shown = String(a.characters)
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            let ns = shown as NSString
+            for match in detector.matches(in: shown, range: NSRange(location: 0, length: ns.length)) {
+                guard let url = match.url, let r = Range(match.range, in: shown), let ar = Range(r, in: a) else { continue }
+                a[ar].link = url
+                a[ar].underlineStyle = .single
+            }
+        }
+        var search = a.startIndex
+        while let r = a[search...].range(of: "@") {
+            var end = r.upperBound
+            while end < a.endIndex, let c = a[end ..< a.index(afterCharacter: end)].characters.first, c.isLetter || c.isNumber || c == "." || c == "_" {
+                end = a.index(afterCharacter: end)
+            }
+            if a.characters.distance(from: r.upperBound, to: end) >= 3 {
+                a[r.lowerBound ..< end].font = .system(size: Tokens.FontSize.bodyMobile, weight: .semibold)
+            }
+            search = end
+            if search >= a.endIndex { break }
+        }
+        return a
+    }
+
+    struct Run: Equatable { var text: String; var bold = false; var italic = false }
+
+    /// `*bold*` and `_italic_` by WhatsApp's rules, as the NSH app reads them (MSG-27): a
+    /// marker opens at the start of a word, before a non-space, and closes after a non-space,
+    /// not followed by a letter or digit. The markers themselves aren't shown.
+    static func emphasis(_ text: String) -> [Run] {
+        let chars = Array(text)
+        var out: [Run] = []
+        var plain = ""
+        var i = 0
+        func closing(_ open: Int, _ marker: Character) -> Int? {
+            let startsWord = open == 0 || chars[open - 1].isWhitespace
+            guard startsWord, open + 1 < chars.count else { return nil }
+            let next = chars[open + 1]
+            guard !next.isWhitespace, next != marker else { return nil }
+            var j = open + 2
+            while j < chars.count {
+                if chars[j] == marker, !chars[j - 1].isWhitespace,
+                   j + 1 >= chars.count || !(chars[j + 1].isLetter || chars[j + 1].isNumber) {
+                    return j
+                }
+                j += 1
+            }
+            return nil
+        }
+        while i < chars.count {
+            let c = chars[i]
+            if c == "*" || c == "_", let j = closing(i, c) {
+                if !plain.isEmpty { out.append(Run(text: plain)); plain = "" }
+                out.append(Run(text: String(chars[(i + 1) ..< j]), bold: c == "*", italic: c == "_"))
+                i = j + 1
+                continue
+            }
+            plain.append(c)
+            i += 1
+        }
+        if !plain.isEmpty { out.append(Run(text: plain)) }
+        return out
+    }
+}
+
+/// A link's preview, fetched through Songbird's content relay when the message was sent.
+struct LinkCard: View {
+    let url: String
+    let title: String
+    let description: String
+    let ink: Color
+    /// The conversation's handler: Songbird links open in the app (MSG-2), others in the system.
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            if let u = URL(string: url) { openURL(u) }
+        } label: {
+            // NSH's card: a bar in the link's ink, the site, then the title; the page's own
+            // description stays out (it's the site's words, and the message is the user's).
+            HStack(spacing: 0) {
+                Rectangle().fill(ink.opacity(0.7)).frame(width: 3)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Glyph(.globe, size: 11)
+                        Text(URL(string: url)?.host() ?? url).font(.system(size: 12)).lineLimit(1)
+                    }
+                    .foregroundStyle(ink.opacity(0.7))
+                    Text(title.isEmpty ? description : title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(ink)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ink.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Link preview: \(title), \(description)")
+    }
+}
+
+/// A photo in a bubble; tapping it opens the viewer.
+struct PhotoTile: View {
+    let ref: FileRef
+    var aspect: CGFloat?
+    var label: String?
+    var name: String = "photo.jpg"
+    var blurhash = ""
+    /// Its message, when known: the viewer then moves through the chat's photos and videos.
+    var message: MessageEntry?
+    @State private var viewing = false
+
+    var body: some View {
+        Button { if !ref.removed { viewing = true } } label: {
+            MessageImage(ref: ref, aspect: aspect, blurhash: blurhash)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(alignment: .bottomLeading) {
+                    if let label {
+                        Text(label).font(.caption2.weight(.bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.black.opacity(0.5), in: Capsule()).padding(8)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(ref.removed ? "Photo, deleted from this device to free space" : label == "HD" ? "HD photo" : label == "GIF" ? "GIF" : "Photo")
+        .fullScreenCover(isPresented: $viewing) {
+            if let message { MediaViewer(messages: [message], start: 0) } else { MediaViewer(refs: [ref], start: 0, video: false) }
+        }
+    }
+}
+
+/// Photos and videos sent together, as one grid (Telegram's and iMessage's rule: two or
+/// more): two side by side, three as one wide over two, four or more in two rows of two, the
+/// fourth saying how many more. A place still on its way waits with a spinner.
+struct AlbumGrid: View {
+    let items: [MessageEntry]
+    /// Its places, those still arriving included.
+    var places = 0
+    @State private var viewing: Int?
+    @Environment(\.sb) private var sb
+
+    private var total: Int { max(places, items.count) }
+    private var more: Int { total - min(4, total) }
+
+    var body: some View {
+        VStack(spacing: 2) {
+            switch min(4, total) {
+            case 2:
+                HStack(spacing: 2) { cell(0, aspect: 0.8); cell(1, aspect: 0.8) }
+            case 3:
+                cell(0, aspect: 1.6)
+                HStack(spacing: 2) { cell(1, aspect: 1); cell(2, aspect: 1) }
+            default:
+                HStack(spacing: 2) { cell(0, aspect: 1); cell(1, aspect: 1) }
+                HStack(spacing: 2) { cell(2, aspect: 1); cell(3, aspect: 1) }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Album, \(total) items")
+        .fullScreenCover(item: Binding(get: { viewing.map { IdentifiedInt(value: $0) } }, set: { viewing = $0?.value })) { start in
+            MediaViewer(messages: items, start: start.value)
+        }
+    }
+
+    @ViewBuilder private func cell(_ i: Int, aspect: CGFloat) -> some View {
+        if i < items.count {
+            let m = items[i]
+            Button { viewing = i } label: {
+                MessageImage(ref: FileRef(m), aspect: aspect, video: m.isVideo, blurhash: m.blurhash)
+                    .overlay {
+                        if m.isVideo && !(i == 3 && more > 0) {
+                            Image(systemName: "play.fill").font(.body).foregroundStyle(.white)
+                                .frame(width: 36, height: 36).background(.black.opacity(0.45), in: Circle())
+                        }
+                    }
+                    .overlay {
+                        if i == 3 && more > 0 {
+                            ZStack { Color.black.opacity(0.45); Text("+\(more)").font(.title2.weight(.semibold)).foregroundStyle(.white) }
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(m.isVideo ? "Video \(i + 1) of \(total)" : "Photo \(i + 1) of \(total)")
+        } else {
+            sb.muted
+                .aspectRatio(aspect, contentMode: .fit)
+                .overlay { ProgressView().tint(sb.mutedFg) }
+                .accessibilityLabel("Still arriving")
+        }
+    }
+}
+
+struct IdentifiedInt: Identifiable { let value: Int; var id: Int { value } }
+
+/// A video's first frame with its length; tapping plays it.
+struct VideoTile: View {
+    let ref: FileRef
+    let secs: UInt32
+    /// Its message, when known: the viewer then moves through the chat's photos and videos.
+    var message: MessageEntry?
+    @State private var playing = false
+
+    var body: some View {
+        Button { if !ref.removed { playing = true } } label: {
+            MessageImage(ref: ref, aspect: 16.0 / 10.0, video: true)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay {
+                    if !ref.removed {
+                        Image(systemName: "play.fill").font(.title).foregroundStyle(.white)
+                            .frame(width: 56, height: 56).background(.black.opacity(0.45), in: Circle())
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    Text(Times.duration(UInt64(secs))).font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.black.opacity(0.5), in: Capsule()).padding(8)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Video, \(Times.duration(UInt64(secs)))")
+        .fullScreenCover(isPresented: $playing) {
+            if let message { MediaViewer(messages: [message], start: 0) } else { MediaViewer(refs: [ref], start: 0, video: true) }
+        }
+    }
+}
+
+/// A file (MSG-33): its icon, name and "kind · size"; tapping opens it in Quick Look, Download
+/// saves it where the person chooses. One being sent shows its upload instead.
+struct FileCard: View {
+    let ref: FileRef
+    let name: String
+    let size: UInt64
+    let ink: Color
+    var mime = ""
+    @State private var url: URL?
+    @State private var exporting: URL?
+    @State private var loading = false
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        let upload = UploadProgress.of(ref.id)
+        HStack(spacing: 10) {
+            Button { Task { if let u = await written() { url = u } } } label: {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ink.opacity(0.1))
+                        if let upload {
+                            ProgressRing(fraction: upload.fraction, size: 30, line: 3, color: ink)
+                        } else if loading {
+                            ProgressView().tint(ink)
+                        } else {
+                            Glyph(.file, size: 20).foregroundStyle(ink)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name.isEmpty ? "File" : name).sbFont(.small, .semibold).foregroundStyle(ink).lineLimit(2)
+                        Text(subtitle(upload)).sbFont(.caption).foregroundStyle(ink.opacity(0.7)).monospacedDigit()
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("File \(name), \(subtitle(upload))")
+            .accessibilityHint("Opens it")
+            if let upload, upload.paused {
+                IconButton(.upload, "Resume", size: 20, tint: ink) { UploadProgress.resume() }
+            } else if upload == nil && !ref.removed {
+                IconButton(.download, "Download", size: 20, tint: ink) {
+                    Task { if let u = await written() { exporting = u } }
+                }
+            }
+        }
+        .quickLookPreview($url)
+        .sheet(item: Binding(get: { exporting.map { IdentifiedURL(url: $0) } }, set: { exporting = $0?.url })) { item in
+            ExportPicker(url: item.url) { saved in
+                try? FileManager.default.removeItem(at: item.url)
+                exporting = nil
+                if saved { toast("Saved") }
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private func subtitle(_ upload: UploadProgress?) -> String {
+        if ref.removed { return "Deleted to free space" }
+        if let upload { return upload.paused ? "Paused · \(Times.size(size))" : "Sending, \(upload.percent)%" }
+        return "\(Self.kind(mime: mime, name: name)) · \(Times.size(size))"
+    }
+
+    /// The file decrypted to a private temporary place, downloaded first if it isn't here.
+    private func written() async -> URL? {
+        if ref.removed { toast("This file was deleted from this device to free space."); return nil }
+        loading = true
+        defer { loading = false }
+        let u = await MediaCache.shared.temporaryFile(ref, name: name)
+        if u == nil { toast("Couldn't download the file. Try again.") }
+        return u
+    }
+
+    /// What the file is, as the NSH app names it: PDF, Text, Image, Audio, Video, else its
+    /// type's or its name's ending in capitals.
+    static func kind(mime: String, name: String) -> String {
+        let m = mime.lowercased()
+        if m == "application/pdf" { return "PDF" }
+        if m.hasPrefix("text/") { return "Text" }
+        if m.hasPrefix("image/") { return "Image" }
+        if m.hasPrefix("audio/") { return "Audio" }
+        if m.hasPrefix("video/") { return "Video" }
+        let ext = (name as NSString).pathExtension
+        if (m.isEmpty || m == "application/octet-stream"), !ext.isEmpty { return ext.uppercased() }
+        return m.split(separator: "/").last.map { $0.uppercased() } ?? "File"
+    }
+}
+
+/// The system's "save to" picker for one file, copied where the person chooses.
+struct ExportPicker: UIViewControllerRepresentable {
+    let url: URL
+    let done: (Bool) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let done: (Bool) -> Void
+        init(done: @escaping (Bool) -> Void) { self.done = done }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { done(true) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { done(false) }
+    }
+}
+
+/// The reactions under a bubble: each emoji with how many, the user's own marked.
+struct ReactionChips: View {
+    let m: MessageEntry
+    /// The chat's background: each chip is ringed in it, so it reads as lifted off the bubble.
+    let canvas: Color
+    /// The reactions there when the bubble first showed: any other is new, and pops in.
+    @State private var seen: Set<String>?
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(m.reactions, id: \.emoji) { r in
+                Button {
+                    Task { await AppModel.shared.run { [m] in try await $0.react(chat: m.chat, author: m.author, id: m.id, emoji: r.mine ? "" : r.emoji) } }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(r.emoji).font(.system(size: 13))
+                        if r.by.count > 1 {
+                            Text("\(r.by.count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                                .foregroundStyle(r.mine ? sb.onAccent : sb.mutedFg)
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(height: 24)
+                    .background(r.mine ? sb.accent : sb.card, in: Capsule())
+                    .overlay(Capsule().strokeBorder(canvas, lineWidth: 2))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(r.mine ? "\(r.emoji) \(r.by.count), including you" : "\(r.emoji) \(r.by.count)")
+                .accessibilityHint(r.mine ? "Removes your reaction" : "Adds this reaction")
+                .popIn(seen.map { !$0.contains(r.emoji) } ?? false)
+                .bounce(on: r.by.count)
+            }
+        }
+        .onAppear { if seen == nil { seen = Set(m.reactions.map(\.emoji)) } }
+    }
+}
+
+/// Under the user's latest message: Signal-style receipt circles, the words ("Sent",
+/// "Delivered", "Read", "Read by 4" in a group) for VoiceOver; a failed one says "Not sent ·
+/// Retry" (as NSH's status line). A new status fades in as it changes.
+struct StatusLine: View {
+    let m: MessageEntry
+    let group: Bool
+    let ink: BubbleInk
+    /// In a group, how many have read it (MSG-21), from the message's receipts.
+    @State private var readBy = 0
+    @Environment(\.sb) private var sb
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if m.status == .failed {
+                Text("Not sent").sbFont(.caption, .medium).foregroundStyle(sb.destructive)
+                Text("·").sbFont(.caption).foregroundStyle(sb.destructive)
+                Button("Retry") { Task { await Resend.message(m) } }
+                    .sbFont(.caption, .semibold)
+                    .foregroundStyle(sb.destructive)
+                    .accessibilityLabel("Retry sending")
+            } else {
+                ReceiptMark(status: m.status, ink: ink)
+                    .id(m.status)
+                    .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+                    .accessibilityElement()
+                    .accessibilityLabel(words)
+            }
+        }
+        .frame(height: 16)
+        .padding(.top, 2)
+        .padding(.trailing, 4)
+        .animation(.easeOut(duration: 0.2), value: m.status)
+        .task(id: "\(m.status)\(m.reactions.count)") {
+            guard group, m.status != .sending, m.status != .failed else { return }
+            let receipts = (try? await AppModel.shared.core?.receipts(author: m.author, id: m.id)) ?? []
+            readBy = receipts.filter { $0.readMs != nil || $0.playedMs != nil }.count
+        }
+    }
+
+    private var words: String {
+        if group, readBy > 0 { return "Read by \(readBy)" }
+        return switch m.status {
+        case .sending: "Sending…"
+        case .sent: "Sent"
+        case .delivered: "Delivered"
+        case .read: "Read"
+        case .played: "Played"
+        case .failed: "Not sent"
+        }
+    }
+}
+
+/// Signal-style receipt circles, as NSH draws them (not WhatsApp's ticks): a faint ring while
+/// sending, a ring with a check once sent, two overlapping rings once delivered, both filled in
+/// the chat theme's bubble colour once read or played. The front circle sits in a ring of the
+/// chat's canvas, so two filled circles read as a pair; only it carries the check.
+struct ReceiptMark: View {
+    let status: MessageStatus
+    let ink: BubbleInk
+    @Environment(\.sb) private var sb
+
+    private static let side: CGFloat = 12
+    private static let overlap: CGFloat = 5
+    private static let cut: CGFloat = 1.5
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if pair {
+                circle(check: false)
+                circle(check: true)
+                    .padding(Self.cut)
+                    .background(ink.canvas, in: Circle())
+                    .padding(.leading, -Self.overlap - Self.cut)
+            } else {
+                circle(check: status != .sending)
+            }
+        }
+    }
+
+    private var read: Bool { status == .read || status == .played }
+    private var pair: Bool { status == .delivered || read }
+
+    private func circle(check: Bool) -> some View {
+        Circle()
+            .fill(read ? ink.outFill : ink.canvas)
+            .overlay { Circle().strokeBorder(read ? ink.outFill : sb.mutedFg, lineWidth: 1) }
+            .overlay {
+                if check {
+                    Glyph(.check, size: 8).foregroundStyle(read ? ink.outText : sb.mutedFg)
+                }
+            }
+            .frame(width: Self.side, height: Self.side)
+            .opacity(status == .sending ? 0.5 : 1)
+    }
+}
+
+/// Sends again what didn't go: a text is sent anew (the failed copy removed from this device);
+/// files resume their uploads.
+@MainActor
+enum Resend {
+    static func message(_ m: MessageEntry) async {
+        switch m.body {
+        case .text(let text, _, _, _):
+            let ok = await AppModel.shared.run {
+                _ = try await $0.sendText(chat: m.chat, text: text, replyAuthor: m.replyAuthor, replyId: m.replyId)
+                try await $0.deleteForMe(author: m.author, id: m.id)
+            }
+            if !ok { return }
+        default:
+            await AppModel.shared.run { try await $0.resumeUploads() }
+        }
+    }
+}

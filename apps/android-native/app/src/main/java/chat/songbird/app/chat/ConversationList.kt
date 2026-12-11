@@ -1,0 +1,925 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+
+package chat.songbird.app.chat
+
+import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.Id
+import chat.songbird.app.core.Nav
+import chat.songbird.app.core.Route
+import chat.songbird.app.core.Times
+import chat.songbird.app.calls.callDirection
+import chat.songbird.app.calls.callLength
+import chat.songbird.core.CallDirection
+import chat.songbird.core.CallEntry
+import chat.songbird.core.GroupChange
+import chat.songbird.core.MessageEntry
+import chat.songbird.core.PackKind
+import chat.songbird.core.SecurityLine
+import chat.songbird.core.SecurityLineKind
+import chat.songbird.design.ButtonKind
+import chat.songbird.design.ButtonSize
+import chat.songbird.design.Glyph
+import chat.songbird.design.Icon
+import chat.songbird.design.IconButton
+import chat.songbird.design.LocalReduceMotion
+import chat.songbird.design.SBButton
+import chat.songbird.design.SBGroup
+import chat.songbird.design.SBSheet
+import chat.songbird.design.SBText
+import chat.songbird.design.rememberOwnedText
+import chat.songbird.design.Spinner
+import chat.songbird.design.Tokens
+import chat.songbird.design.sb
+import chat.songbird.design.sbStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+// MARK: - Runs, breaks and albums
+
+/**
+ * Runs (one sender, under ten minutes apart), day breaks, pauses of an hour, and albums (MSG-31),
+ * as the NSH app draws them: photos and videos tagged as one album of four or more make one row at
+ * the first of them, in album order (an incoming one keeps places for items still on their way
+ * for five minutes); smaller albums stay single photos. Older, untagged ones are grouped by time:
+ * four or more from one sender, a minute apart at most.
+ */
+fun convItems(messages: List<MessageEntry>, now: ULong = Times.nowMs): List<MessageItem> {
+    data class Key(val author: String, val album: String)
+    val tagged = HashMap<Key, MutableList<Int>>()
+    val seen = HashMap<Key, MutableSet<UInt>>()
+    messages.forEachIndexed { i, m ->
+        val a = m.album ?: return@forEachIndexed
+        val key = Key(Id.of(m.author).hex, Id.of(a).hex)
+        seen.getOrPut(key) { mutableSetOf() }.add(m.albumIndex)
+        if (m.albumCount >= 4u && m.isVisualMedia) tagged.getOrPut(key) { mutableListOf() }.add(i)
+    }
+    data class RowAt(val at: Int, val members: List<Int>, val places: Int)
+    val rows = mutableListOf<RowAt>()
+    var i = 0
+    while (i < messages.size) {
+        val m = messages[i]
+        val a = m.album
+        val key = a?.let { Key(Id.of(m.author).hex, Id.of(it).hex) }
+        val members = key?.let { tagged[it] }
+        if (key != null && members != null && i in members) {
+            if (members.first() == i) {
+                val indexes = mutableSetOf<UInt>()
+                val ordered = members.sortedBy { messages[it].albumIndex }.filter { indexes.add(messages[it].albumIndex) }
+                val present = ordered.size
+                val filled = seen[key]?.size ?: present
+                val newest = ordered.maxOfOrNull { messages[it].sentMs } ?: m.sentMs
+                val waiting = !m.mine && (if (now > newest) now - newest else 0uL) <= 5uL * 60_000uL
+                val places = if (waiting) present + maxOf(0, m.albumCount.toInt() - filled) else present
+                if (places >= 4) rows += RowAt(i, ordered, places) else ordered.forEach { rows += RowAt(it, emptyList(), 0) }
+            }
+            i++
+            continue
+        }
+        val end = timeAlbumEnd(messages, i)
+        if (end != null) {
+            rows += RowAt(i, (i..end).toList(), end - i + 1)
+            i = end + 1
+        } else {
+            rows += RowAt(i, emptyList(), 0)
+            i++
+        }
+    }
+    rows.sortBy { it.at }
+
+    val out = mutableListOf<MessageItem>()
+    val tenMin = 10uL * 60_000uL
+    val hour = 60uL * 60_000uL
+    for (row in rows) {
+        val m = messages[row.at]
+        var item = MessageItem(m)
+        if (row.members.isNotEmpty()) {
+            val album = row.members.map { messages[it] }
+            // The row stands for the album's first item.
+            item = item.copy(m = album.first(), album = album, places = row.places)
+        }
+        val prev = out.lastOrNull()?.m
+        if (prev != null) {
+            val dayBreak = Times.dayOf(prev.sentMs) != Times.dayOf(m.sentMs)
+            val pause = !dayBreak && m.sentMs > prev.sentMs + hour
+            val joined = prev.author.contentEquals(m.author) && !dayBreak && !pause && m.sentMs < prev.sentMs + tenMin
+            item = item.copy(dayBreak = dayBreak, pause = pause, first = !joined)
+            if (joined) out[out.lastIndex] = out.last().copy(last = false)
+        } else {
+            item = item.copy(dayBreak = true)
+        }
+        out += item
+    }
+    return out
+}
+
+/**
+ * Where an untagged album starting at `start` ends, if four or more photos or videos follow from
+ * one sender, uncaptioned and unquoting, on one day, each within a minute of the one before.
+ */
+private fun timeAlbumEnd(v: List<MessageEntry>, start: Int): Int? {
+    fun item(m: MessageEntry) = m.album == null && m.replyId == null && m.isVisualMedia && m.copyWords.isEmpty()
+    fun joins(a: MessageEntry, b: MessageEntry): Boolean {
+        val gap = if (b.sentMs > a.sentMs) b.sentMs - a.sentMs else a.sentMs - b.sentMs
+        return item(a) && item(b) && a.author.contentEquals(b.author) && a.forwarded == b.forwarded &&
+            Times.dayOf(a.sentMs) == Times.dayOf(b.sentMs) && gap <= 60_000uL
+    }
+    if (!item(v[start])) return null
+    // Only at the start of a run, so a row never begins inside one.
+    if (start > 0 && joins(v[start - 1], v[start])) return null
+    var end = start
+    while (end + 1 < v.size && joins(v[end], v[end + 1])) end++
+    return if (end - start + 1 >= 4) end else null
+}
+
+// MARK: - The list
+
+/** What one place in the list draws. */
+private sealed interface ListRow {
+    val key: String
+
+    data class Older(val before: ULong) : ListRow { override val key = "older" }
+    data object Start : ListRow { override val key = "start" }
+    data class Label(val text: String, override val key: String) : ListRow
+    data class Security(val line: SecurityLine, override val key: String) : ListRow
+    data class Change(val text: String, override val key: String) : ListRow
+    data class Call(val call: CallEntry) : ListRow { override val key = "call-" + Id.of(call.id).hex }
+    data class Message(val item: MessageItem, val latestMine: Boolean, val members: List<MessageEntry>) : ListRow { override val key = item.key }
+    data object Typing : ListRow { override val key = "typing" }
+    data object Bottom : ListRow { override val key = "bottom" }
+}
+
+/**
+ * The messages (MSG-6..12), newest at the bottom of a reversed list: day and pause labels, runs,
+ * security lines, member changes and calls placed by time; following the newest message while at
+ * the end, else counting it on Jump to latest; older pages loaded on the way up.
+ */
+@Composable
+fun MessageList(
+    state: ConversationState,
+    messages: List<MessageEntry>,
+    security: List<SecurityLine>,
+    changes: List<GroupChange>,
+    calls: List<CallEntry>,
+    group: Boolean,
+    ink: BubbleInk,
+    onAction: (MessageAction, List<MessageEntry>) -> Unit,
+    onCallBack: ((Boolean) -> Unit)?,
+    onSafety: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val t = sb
+    val typing = AppModel.isTyping(state.chatId)
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var unseen by remember { mutableIntStateOf(0) }
+    val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex == 0 } }
+    val rows = remember(messages, security, changes, calls, typing, state.noMoreOlder) {
+        buildRows(state, messages, security, changes, calls, typing)
+    }
+    val reversed = remember(rows) { rows.asReversed() }
+
+    Box(modifier) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true) {
+            items(reversed, key = { it.key }, contentType = { it::class }) { row ->
+                when (row) {
+                    is ListRow.Older -> Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                        Spinner(20.dp, t.mutedFg)
+                        LaunchedEffect(row.before) { state.loadOlder(row.before) }
+                    }
+                    ListRow.Start -> EncryptionNote(onSafety, Modifier.padding(top = 24.dp, bottom = 8.dp))
+                    is ListRow.Label -> Text(
+                        row.text,
+                        style = sbStyle(SBText.Caption, FontWeight.Medium),
+                        color = t.mutedFg,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp).semantics { heading() },
+                    )
+                    is ListRow.Security -> SecurityNotice(row.line, state.chatId, onSafety)
+                    is ListRow.Change -> ChangeNotice(row.text)
+                    is ListRow.Call -> CallRecord(row.call, ink, onCallBack)
+                    is ListRow.Message -> MessageRow(state, row, group, ink, onAction)
+                    ListRow.Typing -> TypingBubble(ink)
+                    ListRow.Bottom -> Spacer(Modifier.fillMaxWidth().height(8.dp))
+                }
+            }
+        }
+        AnimatedVisibility(
+            !atBottom,
+            Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            enter = fadeIn(tween(200)) + scaleIn(tween(200)),
+            exit = fadeOut(tween(200)) + scaleOut(tween(200)),
+        ) {
+            JumpToLatest(unseen) { scope.launch { list.animateScrollToItem(0) } }
+        }
+    }
+
+    // Reaching the end marks the chat read and clears the count (MSG-11).
+    LaunchedEffect(atBottom) {
+        if (atBottom) {
+            unseen = 0
+            runCatching { AppModel.core?.markRead(state.chatId) }
+        }
+    }
+    // Follows the newest message while at the end, or when it's your own; otherwise counts it.
+    val last = messages.lastOrNull()
+    var lastKey by remember { mutableStateOf(last?.let { MessageItem.keyOf(it) }) }
+    LaunchedEffect(last?.let { MessageItem.keyOf(it) }) {
+        val key = last?.let { MessageItem.keyOf(it) }
+        val before = lastKey
+        lastKey = key
+        if (before == null || key == null || key == before) return@LaunchedEffect
+        if (atBottom || last.mine) list.animateScrollToItem(0) else unseen++
+    }
+    LaunchedEffect(typing) { if (typing && atBottom) list.animateScrollToItem(0) }
+    // Jumps to a message (a quote, a search match, Starred) and flashes it (MSG-12).
+    LaunchedEffect(state.jumpTo) {
+        val target = state.jumpTo ?: return@LaunchedEffect
+        val key = Id.of(target).hex
+        state.jumpTo = null
+        val index = reversed.indexOfFirst { r -> r is ListRow.Message && (r.key == key || r.members.any { Id.of(it.id).hex == key }) }
+        if (index >= 0) {
+            val view = list.layoutInfo.viewportSize.height
+            list.animateScrollToItem(index, -(view / 3))
+        }
+        state.highlight = target
+        delay(1500)
+        if (state.highlight?.contentEquals(target) == true) state.highlight = null
+    }
+}
+
+private fun buildRows(
+    state: ConversationState,
+    messages: List<MessageEntry>,
+    security: List<SecurityLine>,
+    changes: List<GroupChange>,
+    calls: List<CallEntry>,
+    typing: Boolean,
+): List<ListRow> {
+    val items = convItems(messages)
+    val latestMine = messages.lastOrNull { it.mine }?.id
+    // Calls older than the loaded messages wait until those are loaded, unless the start shows.
+    val start = state.noMoreOlder || messages.size < 40
+    val shownCalls = (if (start) calls else calls.filter { it.atMs > (messages.firstOrNull()?.sentMs ?: 0uL) }).asReversed()
+    val out = mutableListOf<ListRow>()
+    if (!start) messages.firstOrNull()?.let { out += ListRow.Older(it.sentMs) } else out += ListRow.Start
+    var prev = 0uL
+    fun between(at: ULong, upTo: ULong) = at > prev && at <= upTo
+    items.forEachIndexed { i, item ->
+        val m = item.m
+        val upTo = m.sentMs
+        if (item.dayBreak || item.pause) {
+            val text = if (item.dayBreak) "${Times.day(m.sentMs)} ${Times.clock(m.sentMs)}" else Times.clock(m.sentMs)
+            out += ListRow.Label(text, "label-${item.key}")
+        }
+        security.forEachIndexed { j, line -> if (between(line.atMs, upTo)) out += ListRow.Security(line, "sec-${line.atMs}-$j") }
+        changes.forEachIndexed { j, c -> if (between(c.atMs, upTo)) out += ListRow.Change(c.text, "chg-${c.atMs}-$j") }
+        shownCalls.forEach { c -> if (between(c.atMs, upTo)) out += ListRow.Call(c) }
+        val members = if (item.album.isEmpty()) listOf(m) else listOf(m) + item.album.filter { !it.id.contentEquals(m.id) }
+        val latest = latestMine != null && (m.id.contentEquals(latestMine) || item.album.any { it.id.contentEquals(latestMine) })
+        out += ListRow.Message(item, latest, members)
+        prev = upTo
+    }
+    // Lines newer than the last message (a nudge, a timer, a member change, a call).
+    val after = items.lastOrNull()?.m?.sentMs ?: 0uL
+    security.forEachIndexed { j, line -> if (line.atMs > after) out += ListRow.Security(line, "sec-${line.atMs}-$j") }
+    changes.forEachIndexed { j, c -> if (c.atMs > after) out += ListRow.Change(c.text, "chg-${c.atMs}-$j") }
+    shownCalls.forEach { c -> if (c.atMs > after) out += ListRow.Call(c) }
+    if (typing) out += ListRow.Typing
+    out += ListRow.Bottom
+    // Keys must be unique: drop repeats a racing update could bring.
+    val keys = HashSet<String>()
+    return out.filter { keys.add(it.key) }
+}
+
+/** Opens the message menu on a long press, seen before the bubble's own taps (a photo's, a link's). */
+private fun Modifier.holdToOpen(enabled: Boolean, onHold: () -> Unit): Modifier = if (!enabled) this else pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val c = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                if (!c.pressed) return@withTimeoutOrNull true
+                if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull true
+            }
+            @Suppress("UNREACHABLE_CODE") true
+        }
+        if (released == null) {
+            onHold()
+            // The rest of the press is the menu's: the bubble doesn't take it as a tap.
+            while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                ev.changes.forEach { it.consume() }
+                if (ev.changes.none { it.pressed }) break
+            }
+        }
+    }
+}
+
+/** One message's row: the selection mark, the bubble with its menu and swipe to reply. */
+@Composable
+private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Boolean, ink: BubbleInk, onAction: (MessageAction, List<MessageEntry>) -> Unit) {
+    val t = sb
+    val item = row.item
+    val m = item.m
+    val ids = row.members.map { MessageItem.keyOf(it) }.toSet()
+    val picked = item.key in state.selected
+    var menu by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val reduce = LocalReduceMotion.current
+    val canAct = !state.selecting && !m.isDeletedBody
+    val flashing = state.highlight?.let { h -> row.members.any { it.id.contentEquals(h) } } == true
+    val tint by animateColorAsState(
+        when {
+            flashing -> t.highlight.copy(alpha = 0.5f)
+            menu -> t.highlight.copy(alpha = 0.3f)
+            picked -> t.accent.copy(alpha = 0.5f)
+            else -> Color.Transparent
+        },
+        tween(if (reduce) 0 else 300), label = "row",
+    )
+    // Swipe right to reply (MSG-9): the bubble follows the finger, the reply arrow fades in.
+    val dx = remember { Animatable(0f) }
+    var armed by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(tint)
+            .pointerInput(canAct) {
+                if (!canAct) return@pointerInput
+                val full = 56.dp.toPx()
+                val most = 80.dp.toPx()
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (dx.value >= full) onAction(MessageAction.Reply, listOf(m))
+                        armed = false
+                        scope.launch { dx.animateTo(0f, spring()) }
+                    },
+                    onDragCancel = { armed = false; scope.launch { dx.animateTo(0f, spring()) } },
+                ) { change, amount ->
+                    val next = (dx.value + amount * 0.6f).coerceIn(0f, most)
+                    if (next != dx.value) change.consume()
+                    scope.launch { dx.snapTo(next) }
+                    if (!armed && next >= full) { armed = true; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                    if (armed && next < full) armed = false
+                }
+            }
+            .semantics {
+                if (canAct) customActions = listOf(
+                    CustomAccessibilityAction("Reply") { onAction(MessageAction.Reply, listOf(m)); true },
+                    CustomAccessibilityAction("Message actions") { menu = true; true },
+                )
+                if (state.selecting) stateDescription = if (picked) "Selected" else "Not selected"
+            },
+    ) {
+        if (dx.value > 8f) {
+            Glyph(Icon.Reply, 18.dp, t.primary, Modifier.align(Alignment.CenterStart).padding(start = 8.dp).graphicsLayer { alpha = (dx.value / 60.dp.toPx()).coerceIn(0f, 1f) })
+        }
+        Row(Modifier.fillMaxWidth().offset { IntOffset(dx.value.roundToInt(), 0) }, verticalAlignment = Alignment.CenterVertically) {
+            if (state.selecting) {
+                Box(
+                    Modifier.padding(start = 12.dp).size(22.dp).clip(CircleShape)
+                        .background(if (picked) t.primary else Color.Transparent)
+                        .border(2.dp, if (picked) t.primary else t.mutedFg, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { if (picked) Glyph(Icon.Check, 13.dp, t.onPrimary) }
+            }
+            Box(Modifier.weight(1f)) {
+                MessageBubble(
+                    item, group, ink, row.latestMine,
+                    onJump = { id -> scope.launch { state.reveal(id) } },
+                    bubbleModifier = Modifier.holdToOpen(canAct) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menu = true
+                    },
+                )
+                DropdownMenu(menu, { menu = false }, containerColor = t.p.popover) {
+                    MessageMenu(m, row.members.size > 1) { action ->
+                        menu = false
+                        onAction(action, row.members)
+                    }
+                }
+            }
+        }
+        // While selecting, a tap anywhere on the row picks it (an album as one, MSG-23).
+        if (state.selecting) {
+            Box(
+                Modifier.matchParentSize().clickable(role = Role.Checkbox) {
+                    state.selected = if (picked) state.selected - ids else state.selected + ids
+                },
+            )
+        }
+    }
+}
+
+/** The chat's long-press menu (MSG-16, MSG-20, MSG-22): reactions, then the actions. */
+@Composable
+private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageAction) -> Unit) {
+    val t = sb
+    var pinFor by remember { mutableStateOf(false) }
+    if (pinFor) {
+        MenuRow("Back", Icon.ArrowLeft) { pinFor = false }
+        HorizontalDivider(color = t.border, thickness = 0.5.dp)
+        MenuRow("24 hours", null) { onAction(MessageAction.Pin(86_400u)) }
+        MenuRow("7 days", null) { onAction(MessageAction.Pin(7u * 86_400u)) }
+        MenuRow("30 days", null) { onAction(MessageAction.Pin(30u * 86_400u)) }
+        return
+    }
+    val reactions = (AppModel.settings?.defaultReactions?.takeIf { it.isNotEmpty() } ?: listOf("👍", "❤️", "😂", "😮", "😢", "🙏")).take(6)
+    val mine = m.reactions.firstOrNull { it.mine }?.emoji
+    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        for (emoji in reactions) {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape)
+                    .background(if (mine == emoji) t.accent else Color.Transparent)
+                    .clickable(role = Role.Button) { onAction(MessageAction.React(if (mine == emoji) "" else emoji)) }
+                    .clearAndSetSemantics { contentDescription = if (mine == emoji) "Remove $emoji" else "React with $emoji" },
+                contentAlignment = Alignment.Center,
+            ) { Text(emoji, fontSize = 22.sp) }
+        }
+        IconButton(Icon.Plus, "More reactions", { onAction(MessageAction.ReactMore) }, size = 20.dp, tint = t.mutedFg)
+    }
+    HorizontalDivider(color = t.border, thickness = 0.5.dp)
+    MenuRow("Reply", Icon.Reply) { onAction(MessageAction.Reply) }
+    if (m.copyWords.isNotEmpty()) MenuRow("Copy", Icon.Copy) { onAction(MessageAction.Copy) }
+    MenuRow("Forward", Icon.Forward) { onAction(MessageAction.Forward) }
+    MenuRow(if (m.starred) "Unstar" else "Star", Icon.Star) { onAction(MessageAction.Star) }
+    if (m.pinned) MenuRow("Unpin", Icon.Pin) { onAction(MessageAction.Pin(0u)) } else MenuRow("Pin…", Icon.Pin) { pinFor = true }
+    if (m.mine && m.isTextBody && !album && convAgeMs(m.sentMs) < 15uL * 60_000uL) MenuRow("Edit", Icon.Edit) { onAction(MessageAction.Edit) }
+    if (m.mine && !album) MenuRow("Message info", Icon.Info) { onAction(MessageAction.Info) }
+    MenuRow("Select", Icon.Check) { onAction(MessageAction.Select) }
+    HorizontalDivider(color = t.border, thickness = 0.5.dp)
+    MenuRow("Delete", Icon.Trash, danger = true) { onAction(MessageAction.Delete) }
+}
+
+@Composable
+private fun MenuRow(title: String, icon: Icon?, danger: Boolean = false, onClick: () -> Unit) {
+    val t = sb
+    val ink = if (danger) t.destructive else t.fg
+    DropdownMenuItem(
+        text = { Text(title, style = sbStyle(SBText.Body), color = ink) },
+        leadingIcon = icon?.let { { Glyph(it, 20.dp, ink) } },
+        onClick = onClick,
+        colors = MenuDefaults.itemColors(textColor = ink, leadingIconColor = ink),
+    )
+}
+
+// MARK: - Notices
+
+/** The note at a conversation's start (MSG-7); in a direct chat it opens the safety number. */
+@Composable
+fun EncryptionNote(onTap: (() -> Unit)?, modifier: Modifier = Modifier) {
+    val t = sb
+    // Quiet, as the other notices (NSH's): centred text on the canvas, no card.
+    Box(modifier.fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.widthIn(max = 360.dp).clip(RoundedCornerShape(8.dp))
+                .then(if (onTap != null) Modifier.clickable(role = Role.Button, onClickLabel = "Shows the safety number", onClick = onTap) else Modifier)
+                .semantics(mergeDescendants = true) {}
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        ) {
+            Glyph(Icon.Lock, 13.dp, t.mutedFg, Modifier.padding(top = 2.dp))
+            Text(
+                "Messages and calls are end-to-end encrypted. Only the people in this chat can read or listen to them.",
+                style = sbStyle(SBText.Caption).copy(lineHeight = 19.sp), color = t.mutedFg, textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** A timer change in words (`by` null: this account). */
+internal fun timerWords(secs: UInt, by: String?): String {
+    val who = by ?: "You"
+    if (secs == 0u) return "$who turned off disappearing messages"
+    val span = when (secs) {
+        86_400u -> "1 day"
+        604_800u -> "1 week"
+        2_419_200u -> "4 weeks"
+        else -> if (secs % 86_400u == 0u) "${secs / 86_400u} days" else if (secs % 3600u == 0u) "${secs / 3600u} hours" else "${secs / 60u} minutes"
+    }
+    return "$who set messages to disappear after $span"
+}
+
+/**
+ * A line the core keeps in the conversation: a new device or a key-log mismatch (MSG-37), tapping
+ * through to the safety number or the chat's info; a nudge (MSG-8) or a timer change, as quiet as
+ * the other notices.
+ */
+@Composable
+fun SecurityNotice(line: SecurityLine, chat: ByteArray, onVerify: (() -> Unit)?) {
+    val t = sb
+    val kind = line.kind
+    @Composable
+    fun Quiet(icon: Icon, text: String) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Glyph(icon, 13.dp, t.mutedFg)
+            Text(text, style = sbStyle(SBText.Caption), color = t.mutedFg, textAlign = TextAlign.Center)
+        }
+    }
+    when (kind) {
+        is SecurityLineKind.TimerChanged -> Quiet(Icon.Timer, timerWords(kind.secs, if (kind.mine) null else line.who.ifEmpty { AppModel.name(chat) }))
+        SecurityLineKind.NudgeSent -> Quiet(Icon.Zap, "You sent a nudge")
+        SecurityLineKind.NudgeReceived -> Quiet(Icon.Zap, "${AppModel.name(chat)} sent you a nudge")
+        else -> {
+            val mismatch = kind is SecurityLineKind.KeyLogMismatch
+            val text = when (kind) {
+                is SecurityLineKind.NewDevices -> if (kind.count == 1u) "${AppModel.name(chat)} added a device. Tap to check." else "${AppModel.name(chat)} added ${kind.count} devices. Tap to check."
+                else -> "Songbird couldn't confirm this person's keys. Tap to learn more."
+            }
+            val ink = if (mismatch) t.warning else t.mutedFg
+            Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                Row(
+                    Modifier.clip(CircleShape).background(t.card.copy(alpha = 0.85f))
+                        .clickable(role = Role.Button) { if (onVerify != null) onVerify() else Nav.push(Route.ChatInfo(Id.of(chat))) }
+                        .semantics(mergeDescendants = true) {}
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Glyph(if (mismatch) Icon.Alert else Icon.Shield, 13.dp, ink)
+                    Text(text, style = sbStyle(SBText.Caption), color = ink, modifier = Modifier.weight(1f, fill = false))
+                    if (onVerify != null) Text("Verify", style = sbStyle(SBText.Caption, FontWeight.SemiBold), color = t.primary)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A call in the conversation (MSG-40), from the core's call history, as the NSH app draws it:
+ * voice or video, which way it went, missed in red with its own glyph, the length or "Tap to call
+ * back", and Call back. Outgoing calls sit on your side, the others on theirs.
+ */
+@Composable
+fun CallRecord(call: CallEntry, ink: BubbleInk, onCallBack: ((Boolean) -> Unit)?) {
+    val t = sb
+    val mine = call.direction == CallDirection.OUTGOING
+    val missed = call.direction == CallDirection.MISSED || call.direction == CallDirection.FAILED
+    val text = if (mine) ink.outText else ink.inText
+    val media = if (call.video) "video" else "voice"
+    val title = when (call.direction) {
+        CallDirection.MISSED -> "Missed $media call"
+        CallDirection.FAILED -> if (call.video) "Video call" else "Voice call"
+        CallDirection.OUTGOING -> "Outgoing $media call"
+        CallDirection.INCOMING -> "Incoming $media call"
+    }
+    // On another of this account's devices: named (D-0319), as on the desktop and iPhone.
+    val device = call.elsewhere?.ifEmpty { "another device" }
+    val elsewhere = device != null && (call.direction == CallDirection.INCOMING || call.direction == CallDirection.OUTGOING)
+    val detail = if (elsewhere) {
+        if (call.direction == CallDirection.INCOMING && call.secs == 0u) "Answered on $device" else "On $device · ${callLength(call.secs)}"
+    } else when (call.direction) {
+        CallDirection.MISSED -> "Tap to call back"
+        CallDirection.FAILED -> "Couldn't connect"
+        CallDirection.INCOMING -> if (call.secs == 0u) "Declined" else callLength(call.secs)
+        CallDirection.OUTGOING -> if (call.secs == 0u) "No answer" else callLength(call.secs)
+    }
+    val glyph = when {
+        missed -> Icon.PhoneMissed
+        call.video -> Icon.Video
+        mine -> Icon.PhoneOutgoing
+        else -> Icon.PhoneIncoming
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+        Column(Modifier.width(250.dp).clip(bubbleShape(mine, true, true)).background(if (mine) ink.outFill else ink.inFill)) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .then(if (missed && onCallBack != null) Modifier.clickable { onCallBack(call.video) } else Modifier)
+                    .semantics(mergeDescendants = true) { stateDescription = Times.clock(call.atMs) }
+                    .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = if (onCallBack == null) 10.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(if (missed) t.destructive.copy(alpha = 0.12f) else text.copy(alpha = 0.07f)),
+                    contentAlignment = Alignment.Center,
+                ) { Glyph(glyph, 18.dp, if (missed) t.destructive else t.primary) }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(title, style = sbStyle(SBText.Body, FontWeight.SemiBold), color = if (missed) t.destructive else text)
+                    Text(detail, style = sbStyle(SBText.Caption), color = ink.meta)
+                }
+            }
+            if (onCallBack != null) {
+                // The time labels above say when (NSH draws no clock here); TalkBack still hears it.
+                Box(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)) {
+                    SBButton("Call back", { onCallBack(call.video) }, kind = ButtonKind.Ghost, size = ButtonSize.Small, fill = false, icon = Icon.Phone)
+                }
+            }
+        }
+    }
+}
+
+/** A member change in a group (MSG-7): "Ana added Ben", from the group's change log. */
+@Composable
+fun ChangeNotice(text: String) {
+    val t = sb
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(Icon.Users, 13.dp, t.mutedFg)
+        Text(text, style = sbStyle(SBText.Caption), color = t.mutedFg, textAlign = TextAlign.Center)
+    }
+}
+
+/** Three dots in a bubble at the end of the chat while the other person types (MSG-10). */
+@Composable
+fun TypingBubble(ink: BubbleInk) {
+    val reduce = LocalReduceMotion.current
+    val time = rememberInfiniteTransition(label = "typing")
+    val phase by time.animateFloat(0f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart), label = "dots")
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp).clearAndSetSemantics { contentDescription = "Typing" }) {
+        Row(
+            Modifier.height(36.dp).clip(RoundedCornerShape(18.dp)).background(ink.inFill).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            for (i in 0 until 3) {
+                val p = if (reduce) 0.5f else ((sin(phase * 2 * PI - i * 0.9) + 1) / 2).toFloat()
+                Box(
+                    Modifier.size(7.dp).graphicsLayer { alpha = 0.35f + 0.65f * p; translationY = if (reduce) 0f else -3.dp.toPx() * p }
+                        .clip(CircleShape).background(ink.meta),
+                )
+            }
+        }
+    }
+}
+
+/** Back to the newest message, with how many arrived while scrolled up (MSG-11). */
+@Composable
+fun JumpToLatest(unseen: Int, action: () -> Unit) {
+    val t = sb
+    Box {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).background(t.p.popover).border(0.5.dp, t.border, CircleShape)
+                .clickable(role = Role.Button, onClick = action)
+                .clearAndSetSemantics { contentDescription = if (unseen > 0) "Jump to latest, $unseen new" else "Jump to latest" },
+            contentAlignment = Alignment.Center,
+        ) { Glyph(Icon.ChevronDown, 20.dp, t.fg) }
+        if (unseen > 0) {
+            Text(
+                if (unseen > 99) "99+" else "$unseen",
+                style = sbStyle(SBText.Caption, FontWeight.SemiBold),
+                color = t.onPrimary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.TopEnd).offset(6.dp, (-6).dp).widthIn(min = 20.dp).clip(CircleShape).background(t.primary).padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+// MARK: - Over the list
+
+/**
+ * The newest pinned message, over the list; tapping it jumps there. With more than one, the list
+ * button shows them all (GAP-18).
+ */
+@Composable
+fun PinnedBar(message: MessageEntry, count: Int, jump: () -> Unit, list: () -> Unit) {
+    val t = sb
+    Column {
+        Row(Modifier.fillMaxWidth().background(t.bg), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).clickable(role = Role.Button, onClick = jump).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+                    .semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Glyph(Icon.Pin, 16.dp, t.primary)
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(if (count > 1) "Pinned message · $count" else "Pinned message", style = sbStyle(SBText.Caption, FontWeight.SemiBold), color = t.primary)
+                    Text(message.copyWords.ifEmpty { "Attachment" }, style = sbStyle(SBText.Small), color = t.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (count > 1) IconButton(Icon.Layers, "All pinned messages", list, size = 20.dp, modifier = Modifier.padding(end = 4.dp))
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = t.border)
+    }
+}
+
+/** Every pinned message of the chat, newest first; tapping one jumps to it. */
+@Composable
+fun PinnedList(messages: List<MessageEntry>, open: (MessageEntry) -> Unit, onDismiss: () -> Unit) {
+    val t = sb
+    SBSheet(onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Pinned messages", style = sbStyle(SBText.Title, FontWeight.SemiBold), color = t.fg, modifier = Modifier.weight(1f).semantics { heading() })
+                TextButton(onDismiss) { Text("Done", color = t.primary, fontWeight = FontWeight.SemiBold) }
+            }
+            SBGroup(44.dp) {
+                for (m in messages) item {
+                    Row(
+                        Modifier.fillMaxWidth().clickable(role = Role.Button) { open(m) }.padding(horizontal = 16.dp, vertical = 12.dp)
+                            .semantics(mergeDescendants = true) {},
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Glyph(Icon.Pin, 16.dp, t.primary, Modifier.padding(top = 2.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (m.mine) "You" else AppModel.name(m.author), style = sbStyle(SBText.Small, FontWeight.SemiBold), color = t.fg, modifier = Modifier.weight(1f))
+                                Text("${Times.day(m.sentMs)} ${Times.clock(m.sentMs)}", style = sbStyle(SBText.Caption), color = t.mutedFg)
+                            }
+                            Text(m.copyWords.ifEmpty { "Attachment" }, style = sbStyle(SBText.Small), color = t.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Searching the open chat (MSG-5): the field over the messages, focused at once. */
+@Composable
+fun ChatSearchBar(state: ConversationState) {
+    val t = sb
+    val scope = rememberCoroutineScope()
+    val focus = remember { FocusRequester() }
+    val (query, typing) = rememberOwnedText(state.query, { state.query = it })
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Column {
+        Row(Modifier.fillMaxWidth().background(t.bg).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.weight(1f).height(44.dp).clip(CircleShape).background(t.secondary).padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Glyph(Icon.Search, 18.dp, t.mutedFg)
+                Box(Modifier.weight(1f).padding(start = 10.dp)) {
+                    BasicTextField(
+                        query,
+                        Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Search this chat" },
+                        inputTransformation = typing,
+                        textStyle = sbStyle(SBText.Body).copy(color = t.fg),
+                        cursorBrush = SolidColor(t.primary),
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                        onKeyboardAction = KeyboardActionHandler { scope.launch { state.step(older = true) } },
+                    )
+                    if (state.query.isEmpty()) Text("Search this chat", style = sbStyle(SBText.Body), color = t.mutedFg)
+                }
+                if (state.query.isNotEmpty()) IconButton(Icon.Close, "Clear search", { state.query = "" }, size = 16.dp)
+            }
+            TextButton({ state.endSearch() }) { Text("Cancel", style = sbStyle(SBText.Body), color = t.primary) }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = t.border)
+    }
+}
+
+/** Where the search is: "2 of 7", "No results", and Older and Newer. */
+@Composable
+fun ChatSearchSteps(state: ConversationState, modifier: Modifier = Modifier) {
+    val t = sb
+    val scope = rememberCoroutineScope()
+    val q = state.query.trim()
+    val line = when {
+        q.length < 2 -> if (q.isEmpty()) "Search for words in this chat" else "Type at least 2 characters"
+        state.hits.isEmpty() -> "No results"
+        else -> "${state.hit + 1} of ${state.hits.size}"
+    }
+    Row(modifier.fillMaxWidth().background(t.bg).height(52.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(line, style = sbStyle(SBText.Small), color = t.mutedFg, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        IconButton(Icon.ChevronUp, "Older", { scope.launch { state.step(older = true) } }, enabled = state.hits.isNotEmpty() && state.hit < state.hits.size - 1)
+        IconButton(Icon.ChevronDown, "Newer", { scope.launch { state.step(older = false) } }, enabled = state.hits.isNotEmpty() && state.hit > 0)
+    }
+}
+
+// MARK: - The canvas
+
+/** A chat scene's artwork behind the messages: faint, so text over it stays readable. */
+private const val SCENE_OPACITY = 0.14f
+
+/**
+ * The chat's background (MSG-13): the theme's canvas or the app's; the Settings → Chats
+ * wallpaper's wash while the chat keeps the default theme; and the chat's scene, faint artwork
+ * from an installed Scene pack, over both.
+ */
+@Composable
+fun ChatWallpaper(ink: BubbleInk, modifier: Modifier = Modifier, themed: Boolean = false, scene: ByteArray? = null) {
+    val t = sb
+    val index = (AppModel.settings?.chatWallpaper ?: 0u).toInt()
+    var art by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(scene?.let { Id.of(it).hex }) { art = sceneArtwork(scene) }
+    Box(modifier.background(ink.canvas)) {
+        if (index > 0 && !themed) Box(Modifier.fillMaxSize().background(t.avatarHue(index - 1).copy(alpha = Tokens.WALLPAPER_OPACITY)))
+        val shown = art
+        if (scene != null && shown != null) {
+            Image(shown.asImageBitmap(), null, Modifier.fillMaxSize().alpha(SCENE_OPACITY), contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+/** The scene pack's first artwork, or null for no scene (or one no longer installed). */
+private suspend fun sceneArtwork(scene: ByteArray?): Bitmap? {
+    val core = AppModel.core ?: return null
+    scene ?: return null
+    val pack = runCatching { core.packs() }.getOrNull()?.firstOrNull { it.id.contentEquals(scene) && it.kind == PackKind.SCENE } ?: return null
+    val first = pack.items.firstOrNull() ?: return null
+    val data = runCatching { core.packItem(scene, first.`object`) }.getOrNull() ?: return null
+    return withContext(Dispatchers.Default) { chat.songbird.app.media.MediaCache.decode(data, 1600) }
+}
+

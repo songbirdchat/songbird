@@ -49,6 +49,32 @@ pub(crate) fn caps() -> Capabilities {
     )
 }
 
+/// The roles once `left` leave and `staying` remain: the leavers' entries go (an account with a
+/// device still in the group keeps its own), and when no owner remains, the remaining account
+/// with the highest role becomes the owner (the lowest ID among equals, so every member that
+/// commits the leaving names the same one).
+fn roles_after_leaving(old: &Roles, left: &[[u8; 16]], staying: &BTreeSet<AccountId>) -> Roles {
+    use songbird_groups::roles::Role;
+    let mut new = old.clone();
+    for a in left {
+        let a = AccountId::from_bytes(*a);
+        if !staying.contains(&a) {
+            new.explicit.remove(&a);
+        }
+    }
+    let owners = staying
+        .iter()
+        .filter(|a| new.role(a) == Role::Owner)
+        .count();
+    if owners == 0
+        && let Some(rank) = staying.iter().map(|a| old.role(a)).max()
+        && let Some(heir) = staying.iter().find(|a| old.role(a) == rank)
+    {
+        new.explicit.insert(*heir, Role::Owner);
+    }
+    new
+}
+
 pub(crate) fn context_extensions(roles: &Roles, ds: &[u8; 32]) -> Result<Extensions<GroupContext>> {
     Extensions::from_vec(vec![
         Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
@@ -398,6 +424,28 @@ impl<N: Net> Messenger<N> {
         self.commit(gid, Vec::new(), leaves, Some(line)).await
     }
 
+    /// Commits every group's queued proposals: a member's leave whose commit failed when it
+    /// arrived (the server's commit budget answered 429, or there was no connection) is kept in
+    /// the group's state, and goes now (D-0220). Stops at the first network failure.
+    pub async fn commit_pending_all(&mut self) -> Result<()> {
+        let groups: Vec<[u8; 16]> = self
+            .store
+            .chats()?
+            .into_iter()
+            .filter(|c| c.group)
+            .map(|c| c.id)
+            .collect();
+        for gid in groups {
+            if !self.is_group(&gid) {
+                continue;
+            }
+            if let Err(Error::Network) = self.commit_pending(&gid).await {
+                return Err(Error::Network);
+            }
+        }
+        Ok(())
+    }
+
     /// Commits proposals others queued (a member leaving): no role is needed (§6.7).
     pub async fn commit_pending(&mut self, gid: &[u8; 16]) -> Result<()> {
         let group = self.load_group(gid)?;
@@ -421,16 +469,40 @@ impl<N: Net> Messenger<N> {
                 _ => None,
             })
             .collect();
-        let accounts: Vec<[u8; 16]> = self
-            .member_accounts(gid, &leaving)
+        let devices: BTreeSet<[u8; 16]> = leaves.values().copied().collect();
+        let owner_of = self
+            .member_accounts(gid, &devices)
             .await
-            .unwrap_or_default()
-            .into_values()
+            .unwrap_or_default();
+        let accounts: Vec<[u8; 16]> = leaving
+            .iter()
+            .filter_map(|d| owner_of.get(d).copied())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let staying: BTreeSet<AccountId> = owner_of
+            .iter()
+            .filter(|(d, _)| !leaving.contains(*d))
+            .map(|(_, a)| AccountId::from_bytes(*a))
+            .collect();
         let line = LogLine::new(group_update::Kind::MemberLeft, &accounts);
-        self.commit(gid, Vec::new(), Vec::new(), Some(line)).await
+        let old =
+            songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)?;
+        let new = roles_after_leaving(&old, &accounts, &staying);
+        if new == old {
+            return self.commit(gid, Vec::new(), Vec::new(), Some(line)).await;
+        }
+        // The roles rule (§6.6) refuses a commit whose roles still name someone who left, and
+        // one that leaves the group without an owner: the committer drops the entry and, when
+        // the last owner left, names the heir.
+        let ds = self
+            .store
+            .secret("ds_key")?
+            .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok())
+            .ok_or(Error::NoSession)?;
+        let exts = context_extensions(&new, &ds)?;
+        self.commit_with(gid, Vec::new(), Vec::new(), Some(exts), Some(line))
+            .await
     }
 
     pub(crate) fn load_group(&self, gid: &[u8; 16]) -> Result<MlsGroup> {
@@ -631,6 +703,24 @@ impl<N: Net> Messenger<N> {
         self.send_group_content(gid, content, preview).await
     }
 
+    /// This account's profile key, for a message to group `gid`: groups share their members'
+    /// profile keys (PROTOCOL §5.10), as Signal's group messages carry the sender's, so members
+    /// who never wrote one-to-one see each other's names. Left out while the group holds an
+    /// account this one blocked, or a device this one can't name yet (the account cache is
+    /// warmed on join and on send): a block rotates the key so the blocked account reads
+    /// nothing new, and a group message must not hand it back.
+    fn group_profile_key(&self, gid: &[u8; 16]) -> Option<[u8; 32]> {
+        let devices = self.group_devices(gid).ok()?;
+        let accounts = self.account_cache(gid).ok()?;
+        for d in devices.iter().filter(|d| **d != self.local.device) {
+            let a = accounts.get(d)?;
+            if *a != self.local.account && self.store.is_blocked(a).ok()? {
+                return None;
+            }
+        }
+        self.profile_key().ok().map(|k| *k)
+    }
+
     /// `content` sealed for the group's current epoch: the MLS message, its franking
     /// commitment, and the epoch.
     fn seal_group(
@@ -639,8 +729,10 @@ impl<N: Net> Messenger<N> {
         content: &Content,
     ) -> Result<(Vec<u8>, Option<[u8; 32]>, u64)> {
         let franking = *random::<32>()?;
+        let profile_key = self.group_profile_key(gid);
         let (padded, commitment) =
-            songbird_content::seal(content, Some(franking)).map_err(|_| Error::Malformed)?;
+            songbird_content::seal_with_profile_key(content, Some(franking), profile_key)
+                .map_err(|_| Error::Malformed)?;
         let mut payload = Zeroizing::new(Vec::with_capacity(16 + padded.len()));
         payload.extend_from_slice(&self.local.account);
         payload.extend_from_slice(&padded);
@@ -671,6 +763,9 @@ impl<N: Net> Messenger<N> {
             .as_slice()
             .try_into()
             .map_err(|_| Error::Malformed)?;
+        // Who is in the group, named (best effort): whether the profile key may go with it.
+        let devices: BTreeSet<[u8; 16]> = self.group_devices(gid)?.into_iter().collect();
+        let _ = self.member_accounts(gid, &devices).await;
         let (body, commitment, epoch) = self.seal_group(gid, &content)?;
         if matches!(
             &content.body,
@@ -798,20 +893,29 @@ impl<N: Net> Messenger<N> {
         stamp: Option<Stamp>,
     ) -> Result<Received> {
         let Ok(msg) = MlsMessageIn::tls_deserialize_exact(bytes) else {
+            dropped!("an MLS message that doesn't parse");
             return Ok(Received::Nothing);
         };
         match msg.extract() {
             MlsMessageBodyIn::Welcome(w) => self.join(w).await,
             MlsMessageBodyIn::PublicMessage(m) => self.process(m.into(), None).await,
             MlsMessageBodyIn::PrivateMessage(m) => self.process(m.into(), stamp).await,
-            _ => Ok(Received::Nothing),
+            _ => {
+                dropped!("an MLS message of a kind no device receives");
+                Ok(Received::Nothing)
+            }
         }
     }
 
     async fn join(&mut self, welcome: Welcome) -> Result<Received> {
-        let Ok(processed) = ProcessedWelcome::new_from_welcome(&self.mls, &join_config(), welcome)
-        else {
-            return Ok(Received::Nothing);
+        let processed = match ProcessedWelcome::new_from_welcome(&self.mls, &join_config(), welcome)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                // No key package of this device's opens it (one used up, or from another install).
+                log::info!(target: "songbird::receive", "dropped: a Welcome this device can't open ({e})");
+                return Ok(Received::Nothing);
+            }
         };
         let gid: [u8; 16] = processed
             .unverified_group_info()
@@ -823,6 +927,7 @@ impl<N: Net> Messenger<N> {
         body.extend_from_slice(&gid);
         let (status, state) = self.net.api("POST", "/v1/groups/state", body).await?;
         if status != 200 {
+            log::info!(target: "songbird::receive", "dropped: a Welcome whose group state answered {status}");
             return Ok(Received::Nothing);
         }
         let mut r = crate::crypto::Reader::new(&state);
@@ -830,19 +935,69 @@ impl<N: Net> Messenger<N> {
         let _info = r.bytes32(4 << 20)?;
         let tree = RatchetTreeIn::tls_deserialize_exact(r.bytes32(4 << 20)?)
             .map_err(|_| Error::Malformed)?;
-        let Ok(staged) = processed.into_staged_welcome(&self.mls, Some(tree)) else {
-            return Ok(Received::Nothing);
+        let staged = match processed.into_staged_welcome(&self.mls, Some(tree)) {
+            Ok(s) => s,
+            Err(e) => {
+                log::info!(target: "songbird::receive", "dropped: a Welcome that doesn't match its group's tree ({e})");
+                return Ok(Received::Nothing);
+            }
         };
         // The group must name exactly the delivery service this device pins.
         let ds = self.ds_key().await?;
         if !songbird_groups::ds::extensions_allowed(staged.group_context(), Some(&ds)) {
+            dropped!("a Welcome to a group naming another delivery service");
             return Ok(Received::Nothing);
         }
         let joined = staged.into_group(&self.mls).map_err(|_| Error::Storage)?;
+        log::info!(target: "songbird::receive", "joined a group from its Welcome");
         self.save_mls()?;
         self.store.ensure_group_chat(&gid)?;
         self.warm_accounts(&gid, &joined).await;
         Ok(Received::Joined { group: gid })
+    }
+
+    /// The group's device → account pairs this device verified and keeps (D-0155).
+    pub(crate) fn account_cache(&self, gid: &[u8; 16]) -> Result<HashMap<[u8; 16], [u8; 16]>> {
+        Ok(self
+            .store
+            .secret(&format!("group_accounts.{}", hex(gid)))?
+            .map(|b| {
+                b.as_chunks::<32>()
+                    .0
+                    .iter()
+                    .filter_map(|c| {
+                        let (d, a) = c.split_first_chunk::<16>()?;
+                        Some((*d, <[u8; 16]>::try_from(a).ok()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// The group's member accounts, sorted, each once: every device in the group's tree named
+    /// by the verified cache (warmed on joining, on commits and on sending). `None` while a
+    /// device isn't named yet (this account's own device needs no naming).
+    pub fn group_accounts(&self, gid: &[u8; 16]) -> Result<Option<Vec<[u8; 16]>>> {
+        let cache = self.account_cache(gid)?;
+        let mut accounts = Vec::new();
+        for d in self.group_devices(gid)? {
+            match cache.get(&d) {
+                Some(a) => accounts.push(*a),
+                None if d == self.local.device => accounts.push(self.local.account),
+                None => return Ok(None),
+            }
+        }
+        accounts.sort_unstable();
+        accounts.dedup();
+        Ok(Some(accounts))
+    }
+
+    /// Names every device in group `gid` (the server's group state, each pair checked against
+    /// its account's device list), so [`Self::group_accounts`] has them all: a group created
+    /// here never asked.
+    pub async fn name_group_members(&mut self, gid: &[u8; 16]) -> Result<()> {
+        let devices: BTreeSet<[u8; 16]> = self.group_devices(gid)?.into_iter().collect();
+        self.member_accounts(gid, &devices).await.map(|_| ())
     }
 
     /// The accounts of `devices` in group `gid` (D-0155): from this device's cache, else from
@@ -855,20 +1010,7 @@ impl<N: Net> Messenger<N> {
         devices: &BTreeSet<[u8; 16]>,
     ) -> Result<HashMap<[u8; 16], [u8; 16]>> {
         let key = format!("group_accounts.{}", hex(gid));
-        let mut cache: HashMap<[u8; 16], [u8; 16]> = self
-            .store
-            .secret(&key)?
-            .map(|b| {
-                b.as_chunks::<32>()
-                    .0
-                    .iter()
-                    .filter_map(|c| {
-                        let (d, a) = c.split_first_chunk::<16>()?;
-                        Some((*d, <[u8; 16]>::try_from(a).ok()?))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut cache = self.account_cache(gid)?;
         if devices.iter().any(|d| !cache.contains_key(d)) {
             let mut body = vec![1];
             body.extend_from_slice(gid);
@@ -1188,11 +1330,16 @@ impl<N: Net> Messenger<N> {
         let Some(mut group) = MlsGroup::load(self.mls.storage(), &GroupId::from_slice(&gid))
             .map_err(|_| Error::Storage)?
         else {
+            dropped!("a group message for a group this device isn't in");
             return Ok(Received::Nothing);
         };
         let from_epoch = group.epoch().as_u64();
-        let Ok(processed) = group.process_message(&self.mls, msg) else {
-            return Ok(Received::Nothing);
+        let processed = match group.process_message(&self.mls, msg) {
+            Ok(p) => p,
+            Err(e) => {
+                log::info!(target: "songbird::receive", "dropped: a group message that doesn't process ({e})");
+                return Ok(Received::Nothing);
+            }
         };
         let sender_device = Some(processed.credential().serialized_content().to_vec());
         let join = matches!(processed.sender(), Sender::NewMemberCommit);
@@ -1209,6 +1356,7 @@ impl<N: Net> Messenger<N> {
                     None
                 };
                 if join && !by_link && own_device.is_none() {
+                    dropped!("a join the group's rules don't allow");
                     return Ok(Received::Nothing);
                 }
                 let ds = self
@@ -1216,6 +1364,7 @@ impl<N: Net> Messenger<N> {
                     .secret("ds_key")?
                     .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok());
                 if !songbird_groups::ds::extensions_allowed(staged.group_context(), ds.as_ref()) {
+                    dropped!("a commit naming another delivery service");
                     return Ok(Received::Nothing);
                 }
                 // A member's commit must be one its committer's role allows (§6.6): checked
@@ -1324,8 +1473,15 @@ impl<N: Net> Messenger<N> {
                     return Ok(Received::Nothing);
                 }
                 let Ok(opened) = songbird_content::open(padded) else {
+                    dropped!("a group message whose content doesn't open");
                     return Ok(Received::Nothing);
                 };
+                // The sender's profile key, shared with the group (§5.10): their name here too.
+                if let Some(pk) = opened.profile_key
+                    && *account != self.local.account
+                {
+                    self.store.set_profile_key(account, &pk)?;
+                }
                 let content = opened.content.clone();
                 // Call signals are not visible messages: not franked (§5.3).
                 if let Some(Body::Call(c)) = &content.body {
@@ -1376,11 +1532,25 @@ impl<N: Net> Messenger<N> {
                     // info ("only admins can edit group info", §6.6).
                     if matches!(
                         kind,
-                        group_update::Kind::TitleChanged | group_update::Kind::DescriptionChanged
+                        group_update::Kind::TitleChanged
+                            | group_update::Kind::DescriptionChanged
+                            | group_update::Kind::AvatarChanged
                     ) && songbird_groups::ds::roles_in(group.extensions())
                         .is_ok_and(|r| !r.may_edit_info(&AccountId::from_bytes(*account)))
                     {
                         return Ok(Received::Nothing);
+                    }
+                    // A new photo (GAP-20): its object and key, or none; never a title.
+                    if kind == group_update::Kind::AvatarChanged {
+                        let value = super::links::parse_photo(&u.value)
+                            .map(|_| u.value.as_bytes())
+                            .unwrap_or_default();
+                        self.store
+                            .put_secret(&format!("group_photo.{}", hex(&gid)), value)?;
+                        return Ok(Received::GroupUpdated {
+                            group: gid,
+                            title: String::new(),
+                        });
                     }
                     if kind == group_update::Kind::DescriptionChanged {
                         self.store.put_secret(
@@ -1512,5 +1682,41 @@ mod tests {
                 .contains(&ExtensionType::Unknown(ROLES_EXTENSION))
         );
         assert!(c.ciphersuites().contains(&GROUP_CIPHERSUITE.into()));
+    }
+
+    #[test]
+    fn leaving_drops_the_leavers_role_and_names_an_heir() {
+        use songbird_groups::roles::Role;
+        let acc = |n: u8| AccountId::from_bytes([n; 16]);
+        let mut old = Roles::new(acc(1), Policy::GROUP);
+        old.explicit.insert(acc(2), Role::Admin);
+        old.explicit.insert(acc(3), Role::Admin);
+        let all = |xs: &[u8]| xs.iter().map(|n| acc(*n)).collect::<BTreeSet<_>>();
+        // A member leaving changes nothing.
+        assert_eq!(roles_after_leaving(&old, &[[4; 16]], &all(&[1, 2, 3])), old);
+        // An admin leaving: the entry goes, the owner stays.
+        let new = roles_after_leaving(&old, &[[2; 16]], &all(&[1, 3, 4]));
+        assert_eq!(new.role(&acc(2)), Role::Member);
+        assert_eq!(new.role(&acc(1)), Role::Owner);
+        // An account with another device still in the group keeps its role.
+        assert_eq!(roles_after_leaving(&old, &[[2; 16]], &all(&[1, 2, 3])), old);
+        // The owner leaving: the admin with the lowest ID becomes the owner, not the member.
+        let new = roles_after_leaving(&old, &[[1; 16]], &all(&[2, 3, 4]));
+        assert_eq!(new.role(&acc(1)), Role::Member);
+        assert_eq!(
+            (new.role(&acc(2)), new.role(&acc(3)), new.role(&acc(4))),
+            (Role::Owner, Role::Admin, Role::Member)
+        );
+        // The checks the server runs agree.
+        let change = songbird_groups::roles::Change {
+            before: all(&[1, 2, 3, 4]),
+            after: all(&[2, 3, 4]),
+            left: all(&[1]),
+            ..songbird_groups::roles::Change::default()
+        };
+        assert_eq!(
+            songbird_groups::roles::authorize(&acc(4), &old, &new, &change),
+            Ok(())
+        );
     }
 }

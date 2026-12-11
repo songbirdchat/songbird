@@ -2,8 +2,9 @@
 //! (D-0065 §1, D-0066). OpenMLS's own crypto providers (`RustCrypto`, libcrux) and the client
 //! harness built on them are for tests and apps: no service, and no crate a service links, may
 //! depend on them. Checked from the manifests, so a new dependency fails here before review.
-//! The app's client core (`crates/app-core`, D-0145) keeps OpenMLS's state on the device and is
-//! exempt by name; in exchange, no service or other crate may depend on it.
+//! The app's client core (`crates/app-core`, D-0145), the core built on it (`crates/session`)
+//! and its bindings (`crates/songbird-ffi`) keep OpenMLS's state on the device and are exempt by
+//! name; in exchange, no service or other crate may depend on them.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
 
 const FORBIDDEN: &[&str] = &[
@@ -15,8 +16,9 @@ const FORBIDDEN: &[&str] = &[
     "songbird-groups-harness",
 ];
 
-/// Client crates: they run on devices, never in a service.
-const CLIENT: &[&str] = &["app-core"];
+/// Client crates: they run on devices, never in a service. The apps' core (`session`) and its
+/// bindings (`songbird-ffi`) are built on `app-core` (PHX-M1).
+const CLIENT: &[&str] = &["app-core", "session", "songbird-ffi"];
 
 #[test]
 fn no_service_or_server_crate_links_client_side_mls_crypto() {
@@ -36,11 +38,13 @@ fn no_service_or_server_crate_links_client_side_mls_crypto() {
             if dir == "crates" && CLIENT.contains(&name) {
                 continue;
             }
-            assert!(
-                !text.contains("songbird-app-core"),
-                "{} depends on the app's client core",
-                path.display()
-            );
+            for client in ["songbird-app-core", "songbird-session", "songbird-ffi"] {
+                assert!(
+                    !text.contains(client),
+                    "{} depends on the app's client core ({client})",
+                    path.display()
+                );
+            }
             for name in FORBIDDEN {
                 assert!(!text.contains(name), "{} depends on {name}", path.display());
             }

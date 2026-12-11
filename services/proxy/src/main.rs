@@ -19,7 +19,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use songbird_proxy::config::{ENV_PREFIX, ProxyConfig};
+use songbird_proxy::config::{ENV_PREFIX, Mode, ProxyConfig};
+use songbird_proxy::content::ContentRelay;
 use songbird_proxy::link::ProxyLink;
 use songbird_proxy::relay::{Relay, tls_acceptor};
 
@@ -91,9 +92,18 @@ fn main() -> ExitCode {
             Ok(l) => l,
             Err(e) => return fatal(&e),
         };
-        Relay::new(config, acceptor)
-            .serve(listener, termination(), DRAIN)
-            .await;
+        match config.mode {
+            Mode::Relay => {
+                Relay::new(config, acceptor)
+                    .serve(listener, termination(), DRAIN)
+                    .await;
+            }
+            Mode::Content => {
+                std::sync::Arc::new(ContentRelay::new(config, acceptor))
+                    .serve(listener, termination(), DRAIN)
+                    .await;
+            }
+        }
         ExitCode::SUCCESS
     })
 }

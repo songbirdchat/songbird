@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the app shares with other apps: files written for opening or sharing, removed at the next start. -->
+<paths>
+    <cache-path name="open" path="open/" />
+    <cache-path name="shared" path="shared/" />
+</paths>

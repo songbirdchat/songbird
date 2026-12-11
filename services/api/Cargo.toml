@@ -56,6 +56,8 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "macros", "time", "sync"] }
 tokio-rustls.workspace = true
 tracing.workspace = true
+# Map archive directories and tiles (D-0318): gzip, pure Rust.
+flate2.workspace = true
 
 
 [dev-dependencies]

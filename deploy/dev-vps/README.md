@@ -1,32 +1,63 @@
-# Test environment on one Coolify server (D-0135)
+# Test environment on one Coolify server (D-0135, D-0313)
 
-For trying the app on a phone against real services. Not `beta`: no mTLS, no worker, no backups,
-`environment = "dev"`. Production-shaped environments use `deploy/bin/env-up`.
+The whole stack on one server, for trying the apps against every service. Not `beta`: no mTLS to
+the stores, no backups, `environment = "dev"`. Production-shaped environments use
+`deploy/bin/env-up`.
 
 ```bash
 deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4>          # build on the server, configure, start
 deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> invite   # one invite code
-deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> status
+deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> status   # containers and each service's /readyz
 ```
 
-Before the first run: A records (DNS only, not proxied) for `api.`, `ws.`, `livekit.` and `turn.`
-pointing at the server, and inbound TCP 7881, UDP 7882, TCP 5349 and UDP 3478 in its firewall.
+Push to phones needs the providers' credentials, sent only when given (they go to
+`/opt/songbird/push-secrets`, mounted into the push service alone, D-0097):
+
+```bash
+SONGBIRD_APNS_KEY=<AuthKey.p8> SONGBIRD_APNS_KEY_ID=<id> SONGBIRD_APNS_TEAM_ID=<team> \
+SONGBIRD_FCM_SERVICE_ACCOUNT=<service-account.json> \
+  deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4>
+```
+
+`SONGBIRD_APNS_SANDBOX=true` (the default) suits development builds from Xcode; TestFlight and
+App Store builds need a production key and `false`. Web Push (UnifiedPush) needs nothing: the
+VAPID key is made on the server.
+
+Before the first run: A records (DNS only, not proxied) for `api.`, `ws.`, `billing.`, `content.`,
+`livekit.` and `turn.` pointing at the server, and inbound TCP 7881, UDP 7882, TCP 5349 and UDP
+3478 in its firewall.
 
 | Name | Served by | TLS |
 | --- | --- | --- |
 | `api.<domain>` | api | Traefik |
 | `ws.<domain>:443` | delivery | delivery itself (SNI passthrough: the device signs the TLS exporter, D-0018) |
+| `billing.<domain>` | billing (sandbox: no store credentials, so purchases resolve to no plan) | Traefik |
+| `content.<domain>:443` | the link-preview relay (`songbird-proxy`, content mode, D-0222) | the relay itself (SNI passthrough) |
 | `livekit.<domain>` | LiveKit signalling | Traefik |
-| `turn.<domain>:5349` | LiveKit TURN | LiveKit (certificate exported from Traefik by `certs.py`) |
+| `turn.<domain>:5349` | LiveKit TURN | LiveKit |
 
-No HTTP router may match `ws.<domain>`: Traefik would answer it instead of passing it through.
+The certificates for `ws.`, `turn.` and `content.` come from Traefik and are exported by
+`certs.py` daily (restarting the service whose certificate changed). No HTTP router may match
+`ws.` or `content.`: Traefik would answer them instead of passing them through.
 
-The app, built for this server:
+Inside: SurrealDB, Iggy (the mailbox), valkey-hot, valkey-jobs, RustFS (attachments and the
+backup vaults' bucket), LiveKit, and the services api, delivery, calls, worker, push and billing.
+api, delivery and worker speak mTLS to each other with leaves from the stack's own CA
+(`/opt/songbird/ca`); the leaves last 90 days and every deploy re-issues them. The moderation and
+support keys' private halves stay in `/opt/songbird/offline`. Every service's configuration is
+checked (`--check-config`) before the running stack is touched, then they start in order: the
+stores, api (a new database's schema), delivery, the rest.
+
+Maps and place search (D-0318, `docs/RUNBOOKS/maps.md`): the tiles are one PMTiles archive in
+the attachments bucket, loaded once it's built; search is Photon (profile `places`, private
+network only), started by `up` once its index is in `/opt/songbird/photon`:
 
 ```bash
-cd apps/ui
-IPHONEOS_DEPLOYMENT_TARGET=17.0 SONGBIRD_SERVER=<domain> nsh package --target ios \
-  --sign "Apple Development: …" --profile <profile.mobileprovision>
+deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> maps /opt/songbird/maps-build/europe.pmtiles
+deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> photon   # ~32 GB download, then starts it
 ```
 
-Then You → Server connection: turn it on, enter an invite code and a username, Register.
+The apps reach this server without a special build: in onboarding, Choose a server takes the
+domain and derives `api.`, `ws.`, `billing.` and `content.` from it (D-0235), then an invite code
+and a username register the device. Build the apps as `apps/ios-native`, `apps/android-native`
+and `apps/desktop` describe.

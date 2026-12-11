@@ -1,13 +1,19 @@
 # A test environment on one existing server that already runs Coolify (its Traefik owns 80/443).
-# Not `beta`: no mTLS, no host hardening, no backups, `environment = "dev"`. For trying the app on a
-# phone against real services. Deployed by deploy/dev-vps/deploy.sh; layout in README.md there.
+# Not `beta`: no mTLS to the stores, no host hardening, no backups, `environment = "dev"`. For trying
+# the apps against every service. Deployed by deploy/dev-vps/deploy.sh; layout in README.md there.
 #
-# Traefik reaches the public services over the `coolify` network (routes in traefik.yaml):
+# Traefik reaches the public services over the `coolify` network (routes written by setup.sh):
 #   api.<domain>      HTTPS, terminated by Traefik            -> api:8443 (plain HTTP inside)
 #   ws.<domain>:443   TLS passed through by SNI (D-0018)      -> delivery:9201 (delivery's own TLS)
+#   billing.<domain>  HTTPS, terminated by Traefik            -> billing:8445
+#   content.<domain>  TLS passed through by SNI               -> content:8444 (the link-preview relay, D-0222)
 #   livekit.<domain>  HTTPS/WSS, terminated by Traefik        -> livekit:7880
 # LiveKit media and TURN are published directly: 7881/tcp, 7882/udp, 3478/udp, 5349/tcp.
-# The stores have no published ports.
+# The stores have no published ports. api, delivery and worker speak mTLS to each other with
+# certificates from the stack's own CA (/opt/songbird/ca, leaves under secrets/link).
+#
+# The Songbird images are distroless (no shell), so they have no healthchecks: deploy.sh starts
+# them in order (api first: it defines a new database's schema).
 name: songbird
 
 x-defaults: &defaults
@@ -38,6 +44,31 @@ services:
       interval: 5s
       retries: 30
 
+  # The mailbox log (delivery's Iggy backend). io_uring needs three syscalls Docker's default
+  # seccomp profile blocks; iggy-seccomp.json is that profile plus those three, nothing else.
+  iggy:
+    <<: *defaults
+    image: apache/iggy:0.10.0@sha256:176125a0580f526b0fee8b98ccf4ed5f77e243066183243d87282abce4851bf3
+    security_opt: ["seccomp=/opt/songbird/deploy/iggy-seccomp.json", "no-new-privileges:true"]
+    env_file: [/opt/songbird/secrets/iggy.env]
+    environment:
+      IGGY_PATH: /data
+      IGGY_TCP_ADDRESS: "0.0.0.0:8090"
+      # The address the other containers dial (Iggy refuses a wildcard bind without one).
+      IGGY_NODE_ADVERTISED_ADDRESS: iggy
+      IGGY_HTTP_ENABLED: "false"
+      IGGY_QUIC_ENABLED: "false"
+      IGGY_WEBSOCKET_ENABLED: "false"
+      IGGY_SHARDING_CPU_ALLOCATION: "2"
+      IGGY_MEMORY_POOL_SIZE: "512 MiB" # Iggy's minimum
+    volumes: [iggy:/data]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
   valkey-hot:
     <<: *defaults
     image: valkey/valkey:9.1.3-alpine3.24@sha256:bf09d58e96d6b4524a15396b65b242bbe18beebbcc15a04d8ee75ddac62fae0b
@@ -59,6 +90,8 @@ services:
       interval: 5s
       retries: 30
 
+  # S3 for attachments (songbird-attachments, made by the api) and backup vaults
+  # (songbird-vault, made by deploy.sh).
   rustfs:
     <<: *defaults
     image: rustfs/rustfs:1.0.5 # digest pending, see D-0035
@@ -95,18 +128,47 @@ services:
       valkey-jobs: { condition: service_healthy }
       rustfs: { condition: service_healthy }
 
+  # Place search (D-0318): Photon on the private network only, reached by api alone. Its index
+  # (Europe) is in /opt/songbird/photon, loaded by deploy.sh's `photon` step; without it the
+  # service isn't started and search answers 503.
+  photon:
+    <<: *defaults
+    image: songbird-photon:dev
+    container_name: songbird-photon
+    profiles: [places]
+    command: [serve, -data-dir, /photon/data, -listen-ip, 0.0.0.0, -max-results, "10",
+              -max-reverse-results, "1", -query-timeout, "5", -j, "2"]
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: [/opt/songbird/photon:/photon/data]
+    mem_limit: 6g
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/2322"]
+      interval: 10s
+      retries: 60
+
+  # A fixed address: its cluster link is advertised by IP and its internal link (the worker's)
+  # must listen on a private one.
   delivery:
     <<: *service
     image: songbird-delivery:dev
     container_name: songbird-delivery
     command: [--config, /etc/songbird/config.toml]
-    networks: [songbird, coolify]
+    networks:
+      songbird: { ipv4_address: 172.30.0.10 }
+      coolify: {}
     volumes:
       - /opt/songbird/config/delivery.toml:/etc/songbird/config.toml:ro
       - /opt/songbird/secrets:/run/songbird:ro
       - /opt/songbird/tls/ws:/etc/songbird/tls:ro
+      - /opt/songbird/mailbox-keys:/var/lib/songbird/mailbox-keys
     depends_on:
       surrealdb: { condition: service_healthy }
+      iggy: { condition: service_healthy }
+      valkey-hot: { condition: service_healthy }
+      valkey-jobs: { condition: service_healthy }
 
   calls:
     <<: *service
@@ -118,6 +180,61 @@ services:
       - /opt/songbird/secrets:/run/songbird:ro
     depends_on:
       valkey-hot: { condition: service_healthy }
+
+  worker:
+    <<: *service
+    image: songbird-worker:dev
+    container_name: songbird-worker
+    command: [--config, /etc/songbird/config.toml]
+    volumes:
+      - /opt/songbird/config/worker.toml:/etc/songbird/config.toml:ro
+      - /opt/songbird/secrets:/run/songbird:ro
+    depends_on:
+      surrealdb: { condition: service_healthy }
+      valkey-jobs: { condition: service_healthy }
+      rustfs: { condition: service_healthy }
+
+  # The only container that sees the push providers' credentials (D-0097).
+  push:
+    <<: *service
+    image: songbird-push:dev
+    container_name: songbird-push
+    command: [--config, /etc/songbird/config.toml]
+    volumes:
+      - /opt/songbird/config/push.toml:/etc/songbird/config.toml:ro
+      - /opt/songbird/secrets:/run/songbird:ro
+      - /opt/songbird/push-secrets:/run/songbird-push:ro
+    depends_on:
+      surrealdb: { condition: service_healthy }
+      valkey-jobs: { condition: service_healthy }
+
+  billing:
+    <<: *service
+    image: songbird-billing:dev
+    container_name: songbird-billing
+    command: [--config, /etc/songbird/config.toml]
+    networks: [songbird, coolify]
+    volumes:
+      - /opt/songbird/config/billing.toml:/etc/songbird/config.toml:ro
+      - /opt/songbird/secrets:/run/songbird:ro
+    depends_on:
+      surrealdb: { condition: service_healthy }
+
+  # The link-preview relay (songbird-proxy in content mode). Only on Traefik's network: it reaches
+  # the internet and nothing of the stack's.
+  content:
+    <<: *defaults
+    image: songbird-proxy:dev
+    container_name: songbird-content
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: [--config, /etc/songbird/config.toml]
+    networks: [coolify]
+    volumes:
+      - /opt/songbird/config/content.toml:/etc/songbird/config.toml:ro
+      - /opt/songbird/tls/content:/etc/songbird/tls:ro
 
   livekit:
     <<: *defaults
@@ -148,11 +265,14 @@ services:
       - /opt/songbird/admin:/var/lib/songbird-admin
 
 networks:
-  songbird: {}
+  songbird:
+    ipam:
+      config: [{ subnet: 172.30.0.0/24 }]
   coolify:
     external: true
 
 volumes:
   surrealdb: {}
+  iggy: {}
   valkey-jobs: {}
   rustfs: {}

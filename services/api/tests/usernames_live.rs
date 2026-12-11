@@ -341,7 +341,8 @@ async fn the_username_key_answers_not_found_to_strangers_without_it() {
 }
 
 /// The keyed path costs the same whether the username exists or not (one Argon2id run at the
-/// production cost dominates): mean times within a factor of 1.5 over 15 lookups each.
+/// production cost dominates): median times within a factor of 1.5 over 15 lookups each, the
+/// two kinds interleaved so a busy machine slows both alike (D-0320).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn keyed_lookups_take_the_same_time_whether_or_not_the_username_exists() {
     let throttle = UsernameThrottle {
@@ -363,24 +364,33 @@ async fn keyed_lookups_take_the_same_time_whether_or_not_the_username_exists() {
         .send("PUT", "/v1/username/key", Some(br#"{"key":"55555555"}"#))
         .await
         .unwrap();
-    let mean = |name: &'static str| {
+    let time = |name: &'static str| {
         let bob = &bob;
         async move {
-            let mut total = Duration::ZERO;
-            for _ in 0..15 {
-                let t = Instant::now();
-                assert_eq!(lookup(bob, name, Some("12345678")).await.0, 404);
-                total += t.elapsed();
-            }
-            total.as_secs_f64() / 15.0
+            let t = Instant::now();
+            assert_eq!(lookup(bob, name, Some("12345678")).await.0, 404);
+            t.elapsed().as_secs_f64()
         }
     };
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
     // Warm up, then alternate.
-    let _ = mean("timing_target").await;
-    let existing = mean("timing_target").await;
-    let absent = mean("no_such_user").await;
+    for _ in 0..3 {
+        let _ = time("timing_target").await;
+        let _ = time("no_such_user").await;
+    }
+    let (mut existing, mut absent) = (Vec::new(), Vec::new());
+    for _ in 0..15 {
+        existing.push(time("timing_target").await);
+        absent.push(time("no_such_user").await);
+    }
+    let (existing, absent) = (median(existing), median(absent));
     let ratio = existing / absent;
-    println!("keyed lookup mean: existing {existing:.4} s, absent {absent:.4} s, ratio {ratio:.3}");
+    println!(
+        "keyed lookup median: existing {existing:.4} s, absent {absent:.4} s, ratio {ratio:.3}"
+    );
     assert!((1.0 / 1.5..=1.5).contains(&ratio), "ratio {ratio}");
 }
 

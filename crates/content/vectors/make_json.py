@@ -57,6 +57,15 @@ vec("contact_location_sticker_preview", data("message", {
     "sticker": {"packId": b(0x05, 16), "packKey": b(0x06, 32), "stickerId": 7,
                 "emoji": "\U0001F426"},
     "previews": [{"url": "https://example.org", "title": "Example"}]}))
+vec("live_location_start", data("message", {
+    "location": {"latitudeE7": 444268000, "longitudeE7": 261025000, "liveS": 3600,
+                 "accuracyM": 12}}, groupId=b(0x99, 16)))
+vec("live_location_update", data("liveLocation", {
+    "targetMessageId": b(0x33, 16), "latitudeE7": 444270500, "longitudeE7": 261031000,
+    "accuracyM": 8, "counter": 4}, groupId=b(0x99, 16)))
+vec("live_location_stop", data("liveLocation", {
+    "targetMessageId": b(0x33, 16), "latitudeE7": 444270500, "longitudeE7": 261031000,
+    "counter": 5, "stop": True}))
 vec("poll", data("message", {"poll": {
     "question": "Lunch?", "options": ["Pizza", "Sushi", "Salad"], "multipleChoice": True}}))
 vec("poll_vote", data("pollVote", {"poll": ref(0x22, 0x33), "options": [0, 2], "counter": "3"}))
@@ -101,6 +110,20 @@ vec("sync_blocked", sync("blocked", {"accounts": [b(0x66, 16)], "groupIds": [b(0
 vec("sync_call_history", sync("callHistory", {"calls": [{
     "callId": b(0x07, 16), "kind": "KIND_AUDIO", "outcome": "OUTCOME_ACCEPTED", "outgoing": True,
     "startedAtMs": "1800000000000", "durationS": 61, "peer": b(0x22, 16)}]}))
+vec("sync_call_history_removed", sync("callHistory", {
+    "removed": [b(0x07, 16), b(0x08, 16)], "clearedBeforeMs": "1800000000000"}))
+vec("sync_device_name", sync("deviceName", {"name": "Radu's ThinkPad"}))
+vec("sync_call_live_1to1", sync("callLive", {
+    "callId": b(0x07, 16), "media": "KIND_VIDEO", "peer": b(0x22, 16), "callSecret": b(0x42, 32),
+    "deviceName": "Radu's MacBook", "moveTo": b(0x0d, 16), "sinceMs": "1800000000000",
+    "outgoing": True}))
+vec("sync_call_live_link", sync("callLive", {
+    "callId": b(0x07, 16), "media": "KIND_AUDIO", "link": {
+        "root": b(0x55, 32), "admin": b(0x66, 32), "name": "Standup", "lobby": True,
+        "expiresMs": "1802592000000"},
+    "deviceName": "your iPhone", "sinceMs": "1800000000000"}))
+vec("sync_call_live_ended", sync("callLive", {
+    "callId": b(0x07, 16), "deviceName": "your iPhone", "ended": True}))
 vec("sync_request_response", sync("requestResponse", {
     "action": "ACTION_BLOCK", "chat": {"account": b(0x66, 16)}}))
 def call(**kind):
@@ -111,6 +134,7 @@ vec("call_offer_1to1", call(offer={
 vec("call_offer_group", call(offer={
     "media": "KIND_AUDIO", "groupId": b(0x99, 16), "ringUntilMs": "1800000060000"}))
 vec("call_answer", call(answer={}))
+vec("call_answer_named", call(answer={"deviceName": "Radu's MacBook"}))
 vec("call_hangup", call(hangup={"reason": "REASON_ANSWERED_ELSEWHERE"}))
 vec("call_sender_key", call(senderKey={
     "identity": "0123456789abcdef0123456789abcdef", "keyIndex": 3, "key": b(0x55, 32)}))

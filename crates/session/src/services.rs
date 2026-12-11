@@ -1,0 +1,418 @@
+//! What keeps the services' state current: the views loaded when the session opens, rebuilt
+//! after each change (coalesced) and every minute (mutes and statuses end, disappearing
+//! messages go), the records synced while connected, and the inbox's hooks (an archived chat
+//! comes back, a contact's new profile is fetched, the account's groups are recorded).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use songbird_app_core::messenger::Received;
+use songbird_app_core::store::MessageRow;
+
+use crate::actor::Actor;
+use crate::core::Shared;
+use crate::core::{CoreError, CoreEvent};
+use crate::delivery::Link;
+use crate::net::CoreNet;
+use crate::records::{self, Records};
+use crate::views::Views;
+use crate::{chats, contacts, conversation, groups, kv, notify, prefs, profile, security};
+
+/// How often the views are rebuilt with nothing else happening.
+const TICK: Duration = Duration::from_secs(60);
+
+/// This device's own settings, as kept.
+async fn device_settings(actor: &Actor) -> HashMap<String, String> {
+    actor
+        .with(|m| kv::get_or_default(&m.store, kv::key::DEVICE_SETTINGS))
+        .await
+        .unwrap_or_default()
+}
+
+/// Applies what a sync brought: settings, contacts, groups, chat state.
+pub(crate) async fn apply_synced(actor: &Actor, records: &Records, views: &Views, keys: &[String]) {
+    if keys.iter().any(|k| k.starts_with("s/")) {
+        let device = device_settings(actor).await;
+        prefs::reload(records, &device, &views.settings);
+    }
+    if keys.iter().any(|k| k.starts_with("k/")) {
+        contacts::reload(records, &views.contacts);
+    }
+    if keys.iter().any(|k| k.starts_with("g/")) {
+        groups::sync(actor, records).await;
+    }
+    if keys.iter().any(|k| k.starts_with("a/")) {
+        profile::adopt(actor, records, &views.profile).await;
+    }
+    views.touch();
+}
+
+/// Loads the views for a session that just opened and starts what keeps them current.
+pub(crate) async fn start(
+    shared: &Arc<Shared>,
+    actor: &Actor,
+    net: &CoreNet,
+    records: &Arc<Records>,
+    primary: bool,
+) {
+    let views = Arc::clone(&shared.views);
+    let device = device_settings(actor).await;
+    views.settings.set(prefs::load(records, &device));
+    let me = actor
+        .with(|m| kv::get_or_default::<profile::MyProfile>(&m.store, kv::key::PROFILE))
+        .await
+        .unwrap_or_default();
+    views.profile.set(me);
+    contacts::reload(records, &views.contacts);
+    crate::calls_log::load(actor, &views.calls).await;
+    // The main phone records its profile key and profile when none is recorded yet (the account's
+    // first start, or one from before they were synced); a linked device waits for the sync.
+    if primary {
+        if records.get(profile::RECORD_PROFILE_KEY).is_none() {
+            profile::share_key(actor, records).await;
+        }
+        if records.get(profile::RECORD_PROFILE).is_none() {
+            profile::share(records, &views.profile.get());
+        }
+    }
+    views.touch();
+
+    // The views, rebuilt after changes (coalesced) and every minute, with the security
+    // notices app-core queued meanwhile.
+    {
+        let weak_actor = actor.downgrade();
+        let weak_records = Arc::downgrade(records);
+        let views = Arc::clone(&views);
+        let events = shared.events.clone();
+        let traffic = Arc::clone(&shared.traffic);
+        shared.handle.spawn(async move {
+            loop {
+                let ticked = tokio::time::timeout(TICK, views.wait_dirty())
+                    .await
+                    .is_err();
+                let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
+                else {
+                    return;
+                };
+                if ticked {
+                    // Disappearing messages whose time came go now.
+                    let _ = actor.with(|m| m.expire_messages().map(|_| ())).await;
+                    // A leave whose commit the server's budget refused goes again (D-0220).
+                    let _ = actor
+                        .run(|m| Box::pin(async move { m.commit_pending_all().await }))
+                        .await;
+                    // What crossed the network meanwhile is kept (network usage).
+                    crate::usage::flush(&actor, &traffic).await;
+                }
+                let alerts = security::drain(&actor, &views).await;
+                security::announce(&events, alerts);
+                chats::refresh(&actor, &records, &views.chats).await;
+                conversation::refresh(&actor, &records, &views.conversation).await;
+            }
+        });
+    }
+
+    // The records, synced while connected.
+    {
+        let link = Arc::clone(&shared.link);
+        let handle = shared.handle.clone();
+        let weak_actor = actor.downgrade();
+        let weak_records = Arc::downgrade(records);
+        let synced_views = Arc::clone(&views);
+        let problem_views = Arc::clone(&views);
+        records.run(
+            move || link.get() == Link::Connected,
+            move |keys| {
+                let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
+                else {
+                    return;
+                };
+                let views = Arc::clone(&synced_views);
+                views.sync_problem.set(None);
+                handle.spawn(async move { apply_synced(&actor, &records, &views, &keys).await });
+            },
+            move |e| {
+                problem_views
+                    .sync_problem
+                    .set(Some(records::explain(e).to_owned()));
+            },
+        );
+    }
+    watch_calls(shared, actor, records, &views);
+    views
+        .presence
+        .start(actor, net, &views.settings, views.focus.get())
+        .await;
+}
+
+/// An incoming call rings as a notice (the desktop shows it; the phones' call screens
+/// come from CallKit and the Android call style).
+fn watch_calls(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, views: &Arc<Views>) {
+    let mut calls = shared.call.changes();
+    let events = shared.events.clone();
+    let weak_actor = actor.downgrade();
+    let weak_records = Arc::downgrade(records);
+    let views = Arc::clone(views);
+    shared.handle.spawn(async move {
+        let mut rang: Option<[u8; 16]> = None;
+        let mut recorder = crate::calls_log::Recorder::default();
+        while let Some(state) = calls.next().await {
+            if let Some(record) = recorder.see(state.as_ref(), chats::now_ms())
+                && let Some(actor) = weak_actor.upgrade()
+            {
+                // A call this device held to its end goes to the others too (D-0319).
+                let shared = crate::calls_log::to_sync(&record);
+                crate::calls_log::keep(&actor, &views.calls, record).await;
+                if let Some(call) = shared {
+                    crate::calls_log::tell(
+                        &actor,
+                        songbird_app_core::calls::HistorySync {
+                            calls: vec![call],
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            let incoming = state.filter(|c| c.phase == crate::calls::CallPhase::Incoming);
+            let Some(call) = incoming else {
+                rang = None;
+                continue;
+            };
+            if rang == Some(call.id) {
+                continue;
+            }
+            rang = Some(call.id);
+            let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
+            else {
+                return;
+            };
+            let Some(chat) = call.group.or(call.peer) else {
+                continue;
+            };
+            if let Some(n) =
+                notify::for_call(&actor, &records, &views, &views.focus, chat, call.video).await
+            {
+                let _ = events.send(CoreEvent::Notice(n));
+            }
+        }
+    });
+}
+
+/// What the inbox does besides storing and passing events on.
+#[derive(Clone)]
+pub(crate) struct Hooks {
+    pub(crate) views: Arc<Views>,
+    pub(crate) records: Arc<Records>,
+    pub(crate) net: CoreNet,
+    pub(crate) actor: Actor,
+    pub(crate) events: tokio::sync::broadcast::Sender<CoreEvent>,
+}
+
+/// Accounts whose profile this process fetched already (once each, then on their notice).
+static PROFILED: Mutex<Option<HashSet<[u8; 16]>>> = Mutex::new(None);
+
+fn first_sight(account: [u8; 16]) -> bool {
+    PROFILED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashSet::new)
+        .insert(account)
+}
+
+impl Hooks {
+    /// Starts the pending file messages' uploads again (after a connect).
+    pub(crate) async fn resume_uploads(&self, actor: &Actor) {
+        let handle = tokio::runtime::Handle::current();
+        crate::uploads::resume(&handle, actor, &self.net, &self.views).await;
+    }
+
+    /// After the delivery connection is made: the records sync and the account's groups are
+    /// joined here.
+    pub(crate) fn connected(&self) {
+        self.records.schedule();
+        self.views.presence.connected(self.views.focus.get());
+        let (actor, records, views) = (
+            self.actor.clone(),
+            Arc::clone(&self.records),
+            Arc::clone(&self.views),
+        );
+        tokio::spawn(async move {
+            if groups::sync(&actor, &records).await {
+                views.touch();
+            }
+        });
+    }
+
+    /// Fetches the files of `row` the auto-download settings allow on this link (GAP-3), off
+    /// the actor; the views show them once they are here. A photo or video is then offered to
+    /// the photo library when "Save to photos" is on (MSG-93).
+    fn auto_download(&self, row: &MessageRow) {
+        let (actor, net, views, events, row) = (
+            self.actor.clone(),
+            self.net.clone(),
+            Arc::clone(&self.views),
+            self.events.clone(),
+            row.clone(),
+        );
+        tokio::spawn(async move {
+            let Ok(me) = actor.with(|m| m.local().account).await else {
+                return;
+            };
+            let settings = views.settings.get();
+            let wanted = crate::autoload::to_fetch(&row, &me, &settings, views.metered.get());
+            if wanted.is_empty() {
+                return;
+            }
+            let handle = tokio::runtime::Handle::current();
+            for &idx in &wanted {
+                // A network failure is tried again a few times, waiting longer each time: one
+                // blip must not leave the file (and its save to photos) waiting until it's opened.
+                let mut wait = AUTO_RETRY;
+                let mut tries = 1;
+                loop {
+                    match crate::media::fetch(&handle, &actor, &net, row.author, row.id, idx).await
+                    {
+                        Ok(_) => break,
+                        Err(CoreError::Messenger(e)) if tries < AUTO_TRIES => {
+                            log::info!("a file didn't download by itself, trying again: {e}");
+                            tokio::time::sleep(wait).await;
+                            wait = wait.saturating_mul(2);
+                            tries += 1;
+                        }
+                        Err(e) => {
+                            log::info!("a file didn't download by itself: {e}");
+                            return;
+                        }
+                    }
+                }
+            }
+            views.touch();
+            if settings.save_to_photos {
+                save_to_photos(&actor, &events, &row, &wanted).await;
+            }
+        });
+    }
+
+    /// After something arrived and was stored.
+    pub(crate) fn received(&self, r: &Received) {
+        match r {
+            // Presence changes nothing stored: no rebuild.
+            Received::Presence { account, presence } => {
+                self.views.presence.received(*account, presence);
+                return;
+            }
+            Received::Message(row) => {
+                let keep = self.views.settings.get().keep_archived;
+                chats::on_message(&self.records, keep, &row.chat);
+                if first_sight(row.author) {
+                    self.refresh_profile(row.author);
+                    // A chat with a new contact: presence may reach them once they share
+                    // their profile key.
+                    let presence = Arc::clone(&self.views.presence);
+                    tokio::spawn(async move { presence.refresh().await });
+                }
+                self.auto_download(row);
+            }
+            Received::ProfileChanged { account, .. } => self.refresh_profile(*account),
+            Received::Joined { group } => groups::mark(&self.records, group, true),
+            Received::RemovedFromGroup { group } => groups::mark(&self.records, group, false),
+            // "X set messages to disappear …" in the chat (MSG-7).
+            Received::TimerChanged { chat, by, secs } => {
+                let (actor, views, chat, by, secs) = (
+                    self.actor.clone(),
+                    Arc::clone(&self.views),
+                    *chat,
+                    *by,
+                    *secs,
+                );
+                tokio::spawn(async move {
+                    let _ = actor
+                        .with(move |m| security::keep_timer(m, &chat, &by, secs))
+                        .await;
+                    views.touch();
+                });
+            }
+            // "They sent you a nudge" in the chat (the caller dropped it if nudges are off).
+            Received::Nudge { account } => {
+                let (actor, views, account) =
+                    (self.actor.clone(), Arc::clone(&self.views), *account);
+                tokio::spawn(async move {
+                    let _ = actor
+                        .with(move |m| security::keep_nudge(m, &account, false))
+                        .await;
+                    views.touch();
+                });
+            }
+            _ => {}
+        }
+        if matches!(r, Received::Message(_) | Received::Reaction { .. }) {
+            let (actor, records, views, events, r) = (
+                self.actor.clone(),
+                Arc::clone(&self.records),
+                Arc::clone(&self.views),
+                self.events.clone(),
+                r.clone(),
+            );
+            tokio::spawn(async move {
+                if let Some(n) =
+                    notify::for_received(&actor, &records, &views, &views.focus, &r).await
+                {
+                    let _ = events.send(CoreEvent::Notice(n));
+                }
+            });
+        }
+        self.views.touch();
+    }
+
+    fn refresh_profile(&self, account: [u8; 16]) {
+        let (actor, net, views) = (
+            self.actor.clone(),
+            self.net.clone(),
+            Arc::clone(&self.views),
+        );
+        tokio::spawn(async move {
+            profile::refresh(&actor, &net, account).await;
+            views.touch();
+        });
+    }
+}
+
+/// How many times a file the auto-download settings allow is tried, and the first wait between
+/// tries (doubled each time after).
+const AUTO_TRIES: u32 = 4;
+const AUTO_RETRY: Duration = Duration::from_secs(2);
+
+/// Asks the app to save the photo or video files `idxs` of `row` to the photo library, unless
+/// its chat is locked or has disappearing messages (the file must not outlive them there).
+async fn save_to_photos(
+    actor: &Actor,
+    events: &tokio::sync::broadcast::Sender<CoreEvent>,
+    row: &MessageRow,
+    idxs: &[u32],
+) {
+    let video = match crate::autoload::kind_of(&conversation::body_of(row, false)) {
+        Some(crate::autoload::Kind::Photo) => false,
+        Some(crate::autoload::Kind::Video) => true,
+        _ => return,
+    };
+    let chat = row.chat;
+    let kept = actor
+        .with(move |m| {
+            let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
+            !locked.contains(&crate::wire::hex(&chat)) && m.timer(&chat).unwrap_or(0) == 0
+        })
+        .await
+        .unwrap_or(false);
+    if !kept {
+        return;
+    }
+    for &idx in idxs {
+        let _ = events.send(CoreEvent::SaveToPhotos {
+            author: row.author,
+            id: row.id,
+            idx,
+            video,
+        });
+    }
+}

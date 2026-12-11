@@ -1,0 +1,185 @@
+# Songbird for iPhone and iPad (D-0190): SwiftUI over the Rust core. xcodegen writes the Xcode
+# project from this file (the project itself is never committed):
+#   scripts/build-core.sh ios && (cd apps/ios-native && xcodegen) && open apps/ios-native/Songbird.xcodeproj
+# The NotificationService extension and its NotifyRules compile from apps/ios as they are (the NSH
+# app's build uses the same files); ScreenShare's copy lives here.
+name: Songbird
+options:
+  bundleIdPrefix: chat.songbird
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEVELOPMENT_TEAM: 69QGT49729
+    CODE_SIGN_STYLE: Automatic
+    # arm64 only: every supported iPhone, and the simulator on Apple silicon (the core is built
+    # for these two; scripts/build-core.sh).
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+targets:
+  # The core's Swift face: BoltFFI's bindings (scripts/build-core.sh) over the static library.
+  # Swift 5 mode: BoltFFI 0.32.1's generated Swift keeps a global mutable vtable, which Swift
+  # 6's strict concurrency refuses (reported upstream as an M1 follow-up); the app is Swift 6.
+  SongbirdCore:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ../../target/boltffi/apple/swift
+        group: Generated
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.app.core
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+  Songbird:
+    type: application
+    platform: iOS
+    sources:
+      - path: Songbird
+    dependencies:
+      # Static: linked into the app's binary, so no copy goes in Frameworks/ (App Store
+      # Connect refuses an embedded bundle without its own version keys).
+      - target: SongbirdCore
+        embed: false
+      - target: SongbirdScreen
+      - target: SongbirdNotify
+    # The app group: the screen-sharing extension's socket (D-0180), and the notification
+    # preferences the notification service reads (Notices.mirror). APNs: development until a
+    # release build's profile says production.
+    entitlements:
+      path: Songbird/Songbird.entitlements
+      properties:
+        com.apple.security.application-groups: [group.chat.songbird.app]
+        aps-environment: development
+    # Keys the generated Info.plist can't carry (arrays), merged with the INFOPLIST_KEY_ ones
+    # below. xcodegen writes the file; it is not committed.
+    info:
+      path: Songbird/Info.plist
+      properties:
+        # Calls ring and go on with the phone locked (PushKit, CallKit), voice notes keep
+        # playing, a push wakes the app to fetch what waits (NT-2, CL-1), and a due backup
+        # runs while the phone charges on Wi-Fi (BackgroundBackup).
+        UIBackgroundModes: [voip, audio, remote-notification, processing, location]
+        BGTaskSchedulerPermittedIdentifiers: [chat.songbird.app.backup]
+        # Export compliance, as the owner answered it in App Store Connect: standard
+        # algorithms only, not distributed in France, so exempt. Revisit (with the ANSSI
+        # declaration and Apple's ITSEncryptionExportComplianceCode) before a French release.
+        ITSAppUsesNonExemptEncryption: false
+        # Backups written to a folder land in Files under On My iPhone › Songbird (D-0229).
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # songbird:// links (a proxy's, PROTOCOL §1.1) open the app; what they lead to is
+        # always confirmed in it first.
+        CFBundleURLTypes:
+          - CFBundleURLName: chat.songbird.app
+            CFBundleURLSchemes: [songbird]
+        # "Open in Maps" lists the maps apps that are installed (MapApp): iOS answers
+        # canOpenURL only for schemes named here.
+        LSApplicationQueriesSchemes: [comgooglemaps, waze, om]
+    settings:
+      base:
+        # The app's real id, the NSH app's (D-0202): installing it replaces the NSH app.
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.app
+        PRODUCT_NAME: Songbird
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "3"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Songbird
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        # What each permission is for, from the NSH app's manifest (D-0306; the desktop's copy is
+        # apps/desktop/scripts/macos.json).
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Songbird uses your local network only when you move your chats to a new phone: the two phones connect to each other directly, encrypted, without going through any server."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Songbird uses the camera to scan codes when you link a device or verify a contact, to take photos and videos you choose to send, and for video calls. Nothing it sees leaves your device unless you send it, and what you send is end-to-end encrypted."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Songbird uses the microphone for calls, and for voice messages and videos you choose to record. Your voice goes only to the people in the call or chat, end-to-end encrypted."
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Songbird uses your location only when you choose to send where you are: once, or while you share your live location for the time you pick. It goes only to the chat you send it to, end-to-end encrypted."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Songbird adds the photos and videos you save, and the ones you receive if you turn on Save to photos. It can't see what else is in your library."
+        INFOPLIST_KEY_NSFaceIDUsageDescription: "Songbird uses Face ID to open the app when you turn on unlock with Face ID. Your face data never leaves your device."
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        # Today's icon and its three alternates (D-0179), byte for byte from design/icon.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Night Paper Lavender
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
+        # The core: the C module and the static library for the SDK being built. Call media
+        # (libwebrtc, D-0194) brings Objective-C categories (-ObjC) and the system frameworks
+        # webrtc-sys names for iOS, which a static library can't carry itself.
+        SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+        CORE_LDFLAGS: >-
+          -ObjC -lc++
+          -framework AVFoundation -framework AudioToolbox -framework CoreAudio
+          -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework GLKit
+          -framework Metal -framework MetalKit -framework Network -framework OpenGLES
+          -framework QuartzCore -framework Security -framework VideoToolbox
+        "OTHER_LDFLAGS[sdk=iphoneos*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphoneos/libsongbird_ffi.a
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphonesimulator/libsongbird_ffi.a
+  # Screen sharing (D-0180, CL-13): ReplayKit's broadcast extension, the NSH app's, sending the
+  # screen to the app over a socket in the app group's container.
+  SongbirdScreen:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ScreenShare
+    entitlements:
+      path: ScreenShare/ScreenShare.entitlements
+      properties:
+        com.apple.security.application-groups: [group.chat.songbird.app]
+    info:
+      path: ScreenShare/Info.plist
+      properties:
+        CFBundleDisplayName: Songbird
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.app.screen
+        PRODUCT_NAME: SongbirdScreen
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "3"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Songbird
+  # The notification service (NT-3, D-0099): every push is the same constant wake-up
+  # (D-0036); the extension decides what it shows from the preferences the app mirrors into the
+  # app group, never from anything the server sent. Swift 5 mode: the files are apps/ios's, as
+  # the NSH app builds them.
+  SongbirdNotify:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../ios/NotificationService/NotificationService.swift
+        group: NotificationService
+      - path: ../ios/NotifyRules/Sources/NotifyRules/Rules.swift
+        group: NotificationService
+    entitlements:
+      path: NotificationService/NotificationService.entitlements
+      properties:
+        com.apple.security.application-groups: [group.chat.songbird.app]
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: Songbird Notifications
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.app.notify
+        PRODUCT_NAME: SongbirdNotify
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "3"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Songbird Notifications
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal

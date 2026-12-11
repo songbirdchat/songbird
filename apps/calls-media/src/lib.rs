@@ -19,17 +19,19 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use livekit::DisconnectReason;
 use livekit::e2ee::key_provider::{KeyProvider, KeyProviderOptions};
 use livekit::e2ee::{E2eeOptions, EncryptionType};
-use livekit::options::{TrackPublishOptions, VideoCodec};
+use livekit::options::{AudioEncoding, TrackPublishOptions, VideoCodec, VideoEncoding};
 use livekit::prelude::{
     ConnectionState, LocalAudioTrack, LocalTrack, LocalVideoTrack, Participant,
     ParticipantIdentity, RemoteTrack, Room, RoomEvent, RoomOptions, TrackSid, TrackSource,
 };
+use livekit::track::VideoQuality;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
@@ -44,12 +46,18 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 pub use livekit::PlatformAudio;
+/// WebRTC's Android setup: the JVM, its class loader and the app's context (D-0253).
+#[cfg(target_os = "android")]
+pub use livekit::webrtc::android::initialize_android_context;
 
 /// Frames that fail to decrypt before a participant is reported as "can't decrypt".
 const FAILURE_TOLERANCE: i32 = 25;
 
 /// Key ring size: key indices are `epoch mod 16` (PROTOCOL §8.1).
 pub const KEY_RING: u32 = 16;
+
+/// The size a phone's shared screen is published at (its frames are fitted within it).
+const SHARE_SIZE: (u32, u32) = (1280, 720);
 
 /// For a participant identity, its (key index, sender key) at the current epoch, or `None` if it
 /// is not someone the call knows (its frames then never decrypt).
@@ -153,8 +161,14 @@ pub struct Pcm {
     pub samples: Vec<i16>,
 }
 
-/// A participant's video track.
-pub struct RemoteVideo(livekit::track::RemoteVideoTrack);
+/// A participant's video track: their camera, or their screen. Its frame streams end when the
+/// track leaves the call (unpublished, or its participant gone), so a tile clears rather than
+/// keep the last frame (GAP-15).
+pub struct RemoteVideo(
+    livekit::track::RemoteVideoTrack,
+    bool,
+    tokio::sync::watch::Receiver<bool>,
+);
 
 impl std::fmt::Debug for RemoteVideo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -163,31 +177,56 @@ impl std::fmt::Debug for RemoteVideo {
 }
 
 impl RemoteVideo {
-    /// Its decoded frames as RGBA, ready for the app's canvas.
-    pub fn frames(&self) -> impl futures_util::Stream<Item = Rgba> {
-        NativeVideoStream::new(self.0.rtc_track()).map(|f| to_rgba(&f))
+    /// The track is a shared screen rather than a camera.
+    #[must_use]
+    pub fn is_screen(&self) -> bool {
+        self.1
     }
 
-    /// The newest decoded frame as RGBA, at most `max_fps` a second (D-0183): frames waiting
-    /// behind a newer one are skipped, so a slow screen shows the present rather than falling
-    /// further behind, and only frames that will be shown are converted.
+    /// Resolves once the track has left the call.
+    fn gone(&self) -> impl Future<Output = ()> + use<> {
+        let mut gone = self.2.clone();
+        async move {
+            // A dropped sender (the room is gone) ends it too.
+            let _ = gone.wait_for(|g| *g).await;
+        }
+    }
+
+    /// Its decoded frames as RGBA, ready for the app's canvas.
+    pub fn frames(&self) -> impl futures_util::Stream<Item = Rgba> {
+        NativeVideoStream::new(self.0.rtc_track())
+            .map(|f| to_rgba(&f))
+            .take_until(self.gone())
+    }
+
+    /// The newest decoded frame as RGBA, at most `max_fps` a second on average (D-0183): frames
+    /// waiting behind a newer one are skipped, so a slow screen shows the present rather than
+    /// falling further behind, and only frames that will be shown are converted.
     pub fn latest_frames(&self, max_fps: u32) -> impl futures_util::Stream<Item = Rgba> {
         use futures_util::FutureExt as _;
-        let gap = std::time::Duration::from_millis(1000 / u64::from(max_fps.max(1)));
-        let stream = Box::pin(NativeVideoStream::new(self.0.rtc_track()));
-        let start = std::time::Instant::now().checked_sub(gap);
-        futures_util::stream::unfold((stream, start), move |(mut stream, mut last)| async move {
+        let gap = std::time::Duration::from_micros(1_000_000 / u64::from(max_fps.max(1)));
+        let stream = Box::pin(NativeVideoStream::new(self.0.rtc_track()).take_until(self.gone()));
+        let due = std::time::Instant::now();
+        futures_util::stream::unfold((stream, due), move |(mut stream, mut due)| async move {
             loop {
                 let mut frame = stream.next().await?;
                 // Whatever arrived meanwhile is newer: keep only the last of it.
                 while let Some(Some(newer)) = stream.next().now_or_never() {
                     frame = newer;
                 }
-                if last.is_some_and(|t| t.elapsed() < gap) {
+                let now = std::time::Instant::now();
+                if now < due {
                     continue;
                 }
-                last = Some(std::time::Instant::now());
-                return Some((to_rgba(&frame), (stream, last)));
+                // The next one is due a gap after this one was due, not after it came: a
+                // 30-a-second stream under a 24 cap shows 24, where timing from each shown
+                // frame would skip every other one (15, unevenly). A stall starts afresh.
+                due = if now.duration_since(due) < gap {
+                    due + gap
+                } else {
+                    now + gap
+                };
+                return Some((to_rgba(&frame), (stream, due)));
             }
         })
     }
@@ -241,6 +280,11 @@ pub struct VideoSender {
     track: LocalVideoTrack,
     /// The runtime the call runs on: muting tells the server from a task of it (D-0183).
     rt: tokio::runtime::Handle,
+    /// The size the track was published at, longest side first. LiveKit picks the bitrate and
+    /// simulcast layers from it, and the layers scale whatever frames arrive: a bigger frame
+    /// (a 1080p camera, a phone's whole screen) would be encoded at that size on this size's
+    /// bitrate, which the encoder answers by dropping frames. So bigger frames are fitted to it.
+    fit: (u32, u32),
 }
 
 impl std::fmt::Debug for VideoSender {
@@ -277,13 +321,7 @@ impl VideoSender {
         copy_plane(luma_out, size(luma_stride), luma, cols, rows);
         copy_plane(blue_out, size(blue_stride), blue, half_cols, half_rows);
         copy_plane(red_out, size(red_stride), red, half_cols, half_rows);
-        let buf = buffer;
-        self.source.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            timestamp_us,
-            frame_metadata: None,
-            buffer: buf,
-        })
+        self.capture(buffer, 0, timestamp_us)
     }
 
     /// Sends one NV12 frame (what cameras give): a luma plane of `luma_stride` bytes per row and
@@ -292,41 +330,23 @@ impl VideoSender {
     #[must_use]
     pub fn send_nv12(
         &self,
-        (width, height): (u32, u32),
+        size: (u32, u32),
         (luma, luma_stride): (&[u8], usize),
         (chroma, chroma_stride): (&[u8], usize),
         timestamp_us: i64,
     ) -> bool {
-        let size = |v: u32| usize::try_from(v).unwrap_or(usize::MAX);
-        let (cols, rows) = (size(width), size(height));
-        let (half_cols, half_rows) = (size(width.div_ceil(2)), size(height.div_ceil(2)));
-        if width == 0
-            || height == 0
-            || luma_stride < cols
-            || chroma_stride < half_cols.saturating_mul(2)
-            || luma.len() < luma_stride.saturating_mul(rows)
-            || chroma.len() < chroma_stride.saturating_mul(half_rows)
-        {
+        let (Ok(luma_stride), Ok(chroma_stride)) =
+            (u32::try_from(luma_stride), u32::try_from(chroma_stride))
+        else {
             return false;
-        }
-        let mut packed = Vec::with_capacity(cols * rows);
-        for row in luma.chunks(luma_stride).take(rows) {
-            packed.extend_from_slice(row.get(..cols).unwrap_or_default());
-        }
-        let mut blue = Vec::with_capacity(half_cols * half_rows);
-        let mut red = Vec::with_capacity(half_cols * half_rows);
-        for row in chroma.chunks(chroma_stride).take(half_rows) {
-            for [cb, cr] in row
-                .get(..half_cols * 2)
-                .unwrap_or_default()
-                .as_chunks::<2>()
-                .0
-            {
-                blue.push(*cb);
-                red.push(*cr);
-            }
-        }
-        self.send_i420((width, height), (&packed, &blue, &red), timestamp_us)
+        };
+        self.send_nv12_rotated(
+            size,
+            (luma, luma_stride),
+            (chroma, chroma_stride),
+            0,
+            timestamp_us,
+        )
     }
 
     /// Sends one 32-bit BGRA frame (what some cameras give), `stride` bytes per row. Returns
@@ -338,14 +358,8 @@ impl VideoSender {
         (data, stride): (&[u8], u32),
         timestamp_us: i64,
     ) -> bool {
-        bgra_to_i420(data, stride, width, height).is_some_and(|buffer| {
-            self.source.capture_frame(&VideoFrame {
-                rotation: VideoRotation::VideoRotation0,
-                timestamp_us,
-                frame_metadata: None,
-                buffer,
-            })
-        })
+        bgra_to_i420(data, stride, width, height)
+            .is_some_and(|buffer| self.capture(buffer, 0, timestamp_us))
     }
 
     /// Sends one NV12 frame as [`Self::send_nv12`] does, to be turned `rotation` degrees
@@ -391,6 +405,19 @@ impl VideoSender {
             cols,
             rows,
         );
+        self.capture(buffer, rotation, timestamp_us)
+    }
+
+    /// Hands a frame to the encoder, fitted within the published size ([`Self::fit`]) first,
+    /// turned `rotation` degrees clockwise for display.
+    fn capture(&self, mut buffer: I420Buffer, rotation: u16, timestamp_us: i64) -> bool {
+        use livekit::webrtc::video_frame::VideoBuffer as _;
+        let (width, height) = (buffer.width(), buffer.height());
+        if let Some((w, h)) = fitted((width, height), self.fit)
+            && let (Ok(w), Ok(h)) = (i32::try_from(w), i32::try_from(h))
+        {
+            buffer = buffer.scale(w, h);
+        }
         self.source.capture_frame(&VideoFrame {
             rotation: match rotation {
                 90 => VideoRotation::VideoRotation90,
@@ -413,14 +440,8 @@ impl VideoSender {
         (data, stride): (&[u8], u32),
         timestamp_us: i64,
     ) -> bool {
-        rgba_to_i420(data, stride, width, height).is_some_and(|buffer| {
-            self.source.capture_frame(&VideoFrame {
-                rotation: VideoRotation::VideoRotation0,
-                timestamp_us,
-                frame_metadata: None,
-                buffer,
-            })
-        })
+        rgba_to_i420(data, stride, width, height)
+            .is_some_and(|buffer| self.capture(buffer, 0, timestamp_us))
     }
 
     /// Stops sending frames (the others see the camera off) or starts again.
@@ -434,6 +455,28 @@ impl VideoSender {
             self.track.unmute();
         }
     }
+}
+
+/// The size to scale a `width` x `height` frame down to so it fits within `fit` (longest side,
+/// shortest side) in either orientation, keeping its shape, with even sides for the chroma
+/// planes; `None` when it already fits.
+fn fitted((width, height): (u32, u32), (long, short): (u32, u32)) -> Option<(u32, u32)> {
+    let (big, small) = (width.max(height), width.min(height));
+    if big <= long && small <= short || big == 0 || small == 0 {
+        return None;
+    }
+    let scale = f64::min(
+        f64::from(long) / f64::from(big),
+        f64::from(short) / f64::from(small),
+    );
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "scale < 1"
+    )]
+    let even = |v: u32| (((f64::from(v) * scale) as u32) & !1).max(2);
+    Some((even(width), even(height)))
 }
 
 /// Copies `rows` rows of `cols` bytes from a packed plane into a strided one.
@@ -487,7 +530,16 @@ pub struct Call {
     microphone: Mutex<Option<(PlatformAudio, LocalAudioTrack)>>,
     /// The runtime the call was joined on, entered by the calls made from other threads.
     rt: tokio::runtime::Handle,
+    /// "Use less data for calls": what's published from now on is smaller, and others' video
+    /// comes at its lowest layer.
+    low_data: Arc<AtomicBool>,
 }
+
+/// Less data: the microphone's most, in bits a second (Opus stays clear for speech).
+const LOW_AUDIO_BPS: u64 = 24_000;
+/// Less data: the camera's most, in bits a second, and frames a second (one layer).
+const LOW_VIDEO_BPS: u64 = 300_000;
+const LOW_VIDEO_FPS: f64 = 15.0;
 
 impl std::fmt::Debug for Call {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -602,6 +654,7 @@ impl Call {
         for identity in room.remote_participants().keys() {
             let _ = tx.send(Event::Joined(identity.to_string()));
         }
+        let low_data = Arc::new(AtomicBool::new(false));
         let mut pump = Pump {
             source,
             keys: keys.clone(),
@@ -609,6 +662,8 @@ impl Call {
             own: own.clone(),
             send_index: send_index.clone(),
             decrypting: HashMap::new(),
+            videos: HashMap::new(),
+            low_data: Arc::clone(&low_data),
         };
         tokio::spawn(async move {
             while let Some(ev) = room_events.recv().await {
@@ -628,9 +683,38 @@ impl Call {
                 send_index,
                 microphone: Mutex::new(None),
                 rt: tokio::runtime::Handle::current(),
+                low_data,
             },
             rx,
         ))
+    }
+
+    /// Whether "Use less data for calls" is on.
+    #[must_use]
+    pub fn low_data(&self) -> bool {
+        self.low_data.load(Ordering::Relaxed)
+    }
+
+    /// "Use less data for calls": tracks published after this are smaller (the microphone at
+    /// [`LOW_AUDIO_BPS`], the camera at [`LOW_VIDEO_BPS`] in one layer), and others' video
+    /// comes at its lowest layer from now on. Set before publishing to apply from the start.
+    pub fn set_low_data(&self, on: bool) {
+        self.low_data.store(on, Ordering::Relaxed);
+        let _rt = self.rt.enter();
+        let quality = if on {
+            VideoQuality::Low
+        } else {
+            VideoQuality::High
+        };
+        for p in self.room.remote_participants().values() {
+            for publication in p.track_publications().values() {
+                if publication.kind() == livekit::track::TrackKind::Video
+                    && publication.simulcasted()
+                {
+                    publication.set_video_quality(quality);
+                }
+            }
+        }
     }
 
     /// This device's participant identity.
@@ -744,17 +828,29 @@ impl Call {
             source,
             track,
             rt: self.rt.clone(),
+            fit: (width.max(height), width.min(height)),
         })
     }
 
     async fn publish(&self, track: LocalTrack, source: TrackSource) -> Result<TrackSid> {
+        let low = self.low_data.load(Ordering::Relaxed);
         let options = TrackPublishOptions {
             source,
             // VP8 decodes everywhere LiveKit runs, with E2EE on every platform.
             video_codec: VideoCodec::VP8,
             dtx: true,
-            red: true,
-            simulcast: matches!(source, TrackSource::Camera),
+            // Redundant audio doubles what speech costs; less data goes without it.
+            red: !low,
+            simulcast: matches!(source, TrackSource::Camera) && !low,
+            audio_encoding: low.then_some(AudioEncoding {
+                max_bitrate: LOW_AUDIO_BPS,
+            }),
+            video_encoding: (low && matches!(source, TrackSource::Camera)).then_some(
+                VideoEncoding {
+                    max_bitrate: LOW_VIDEO_BPS,
+                    max_framerate: LOW_VIDEO_FPS,
+                },
+            ),
             ..TrackPublishOptions::default()
         };
         let publication = self
@@ -784,7 +880,7 @@ impl Call {
         let sid = self
             .publish(LocalTrack::Video(track), TrackSource::Screenshare)
             .await?;
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let thread_stop = stop.clone();
         std::thread::Builder::new()
@@ -810,8 +906,8 @@ impl Call {
     pub async fn share_frames(&self) -> Result<(ScreenShare, VideoSender)> {
         let source = NativeVideoSource::new(
             VideoResolution {
-                width: 1280,
-                height: 720,
+                width: SHARE_SIZE.0,
+                height: SHARE_SIZE.1,
             },
             true,
         );
@@ -821,7 +917,7 @@ impl Call {
             .publish(LocalTrack::Video(track.clone()), TrackSource::Screenshare)
             .await?;
         let share = ScreenShare {
-            stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
             sid,
             room: self.room.clone(),
         };
@@ -831,6 +927,7 @@ impl Call {
                 source,
                 track,
                 rt: self.rt.clone(),
+                fit: (SHARE_SIZE.0, SHARE_SIZE.1),
             },
         ))
     }
@@ -916,6 +1013,10 @@ struct Pump {
     send_index: Arc<Mutex<i32>>,
     /// The last decryption state reported per identity, so each change is reported once.
     decrypting: HashMap<String, bool>,
+    /// Others' video tracks, told when they leave the call.
+    videos: HashMap<TrackSid, tokio::sync::watch::Sender<bool>>,
+    /// "Use less data for calls" (see [`Call::set_low_data`]).
+    low_data: Arc<AtomicBool>,
 }
 
 impl Pump {
@@ -926,6 +1027,7 @@ impl Pump {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per room event")]
     fn translate(&mut self, ev: RoomEvent) -> Option<Event> {
         match ev {
             RoomEvent::ParticipantConnected(p) => {
@@ -957,7 +1059,9 @@ impl Pump {
                     .then_some(Event::Decryption { identity, ok })
             }
             RoomEvent::TrackSubscribed {
-                track, participant, ..
+                track,
+                participant,
+                publication,
             } => {
                 let identity = participant.identity().to_string();
                 Some(match track {
@@ -965,11 +1069,28 @@ impl Pump {
                         identity,
                         audio: RemoteAudio(a),
                     },
-                    RemoteTrack::Video(v) => Event::Video {
-                        identity,
-                        video: RemoteVideo(v),
-                    },
+                    RemoteTrack::Video(v) => {
+                        if self.low_data.load(Ordering::Relaxed) && publication.simulcasted() {
+                            publication.set_video_quality(VideoQuality::Low);
+                        }
+                        let (gone, watch) = tokio::sync::watch::channel(false);
+                        self.videos.insert(publication.sid(), gone);
+                        Event::Video {
+                            identity,
+                            video: RemoteVideo(
+                                v,
+                                publication.source() == TrackSource::Screenshare,
+                                watch,
+                            ),
+                        }
+                    }
                 })
+            }
+            RoomEvent::TrackUnsubscribed { publication, .. } => {
+                if let Some(gone) = self.videos.remove(&publication.sid()) {
+                    let _ = gone.send(true);
+                }
+                None
             }
             RoomEvent::TrackMuted {
                 participant,
@@ -1028,7 +1149,7 @@ impl Pump {
 
 /// A screen being shared; [`Self::stop`] ends it.
 pub struct ScreenShare {
-    stop: Arc<std::sync::atomic::AtomicBool>,
+    stop: Arc<AtomicBool>,
     sid: TrackSid,
     room: Arc<Room>,
 }
@@ -1042,7 +1163,7 @@ impl std::fmt::Debug for ScreenShare {
 impl ScreenShare {
     /// Stops capturing and takes the track out of the call.
     pub async fn stop(&self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
         let _ = self
             .room
             .local_participant()
@@ -1052,6 +1173,7 @@ impl ScreenShare {
 }
 
 /// Screen frames per second.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const SCREEN_FPS: u64 = 15;
 
 /// Captures the screen on its own thread (the capturer is not `Send`) until `stop`, converting
@@ -1059,7 +1181,7 @@ const SCREEN_FPS: u64 = 15;
 fn screen_thread(
     window: bool,
     source: &NativeVideoSource,
-    stop: &std::sync::atomic::AtomicBool,
+    stop: &AtomicBool,
     started: tokio::sync::oneshot::Sender<bool>,
 ) {
     // Phones share their screen through ReplayKit or MediaProjection, not this capturer.
@@ -1076,7 +1198,7 @@ fn screen_thread(
 fn desktop_screen(
     window: bool,
     source: &NativeVideoSource,
-    stop: &std::sync::atomic::AtomicBool,
+    stop: &AtomicBool,
     started: tokio::sync::oneshot::Sender<bool>,
 ) {
     use livekit::webrtc::desktop_capturer::{
@@ -1093,7 +1215,13 @@ fn desktop_screen(
         let _ = started.send(false);
         return;
     };
-    // macOS asks with its own picker (no source); elsewhere the first the platform lists.
+    // macOS asks with its own picker (no source). Elsewhere nothing asks the person, so only a
+    // screen is shared, the first the platform lists: a window would be whichever window comes
+    // first, perhaps another app's (PHX-M6, D-0308).
+    if window && !cfg!(target_os = "macos") {
+        let _ = started.send(false);
+        return;
+    }
     let chosen = if cfg!(target_os = "macos") {
         None
     } else {
@@ -1122,7 +1250,7 @@ fn desktop_screen(
         }
     });
     let _ = started.send(true);
-    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) {
         capturer.capture_frame();
         std::thread::sleep(std::time::Duration::from_millis(1000 / SCREEN_FPS));
     }
@@ -1206,6 +1334,22 @@ mod tests {
         let _ = rustls::ClientConfig::builder()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
+    }
+
+    /// Frames bigger than the published size are fitted within it, either way up, keeping
+    /// their shape with even sides; frames that fit are left alone.
+    #[test]
+    fn frames_fit_the_published_size() {
+        let hd = (1280, 720);
+        assert_eq!(super::fitted((1920, 1080), hd), Some((1280, 720)));
+        assert_eq!(super::fitted((1080, 1920), hd), Some((720, 1280)));
+        assert_eq!(super::fitted((1280, 720), hd), None);
+        assert_eq!(super::fitted((640, 480), hd), None);
+        // A phone's whole screen, portrait: the long side binds.
+        assert_eq!(super::fitted((1320, 2868), hd), Some((588, 1280)));
+        // 4:3 at 1080 rows: the short side binds.
+        assert_eq!(super::fitted((1440, 1080), hd), Some((960, 720)));
+        assert_eq!(super::fitted((0, 0), hd), None);
     }
 }
 

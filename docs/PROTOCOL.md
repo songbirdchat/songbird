@@ -122,6 +122,56 @@ Test vectors (from `services/proxy/src/link.rs`):
 | `songbird://proxy#user@p.example` | rejected (host) |
 | `https://evil.example/proxy#p.example` | rejected (domain not allowed) |
 
+### 1.4 Link previews through the content relay (D-0222)
+
+The sender's device builds a link's preview. The server never does (§7). The device fetches the page
+through Songbird's content relay, a `songbird-proxy` in `content` mode
+(`services/proxy/src/content.rs`), so the site never learns the device's address.
+
+**Which links.** The first `https` link in a text, with a DNS name containing a dot (no IP
+literal, no user info) on port 443, at most 2,048 bytes. Nothing is fetched when the "Link
+previews" setting is off, when the endpoint names no relay, or while a proxy (§1.1) is set.
+
+**Connection.** The device opens TCP to the relay (`content.<domain>`, port 443), then TLS with SNI
+set to the relay's host, validating its certificate as it validates Songbird's other hosts. Inside
+that session it sends one request and reads the answer up to its blank line:
+
+```
+CONNECT <host>:443 HTTP/1.1\r\nHost: <host>:443\r\n\r\n
+```
+
+- The request is at most 1 KiB. Headers are allowed and ignored.
+- The relay refuses, with `403 Forbidden`:
+  - a port other than 443;
+  - an IP literal;
+  - a name without a dot, or under `localhost`, `local`, `internal`, `lan`, `home` or `arpa`;
+  - a name that resolves to any address that isn't public unicast. Refused ranges: loopback,
+    private, link-local, shared (100.64.0.0/10), documentation, benchmarking, multicast, reserved,
+    unique-local IPv6, 6to4, Teredo, and IPv4-mapped or NAT64 forms of these.
+- It connects to one of the addresses it resolved, never resolving again, and answers
+  `200 Connection Established`.
+- A malformed request gets `400 Bad Request`, and an unreachable site `502 Bad Gateway`. The relay
+  closes after each refusal.
+- A tunnel lasts at most `content.max_tunnel_secs` (default 30 s) and carries at most
+  `content.max_tunnel_bytes` (default 4 MiB) both ways together.
+
+Inside the tunnel the device runs TLS 1.3 with the site, end to end, validated against Mozilla's
+roots, with SNI set to the site's host. It sends one HTTP/1.1 `GET` with no cookies, no referrer and
+a generic user agent. The relay sees the site's host name and nothing else. The site sees the
+relay's address.
+
+**Reading the page.** Redirects are followed up to 3 times, to `https` links that pass the same
+checks, each through a new tunnel. Only a `200` answer with `text/html` or `application/xhtml+xml`
+is read, and only its first 256 KiB. The whole fetch is bounded by 10 s.
+
+The title is the first non-empty of `og:title`, `twitter:title` and `<title>`. The description is
+the first of `og:description`, `twitter:description` and `description`. Both are read from the
+head, with character references decoded and whitespace folded. They are cut to 300 and 600 bytes.
+
+**In the message.** The preview goes in `Message.previews` (§5): the link as the text has it,
+the title and the description. Recipients show a preview only for a link that appears in the text,
+so a sender can't present one link as another. Recipients never fetch the page.
+
 ## 2. Device authentication and sessions (Prompts 2, 3)
 
 Decision D-0018.
@@ -957,6 +1007,7 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 | `CallEvent` | A call's outcome in the chat (Prompt 7). |
 | `GroupUpdate` | A group or channel system message written by a client from what changed (Prompt 5 orders the changes themselves). |
 | `ChatPolicy` | Restricted chat (§5.9). |
+| `LiveLocation` | A live location's new point, or its stop (D-0318), below. |
 
 **Albums** (D-0186). Photos and videos sent together go one message each, so each can be
 answered, reacted to, forwarded or deleted on its own, and each carries the same `Album`: a
@@ -965,6 +1016,17 @@ album from the first item that arrives, with a place for each one still to come,
 order whatever order they arrive in. An item may never arrive (its sender deleted it before it
 was sent): apps show the album with what they have. The `Album` of a view-once message, or of a
 message with no attachment, is invalid.
+
+**Live location** (D-0318). A `Message` whose `LocationPin` has `live_s` (900, 3,600 or 28,800;
+any other value is invalid) starts a live location at its point, with `accuracy_m` (0 to
+100,000; 0 unknown). Its author then sends `LiveLocation` events (kind tag 23) naming that
+message's ID, each with the new point, its accuracy, a `counter` from 1 and `stop`. A receiver
+applies one only if it comes from the pin's author, in the pin's chat, before the share's end
+(`min(sent, stored) + live_s` on the receiver's clock), with a `counter` above every one
+applied; a `stop` ends it at once. Authors send a move of 15 m or more at least 10 s after the
+last, and the same point again every 60 s while still. Only the device that started a share
+sends its updates. A device that doesn't know kind 23 drops the events and shows the pin as a
+place.
 
 **Forwarding.** Forwarding a message sets `forward_count` to the original's plus one (a message
 first forwarded has 1). From 5 the app shows "forwarded many times" and lets it be forwarded to
@@ -1054,6 +1116,12 @@ Decision D-0060 (M2).
 `TypingMessage` (started or stopped, optional group) travels only on the ephemeral lane (§3.7):
 never stored, dropped first under pressure. Apps stop showing "typing" 15 seconds after the last
 "started".
+
+For a group, `group_id` names it and the message goes pairwise to each member device in the
+group's MLS state that already has a session with the sender; it never starts one. Groups with
+more than 64 member devices get no typing, and channels get none at all. A receiver accepts a
+group's typing only from a device that is in that group's MLS state for that account, and drops
+it otherwise.
 
 ### 5.8 Sync messages
 
@@ -1499,6 +1567,16 @@ A commit the rule refuses gets 403 `role`, and clients drop it.
   - 403 `role` below `edit_info`.
 
   `POST /v1/groups/state` now ends with `meta_v u64 | meta_len u32 | meta`.
+- **The group's photo** (GAP-20, D-0240): sealed like an avatar, under a fresh 32-byte key with
+  the context `songbird.v1/group-photo` (at most 512 KiB sealed).
+  - `POST /v1/groups/avatar` with `version u8 (1) | group [16] | blob`, for role ≥ `edit_info`:
+    200 `{"avatar": hex}`. The previous photo is marked replaced and swept after an hour. An
+    empty blob takes the photo away (204).
+  - The object ID and key go to the members inside the group, as a `GroupUpdate` of kind
+    `AvatarChanged` whose value is `hex(id) || hex(key)` (empty: no photo). Members accept it
+    only from a member whose role reaches `edit_info`.
+  - `POST /v1/groups/avatar/fetch` with `version u8 (1) | group [16] | id [32]`, for the same
+    devices as the state: the sealed photo if it is the group's current one; 404 otherwise.
 - **The change log** ("View member changes", for devices that join later):
   - **Writing:** a commit bundle of version 2 adds `log_len u32 | entry`, where entry is
     `ciphertext_len u16 | ciphertext (≤ 2 KiB) | signature [64]`. The signature is the
@@ -1794,12 +1872,23 @@ travels only inside end-to-end encrypted content, is the capability.
 - **Forwarding** encrypts again under a fresh key and uploads a new object (§7.1). The server
   never copies an object, so two messages never share an ID.
 
-### 7.3a Map tiles (D-0142)
+### 7.3a Map tiles and place search (D-0142, D-0318)
 
 `GET /v1/maps/v1/<z>/<x>/<y>` (z 0–14, x and y within the grid): the OpenStreetMap vector tile
-(Mapbox Vector Tile 2.1, OpenMapTiles schema), 200 `application/vnd.mapbox-vector-tile`; 204 for
-an empty tile; 404 outside the grid; 429 past the IP range's serving budget. Unsigned: no account
-or device is named. Clients over-zoom beyond 14 and show "© OpenStreetMap contributors".
+(Mapbox Vector Tile 2.1, OpenMapTiles schema), 200 `application/vnd.mapbox-vector-tile`, gzip
+(`Content-Encoding: gzip`) when the request accepts it, else plain; 204 for an empty tile or
+while no tiles are loaded; 404 outside the grid; 429 past the IP range's serving budget; 503 if
+the archive is damaged. Unsigned: no account or device is named. Clients over-zoom beyond 14 and
+show "© OpenStreetMap contributors". From zoom 12 a client asks for a tile only with the rest of
+its aligned 2×2 block (x and y with their lowest bit cleared, then +1 each way), all four at once,
+so a request reveals the block, not the tile; through the device's proxy when one is set (§1.1).
+
+`GET /v1/places/search?q=<text>[&lat=<deg>&lon=<deg>][&lang=en|de|fr|it]`: places by name or
+address, at most ten, 200 `application/json` `{"places":[{"name","detail","kind","lat","lon"}]}`.
+`q` is 1 to 128 bytes, no control characters; `lat` and `lon` together or neither, rounded by
+the server to 0.1° before they leave it. 400 for a bad query, 429 past the IP range's search
+budget, 503 when search isn't set up or doesn't answer. Unsigned, `Cache-Control: no-store`.
+Naming a point and listing nearby places are done on the device from the z14 tile.
 
 ### 7.4 Packs (M4, D-0083)
 
@@ -1864,7 +1953,8 @@ emoticon packs. The kind exists only inside the encrypted manifest (`PackManifes
   5xx, 429) it leaves the provider alone for 30 s. File fetches never move it; they have their
   own budget and run at most 32 at a time (D-0084). Across the cluster, the provider gets at most `provider_per_sec` requests. The
   runbook is `docs/RUNBOOKS/media.md`.
-- No link previews on the server: apps build them (§5).
+- No link previews on the server: the sender's device builds them, fetching the page through the
+  content relay (§1.4).
 
 ## 8. Calls and the call key schedule (Prompt 7)
 

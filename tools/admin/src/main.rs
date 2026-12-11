@@ -214,6 +214,17 @@ enum CaCmd {
         #[arg(long, default_value_t = 365)]
         days: u32,
     },
+    /// Development only (D-0221): this machine's development CA (made once) and a new
+    /// certificate for its LAN addresses, for the api and delivery to serve to phones. Writes
+    /// `dev-ca.crt`, `dev-ca.key`, `lan.crt` and `lan.key` under `--out`.
+    DevLan {
+        /// Output directory (`target/dev-tls`).
+        #[arg(long)]
+        out: PathBuf,
+        /// Private or loopback addresses the certificate names.
+        #[arg(long = "ip", required = true)]
+        ips: Vec<std::net::IpAddr>,
+    },
     /// Issue a leaf certificate for one service on one host.
     Issue {
         /// Directory holding `intermediate.crt`, `intermediate.key` and `root.crt`.
@@ -289,6 +300,7 @@ fn ca_cmd(cmd: CaCmd) -> anyhow::Result<Option<ExitCode>> {
             env,
             days,
         } => ca::init_intermediate(&root, &out, &env, days).map(|()| None),
+        CaCmd::DevLan { out, ips } => ca::dev_lan(&out, &ips).map(|()| None),
         CaCmd::Issue {
             ca,
             name,

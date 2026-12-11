@@ -6,8 +6,8 @@
 //! service or by any other crate here, which is checked too.
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-/// Crates only the apps link.
-const CLIENT_ONLY: &[&str] = &["songbird-app-core"];
+/// Crates only the apps link: the client core, the apps' core built on it, and its bindings.
+const CLIENT_ONLY: &[&str] = &["songbird-app-core", "songbird-session", "songbird-ffi"];
 
 #[test]
 fn no_service_or_server_crate_depends_on_content() {

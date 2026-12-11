@@ -1,0 +1,445 @@
+package chat.songbird.app.chat
+
+import android.location.Location
+import android.os.Build
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon as MaterialIcon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import chat.songbird.app.R
+import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.Times
+import chat.songbird.app.core.sameAs
+import chat.songbird.app.location.LiveLocation
+import chat.songbird.core.LiveShare
+import chat.songbird.core.MessageBody
+import chat.songbird.core.MessageEntry
+import chat.songbird.design.Avatar
+import chat.songbird.design.ButtonKind
+import chat.songbird.design.ButtonSize
+import chat.songbird.design.Icon
+import chat.songbird.design.IconButton
+import chat.songbird.design.SBButton
+import chat.songbird.design.SBText
+import chat.songbird.design.ToastScope
+import chat.songbird.design.sb
+import chat.songbird.design.sbStyle
+import kotlinx.coroutines.delay
+import java.util.Locale
+import kotlin.math.roundToInt
+
+// Live location (D-0318): the marks drawn on maps (the "you" dot, people's avatar pins), the
+// bubble of a live location, the chat's full-screen live map and the banner while this device
+// shares in a chat. The core keeps the shares; these read them.
+
+// MARK: - Small helpers
+
+/** The time now, read again every `periodMs` (for "updated N min ago" and the ends). */
+@Composable
+internal fun rememberNow(periodMs: Long = 30_000L): ULong {
+    var now by remember { mutableStateOf(Times.nowMs) }
+    LaunchedEffect(periodMs) {
+        while (true) {
+            delay(periodMs)
+            now = Times.nowMs
+        }
+    }
+    return now
+}
+
+/** "120 m", "1.2 km", "14 km". */
+internal fun distanceText(meters: Double): String = when {
+    meters < 100 -> "${meters.roundToInt().coerceAtLeast(1)} m"
+    meters < 1_000 -> "${(meters / 10).roundToInt() * 10} m"
+    meters < 10_000 -> String.format(Locale.getDefault(), "%.1f km", meters / 1_000)
+    else -> "${(meters / 1_000).roundToInt()} km"
+}
+
+/** "Updated just now", "Updated 4 min ago", "Updated 2 h ago". */
+internal fun updatedText(updatedMs: ULong, now: ULong): String {
+    val secs = if (now > updatedMs) ((now - updatedMs) / 1_000uL).toLong() else 0L
+    return when {
+        updatedMs == 0uL -> "Not updated yet"
+        secs < 60 -> "Updated just now"
+        secs < 3_600 -> "Updated ${secs / 60} min ago"
+        else -> "Updated ${secs / 3_600} h ago"
+    }
+}
+
+/** "lat, lon" with 5 decimals, for a place the map names nothing near. */
+internal fun coordinates(lat: Double, lon: Double): String = String.format(Locale.US, "%.5f, %.5f", lat, lon)
+
+/** A glyph from a drawable (the place kinds' glyphs, beside the generated set). */
+@Composable
+internal fun DrawableGlyph(@DrawableRes res: Int, size: Dp, tint: Color, modifier: Modifier = Modifier) {
+    MaterialIcon(painterResource(res), contentDescription = null, tint = tint, modifier = modifier.size(size))
+}
+
+/** The glyph of an OpenStreetMap kind (`cafe`, `supermarket`, `bus_stop`…). */
+@DrawableRes
+internal fun placeGlyph(kind: String): Int = when (kind.lowercase(Locale.ROOT)) {
+    "cafe", "coffee", "coffee_shop", "tea" -> R.drawable.sb_icon_place_coffee
+    "restaurant", "fast_food", "food_court", "bar", "pub", "biergarten", "ice_cream", "bakery", "pastry", "confectionery" ->
+        R.drawable.sb_icon_place_utensils
+    "supermarket", "convenience", "mall", "department_store", "marketplace", "greengrocer", "butcher", "clothes", "shoes",
+    "books", "electronics", "hardware", "doityourself", "florist", "gift", "kiosk", "shop", "variety_store", "chemist",
+    "beverages", "alcohol", "furniture", "jewelry", "mobile_phone", "optician", "sports", "toys", "cosmetics" ->
+        R.drawable.sb_icon_place_cart
+    "hotel", "hostel", "guest_house", "motel", "apartment", "camp_site", "chalet" -> R.drawable.sb_icon_place_bed
+    "hospital", "clinic", "doctors", "dentist", "pharmacy", "veterinary" -> R.drawable.sb_icon_place_cross
+    "park", "garden", "nature_reserve", "forest", "wood", "playground", "zoo", "beach", "peak" -> R.drawable.sb_icon_place_tree
+    "bus_stop", "bus_station", "station", "halt", "tram_stop", "subway_entrance", "subway", "train_station", "ferry_terminal",
+    "aerodrome", "airport", "taxi", "platform", "stop_position" -> R.drawable.sb_icon_place_bus
+    "museum", "attraction", "monument", "memorial", "castle", "place_of_worship", "church", "cathedral", "mosque",
+    "synagogue", "temple", "theatre", "cinema", "townhall", "library", "school", "university", "college", "arts_centre",
+    "gallery", "viewpoint", "ruins", "archaeological_site", "stadium", "courthouse", "embassy" -> R.drawable.sb_icon_place_landmark
+    else -> Icon.MapPin.res
+}
+
+/** Greys a live location that ended (the map and its pin). */
+internal fun Modifier.desaturated(on: Boolean): Modifier = when {
+    !on -> this
+    Build.VERSION.SDK_INT >= 29 -> graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            drawRect(Color.Gray, blendMode = BlendMode.Saturation)
+        }
+    else -> alpha(0.55f)
+}
+
+// MARK: - Marks on the map
+
+/** Where this device is: a blue dot, its accuracy as a halo around it. `x`, `y` in dp. */
+@Composable
+internal fun BoxScope.YouDot(x: Double, y: Double, accuracyDp: Double) {
+    val t = sb
+    val halo = accuracyDp.coerceAtMost(400.0)
+    if (halo > 10) {
+        Box(
+            Modifier
+                .offset { IntOffset(((x - halo) * density).roundToInt(), ((y - halo) * density).roundToInt()) }
+                .size((halo * 2).dp)
+                .background(t.link.copy(alpha = 0.14f), CircleShape)
+                .border(1.dp, t.link.copy(alpha = 0.3f), CircleShape)
+                .clearAndSetSemantics {},
+        )
+    }
+    Box(
+        Modifier
+            .offset { IntOffset(((x - 9) * density).roundToInt(), ((y - 9) * density).roundToInt()) }
+            .size(18.dp)
+            .shadow(3.dp, CircleShape)
+            .background(Color.White, CircleShape)
+            .padding(3.dp)
+            .background(t.link, CircleShape)
+            .clearAndSetSemantics {},
+    )
+}
+
+/**
+ * A person's live location: their round avatar (photo, else initials) on a pin whose tip is on
+ * the place, an accuracy halo past 30 m; grey once it ended. `x`, `y` in dp.
+ */
+@Composable
+internal fun BoxScope.AvatarPin(x: Double, y: Double, account: ByteArray, accuracyDp: Double, ended: Boolean, onClick: (() -> Unit)? = null) {
+    val t = sb
+    val ring = if (ended) t.mutedFg else t.primary
+    if (!ended && accuracyDp > 12) {
+        val halo = accuracyDp.coerceAtMost(400.0)
+        Box(
+            Modifier
+                .offset { IntOffset(((x - halo) * density).roundToInt(), ((y - halo) * density).roundToInt()) }
+                .size((halo * 2).dp)
+                .background(t.primary.copy(alpha = 0.12f), CircleShape)
+                .clearAndSetSemantics {},
+        )
+    }
+    // 46 dp round, then a 6 dp stem: the tip 52 dp below the top.
+    Column(
+        Modifier
+            .offset { IntOffset(((x - 23) * density).roundToInt(), ((y - 52) * density).roundToInt()) }
+            .desaturated(ended)
+            .then(if (onClick != null) Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .clearAndSetSemantics {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.size(46.dp).shadow(4.dp, CircleShape).background(ring, CircleShape).padding(3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Avatar(AppModel.name(account), account, 40.dp, AppModel.photoOf(account))
+        }
+        Box(Modifier.size(3.dp, 6.dp).background(ring, RoundedCornerShape(50)))
+    }
+}
+
+// MARK: - The bubble
+
+/**
+ * A live location (D-0318): a map at where the sharer is now with their avatar pin, "Live
+ * location", until when and how long ago it moved; grey and "Live location ended" after. The
+ * sender's own, sent from this device and running, has Stop sharing. A tap opens the chat's live
+ * map.
+ */
+@Composable
+internal fun LiveLocationCard(m: MessageEntry, b: MessageBody.Location, ink: Color, modifier: Modifier = Modifier) {
+    val now = rememberNow()
+    var open by remember { mutableStateOf(false) }
+    val running = b.liveRunning && b.liveEndsMs > now
+    val place = GeoPoint(b.lat, b.lon)
+    val who = AppModel.name(m.author)
+    Column(
+        modifier.width(240.dp).semantics(mergeDescendants = true) {
+            contentDescription = if (running) "Live location of $who, until ${Times.clock(b.liveEndsMs)}" else "Live location of $who, ended"
+        },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier.size(240.dp, 140.dp).clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button) { open = true }
+                .desaturated(!running),
+        ) {
+            SongbirdMap(place, 15.0, Modifier.fillMaxSize(), overlay = { view ->
+                val (x, y) = view.at(place)
+                val accuracy = if (b.accuracyM > 30u) b.accuracyM.toDouble() / view.metersPerDp else 0.0
+                AvatarPin(x, y, m.author, accuracy, ended = !running)
+            })
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(if (running) "Live location" else "Live location ended", style = sbStyle(SBText.Small, FontWeight.Medium), color = ink)
+            if (running) {
+                Text("Until ${Times.clock(b.liveEndsMs)}", style = sbStyle(SBText.Small), color = ink.copy(alpha = 0.85f))
+                Text(updatedText(b.liveUpdatedMs, now), style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.7f))
+            }
+        }
+        if (m.mine && running && LiveLocation.isHere(m.id)) {
+            SBButton("Stop sharing", { LiveLocation.stop(m.id) }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
+        }
+    }
+    if (open) LiveMapDialog(m.chat, focus = m.author) { open = false }
+}
+
+// MARK: - The chat's live map
+
+/** The live map over everything, as the place map opens. */
+@Composable
+internal fun LiveMapDialog(chatId: ByteArray, focus: ByteArray? = null, onDismiss: () -> Unit) {
+    Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        ToastScope {
+            Box(Modifier.fillMaxSize().background(sb.bg)) { LiveMap(chatId, focus, onDismiss) }
+        }
+    }
+}
+
+/**
+ * Everyone sharing their live location in a chat now (`live_shares_in`): their avatar pins on the
+ * map, a list under it (who, updated when, until when, how far from here when this device knows
+ * where it is); a tap on a person centres on them, the button on the map shows everyone. This
+ * device's own shares have Stop sharing. Ended shares leave the map.
+ */
+@Composable
+private fun LiveMap(chatId: ByteArray, focus: ByteArray?, onDismiss: () -> Unit) {
+    val t = sb
+    val context = LocalContext.current
+    val now = rememberNow()
+    var shares by remember { mutableStateOf<List<LiveShare>?>(null) }
+    var fix by remember { mutableStateOf<Location?>(null) }
+    var center by remember { mutableStateOf<GeoPoint?>(null) }
+    var zoom by remember { mutableDoubleStateOf(15.0) }
+    var fitted by remember { mutableStateOf(false) }
+    // The map's size in dp, as last laid out, for fitting everyone in.
+    val size = remember { doubleArrayOf(360.0, 480.0) }
+
+    LaunchedEffect(LiveLocation.revision, now) {
+        val core = AppModel.core ?: return@LaunchedEffect
+        shares = runCatching { core.liveSharesIn(chatId) }.getOrNull() ?: shares
+    }
+    // Where this device is, for "how far", only if Songbird may already know it: never asked here.
+    DisposableEffect(Unit) {
+        val watch = if (LocationFix.allowed(context)) LocationWatch(context, 5_000L, 5f) { if (LocationFix.better(it, fix)) fix = it } else null
+        watch?.start()
+        onDispose { watch?.stop() }
+    }
+    val running = shares.orEmpty().filter { it.endsMs > now }
+    fun everyone() {
+        val places = running.map { GeoPoint(it.lat, it.lon) } + listOfNotNull(fix?.let { GeoPoint(it.latitude, it.longitude) })
+        if (places.isEmpty()) return
+        val (c, z) = WebMercator.fit(places, size[0], size[1])
+        center = c
+        zoom = z
+    }
+    fun centreOn(s: LiveShare) {
+        center = GeoPoint(s.lat, s.lon)
+        zoom = maxOf(zoom, 15.0)
+    }
+    LaunchedEffect(shares != null) {
+        if (shares == null || fitted) return@LaunchedEffect
+        fitted = true
+        val first = focus?.let { f -> running.firstOrNull { it.author sameAs f } }
+        if (first != null && running.size == 1) centreOn(first) else everyone()
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        ComposerTopBar("Live location", action = { ComposerBarAction("Done", onClick = onDismiss) })
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            size[0] = maxWidth.value.toDouble()
+            size[1] = maxHeight.value.toDouble()
+            val shown = center ?: running.firstOrNull()?.let { GeoPoint(it.lat, it.lon) } ?: fix?.let { GeoPoint(it.latitude, it.longitude) }
+            if (shown != null) {
+                SongbirdMap(shown, zoom, Modifier.fillMaxSize(), interactive = true, onCenter = { center = it }, onZoom = { zoom = it }, overlay = { view ->
+                    fix?.let { f ->
+                        val (x, y) = view.at(GeoPoint(f.latitude, f.longitude))
+                        YouDot(x, y, if (f.hasAccuracy()) f.accuracy / view.metersPerDp else 0.0)
+                    }
+                    for (s in running) {
+                        val (x, y) = view.at(GeoPoint(s.lat, s.lon))
+                        val accuracy = if (s.accuracyM > 30u) s.accuracyM.toDouble() / view.metersPerDp else 0.0
+                        AvatarPin(x, y, s.author, accuracy, ended = false) { centreOn(s) }
+                    }
+                })
+                if (running.isNotEmpty()) {
+                    IconButton(
+                        Icon.Users, "Show everyone", ::everyone,
+                        Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 16.dp),
+                        filled = true,
+                    )
+                }
+            } else {
+                Text(
+                    if (shares == null) "Loading…" else "No one is sharing their live location here now.",
+                    style = sbStyle(SBText.Small),
+                    color = t.mutedFg,
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                )
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = t.border)
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp).navigationBarsPadding()) {
+            if (shares != null && running.isEmpty()) {
+                item {
+                    Text(
+                        "Live locations here have ended.",
+                        style = sbStyle(SBText.Small),
+                        color = t.mutedFg,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
+                    )
+                }
+            }
+            items(running, key = { it.id.toList() }) { s ->
+                val name = AppModel.name(s.author)
+                val far = fix?.let { distanceText(WebMercator.distance(GeoPoint(it.latitude, it.longitude), GeoPoint(s.lat, s.lon))) }
+                Row(
+                    Modifier.fillMaxWidth().clickable(role = Role.Button) { centreOn(s) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Avatar(name, s.author, 40.dp, AppModel.photoOf(s.author))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(name, style = sbStyle(SBText.Body, FontWeight.Medium), color = t.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            listOfNotNull(updatedText(s.updatedMs, now), "until ${Times.clock(s.endsMs)}", far?.let { "$it away" }).joinToString(" · "),
+                            style = sbStyle(SBText.Small),
+                            color = t.mutedFg,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (s.here) {
+                        SBButton("Stop sharing", { LiveLocation.stop(s.id) }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - The chat's banner
+
+/** "Sharing live location · until 14:35   Stop" under the header while this device shares here. */
+@Composable
+internal fun LiveBanner(chatId: ByteArray) {
+    val t = sb
+    val now = rememberNow()
+    val mine = LiveLocation.here.filter { it.chat sameAs chatId && it.endsMs > now }
+    if (mine.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    Column {
+        Row(Modifier.fillMaxWidth().background(t.bg), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).clickable(role = Role.Button) { open = true }
+                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
+                    .semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                DrawableGlyph(R.drawable.sb_icon_place_navigation, 16.dp, t.primary)
+                Text(
+                    "Sharing live location · until ${Times.clock(mine.maxOf { it.endsMs })}",
+                    style = sbStyle(SBText.Small, FontWeight.Medium),
+                    color = t.fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton({ LiveLocation.stopIn(chatId) }, Modifier.padding(end = 4.dp)) {
+                Text("Stop", style = sbStyle(SBText.Small, FontWeight.SemiBold), color = t.destructive)
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = t.border)
+    }
+    if (open) LiveMapDialog(chatId) { open = false }
+}

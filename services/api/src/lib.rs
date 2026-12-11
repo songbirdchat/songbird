@@ -49,7 +49,9 @@ pub mod maps;
 pub mod media;
 pub mod messages;
 pub mod packs;
+pub mod places;
 pub mod plans;
+pub mod pmtiles;
 pub mod profiles;
 pub mod registration;
 pub mod reports;
@@ -370,6 +372,9 @@ impl App {
         if path.starts_with("/v1/maps/") {
             return maps::route(self, req).await;
         }
+        if path.starts_with("/v1/places/") {
+            return places::route(self, req).await;
+        }
         if path == "/v1/family" || path.starts_with("/v1/family/") {
             return self.family(req).await;
         }
@@ -486,6 +491,8 @@ impl App {
                 | "/v1/groups/propose"
                 | "/v1/groups/meta"
                 | "/v1/groups/log"
+                | "/v1/groups/avatar"
+                | "/v1/groups/avatar/fetch"
                 | "/v1/groups/links"
                 | "/v1/groups/links/revoke"
                 | "/v1/groups/links/open"
@@ -1195,9 +1202,11 @@ impl App {
         }
         let budget = match path.as_str() {
             // Reads rebuild the tree: their own budget (D-0074).
-            "/v1/groups/state" | "/v1/groups/log" | "/v1/communities/state" | "/v1/groups/ds" => {
-                Some((g.read_record(&device), g.reads_per_sec, g.read_burst))
-            }
+            "/v1/groups/state"
+            | "/v1/groups/log"
+            | "/v1/groups/avatar/fetch"
+            | "/v1/communities/state"
+            | "/v1/groups/ds" => Some((g.read_record(&device), g.reads_per_sec, g.read_burst)),
             // Anything a link opens has its own, smaller budget per account (D-0071), shared by
             // its devices: links are not guessable, but a leaked one should not be tried at speed.
             "/v1/groups/links/open" | "/v1/groups/join" | "/v1/groups/requests" => {
@@ -1227,6 +1236,11 @@ impl App {
             "/v1/groups/propose" => g.propose(r, m, device, body).await,
             "/v1/groups/meta" => g.meta(r, device, body).await,
             "/v1/groups/log" => g.log(r, m, device, body).await,
+            "/v1/groups/avatar" => g.put_avatar(r, &self.s3, device, body).await,
+            "/v1/groups/avatar/fetch" => match g.avatar_allowed(r, m, device, &body).await {
+                Ok(name) => return self.serve_object(&name).await,
+                Err(o) => o,
+            },
             "/v1/groups/links"
                 if self.standing_of_device(&device).await
                     != songbird_entitlements::Standing::Good =>
