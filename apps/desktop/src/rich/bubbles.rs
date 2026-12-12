@@ -125,6 +125,10 @@ pub fn body(
         | MessageBody::Event { .. }
         | MessageBody::Contact { .. }
         | MessageBody::Location { .. } => super::cards::card(chat, message, ink, l, cx),
+        MessageBody::LocationRequest {
+            open_until_ms,
+            replies,
+        } => super::request::card(chat, message, *open_until_ms, replies, ink, l, cx),
     })
 }
 
@@ -1165,7 +1169,13 @@ pub fn open_media(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx
             if super::live::running(live, crate::design::time::now_ms()) {
                 super::live::open(chat, Some(message.author), window, cx);
             } else {
-                super::map::open_place("Live location ended", place, window, cx);
+                super::map::open_place(
+                    "Live location ended",
+                    place,
+                    Some(message.author),
+                    window,
+                    cx,
+                );
             }
         }
         MessageBody::Location {
@@ -1177,6 +1187,7 @@ pub fn open_media(chat: [u8; 16], message: &MessageItem, window: &mut Window, cx
                     lat: *lat,
                     lon: *lon,
                 },
+                Some(message.author),
                 window,
                 cx,
             );

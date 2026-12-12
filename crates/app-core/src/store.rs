@@ -62,7 +62,7 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
 }
 
 /// The schema version this code writes.
-pub const SCHEMA: i64 = 14;
+pub const SCHEMA: i64 = 15;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -216,6 +216,37 @@ fn row_live(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<LiveRow>> {
 }
 
 /// A live location's start in a stored message: (lat × 10⁷, lon × 10⁷, accuracy, seconds).
+/// Keeps one answer to a location request: a later one (by when it was sent) replaces an
+/// earlier one of the same person. Answers whether it changed.
+#[allow(clippy::too_many_arguments, reason = "one answer's fields")]
+fn put_reply(
+    db_: &Connection,
+    author: &[u8; 16],
+    id: &[u8; 16],
+    responder: &[u8; 16],
+    chat: &[u8; 16],
+    answer: LocationAnswer,
+    reply: Option<&[u8; 16]>,
+    at_ms: u64,
+) -> Result<bool> {
+    let n = db(db_.execute(
+        "INSERT INTO location_replies (author, id, responder, chat, answer, reply, at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (author, id, responder) DO UPDATE SET chat = ?4, answer = ?5, reply = ?6,
+             at_ms = ?7 WHERE at_ms <= ?7",
+        params![
+            &author[..],
+            &id[..],
+            &responder[..],
+            &chat[..],
+            answer.code(),
+            reply.map_or(&[][..], |r| &r[..]),
+            sql_ms(at_ms)
+        ],
+    ))?;
+    Ok(n > 0)
+}
+
 fn live_start(content: &[u8]) -> Option<(i32, i32, u32, u32)> {
     use songbird_content::schema::{content::Body, data_message::Kind};
     let c = <songbird_content::schema::Content as prost::Message>::decode(content).ok()?;
@@ -227,6 +258,76 @@ fn live_start(content: &[u8]) -> Option<(i32, i32, u32, u32)> {
     };
     let l = m.location?;
     (l.live_s > 0).then_some((l.latitude_e7, l.longitude_e7, l.accuracy_m, l.live_s))
+}
+
+/// The location request a message answers (D-0325), if it does: (its author, its id, the
+/// answer: [`LocationAnswer::Place`] or [`LocationAnswer::Live`]).
+fn answer_in(content: &[u8]) -> Option<([u8; 16], [u8; 16], LocationAnswer)> {
+    use songbird_content::schema::{content::Body, data_message::Kind};
+    let decoded = <songbird_content::schema::Content as prost::Message>::decode(content).ok()?;
+    let Some(Body::Data(data)) = decoded.body else {
+        return None;
+    };
+    let Some(Kind::Message(message)) = data.kind else {
+        return None;
+    };
+    let pin = message.location?;
+    let asked = pin.answers?;
+    Some((
+        <[u8; 16]>::try_from(asked.author.as_slice()).ok()?,
+        <[u8; 16]>::try_from(asked.message_id.as_slice()).ok()?,
+        if pin.live_s > 0 {
+            LocationAnswer::Live
+        } else {
+            LocationAnswer::Place
+        },
+    ))
+}
+
+/// How someone answered a location request (D-0325).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationAnswer {
+    /// Sent where they are, once.
+    Place = 1,
+    /// Shared their live location.
+    Live = 2,
+    /// Won't share.
+    Declined = 3,
+}
+
+impl LocationAnswer {
+    /// Its number in the store.
+    const fn code(self) -> i64 {
+        match self {
+            Self::Place => 1,
+            Self::Live => 2,
+            Self::Declined => 3,
+        }
+    }
+
+    fn from_i64(v: i64) -> Option<Self> {
+        match v {
+            1 => Some(Self::Place),
+            2 => Some(Self::Live),
+            3 => Some(Self::Declined),
+            _ => None,
+        }
+    }
+}
+
+/// One person's answer to a location request, as kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocationReplyRow {
+    /// Who answered.
+    pub responder: [u8; 16],
+    /// The chat the answer came in.
+    pub chat: [u8; 16],
+    /// How.
+    pub answer: LocationAnswer,
+    /// The message that carried it (a place or a live location); `None` for a decline.
+    pub reply: Option<[u8; 16]>,
+    /// When it was sent.
+    pub at_ms: u64,
 }
 
 /// An address and its sessions, as read back.
@@ -531,13 +632,36 @@ impl Store {
             ))?;
             db(tx.commit())?;
         }
+        self.migrate_newest(v)
+    }
+
+    /// Schema steps 13 and later, each its own function.
+    fn migrate_newest(&mut self, v: i64) -> Result<()> {
         if v < 13 {
             self.migrate_13()?;
         }
         if v < 14 {
             self.migrate_14()?;
         }
+        if v < 15 {
+            self.migrate_15()?;
+        }
         Ok(())
+    }
+
+    /// Answers to location requests (D-0325): each person's last one, with the message that
+    /// carried it (none for a decline).
+    fn migrate_15(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "CREATE TABLE location_replies (author BLOB NOT NULL, id BLOB NOT NULL,
+                 responder BLOB NOT NULL, chat BLOB NOT NULL, answer INTEGER NOT NULL,
+                 reply BLOB NOT NULL, at_ms INTEGER NOT NULL,
+                 PRIMARY KEY (author, id, responder));
+             CREATE INDEX location_replies_reply ON location_replies (responder, reply);
+             PRAGMA user_version = 15;",
+        ))?;
+        db(tx.commit())
     }
 
     /// Live locations (D-0318): where each share is now, how far its updates have got and when
@@ -716,12 +840,17 @@ impl Store {
                 "poll_closes",
                 "franks",
                 "live_locations",
+                "location_replies",
             ] {
                 db(tx.execute(
                     &format!("DELETE FROM {table} WHERE author = ?1 AND id = ?2"),
                     params![author, id],
                 ))?;
             }
+            db(tx.execute(
+                "DELETE FROM location_replies WHERE responder = ?1 AND reply = ?2",
+                params![author, id],
+            ))?;
             db(tx.execute(
                 "DELETE FROM pins WHERE author = ?1 AND id = ?2",
                 params![author, id],
@@ -997,6 +1126,7 @@ impl Store {
             "poll_closes",
             "rsvps",
             "live_locations",
+            "location_replies",
         ] {
             db(tx.execute(
                 &format!(
@@ -1005,6 +1135,7 @@ impl Store {
                 [&chat[..]],
             ))?;
         }
+        db(tx.execute("DELETE FROM location_replies WHERE chat = ?1", [&chat[..]]))?;
         for table in ["messages", "pins", "outbox", "chat_notices"] {
             db(tx.execute(&format!("DELETE FROM {table} WHERE chat = ?1"), [&chat[..]]))?;
         }
@@ -1042,6 +1173,7 @@ impl Store {
             "rsvps",
             "pins",
             "live_locations",
+            "location_replies",
             "messages",
         ] {
             db(tx.execute(
@@ -1049,6 +1181,11 @@ impl Store {
                 params![&author[..], &id[..]],
             ))?;
         }
+        // An answer deleted for everyone answers nothing any more.
+        db(tx.execute(
+            "DELETE FROM location_replies WHERE responder = ?1 AND reply = ?2",
+            params![&author[..], &id[..]],
+        ))?;
         // Nothing deleted is sent later: not a 1:1 or group message waiting for the server, and
         // not a photo still to upload (it would have gone at the next flush).
         for table in ["outbox", "group_outbox", "pending_media"] {
@@ -1730,6 +1867,7 @@ impl Store {
             m.stored_ms.saturating_add(u64::from(timer) * 1000)
         };
         let live = live_start(&m.content);
+        let answer = answer_in(&m.content);
         let n = db(tx.execute(
             "INSERT OR IGNORE INTO messages (chat, author, id, sent_ms, stored_ms, text, content, status, expires_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -1765,9 +1903,80 @@ impl Store {
                     ],
                 ))?;
             }
+            if let Some((author, id, answer)) = answer {
+                put_reply(
+                    &tx,
+                    &author,
+                    &id,
+                    &m.author,
+                    &m.chat,
+                    answer,
+                    Some(&m.id),
+                    m.sent_ms,
+                )?;
+            }
         }
         db(tx.commit())?;
         Ok(n == 1)
+    }
+
+    /// Keeps `responder`'s decline of location request `(author, id)` in `chat` (D-0325),
+    /// unless they answered later. Answers whether it changed.
+    pub fn decline_location(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        responder: &[u8; 16],
+        chat: &[u8; 16],
+        at_ms: u64,
+    ) -> Result<bool> {
+        put_reply(
+            &self.db,
+            author,
+            id,
+            responder,
+            chat,
+            LocationAnswer::Declined,
+            None,
+            at_ms,
+        )
+    }
+
+    /// The answers to location request `(author, id)`, first answered first. The caller keeps
+    /// only those in the request's own chat, from someone other than its author.
+    pub fn location_replies(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+    ) -> Result<Vec<LocationReplyRow>> {
+        let mut st = db(self.db.prepare(
+            "SELECT responder, chat, answer, reply, at_ms FROM location_replies
+             WHERE author = ?1 AND id = ?2 ORDER BY at_ms, rowid",
+        ))?;
+        let rows = db(st.query_map(params![&author[..], &id[..]], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        }))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (responder, chat, answer, reply, at) = db(r)?;
+            let Some(answer) = LocationAnswer::from_i64(answer) else {
+                continue;
+            };
+            out.push(LocationReplyRow {
+                responder: arr16(&responder)?,
+                chat: arr16(&chat)?,
+                answer,
+                reply: <[u8; 16]>::try_from(reply.as_slice()).ok(),
+                at_ms: u64::try_from(at).unwrap_or(0),
+            });
+        }
+        Ok(out)
     }
 
     /// A live location (D-0318), if `(author, id)` is one.
@@ -2323,6 +2532,73 @@ mod tests {
         }
     }
 
+    fn answer(chat: u8, author: u8, id: u8, sent: u64, live_s: u32) -> MessageRow {
+        use songbird_content::schema::{
+            Content, DataMessage, LocationPin, Message, MessageRef, content::Body,
+            data_message::Kind,
+        };
+        let c = Content {
+            version: 1,
+            message_id: vec![id; 16],
+            sent_at_ms: sent,
+            body: Some(Body::Data(DataMessage {
+                kind: Some(Kind::Message(Message {
+                    location: Some(LocationPin {
+                        latitude_e7: 1,
+                        longitude_e7: 2,
+                        live_s,
+                        answers: Some(MessageRef {
+                            author: vec![1; 16],
+                            message_id: vec![9; 16],
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        MessageRow {
+            content: prost::Message::encode_to_vec(&c),
+            ..msg(chat, author, id, sent, "Location")
+        }
+    }
+
+    #[test]
+    fn location_requests_keep_each_persons_last_answer_until_its_message_goes() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let (asker, request) = ([1; 16], [9; 16]);
+        // Bob declines, then shares live after all: the later answer wins.
+        assert!(
+            s.decline_location(&asker, &request, &[2; 16], &[7; 16], 100)
+                .unwrap()
+        );
+        s.insert_message(&answer(7, 2, 20, 200, 900), true).unwrap();
+        // Cara sends where she is; an older decline arriving late changes nothing.
+        s.insert_message(&answer(7, 3, 30, 300, 0), true).unwrap();
+        assert!(
+            !s.decline_location(&asker, &request, &[3; 16], &[7; 16], 250)
+                .unwrap()
+        );
+        let r = s.location_replies(&asker, &request).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(
+            (r[0].responder, r[0].answer, r[0].reply),
+            ([2; 16], LocationAnswer::Live, Some([20; 16]))
+        );
+        assert_eq!(
+            (r[1].responder, r[1].answer, r[1].reply),
+            ([3; 16], LocationAnswer::Place, Some([30; 16]))
+        );
+        // Cara deletes her answer for everyone: it answers nothing.
+        s.delete_message(&[3; 16], &[30; 16]).unwrap();
+        assert_eq!(s.location_replies(&asker, &request).unwrap().len(), 1);
+        // Clearing the chat clears the answers in it.
+        s.clear_chat(&[7; 16]).unwrap();
+        assert_eq!(s.location_replies(&asker, &request).unwrap(), Vec::new());
+    }
+
     #[test]
     fn live_locations_move_forward_only_while_they_last_and_go_with_their_message() {
         let dir = tempfile::tempdir().unwrap();
@@ -2499,6 +2775,7 @@ mod tests {
              DROP TABLE rsvps;
              DROP TABLE chat_notices;
              DROP TABLE live_locations;
+             DROP TABLE location_replies;
              PRAGMA user_version = 7;",
         )
         .unwrap();

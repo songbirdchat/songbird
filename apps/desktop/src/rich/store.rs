@@ -156,7 +156,15 @@ impl Store {
             },
         );
         let model = model(cx);
-        cx.subscribe(&model, |_, _, event: &CoreEvent, cx| {
+        cx.subscribe(&model, |this, _, event: &CoreEvent, cx| {
+            // A name read before the profile came (or before it changed) is read again.
+            if let CoreEvent::Received(songbird_session::Received::ProfileChanged {
+                account, ..
+            }) = event
+                && this.names.remove(account).is_some()
+            {
+                redraw(cx);
+            }
             if let CoreEvent::SaveToPhotos {
                 author,
                 id,

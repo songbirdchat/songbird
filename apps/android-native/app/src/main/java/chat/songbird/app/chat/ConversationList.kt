@@ -541,7 +541,7 @@ private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageActio
     HorizontalDivider(color = t.border, thickness = 0.5.dp)
     MenuRow("Reply", Icon.Reply) { onAction(MessageAction.Reply) }
     if (m.copyWords.isNotEmpty()) MenuRow("Copy", Icon.Copy) { onAction(MessageAction.Copy) }
-    MenuRow("Forward", Icon.Forward) { onAction(MessageAction.Forward) }
+    if (m.forwardable) MenuRow("Forward", Icon.Forward) { onAction(MessageAction.Forward) }
     MenuRow(if (m.starred) "Unstar" else "Star", Icon.Star) { onAction(MessageAction.Star) }
     if (m.pinned) MenuRow("Unpin", Icon.Pin) { onAction(MessageAction.Pin(0u)) } else MenuRow("Pin…", Icon.Pin) { pinFor = true }
     if (m.mine && m.isTextBody && !album && convAgeMs(m.sentMs) < 15uL * 60_000uL) MenuRow("Edit", Icon.Edit) { onAction(MessageAction.Edit) }

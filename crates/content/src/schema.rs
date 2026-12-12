@@ -104,7 +104,7 @@ pub struct DataMessage {
     pub expire_timer_s: u32,
     #[prost(
         oneof = "data_message::Kind",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24"
     )]
     pub kind: Option<data_message::Kind>,
 }
@@ -141,6 +141,8 @@ pub mod data_message {
         ChatPolicy(super::ChatPolicy),
         #[prost(message, tag = "23")]
         LiveLocation(super::LiveLocation),
+        #[prost(message, tag = "24")]
+        LocationDecline(super::LocationDecline),
     }
 }
 
@@ -177,6 +179,9 @@ pub struct Message {
     /// Their pictures, at most [`crate::validate::MAX_INLINE_FILES`].
     #[prost(message, repeated, tag = "14")]
     pub inline_files: Vec<AttachmentPointer>,
+    /// Asks the chat where they are (D-0325); alone in its message.
+    #[prost(message, optional, tag = "15")]
+    pub location_request: Option<LocationRequest>,
 }
 
 /// A picture inside the text (D-0323): it stands for `length` UTF-8 bytes of the body from
@@ -344,6 +349,22 @@ pub struct LocationPin {
     pub live_s: u32,
     #[prost(uint32, tag = "6")]
     pub accuracy_m: u32,
+    /// The location request this answers (D-0325).
+    #[prost(message, optional, tag = "7")]
+    pub answers: Option<MessageRef>,
+}
+
+/// Asks the people in a chat where they are (D-0325): the whole message.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct LocationRequest {}
+
+/// Won't share where they are, in answer to a location request (D-0325).
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct LocationDecline {
+    #[prost(message, optional, tag = "1")]
+    pub request: Option<MessageRef>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -998,6 +1019,8 @@ redacted_debug!(
     AttachmentPointer,
     ContactCard,
     LocationPin,
+    LocationRequest,
+    LocationDecline,
     LiveLocation,
     StickerRef,
     LinkPreview,

@@ -339,6 +339,12 @@ pub enum MessageBody {
         /// Still running.
         live_running: bool,
     },
+    /// Asks the chat where they are (D-0325): answerable until `open_until_ms` (this
+    /// device's clock); each person's answer so far, first answered first.
+    LocationRequest {
+        open_until_ms: u64,
+        replies: Vec<LocationReply>,
+    },
     /// A sticker; `art` is its artwork's media type (empty: none), the message's file 0.
     /// `description` says what it shows (D-0323; empty when the sender gave none).
     Sticker {
@@ -351,6 +357,44 @@ pub enum MessageBody {
     ViewOnce { photo: bool, opened: bool },
     /// Deleted for everyone.
     Deleted,
+}
+
+/// How someone answered a location request (D-0325).
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationAnswer {
+    /// Sent where they are, once.
+    Place,
+    /// Shared their live location.
+    Live,
+    /// Won't share.
+    Declined,
+}
+
+/// One person's answer to a location request.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocationReply {
+    /// Who answered (16 bytes).
+    pub who: Vec<u8>,
+    /// How.
+    pub answer: LocationAnswer,
+    /// The message that carried it (16 bytes); `None` for a decline.
+    pub reply: Option<Vec<u8>>,
+}
+
+impl From<core::LocationReply> for LocationReply {
+    fn from(r: core::LocationReply) -> Self {
+        Self {
+            who: r.who.to_vec(),
+            answer: match r.answer {
+                core::LocationAnswer::Place => LocationAnswer::Place,
+                core::LocationAnswer::Live => LocationAnswer::Live,
+                core::LocationAnswer::Declined => LocationAnswer::Declined,
+            },
+            reply: r.reply.map(|id| id.to_vec()),
+        }
+    }
 }
 
 /// A picture inside a text (D-0323): a Genmoji or a keyboard's sticker among the words. It
@@ -395,6 +439,33 @@ pub struct PollChoice {
 }
 
 impl MessageBody {
+    /// A poll, its choices with their votes.
+    fn poll(poll: core::MessageBody) -> Self {
+        let core::MessageBody::Poll {
+            question,
+            options,
+            mine,
+            multiple,
+            closed,
+        } = poll
+        else {
+            return Self::Deleted;
+        };
+        Self::Poll {
+            question,
+            options: options
+                .into_iter()
+                .map(|o| PollChoice {
+                    text: o.text,
+                    votes: o.votes,
+                })
+                .collect(),
+            mine,
+            multiple,
+            closed,
+        }
+    }
+
     /// A text, its link card flattened and its pictures placed in UTF-16 code units.
     fn text(
         text: String,
@@ -479,25 +550,7 @@ impl From<core::MessageBody> for MessageBody {
                 waveform,
             },
             B::File { name, size, mime } => Self::File { name, size, mime },
-            B::Poll {
-                question,
-                options,
-                mine,
-                multiple,
-                closed,
-            } => Self::Poll {
-                question,
-                options: options
-                    .into_iter()
-                    .map(|o| PollChoice {
-                        text: o.text,
-                        votes: o.votes,
-                    })
-                    .collect(),
-                mine,
-                multiple,
-                closed,
-            },
+            poll @ B::Poll { .. } => Self::poll(poll),
             B::Event {
                 title,
                 description,
@@ -529,6 +582,13 @@ impl From<core::MessageBody> for MessageBody {
                 username,
             },
             place @ B::Location { .. } => Self::location(place),
+            B::LocationRequest {
+                open_until_ms,
+                replies,
+            } => Self::LocationRequest {
+                open_until_ms,
+                replies: replies.into_iter().map(LocationReply::from).collect(),
+            },
             B::Sticker {
                 emoji,
                 pack,

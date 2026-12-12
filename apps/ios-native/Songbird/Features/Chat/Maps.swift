@@ -259,6 +259,8 @@ struct SongbirdMap: View {
     var pin: GeoPoint?
     /// People and this device drawn on the map (live locations, the "you" dot).
     var marks: [MapMark] = []
+    /// The person moved the map by hand (a live map stops following someone then).
+    var onPan: (() -> Void)?
     @State private var drag: CGSize = .zero
     @Environment(\.sb) private var sb
 
@@ -304,10 +306,54 @@ struct SongbirdMap: View {
                 .onEnded { value in
                     center = WebMercator.moved(center, by: value.translation, zoom: zoom)
                     drag = .zero
+                    onPan?()
                 },
             including: interactive ? .all : .subviews
         )
     }
+}
+
+/// People on a map glide from where they were to where they moved (D-0325), as the eye expects,
+/// rather than jumping every update: 1.8 s, eased. A jump of more than ~50 km, or Reduce Motion,
+/// moves them at once. Read `position` inside a `TimelineView(.animation)` while `moving`.
+@MainActor
+final class Glides {
+    private struct Glide {
+        var from: GeoPoint
+        var to: GeoPoint
+        var start: Date
+    }
+
+    static let seconds = 1.8
+    private var all: [String: Glide] = [:]
+
+    /// `id` is now at `p`: it glides there from where it shows (the first time it's simply there).
+    func aim(_ id: String, at p: GeoPoint, now: Date = .now) {
+        guard let g = all[id] else {
+            all[id] = Glide(from: p, to: p, start: .distantPast)
+            return
+        }
+        guard g.to != p else { return }
+        let here = position(id, now) ?? p
+        let far = abs(here.lat - p.lat) + abs(here.lon - p.lon) > 0.5
+        all[id] = (far || UIAccessibility.isReduceMotionEnabled)
+            ? Glide(from: p, to: p, start: .distantPast)
+            : Glide(from: here, to: p, start: now)
+    }
+
+    /// Forgets everyone not in `ids` (their shares ended).
+    func keep(_ ids: Set<String>) { all = all.filter { ids.contains($0.key) } }
+
+    /// Where `id` shows at `now`.
+    func position(_ id: String, _ now: Date) -> GeoPoint? {
+        guard let g = all[id] else { return nil }
+        let t = min(max(now.timeIntervalSince(g.start) / Self.seconds, 0), 1)
+        let e = t * t * (3 - 2 * t)
+        return GeoPoint(lat: g.from.lat + (g.to.lat - g.from.lat) * e, lon: g.from.lon + (g.to.lon - g.from.lon) * e)
+    }
+
+    /// Someone is still on their way.
+    func moving(_ now: Date) -> Bool { all.values.contains { now.timeIntervalSince($0.start) < Self.seconds } }
 }
 
 /// How many points an accuracy circle of `mark` spans at `zoom` (0: none drawn).
@@ -400,12 +446,19 @@ private struct PinMark: View {
     }
 }
 
-/// A place's still map (MSG-37): zoom 15, its pin at the centre.
+/// A place's still map (MSG-37): zoom 15, its pin at the centre; with `person`, their photo
+/// (or initials) marks it instead (D-0325).
 struct StillMap: View {
     let place: GeoPoint
+    var person: MapMark.Kind?
 
     var body: some View {
-        SongbirdMap(center: .constant(place), zoom: .constant(15), interactive: false, pin: place)
+        if let person {
+            SongbirdMap(center: .constant(place), zoom: .constant(15), interactive: false,
+                        marks: [MapMark(id: "place", at: place, kind: person)])
+        } else {
+            SongbirdMap(center: .constant(place), zoom: .constant(15), interactive: false, pin: place)
+        }
     }
 }
 
@@ -505,20 +558,24 @@ struct OpenInMapsButton: View {
 struct PlaceMap: View {
     let label: String
     let place: GeoPoint
+    /// Who sent it: their photo marks the place (D-0325).
+    var person: MapMark.Kind?
     @State private var center: GeoPoint
     @State private var zoom = 15.0
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sb) private var sb
 
-    init(label: String, place: GeoPoint) {
+    init(label: String, place: GeoPoint, person: MapMark.Kind? = nil) {
         self.label = label
         self.place = place
+        self.person = person
         _center = State(initialValue: place)
     }
 
     var body: some View {
         NavigationStack {
-            SongbirdMap(center: $center, zoom: $zoom, interactive: true, pin: place)
+            SongbirdMap(center: $center, zoom: $zoom, interactive: true, pin: person == nil ? place : nil,
+                        marks: person.map { [MapMark(id: "place", at: place, kind: $0)] } ?? [])
                 .ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .bottom) {
                     OpenInMapsButton(place: place, label: label)

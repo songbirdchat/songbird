@@ -397,7 +397,7 @@ internal fun convOpenInMaps(context: android.content.Context, lat: Double, lon: 
  * full screen; "Open in Maps" hands the place to a maps app only when the person chooses it.
  */
 @Composable
-fun LocationCard(label: String, address: String, lat: Double, lon: Double, ink: Color, modifier: Modifier = Modifier) {
+fun LocationCard(label: String, address: String, lat: Double, lon: Double, ink: Color, modifier: Modifier = Modifier, by: MessageEntry? = null) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     val name = label.ifEmpty { "Location" }
@@ -407,11 +407,12 @@ fun LocationCard(label: String, address: String, lat: Double, lon: Double, ink: 
             Modifier.size(240.dp, 140.dp).clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Image) { open = true }
                 .clearAndSetSemantics { contentDescription = "Map of $name. Opens the map" },
-        ) { StillMap(GeoPoint(lat, lon), Modifier.fillMaxSize()) }
+        ) { StillMap(GeoPoint(lat, lon), Modifier.fillMaxSize(), person = by?.author) }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(name, style = sbStyle(SBText.Small, FontWeight.Medium), color = ink)
-            if (address.isNotEmpty()) Text(address, style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.85f))
-            if (label != coords) SelectionContainer { Text(coords, style = sbStyle(SBText.Caption, mono = true), color = ink.copy(alpha = 0.7f)) }
+            // Its street and town; else where it is, unless its name already says that.
+            if (address.isNotEmpty()) Text(address, style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.7f))
+            else if (label != coords) SelectionContainer { Text(coords, style = sbStyle(SBText.Caption, mono = true), color = ink.copy(alpha = 0.7f)) }
         }
         SBButton("Open in Maps", { convOpenInMaps(context, lat, lon, label) }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
     }
@@ -419,7 +420,7 @@ fun LocationCard(label: String, address: String, lat: Double, lon: Double, ink: 
         Dialog({ open = false }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             ToastScope {
                 Box(Modifier.fillMaxSize().background(sb.bg)) {
-                    PlaceMap(label, GeoPoint(lat, lon), Modifier.fillMaxSize(), onDismiss = { open = false })
+                    PlaceMap(label, GeoPoint(lat, lon), Modifier.fillMaxSize(), onDismiss = { open = false }, person = by?.author)
                 }
             }
         }

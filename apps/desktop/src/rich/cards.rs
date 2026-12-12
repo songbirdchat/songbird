@@ -643,8 +643,13 @@ fn location(
     } else {
         label.to_owned()
     };
-    let picture = map::still(place, CARD_W, 140., l, cx);
+    // The sender's avatar marks the place, as on the live map (D-0325).
+    let (who, _) = super::live::who(message.author, cx);
+    let picture = map::map(place, 15., CARD_W, 140., None, false, l, cx).child(
+        super::live::avatar_pin(message.author, &who, (CARD_W / 2., 70.), None, false, l, cx),
+    );
     let open_label = label.to_owned();
+    let author = message.author;
     div()
         .w(px(CARD_W))
         .flex()
@@ -659,11 +664,15 @@ fn location(
             )
             .rounded(px(12.))
             .overflow_hidden()
-            .on_click(move |_, window, cx| map::open_place(&open_label, place, window, cx))
+            .on_click(move |_, window, cx| {
+                map::open_place(&open_label, place, Some(author), window, cx);
+            })
             .child(picture),
         )
         .child(
             div()
+                .px(px(6.))
+                .pb(px(2.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))

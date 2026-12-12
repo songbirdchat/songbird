@@ -305,8 +305,10 @@ struct MessageContent: View {
             if liveSeconds > 0 {
                 LiveLocationCard(m: m, lat: lat, lon: lon, endsMs: endsMs, updatedMs: updatedMs, accuracyM: accuracyM, running: running, ink: ink).padding(12)
             } else {
-                LocationCard(label: label, address: address, lat: lat, lon: lon, ink: ink).padding(12)
+                LocationCard(label: label, address: address, lat: lat, lon: lon, ink: ink, by: m).padding(12)
             }
+        case .locationRequest(let openUntilMs, let replies):
+            LocationRequestCard(m: m, openUntilMs: openUntilMs, replies: replies, ink: ink).padding(12)
         case .sticker(let emoji, _, let art, let description):
             StickerBubble(m: m, emoji: emoji, art: art, description: description)
                 .popIn(Times.nowMs &- m.storedMs < 8_000)

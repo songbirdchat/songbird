@@ -272,6 +272,60 @@ impl SongbirdCore {
         .map(|id| id.to_vec())
     }
 
+    /// Asks the people in `chat` where they are (D-0325): its message id.
+    pub async fn request_location(&self, chat: Vec<u8>) -> Result<Vec<u8>, CoreFailure> {
+        let chat = crate::id16(&chat, "the chat")?;
+        self.on_core(move |core| async move { core.request_location(chat).await })
+            .await
+            .map(|id| id.to_vec())
+    }
+
+    /// Answers location request `id` (by `author`) in `chat` with this device's position:
+    /// once (`seconds` 0; `name` the place's name from `describe_place`) or live for 900,
+    /// 3,600 or 28,800 seconds (then hand every fix to [`Self::live_location_moved`]). Its
+    /// message id.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the request and the answer's fields"
+    )]
+    pub async fn answer_location_request(
+        &self,
+        chat: Vec<u8>,
+        author: Vec<u8>,
+        id: Vec<u8>,
+        lat: f64,
+        lon: f64,
+        accuracy_m: f64,
+        seconds: u32,
+        name: String,
+    ) -> Result<Vec<u8>, CoreFailure> {
+        let chat = crate::id16(&chat, "the chat")?;
+        let author = crate::id16(&author, "the request's author")?;
+        let id = crate::id16(&id, "the request")?;
+        self.on_core(move |core| async move {
+            core.answer_location_request(chat, author, id, lat, lon, accuracy_m, seconds, name)
+                .await
+        })
+        .await
+        .map(|id| id.to_vec())
+    }
+
+    /// Declines location request `id` (by `author`) in `chat`; the chat sees it.
+    pub async fn decline_location_request(
+        &self,
+        chat: Vec<u8>,
+        author: Vec<u8>,
+        id: Vec<u8>,
+    ) -> Result<(), CoreFailure> {
+        let chat = crate::id16(&chat, "the chat")?;
+        let author = crate::id16(&author, "the request's author")?;
+        let id = crate::id16(&id, "the request")?;
+        self.on_core(
+            move |core| async move { core.decline_location_request(chat, author, id).await },
+        )
+        .await
+    }
+
     /// A new position fix: sent to the shares that are due one. Answers how many shares are
     /// still running here; at 0 the app stops following the location.
     pub async fn live_location_moved(

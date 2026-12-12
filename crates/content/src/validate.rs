@@ -186,6 +186,7 @@ fn data(d: &DataMessage) -> R {
         DataKind::TimerChange(t) => timer(t.expire_timer_s, "timer.expire_timer_s"),
         DataKind::Nudge(_) | DataKind::ChatPolicy(_) => Ok(()),
         DataKind::LiveLocation(l) => live_location(l),
+        DataKind::LocationDecline(d) => opt_ref(d.request.as_ref(), "location_decline.request"),
         DataKind::CallEvent(c) => call(c),
         DataKind::GroupUpdate(g) => group_update(g),
     }
@@ -208,8 +209,29 @@ fn message(m: &Message) -> R {
         || m.location.is_some()
         || m.sticker.is_some()
         || m.poll.is_some()
-        || m.event.is_some();
+        || m.event.is_some()
+        || m.location_request.is_some();
     check(visible, "message.empty")?;
+    if m.location_request.is_some() {
+        // A request is the whole message (D-0325): nothing to quote, forward or open.
+        check(
+            m.text.is_none()
+                && m.attachments.is_empty()
+                && m.quote.is_none()
+                && m.forward_count == 0
+                && m.contacts.is_empty()
+                && m.location.is_none()
+                && m.sticker.is_none()
+                && m.poll.is_none()
+                && m.event.is_none()
+                && !m.view_once
+                && m.previews.is_empty()
+                && m.album.is_none()
+                && m.inline_images.is_empty()
+                && m.inline_files.is_empty(),
+            "message.location_request",
+        )?;
+    }
     if let Some(t) = &m.text {
         text(t, MAX_TEXT)?;
     }
@@ -395,6 +417,8 @@ fn contact(c: &ContactCard) -> R {
 pub const LIVE_DURATIONS_S: [u32; 3] = [900, 3_600, 28_800];
 /// The least precise accuracy carried, metres.
 pub const MAX_ACCURACY_M: u32 = 100_000;
+/// How long a location request can be answered, from when it was sent (D-0325).
+pub const LOCATION_REQUEST_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 
 fn location(l: &LocationPin) -> R {
     check(
@@ -407,6 +431,9 @@ fn location(l: &LocationPin) -> R {
         "location.live_s",
     )?;
     check(l.accuracy_m <= MAX_ACCURACY_M, "location.accuracy_m")?;
+    if let Some(r) = &l.answers {
+        message_ref(r)?;
+    }
     len(&l.name, 256, "location.name")?;
     len(&l.address, 1_024, "location.address")
 }
@@ -485,6 +512,10 @@ fn event(e: &EventCreate) -> R {
     nonempty(&e.title, 512, "event.title")?;
     len(&e.description, 4_096, "event.description")?;
     check(e.end_ms == 0 || e.end_ms >= e.start_ms, "event.end_ms")?;
+    check(
+        e.location.as_ref().is_none_or(|l| l.answers.is_none()),
+        "event.location.answers",
+    )?;
     e.location.as_ref().map_or(Ok(()), location)
 }
 

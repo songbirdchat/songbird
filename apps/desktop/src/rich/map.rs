@@ -491,11 +491,6 @@ fn pin_mark(x: f32, y: f32, l: Look) -> gpui_kit::Div {
         .child(div().w(px(3.)).h(px(7.)).rounded_full().bg(c(l.p.primary)))
 }
 
-/// A place's still map (MSG-37): zoom 15, its pin at the centre.
-pub fn still(place: Geo, w: f32, h: f32, l: Look, cx: &mut App) -> gpui_kit::Div {
-    map(place, 15., w, h, Some(place), false, l, cx)
-}
-
 /// What the map's keys and wheel do to a centre and a zoom; answers whether it took the key.
 fn key_moves(key: &str, center: &mut Geo, zoom: &mut f64) -> bool {
     const STEP: f64 = 64.;
@@ -653,11 +648,19 @@ pub(super) const SHEET_W: f32 = 640.;
 struct PlaceMap {
     label: String,
     place: Geo,
+    /// Who sent it: their avatar marks the place, as in the bubble (D-0325).
+    who: Option<[u8; 16]>,
     moving: Moving,
 }
 
-/// Opens the map of `place`.
-pub fn open_place(label: &str, place: Geo, window: &mut Window, cx: &mut App) {
+/// Opens the map of `place`, marked with `who`'s avatar when given.
+pub fn open_place(
+    label: &str,
+    place: Geo,
+    who: Option<[u8; 16]>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let title = if label.is_empty() {
         "Location".to_owned()
     } else {
@@ -666,6 +669,7 @@ pub fn open_place(label: &str, place: Geo, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| PlaceMap {
         label: title.clone(),
         place,
+        who,
         moving: Moving::new(place, 15., cx),
     });
     let focus = view.read(cx).moving.focus.clone();
@@ -706,13 +710,39 @@ impl Render for PlaceMap {
         let map = moving_map(
             w,
             h,
-            Some(self.place),
+            self.who.is_none().then_some(self.place),
             &label,
             |v: &mut Self| &mut v.moving,
             &self.moving,
             l,
             cx,
         );
+        // The sender's avatar on the place, moving with the map.
+        let map = match self.who {
+            Some(id) => {
+                let (x, y) = spot(
+                    self.moving.center,
+                    self.moving.zoom,
+                    f64::from(w),
+                    f64::from(h),
+                    self.place,
+                );
+                let (name, _) = super::live::who(id, cx);
+                #[allow(clippy::cast_possible_truncation, reason = "points on a screen")]
+                let pin =
+                    super::live::avatar_pin(id, &name, (x as f32, y as f32), None, false, l, cx);
+                div()
+                    .relative()
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(l.r.control))
+                    .overflow_hidden()
+                    .child(map)
+                    .child(pin)
+                    .into_any_element()
+            }
+            None => map,
+        };
         let (place, name) = (self.place, self.label.clone());
         div()
             .px_4()

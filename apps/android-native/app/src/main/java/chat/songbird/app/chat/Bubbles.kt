@@ -146,6 +146,14 @@ internal val MessageBody.Location.words: String
     else (listOf(label, address).filter { it.isNotEmpty() } + coordinates(lat, lon)).joinToString(", ")
 
 val MessageEntry.isTextBody: Boolean get() = body is MessageBody.Text
+
+/** A location request asks its own chat, and a live location moves only there (D-0325). */
+val MessageEntry.forwardable: Boolean
+    get() = when (val b = body) {
+        is MessageBody.LocationRequest -> false
+        is MessageBody.Location -> b.liveSeconds == 0u
+        else -> true
+    }
 val MessageEntry.isVideoBody: Boolean get() = body is MessageBody.Video
 val MessageEntry.isDeletedBody: Boolean get() = body is MessageBody.Deleted
 
@@ -444,7 +452,11 @@ fun MessageContent(item: MessageItem, ink: Color) {
         }
         is MessageBody.Location -> Column {
             if (b.liveSeconds > 0u) LiveLocationCard(m, b, ink, Modifier.padding(12.dp))
-            else LocationCard(b.label, b.address, b.lat, b.lon, ink, Modifier.padding(12.dp))
+            else LocationCard(b.label, b.address, b.lat, b.lon, ink, Modifier.padding(12.dp), by = m)
+            if (room.isNotEmpty()) EndMarks(m, ink)
+        }
+        is MessageBody.LocationRequest -> Column {
+            LocationRequestCard(m, b.openUntilMs, b.replies, ink, Modifier.padding(12.dp))
             if (room.isNotEmpty()) EndMarks(m, ink)
         }
         is MessageBody.Sticker -> Column(horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {

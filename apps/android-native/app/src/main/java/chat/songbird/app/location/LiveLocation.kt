@@ -10,6 +10,7 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Times
 import chat.songbird.app.core.sameAs
 import chat.songbird.core.LiveShare
+import chat.songbird.design.toast
 import kotlinx.coroutines.launch
 
 /**
@@ -27,8 +28,11 @@ object LiveLocation {
     var revision by mutableLongStateOf(0L)
         private set
 
-    /** The lengths a live location can have (WhatsApp's): 15 minutes, an hour, 8 hours. */
-    val lengths = listOf(900u to "15 minutes", 3_600u to "1 hour", 28_800u to "8 hours")
+    /** The lengths a live location can have (WhatsApp's), each one tap: 15 minutes, an hour, 8 hours. */
+    val lengths = listOf(900u to "For 15 minutes", 3_600u to "For 1 hour", 28_800u to "For 8 hours")
+
+    /** What the person reads as they choose how long (the iOS app's words). */
+    const val PROMISE = "Only people in this chat see where you are, end-to-end encrypted. Updates stop at the end, or when you stop them."
 
     /** This device's share in `chat` that's still running, if any. */
     fun hereIn(chat: ByteArray): List<LiveShare> = here.filter { it.chat sameAs chat && it.endsMs > Times.nowMs }
@@ -49,6 +53,12 @@ object LiveLocation {
         adopt(shares)
     }
 
+    /** Reads this device's shares again, and has open live maps read theirs (a share started or stopped). */
+    private suspend fun refreshAll() {
+        refresh()
+        revision++
+    }
+
     /** The shares as the service last read them. */
     internal fun adopt(shares: List<LiveShare>) {
         here = shares
@@ -61,7 +71,18 @@ object LiveLocation {
      */
     suspend fun start(c: Context, chat: ByteArray, lat: Double, lon: Double, accuracy: Float, seconds: UInt): Boolean {
         val id = AppModel.ask { it.startLiveLocation(chat, lat, lon, accuracy.toDouble(), seconds) } ?: return false
-        refresh()
+        refreshAll()
+        if (here.any { it.id sameAs id }) LiveLocationService.start(c)
+        return true
+    }
+
+    /**
+     * Answers location request `request` (by `author`) in `chat` with a live location for
+     * `seconds` (D-0325), then follows it in the service. Answers whether it started.
+     */
+    suspend fun answer(c: Context, chat: ByteArray, author: ByteArray, request: ByteArray, lat: Double, lon: Double, accuracy: Float, seconds: UInt): Boolean {
+        val id = AppModel.ask { it.answerLocationRequest(chat, author, request, lat, lon, accuracy.toDouble(), seconds, "") } ?: return false
+        refreshAll()
         if (here.any { it.id sameAs id }) LiveLocationService.start(c)
         return true
     }
@@ -70,7 +91,7 @@ object LiveLocation {
     fun stop(id: ByteArray) {
         AppModel.scope.launch {
             AppModel.run { it.stopLiveLocation(id) }
-            refresh()
+            refreshAll()
         }
     }
 
@@ -79,7 +100,7 @@ object LiveLocation {
         val ids = hereIn(chat).map { it.id }
         AppModel.scope.launch {
             for (id in ids) AppModel.run { it.stopLiveLocation(id) }
-            refresh()
+            refreshAll()
         }
     }
 
@@ -92,7 +113,21 @@ object LiveLocation {
         if (!AppModel.inFront || !AppModel.ready) return
         AppModel.scope.launch {
             refresh()
-            if (here.isNotEmpty() && LocationFix.allowed(AppModel.app)) LiveLocationService.start(AppModel.app)
+            if (here.isEmpty()) return@launch
+            // Location was taken away while the process was gone: the others would watch a place
+            // that no longer follows the person, so the shares end.
+            if (LocationFix.allowed(AppModel.app)) LiveLocationService.start(AppModel.app) else notAllowed()
         }
+    }
+
+    /**
+     * Songbird may no longer use the location (taken away in the settings while a share ran):
+     * every share here ends, and the person is told (as the iOS app does).
+     */
+    suspend fun notAllowed() {
+        runCatching { AppModel.core?.stopAllLiveLocations() }
+        refreshAll()
+        LiveLocationService.stop()
+        toast("Live location stopped: Songbird isn't allowed to use your location.")
     }
 }

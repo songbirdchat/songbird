@@ -349,16 +349,25 @@ struct LocationCard: View {
     let lat: Double
     let lon: Double
     let ink: Color
+    /// The message, whose author's photo marks the place (D-0325); nil: a plain pin.
+    var by: MessageEntry?
     @State private var open = false
     @Environment(\.sb) private var sb
 
     private var name: String { label.isEmpty ? "Location" : label }
+
+    private var person: MapMark.Kind? {
+        guard let by else { return nil }
+        let model = AppModel.shared
+        let shown = by.mine ? (model.profile.name.isEmpty ? "You" : model.profile.name) : model.name(of: by.author)
+        return .person(name: shown, account: by.author, photo: model.photo(of: by.author), ended: false)
+    }
     private var coordinates: String { String(format: "%.5f, %.5f", lat, lon) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button { open = true } label: {
-                StillMap(place: GeoPoint(lat: lat, lon: lon))
+                StillMap(place: GeoPoint(lat: lat, lon: lon), person: person)
                     .frame(width: 240, height: 140)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
@@ -381,7 +390,7 @@ struct LocationCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Location: \(name)")
         .fullScreenCover(isPresented: $open) {
-            PlaceMap(label: label, place: GeoPoint(lat: lat, lon: lon))
+            PlaceMap(label: label, place: GeoPoint(lat: lat, lon: lon), person: person)
         }
     }
 }
