@@ -57,6 +57,9 @@ targets:
       properties:
         com.apple.security.application-groups: [group.chat.songbird.app]
         aps-environment: development
+        # Communication notifications: a message's notice leads with the sender's photo (and a
+        # group's with the group's photo), from the INSendMessageIntent the app donates.
+        com.apple.developer.usernotifications.communication: true
     # Keys the generated Info.plist can't carry (arrays), merged with the INFOPLIST_KEY_ ones
     # below. xcodegen writes the file; it is not committed.
     info:
@@ -82,6 +85,8 @@ targets:
         # "Open in Maps" lists the maps apps that are installed (MapApp): iOS answers
         # canOpenURL only for schemes named here.
         LSApplicationQueriesSchemes: [comgooglemaps, waze, om]
+        # The intent a communication notification is made from (Notices.withSender).
+        NSUserActivityTypes: [INSendMessageIntent]
     settings:
       base:
         # The app's real id, the NSH app's (D-0202): installing it replaces the NSH app.

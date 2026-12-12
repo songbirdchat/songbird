@@ -300,6 +300,35 @@ final class AppModel {
         if focused { try? core?.reconnect() }
     }
 
+    @ObservationIgnored private var away: UIBackgroundTaskIdentifier = .invalid
+
+    /// Put away: the delivery connection closes, a moment later, so the server wakes this
+    /// iPhone with a push for what comes next. iOS freezes the app with its socket open, and
+    /// the server would write messages to it, waking nobody, until its heartbeat gave up a
+    /// minute on. The moment lets what's in flight go out (the close sends the last ACK). A
+    /// call or a live location keeps the app running, and its connection with it.
+    func wentAway() {
+        guard away == .invalid, staysConnectedAway == false else { return }
+        away = UIApplication.shared.beginBackgroundTask(withName: "Go offline") { [weak self] in
+            MainActor.assumeIsolated { self?.goOffline() }
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.goOffline()
+        }
+    }
+
+    private var staysConnectedAway: Bool { call != nil || !LiveLocationService.shared.shares.isEmpty }
+
+    private func goOffline() {
+        guard away != .invalid else { return }
+        if UIApplication.shared.applicationState == .background, !staysConnectedAway {
+            try? core?.goOffline()
+        }
+        UIApplication.shared.endBackgroundTask(away)
+        away = .invalid
+    }
+
     func updateBadge() {
         guard let badge = try? core?.badge() else { return }
         UNUserNotificationCenter.current().setBadgeCount(Int(badge))

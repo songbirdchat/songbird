@@ -35,6 +35,7 @@ struct RootView: View {
                     model.updateBadge()
                     model.sendUtcOffset()
                 } else if new == .background {
+                    model.wentAway()
                     BackgroundBackup.schedule()
                 }
             }
