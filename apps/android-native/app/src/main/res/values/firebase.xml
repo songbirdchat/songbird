@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Firebase's configuration for chat.songbird.app in project songbird-6fab1 (D-0328), read by
+     Firebase's init provider in place of the google-services plugin. Public: it ships in every
+     APK, as google-services.json would. Only Cloud Messaging uses it. -->
+<resources>
+    <string name="google_app_id" translatable="false">1:674537287768:android:319e0c0a547e8b1f4bda2d</string>
+    <string name="gcm_defaultSenderId" translatable="false">674537287768</string>
+    <string name="project_id" translatable="false">songbird-6fab1</string>
+    <string name="google_api_key" translatable="false">AIzaSyDsmU-FxoxZUMkVsp4OXqHH0OCt9aLyWtE</string>
+</resources>

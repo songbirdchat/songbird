@@ -200,6 +200,53 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0328 — Android testers through Firebase App Distribution; FCM wakes Android by default
+
+- Date: 2026-12-12
+- Status: accepted by the owner (2026-12-12: the channel, the key's place, and "FCM default +
+  UnifiedPush")
+- Decided by: owner, on the agent's recommendation
+- Context: the iOS app reaches friends through TestFlight against `songbird.chat` (D-0321); the
+  native Android app had no way to testers. Its only wake-up was UnifiedPush (D-0176), so every
+  person would have had to install a distributor app such as ntfy before being told of a
+  message: the owner judged that poor for testers and for everyone after them.
+- Options considered:
+  - **Channel:** Firebase App Distribution in the existing `songbird-6fab1` (email invite or
+    link, no review, no new account) versus Google Play internal or closed testing (needs the
+    owner's Play Console account; a new personal one must also run a 12-tester, 14-day closed
+    test before production). App Distribution now; Play when the account exists.
+  - **Push:** UnifiedPush only (D-0176; a distributor per person); FCM only (nothing for phones
+    without Google services); FCM by default with UnifiedPush taking over when a distributor is
+    installed, as Signal does the other way round with its own socket. The last.
+  - **Firebase configuration:** the `google-services` Gradle plugin versus the four public values
+    in `res/values/firebase.xml`, read by Firebase's own init provider. The resources: one less
+    build plugin, and the values are in plain view.
+- Decision:
+  - The release key is a PKCS#12 keystore (RSA 4096, alias `songbird`, valid to 2054) at
+    `~/.songbird-secrets/songbird-android-release.jks`, its random password in the macOS
+    Keychain; Gradle signs only when `SONGBIRD_ANDROID_KEYSTORE` and its password are in the
+    environment (APK signature v2 and v3), so CI and a bare checkout build unsigned. Certificate
+    SHA-256 `60:82:F3:47:…:21:6C` (in full in the runbook).
+  - `versionCode` 2 is the first tester build; each later one raises it.
+  - The app registers FCM's token (`set_fcm_token`, `PUT /v1/push` `fcm`) unless a UnifiedPush
+    distributor is saved or is the only one installed; the server keeps one registration per
+    device, so whichever was sent last wins, and a distributor's unregistering falls back to
+    FCM. FCM's auto-init, Analytics and BigQuery delivery export are off; the token is asked for
+    only when FCM is the wake-up. The server sends FCM a high-priority message with no data and
+    no notification (`push-providers/src/fcm.rs`, unchanged), so Google learns only that this
+    install was woken and when: what Apple learns on iOS.
+  - Settings › Notifications and the Privacy Centre now name Google's push service as the
+    default and UnifiedPush as the choice.
+  - New dependency: `com.google.firebase:firebase-messaging` through `firebase-bom` 35.3.0
+    (Apache-2.0 SDK; it brings Google Play services' base and cloud-messaging libraries under the
+    Android SDK licence, as Play Billing already does), pinned by SHA-256 in
+    `gradle/verification-metadata.xml`; `licences.json` regenerated.
+  - Runbook: `docs/RUNBOOKS/android-testers.md` (setup, each build, what a tester does).
+- Consequences: D-0176's "no Google services" holds now only for phones with a distributor.
+  Lose the keystore and testers must uninstall before the next build installs: the owner keeps a
+  copy in the password manager. Play testing later can enrol the same key as its upload key.
+  Billing stays out (the Play Console account and Play Billing's sandbox need the owner first).
+
 ## D-0326 — A linked device gets the phone's history; the desktop's other open items
 
 - Date: 2026-12-11

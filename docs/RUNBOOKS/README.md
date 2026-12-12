@@ -18,6 +18,7 @@ Every degraded mode is explicit, tested and has a runbook (constitution, invaria
 | Billing: provider outages, notifications failing, refunds, the token secret | [billing.md](billing.md) | live tests only (`billing_live`) |
 | Abuse: floods, spam, standings, moderation, appeals | [abuse.md](abuse.md) | live tests only (`gate_p11`) |
 | Legal requests, transparency reports, support tickets | [legal-requests.md](legal-requests.md) | live tests only (`support_live`, `plans_live`); the process awaits counsel |
+| Android builds to testers (App Distribution), the release key, pushes not arriving | [android-testers.md](android-testers.md) | first build 2026-12-12 |
 
 ## Runbook template
 

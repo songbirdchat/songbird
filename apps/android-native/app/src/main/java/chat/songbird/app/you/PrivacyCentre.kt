@@ -98,8 +98,8 @@ fun PrivacyCentrePage() {
         )
         Topic(
             Icon.Bell, "Notifications",
-            "Your push distributor only learns that something arrived for your phone. The message is fetched and opened on your device.",
-            "Songbird wakes through UnifiedPush, never Google's push service. The wake-up carries no name, no text and no chat. Your phone fetches the locked message from Songbird and opens it itself.",
+            "The push service only learns that something arrived for your phone. The message is fetched and opened on your device.",
+            "Songbird wakes through Google's push service, or your own UnifiedPush distributor if you install one. The wake-up carries no name, no text and no chat. Your phone fetches the locked message from Songbird and opens it itself.",
         )
         Box(Modifier.padding(top = 8.dp)) {
             SBGroup { item { SBRow("Notification settings", icon = Icon.Bell, end = RowEnd.Chevron, onClick = { SettingsIndex.push(SettingsPage.Notifications) }) } }
