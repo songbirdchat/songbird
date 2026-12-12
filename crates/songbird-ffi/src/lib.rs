@@ -824,7 +824,8 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
                 Received::TimerChanged { chat: c, .. }
                 | Received::LiveLocation { chat: c, .. }
                 | Received::Pinned { chat: c, .. }
-                | Received::RsvpChanged { chat: c, .. } => chat(c),
+                | Received::RsvpChanged { chat: c, .. }
+                | Received::LocationDeclined { chat: c, .. } => chat(c),
                 Received::Nudge { account } => Self::Nudged {
                     account: account.to_vec(),
                 },

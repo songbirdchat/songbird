@@ -24,6 +24,14 @@ pub const MAX_QUOTE_TEXT: usize = 2_048;
 pub const MAX_SPANS: usize = 256;
 /// Most items in one album.
 pub const MAX_ALBUM: u32 = 100;
+/// Most pictures inside one text.
+pub const MAX_INLINE_IMAGES: usize = 64;
+/// Most distinct pictures inside one text.
+pub const MAX_INLINE_FILES: usize = 16;
+/// The largest picture inside a text: a keyboard's Genmoji is a few tens of KiB.
+pub const MAX_INLINE_FILE: u64 = 256 * 1024;
+/// What a picture inside a text may be: every app draws these.
+pub const INLINE_TYPES: [&str; 2] = ["image/png", "image/webp"];
 
 /// Most attachments in one message.
 pub const MAX_ATTACHMENTS: usize = 32;
@@ -178,6 +186,7 @@ fn data(d: &DataMessage) -> R {
         DataKind::TimerChange(t) => timer(t.expire_timer_s, "timer.expire_timer_s"),
         DataKind::Nudge(_) | DataKind::ChatPolicy(_) => Ok(()),
         DataKind::LiveLocation(l) => live_location(l),
+        DataKind::LocationDecline(d) => opt_ref(d.request.as_ref(), "location_decline.request"),
         DataKind::CallEvent(c) => call(c),
         DataKind::GroupUpdate(g) => group_update(g),
     }
@@ -200,8 +209,29 @@ fn message(m: &Message) -> R {
         || m.location.is_some()
         || m.sticker.is_some()
         || m.poll.is_some()
-        || m.event.is_some();
+        || m.event.is_some()
+        || m.location_request.is_some();
     check(visible, "message.empty")?;
+    if m.location_request.is_some() {
+        // A request is the whole message: nothing to quote, forward or open.
+        check(
+            m.text.is_none()
+                && m.attachments.is_empty()
+                && m.quote.is_none()
+                && m.forward_count == 0
+                && m.contacts.is_empty()
+                && m.location.is_none()
+                && m.sticker.is_none()
+                && m.poll.is_none()
+                && m.event.is_none()
+                && !m.view_once
+                && m.previews.is_empty()
+                && m.album.is_none()
+                && m.inline_images.is_empty()
+                && m.inline_files.is_empty(),
+            "message.location_request",
+        )?;
+    }
     if let Some(t) = &m.text {
         text(t, MAX_TEXT)?;
     }
@@ -246,6 +276,69 @@ fn message(m: &Message) -> R {
                 && !m.attachments.is_empty()
                 && !m.view_once,
             "message.album",
+        )?;
+    }
+    inline_images(m)
+}
+
+/// Pictures inside the text: only in a text with no attachment or sticker, each over
+/// its own stretch of the body (in order, never overlapping), every picture used, each a small
+/// PNG or WebP.
+fn inline_images(m: &Message) -> R {
+    if m.inline_images.is_empty() && m.inline_files.is_empty() {
+        return Ok(());
+    }
+    let body = m.text.as_ref().map_or("", |t| t.body.as_str());
+    check(
+        !m.inline_images.is_empty()
+            && !body.is_empty()
+            && m.attachments.is_empty()
+            && m.sticker.is_none()
+            && !m.view_once,
+        "message.inline_images",
+    )?;
+    check(
+        m.inline_images.len() <= MAX_INLINE_IMAGES,
+        "message.inline_images",
+    )?;
+    check(
+        !m.inline_files.is_empty() && m.inline_files.len() <= MAX_INLINE_FILES,
+        "message.inline_files",
+    )?;
+    let mut used = [false; MAX_INLINE_FILES];
+    let mut after = 0usize;
+    for i in &m.inline_images {
+        let start = usize::try_from(i.start).map_err(|_| Error::Invalid("inline_image.start"))?;
+        let length =
+            usize::try_from(i.length).map_err(|_| Error::Invalid("inline_image.length"))?;
+        let end = start
+            .checked_add(length)
+            .ok_or(Error::Invalid("inline_image.length"))?;
+        check(
+            length >= 1
+                && start >= after
+                && end <= body.len()
+                && body.is_char_boundary(start)
+                && body.is_char_boundary(end),
+            "inline_image.range",
+        )?;
+        after = end;
+        let file = usize::try_from(i.file).map_err(|_| Error::Invalid("inline_image.file"))?;
+        check(file < m.inline_files.len(), "inline_image.file")?;
+        if let Some(u) = used.get_mut(file) {
+            *u = true;
+        }
+    }
+    check(
+        used.iter().take(m.inline_files.len()).all(|u| *u),
+        "message.inline_files",
+    )?;
+    for f in &m.inline_files {
+        attachment(f)?;
+        check(
+            (1..=MAX_INLINE_FILE).contains(&f.size)
+                && INLINE_TYPES.contains(&f.content_type.as_str()),
+            "inline_file",
         )?;
     }
     Ok(())
@@ -324,6 +417,8 @@ fn contact(c: &ContactCard) -> R {
 pub const LIVE_DURATIONS_S: [u32; 3] = [900, 3_600, 28_800];
 /// The least precise accuracy carried, metres.
 pub const MAX_ACCURACY_M: u32 = 100_000;
+/// How long a location request can be answered, from when it was sent.
+pub const LOCATION_REQUEST_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 
 fn location(l: &LocationPin) -> R {
     check(
@@ -336,6 +431,9 @@ fn location(l: &LocationPin) -> R {
         "location.live_s",
     )?;
     check(l.accuracy_m <= MAX_ACCURACY_M, "location.accuracy_m")?;
+    if let Some(r) = &l.answers {
+        message_ref(r)?;
+    }
     len(&l.name, 256, "location.name")?;
     len(&l.address, 1_024, "location.address")
 }
@@ -355,6 +453,7 @@ fn sticker(s: &StickerRef) -> R {
     id(&s.pack_id, "sticker.pack_id")?;
     check(s.pack_key.len() == KEY_LEN, "sticker.pack_key")?;
     len(&s.emoji, 32, "sticker.emoji")?;
+    len(&s.description, 256, "sticker.description")?;
     s.data.as_ref().map_or(Ok(()), attachment)
 }
 
@@ -413,6 +512,10 @@ fn event(e: &EventCreate) -> R {
     nonempty(&e.title, 512, "event.title")?;
     len(&e.description, 4_096, "event.description")?;
     check(e.end_ms == 0 || e.end_ms >= e.start_ms, "event.end_ms")?;
+    check(
+        e.location.as_ref().is_none_or(|l| l.answers.is_none()),
+        "event.location.answers",
+    )?;
     e.location.as_ref().map_or(Ok(()), location)
 }
 

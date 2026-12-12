@@ -1,5 +1,5 @@
-//! Edits and delete for everyone (PROTOCOL §5.4): the author's own messages, within 24 hours
-//!, judged from the times the messages carry, never from when they arrived.
+//! Edits and delete for everyone (PROTOCOL §5.4): the author's own messages, within 24 hours,
+//! judged from the times the messages carry, never from when they arrived.
 //!
 //! An edit or delete may arrive before the message it targets; both are kept and judged once the
 //! original's author and time are known. The shown text is the valid edit with the highest
@@ -76,6 +76,9 @@ impl Edits {
     }
 }
 
+/// Deletes one account's record of a message keeps.
+const DELETES_PER_DELETER: usize = 16;
+
 /// Deletes for everyone, by target.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Deletes {
@@ -87,9 +90,15 @@ impl Deletes {
     pub fn apply(&mut self, deleter: Account, at_ms: u64, d: &Delete) {
         if let Some(target) = d.target.as_ref().and_then(MsgKey::from_ref) {
             let set = self.by_target.entry(target).or_default();
-            // Bounded: the first few deleters are enough to decide.
-            if set.len() < 16 {
-                set.insert((deleter, at_ms));
+            // Bounded per deleter, keeping each one's earliest: what is kept depends only on
+            // what arrived, never on its order, so every device decides the same. One
+            // account can only crowd out its own deletes, never the author's or an admin's.
+            set.insert((deleter, at_ms));
+            let theirs = (deleter, 0)..=(deleter, u64::MAX);
+            if set.range(theirs.clone()).count() > DELETES_PER_DELETER
+                && let Some(&last) = set.range(theirs).next_back()
+            {
+                set.remove(&last);
             }
         }
     }

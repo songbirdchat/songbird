@@ -36,8 +36,9 @@ import kotlinx.coroutines.launch
  * of type `location`, started from the app in front, its ongoing notification saying until when
  * and stopping every share. GPS and the network's fixes (at most one each 10 s, after 10 m) all go
  * to the core, which throttles what it sends; every 60 s the last fix goes again (a heartbeat:
- * "updated" stays fresh while the phone lies still). It ends when the core answers that no share
- * runs here, at the last share's end, or with Stop. Nothing is kept: the fixes go only to the
+ * "updated" stays fresh while the phone lies still), and the permission is checked: taken away,
+ * every share ends and the person is told. It ends when the core answers that no share runs here,
+ * at the last share's end, or with Stop. Nothing is kept: the fixes go only to the
  * core, encrypted to the chat's members.
  */
 class LiveLocationService : Service() {
@@ -57,9 +58,11 @@ class LiveLocationService : Service() {
             }
             return START_NOT_STICKY
         }
-        // Without the permission Android refuses a location service (and there'd be no fixes).
+        // Without the permission Android refuses a location service (and there'd be no fixes):
+        // the shares here end rather than show a place that no longer follows the person.
         if (!LocationFix.allowed(this)) {
             finish()
+            if (LiveLocation.here.isNotEmpty()) AppModel.scope.launch { LiveLocation.notAllowed() }
             return START_NOT_STICKY
         }
         val shown = runCatching {
@@ -104,6 +107,12 @@ class LiveLocationService : Service() {
             val end = LiveLocation.here.maxOfOrNull { it.endsMs } ?: 0uL
             val untilEnd = if (end > Times.nowMs) (end - Times.nowMs).toLong() + 500 else 60_000L
             delay(minOf(60_000L, untilEnd))
+            if (running !== this) return
+            // Location taken away in the settings while sharing: every share here stops.
+            if (!LocationFix.allowed(this)) {
+                AppModel.scope.launch { LiveLocation.notAllowed() }
+                return finish()
+            }
             last?.let { send(it) }
             if (running !== this) return
             val core = AppModel.core ?: continue

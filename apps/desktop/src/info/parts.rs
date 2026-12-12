@@ -339,7 +339,7 @@ pub fn is_doc(m: &MessageItem) -> bool {
 /// written in it.
 #[must_use]
 pub fn link_of(m: &MessageItem) -> Option<(String, String)> {
-    let MessageBody::Text { text, link } = &m.body else {
+    let MessageBody::Text { text, link, .. } = &m.body else {
         return None;
     };
     if let Some(card) = link
@@ -415,6 +415,7 @@ pub fn line_of(m: &MessageItem) -> String {
             }
         }
         MessageBody::Poll { question, .. } => format!("Poll: {question}"),
+        MessageBody::LocationRequest { .. } => "Location request".to_owned(),
         MessageBody::Event { title, .. } => format!("Event: {title}"),
         MessageBody::Contact { name, .. } => format!("Contact: {name}"),
         MessageBody::Location { label, .. } => {
@@ -424,7 +425,7 @@ pub fn line_of(m: &MessageItem) -> String {
                 label.clone()
             }
         }
-        MessageBody::Sticker { emoji, .. } => format!("{emoji} Sticker"),
+        MessageBody::Sticker { emoji, .. } => format!("{emoji} Sticker").trim_start().to_owned(),
         MessageBody::ViewOnce { photo, .. } => {
             if *photo {
                 "View-once photo".to_owned()

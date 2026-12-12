@@ -104,7 +104,7 @@ pub struct DataMessage {
     pub expire_timer_s: u32,
     #[prost(
         oneof = "data_message::Kind",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24"
     )]
     pub kind: Option<data_message::Kind>,
 }
@@ -141,6 +141,8 @@ pub mod data_message {
         ChatPolicy(super::ChatPolicy),
         #[prost(message, tag = "23")]
         LiveLocation(super::LiveLocation),
+        #[prost(message, tag = "24")]
+        LocationDecline(super::LocationDecline),
     }
 }
 
@@ -171,6 +173,31 @@ pub struct Message {
     pub previews: Vec<LinkPreview>,
     #[prost(message, optional, tag = "12")]
     pub album: Option<Album>,
+    /// Pictures inside the text, at most [`crate::validate::MAX_INLINE_IMAGES`].
+    #[prost(message, repeated, tag = "13")]
+    pub inline_images: Vec<InlineImage>,
+    /// Their pictures, at most [`crate::validate::MAX_INLINE_FILES`].
+    #[prost(message, repeated, tag = "14")]
+    pub inline_files: Vec<AttachmentPointer>,
+    /// Asks the chat where they are; alone in its message.
+    #[prost(message, optional, tag = "15")]
+    pub location_request: Option<LocationRequest>,
+}
+
+/// A picture inside the text: it stands for `length` UTF-8 bytes of the body from
+/// `start`, its description, which a reader that can't draw it shows instead.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct InlineImage {
+    /// UTF-8 byte offset into the text's body.
+    #[prost(uint32, tag = "1")]
+    pub start: u32,
+    /// UTF-8 bytes, at least 1.
+    #[prost(uint32, tag = "2")]
+    pub length: u32,
+    /// Its picture: an index into `Message::inline_files`.
+    #[prost(uint32, tag = "3")]
+    pub file: u32,
 }
 
 /// One of the photos and videos sent together, each its own message.
@@ -322,6 +349,22 @@ pub struct LocationPin {
     pub live_s: u32,
     #[prost(uint32, tag = "6")]
     pub accuracy_m: u32,
+    /// The location request this answers.
+    #[prost(message, optional, tag = "7")]
+    pub answers: Option<MessageRef>,
+}
+
+/// Asks the people in a chat where they are: the whole message.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct LocationRequest {}
+
+/// Won't share where they are, in answer to a location request.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct LocationDecline {
+    #[prost(message, optional, tag = "1")]
+    pub request: Option<MessageRef>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -354,6 +397,9 @@ pub struct StickerRef {
     pub emoji: String,
     #[prost(message, optional, tag = "5")]
     pub data: Option<AttachmentPointer>,
+    /// What the artwork shows, for screen readers: at most 256 bytes.
+    #[prost(string, tag = "6")]
+    pub description: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -958,6 +1004,7 @@ pub struct CallLinkCard {
 redacted_debug!(
     Plaintext,
     Album,
+    InlineImage,
     Content,
     content::Body,
     MessageRef,
@@ -972,6 +1019,8 @@ redacted_debug!(
     AttachmentPointer,
     ContactCard,
     LocationPin,
+    LocationRequest,
+    LocationDecline,
     LiveLocation,
     StickerRef,
     LinkPreview,

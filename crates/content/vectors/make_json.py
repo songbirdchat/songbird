@@ -66,6 +66,11 @@ vec("live_location_update", data("liveLocation", {
 vec("live_location_stop", data("liveLocation", {
     "targetMessageId": b(0x33, 16), "latitudeE7": 444270500, "longitudeE7": 261031000,
     "counter": 5, "stop": True}))
+vec("location_request", data("message", {"locationRequest": {}}, groupId=b(0x99, 16)))
+vec("location_request_answer_live", data("message", {
+    "location": {"latitudeE7": 444268000, "longitudeE7": 261025000, "liveS": 900,
+                 "accuracyM": 20, "answers": ref(0x22, 0x33)}}))
+vec("location_decline", data("locationDecline", {"request": ref(0x22, 0x33)}))
 vec("poll", data("message", {"poll": {
     "question": "Lunch?", "options": ["Pizza", "Sushi", "Salad"], "multipleChoice": True}}))
 vec("poll_vote", data("pollVote", {"poll": ref(0x22, 0x33), "options": [0, 2], "counter": "3"}))

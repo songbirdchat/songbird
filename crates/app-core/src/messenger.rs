@@ -279,6 +279,13 @@ pub enum Received {
         author: [u8; 16],
         id: [u8; 16],
     },
+    /// Someone declined a location request (`author`'s message `id`) in `chat`. An
+    /// answer with a location arrives as its own message.
+    LocationDeclined {
+        chat: [u8; 16],
+        author: [u8; 16],
+        id: [u8; 16],
+    },
     /// A commit in a group broke the group's rules (a change the committer's role does not
     /// allow): this device did not follow it, and stops following the group.
     GroupRulesBroken { group: [u8; 16] },
@@ -1103,7 +1110,6 @@ impl<N: Net> Messenger<N> {
         text: &str,
         album: Option<crate::attachments::AlbumRef>,
     ) -> Result<[u8; 16]> {
-        let me = self.local.account;
         let id = *random::<16>()?;
         let sent_at = now_ms();
         // Where and when a photo was taken stays on this device: it is cleaned before
@@ -1133,6 +1139,35 @@ impl<N: Net> Messenger<N> {
             album: crate::attachments::album_field(album),
             ..Default::default()
         };
+        let shown = if text.is_empty() {
+            preview
+        } else {
+            text.to_owned()
+        };
+        let files: Vec<Vec<u8>> = files.into_iter().map(|(b, _)| b).collect();
+        self.store_pending(chat, is_group, timer, id, sent_at, message, &files, &shown)
+    }
+
+    /// Stores a message whose files are still to upload, with `id`: its content (each
+    /// file's pointer without its key or object yet, [`files_of`]'s numbering), this device's
+    /// copy of each file, and a pending record that [`Self::finish_media`] or the host's own
+    /// uploads complete.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the message's place, time and parts"
+    )]
+    pub(crate) fn store_pending(
+        &mut self,
+        chat: &[u8; 16],
+        is_group: bool,
+        timer: u32,
+        id: [u8; 16],
+        sent_at: u64,
+        message: schema::Message,
+        files: &[Vec<u8>],
+        shown: &str,
+    ) -> Result<[u8; 16]> {
+        let me = self.local.account;
         let content = Content {
             version: songbird_content::VERSION,
             required_version: 1,
@@ -1144,11 +1179,6 @@ impl<N: Net> Messenger<N> {
                 kind: Some(data_message::Kind::Message(message)),
             })),
         };
-        let shown = if text.is_empty() {
-            preview
-        } else {
-            text.to_owned()
-        };
         let bytes = content.encode_to_vec();
         self.store.insert_message(
             &MessageRow {
@@ -1157,20 +1187,115 @@ impl<N: Net> Messenger<N> {
                 id,
                 sent_ms: sent_at,
                 stored_ms: sent_at,
-                text: shown.clone(),
+                text: shown.to_owned(),
                 content: bytes.clone(),
                 status: Status::Sending,
             },
             false,
         )?;
         // The sender keeps its own files (encrypted at rest, in the store), from the start.
-        for (i, (b, _)) in files.iter().enumerate() {
+        for (i, b) in files.iter().enumerate() {
             self.store
                 .put_file(&me, &id, u32::try_from(i).unwrap_or(u32::MAX), b)?;
         }
         self.store
-            .pending_media_put(&id, chat, is_group, &bytes, &shown, sent_at)?;
+            .pending_media_put(&id, chat, is_group, &bytes, shown, sent_at)?;
         Ok(id)
+    }
+
+    /// Stores a text with pictures inside it to go like a photo message: `message` is
+    /// the text ([`crate::inline::compose`]) with its quote and preview, `files` its distinct
+    /// pictures. [`Self::finish_media`] or the host's uploads send it.
+    pub fn prepare_inline_text(
+        &mut self,
+        chat: &[u8; 16],
+        mut message: schema::Message,
+        files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
+    ) -> Result<[u8; 16]> {
+        let is_group = self.is_group(chat);
+        let timer = if is_group { 0 } else { self.store.timer(chat)? };
+        let files: Vec<(Vec<u8>, crate::attachments::FileMeta)> = files
+            .into_iter()
+            .map(|(b, meta)| (crate::metadata::strip(&b), meta))
+            .collect();
+        message.inline_files = files
+            .iter()
+            .map(|(b, meta)| {
+                let (mut p, _) = crate::attachments::encrypt(b, meta)?;
+                p.key.clear();
+                p.digest.clear();
+                Ok(p)
+            })
+            .collect::<Result<_>>()?;
+        let shown = message
+            .text
+            .as_ref()
+            .map(|t| t.body.clone())
+            .unwrap_or_default();
+        let id = *random::<16>()?;
+        let files: Vec<Vec<u8>> = files.into_iter().map(|(b, _)| b).collect();
+        self.store_pending(chat, is_group, timer, id, now_ms(), message, &files, &shown)
+    }
+
+    /// Stores a sticker made on this device (a keyboard's sticker from a photo, a
+    /// Genmoji alone) to go like a photo message: of no pack ([`crate::inline::OWN_PACK_ID`]),
+    /// its artwork attached and its description kept for screen readers.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] for anything but a PNG or WebP up to
+    /// [`crate::inline::MAX_OWN_STICKER`] bytes.
+    pub fn prepare_own_sticker(
+        &mut self,
+        chat: &[u8; 16],
+        bytes: &[u8],
+        description: &str,
+    ) -> Result<[u8; 16]> {
+        let content_type = crate::inline::image_type(bytes).ok_or(Error::Malformed)?;
+        if bytes.len() > crate::inline::MAX_OWN_STICKER {
+            return Err(Error::Malformed);
+        }
+        let is_group = self.is_group(chat);
+        let timer = if is_group { 0 } else { self.store.timer(chat)? };
+        let bytes = crate::metadata::strip(bytes);
+        let (width, height) = crate::inline::dimensions(&bytes);
+        let meta = crate::attachments::FileMeta {
+            content_type: content_type.to_owned(),
+            file_name: "sticker".into(),
+            width,
+            height,
+            flags: 2, // FLAG_BORDERLESS
+            ..Default::default()
+        };
+        let (mut p, _) = crate::attachments::encrypt(&bytes, &meta)?;
+        p.key.clear();
+        p.digest.clear();
+        let words = description.trim();
+        let message = schema::Message {
+            sticker: Some(schema::StickerRef {
+                pack_id: crate::inline::OWN_PACK_ID.to_vec(),
+                pack_key: crate::packs::BUILTIN_PACK_KEY.to_vec(),
+                sticker_id: 0,
+                emoji: String::new(),
+                data: Some(p),
+                description: if words.is_empty() {
+                    String::new()
+                } else {
+                    crate::inline::description(words)
+                },
+            }),
+            ..Default::default()
+        };
+        let id = *random::<16>()?;
+        self.store_pending(
+            chat,
+            is_group,
+            timer,
+            id,
+            now_ms(),
+            message,
+            &[bytes],
+            "Sticker",
+        )
     }
 
     /// Gives up on a pending photo or file message (an error other than the network): it is
@@ -1198,12 +1323,8 @@ impl<N: Net> Messenger<N> {
         else {
             return Err(Error::Malformed);
         };
-        let Some((index, p)) = m
-            .attachments
-            .iter()
-            .enumerate()
-            .find(|(_, p)| p.object_id.is_empty())
-        else {
+        let all = files_of(m);
+        let Some((index, p)) = all.iter().enumerate().find(|(_, p)| p.object_id.is_empty()) else {
             return Ok(None);
         };
         let fetches = if is_group {
@@ -1229,7 +1350,7 @@ impl<N: Net> Messenger<N> {
         Ok(Some(UploadJob {
             id: *id,
             index,
-            files: m.attachments.len(),
+            files: all.len(),
             pointer,
             ciphertext,
             fetches,
@@ -1251,7 +1372,7 @@ impl<N: Net> Messenger<N> {
         else {
             return Err(Error::Malformed);
         };
-        let Some(p) = m.attachments.get_mut(job.index) else {
+        let Some(p) = file_of_mut(m, job.index) else {
             return Err(Error::Malformed);
         };
         let mut fresh = job.pointer;
@@ -2308,6 +2429,7 @@ impl<N: Net> Messenger<N> {
         chat: &[u8; 16],
         account: &[u8; 16],
         data: &DataMessage,
+        sent_ms: u64,
     ) -> Result<Option<Received>> {
         let target = |t: Option<&schema::MessageRef>| {
             t.and_then(|t| {
@@ -2356,6 +2478,12 @@ impl<N: Net> Messenger<N> {
             }
             Some(data_message::Kind::Delete(d)) => self.apply_delete(chat, account, d),
             Some(data_message::Kind::LiveLocation(l)) => self.apply_live(chat, account, l),
+            Some(data_message::Kind::LocationDecline(d)) => {
+                let Some(request) = target(d.request.as_ref()) else {
+                    return nothing;
+                };
+                self.apply_decline(chat, account, request, sent_ms)
+            }
             Some(data_message::Kind::TimerChange(t)) => {
                 self.store.set_timer(chat, t.expire_timer_s)?;
                 Ok(Some(Received::TimerChanged {
@@ -2404,6 +2532,40 @@ impl<N: Net> Messenger<N> {
             // Kinds with no behaviour on this device yet are not shown as messages.
             Some(_) => nothing,
         }
+    }
+
+    /// A decline of location request `request`, by `account` in `chat`, sent at
+    /// `sent_ms` (see [`Self::apply_event`]).
+    fn apply_decline(
+        &self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        (author, id): ([u8; 16], [u8; 16]),
+        sent_ms: u64,
+    ) -> Result<Option<Received>> {
+        // Only someone asked declines, and only a request of this chat (one not here yet is
+        // kept against its chat; the card reads only its own chat's answers).
+        if author == *account
+            || self
+                .store
+                .message(&author, &id)?
+                .is_some_and(|r| r.chat != *chat || !is_location_request(&r))
+        {
+            return Ok(Some(Received::Nothing));
+        }
+        // Its time is when it was sent, as an answer's is, so a decline that arrives late
+        // doesn't hide a place sent after it.
+        if self
+            .store
+            .decline_location(&author, &id, account, chat, sent_ms)?
+        {
+            return Ok(Some(Received::LocationDeclined {
+                chat: *chat,
+                author,
+                id,
+            }));
+        }
+        Ok(Some(Received::Nothing))
     }
 
     /// A live location's update (see [`Self::apply_event`]): only the sharer moves their own
@@ -2568,6 +2730,22 @@ impl<N: Net> Messenger<N> {
         self.own_event(chat, kind).await
     }
 
+    /// Declines location request `id` (by `author`) in `chat` for everyone in it.
+    pub async fn decline_location(
+        &mut self,
+        chat: &[u8; 16],
+        author: &[u8; 16],
+        id: &[u8; 16],
+    ) -> Result<()> {
+        let kind = data_message::Kind::LocationDecline(schema::LocationDecline {
+            request: Some(schema::MessageRef {
+                author: author.to_vec(),
+                message_id: id.to_vec(),
+            }),
+        });
+        self.own_event(chat, kind).await
+    }
+
     /// An event's answers: each person's last one.
     pub fn rsvps(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<([u8; 16], i32)>> {
         self.store.rsvps(author, id)
@@ -2727,7 +2905,7 @@ impl<N: Net> Messenger<N> {
             ..Default::default()
         };
         if matches!(
-            self.apply_event(chat, &me, &data)?,
+            self.apply_event(chat, &me, &data, now_ms())?,
             None | Some(Received::Nothing)
         ) {
             return Err(Error::Malformed);
@@ -2948,7 +3126,7 @@ impl<N: Net> Messenger<N> {
                     dropped!("a message without a valid franking stamp");
                     return Ok(Received::Nothing);
                 }
-                if let Some(r) = self.apply_event(&account, &account, data)? {
+                if let Some(r) = self.apply_event(&account, &account, data, content.sent_at_ms)? {
                     return Ok(r);
                 }
                 let row = data_row(&content, data, account, account, Status::Delivered)?;
@@ -3214,7 +3392,35 @@ pub(crate) fn stamp_bytes(st: &Stamp) -> Vec<u8> {
     b
 }
 
-/// The attachment pointers of a stored message's content.
+/// The files a message carries, numbered as the store and the screens number them: its
+/// attachments, else its sticker's artwork, else the pictures inside its text. A valid
+/// message has only one of these.
+#[must_use]
+pub fn files_of(m: &schema::Message) -> Vec<&schema::AttachmentPointer> {
+    if !m.attachments.is_empty() {
+        m.attachments.iter().collect()
+    } else if let Some(d) = m.sticker.as_ref().and_then(|s| s.data.as_ref()) {
+        vec![d]
+    } else {
+        m.inline_files.iter().collect()
+    }
+}
+
+/// File `idx` of a message, in [`files_of`]'s numbering, to fill in.
+fn file_of_mut(m: &mut schema::Message, idx: usize) -> Option<&mut schema::AttachmentPointer> {
+    if !m.attachments.is_empty() {
+        m.attachments.get_mut(idx)
+    } else if m.sticker.as_ref().is_some_and(|s| s.data.is_some()) {
+        m.sticker
+            .as_mut()
+            .and_then(|s| s.data.as_mut())
+            .filter(|_| idx == 0)
+    } else {
+        m.inline_files.get_mut(idx)
+    }
+}
+
+/// The files of a stored message's content, in [`files_of`]'s numbering.
 #[must_use]
 pub fn attachments_of(content: &[u8]) -> Vec<schema::AttachmentPointer> {
     let Ok(c) = Content::decode(content) else {
@@ -3224,11 +3430,7 @@ pub fn attachments_of(content: &[u8]) -> Vec<schema::AttachmentPointer> {
         Some(Body::Data(DataMessage {
             kind: Some(data_message::Kind::Message(m)),
             ..
-        })) if m.attachments.is_empty() => m.sticker.and_then(|s| s.data).into_iter().collect(),
-        Some(Body::Data(DataMessage {
-            kind: Some(data_message::Kind::Message(m)),
-            ..
-        })) => m.attachments,
+        })) => files_of(&m).into_iter().cloned().collect(),
         _ => Vec::new(),
     }
 }
@@ -3356,8 +3558,26 @@ pub(crate) fn data_row(
             .map(|t| t.body.clone())
             .filter(|t| !t.is_empty())
             .or_else(|| m.attachments.first().map(attachment_label))
-            .or_else(|| m.location.as_ref().map(|_| "Location".to_owned()))
-            .or_else(|| m.sticker.as_ref().map(|s| format!("{} Sticker", s.emoji)))
+            .or_else(|| {
+                m.location.as_ref().map(|l| {
+                    if l.live_s > 0 {
+                        "Live location"
+                    } else {
+                        "Location"
+                    }
+                    .to_owned()
+                })
+            })
+            .or_else(|| {
+                m.location_request
+                    .as_ref()
+                    .map(|_| "Location request".to_owned())
+            })
+            .or_else(|| {
+                m.sticker
+                    .as_ref()
+                    .map(|s| format!("{} Sticker", s.emoji).trim_start().to_owned())
+            })
             .or_else(|| m.poll.as_ref().map(|p| format!("Poll: {}", p.question)))
             .unwrap_or_default(),
         _ => String::new(),
@@ -3374,6 +3594,21 @@ pub(crate) fn data_row(
     })
 }
 /// Whether `row` is an event.
+/// Whether a stored message is a location request.
+#[must_use]
+pub fn is_location_request(row: &MessageRow) -> bool {
+    matches!(
+        Content::decode(row.content.as_slice()).map(|c| c.body),
+        Ok(Some(Body::Data(DataMessage {
+            kind: Some(data_message::Kind::Message(schema::Message {
+                location_request: Some(_),
+                ..
+            })),
+            ..
+        })))
+    )
+}
+
 fn is_event(row: &MessageRow) -> bool {
     matches!(
         Content::decode(row.content.as_slice()).map(|c| c.body),

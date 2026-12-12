@@ -32,6 +32,7 @@ pub mod blurhash;
 pub mod call_links;
 pub mod calls;
 pub mod crypto;
+pub mod inline;
 pub mod kt;
 pub mod maps;
 pub mod messenger;

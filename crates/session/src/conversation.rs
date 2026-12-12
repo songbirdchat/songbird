@@ -59,6 +59,28 @@ pub struct LiveState {
     pub running: bool,
 }
 
+/// How someone answered a location request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationAnswer {
+    /// Sent where they are, once.
+    Place,
+    /// Shared their live location.
+    Live,
+    /// Won't share.
+    Declined,
+}
+
+/// One person's answer to a location request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocationReply {
+    /// Who answered.
+    pub who: [u8; 16],
+    /// How.
+    pub answer: LocationAnswer,
+    /// The message that carried it (their place or live location); `None` for a decline.
+    pub reply: Option<[u8; 16]>,
+}
+
 /// What a message is, as the screens show it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MessageBody {
@@ -68,6 +90,8 @@ pub enum MessageBody {
         text: String,
         /// Its link preview.
         link: Option<LinkCard>,
+        /// The pictures inside it: each over its description in `text`, in order.
+        pictures: Vec<InlinePicture>,
     },
     /// A photo.
     Image {
@@ -164,6 +188,13 @@ pub enum MessageBody {
         /// A live location's state; `None` for a place.
         live: Option<LiveState>,
     },
+    /// Asks the chat where they are.
+    LocationRequest {
+        /// Until when it can be answered (this device's clock).
+        open_until_ms: u64,
+        /// Each person's answer so far, first answered first.
+        replies: Vec<LocationReply>,
+    },
     /// A sticker.
     Sticker {
         /// Its emoji.
@@ -173,6 +204,8 @@ pub enum MessageBody {
         /// Its artwork's media type (`image/webp`, `audio/ogg` for a sound sticker …), empty for
         /// none (the built-in pack's emoji). The artwork is the message's file 0.
         art: String,
+        /// What the artwork shows, for screen readers (empty when the sender gave none).
+        description: String,
     },
     /// A photo or video seen once.
     ViewOnce {
@@ -183,6 +216,19 @@ pub enum MessageBody {
     },
     /// Deleted for everyone.
     Deleted,
+}
+
+/// A picture inside a text: a Genmoji or a keyboard's sticker among the words. It
+/// stands over its description, `len` UTF-8 bytes of the text from `start`, which is what shows
+/// until (or unless) the picture can be drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlinePicture {
+    /// Where its description starts in the text, in UTF-8 bytes.
+    pub start: u32,
+    /// Its description's length, in UTF-8 bytes.
+    pub len: u32,
+    /// Its picture: the message's file number.
+    pub file: u32,
 }
 
 /// A link's preview.
@@ -301,6 +347,14 @@ fn degrees(e7: i32) -> f64 {
     f64::from(e7) / 1e7
 }
 
+/// Until when a location request can be answered: 24 hours from when it was sent, never past
+/// that from when it arrived here.
+pub(crate) fn request_open_until(row: &MessageRow) -> u64 {
+    row.sent_ms
+        .min(row.stored_ms)
+        .saturating_add(songbird_content::validate::LOCATION_REQUEST_WINDOW_MS)
+}
+
 /// A stored message's body (`body_of` in the NSH app). `opened`: a view-once was shown here.
 #[must_use]
 #[allow(
@@ -312,6 +366,10 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
         return MessageBody::Deleted;
     }
     if let Some((pack, emoji, has_art)) = songbird_app_core::packs::sticker_in(&row.content) {
+        let description = message_in(&row.content)
+            .and_then(|m| m.sticker)
+            .map(|s| s.description)
+            .unwrap_or_default();
         let art = if has_art {
             attachments_of(&row.content)
                 .into_iter()
@@ -321,9 +379,20 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
         } else {
             String::new()
         };
-        return MessageBody::Sticker { emoji, pack, art };
+        return MessageBody::Sticker {
+            emoji,
+            pack,
+            art,
+            description,
+        };
     }
-    if let Some(p) = attachments_of(&row.content).into_iter().next() {
+    // A text's pictures are its files, but it is still a text.
+    let pictures_inside = message_in(&row.content).is_some_and(|m| !m.inline_images.is_empty());
+    if let Some(p) = attachments_of(&row.content)
+        .into_iter()
+        .next()
+        .filter(|_| !pictures_inside)
+    {
         if view_once_in(&row.content) {
             return MessageBody::ViewOnce {
                 photo: !p.content_type.starts_with("video/"),
@@ -367,6 +436,12 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
                 size: p.size,
                 mime: p.content_type,
             }
+        };
+    }
+    if message_in(&row.content).is_some_and(|m| m.location_request.is_some()) {
+        return MessageBody::LocationRequest {
+            open_until_ms: request_open_until(row),
+            replies: Vec::new(),
         };
     }
     if let Some(p) = poll_in(&row.content) {
@@ -455,15 +530,32 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
                 title: p.title,
                 description: p.description,
             });
+        // The pictures stand over the text as sent: an edit's new words have none.
+        let pictures = if m.text.as_ref().is_some_and(|t| t.body == row.text) {
+            songbird_app_core::inline::places(&m.inline_images)
+                .into_iter()
+                .filter_map(|p| {
+                    Some(InlinePicture {
+                        start: u32::try_from(p.start).ok()?,
+                        len: u32::try_from(p.len).ok()?,
+                        file: p.file,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         // The stored text, which an edit replaces; the content keeps the original.
         return MessageBody::Text {
             text: row.text.clone(),
             link,
+            pictures,
         };
     }
     MessageBody::Text {
         text: row.text.clone(),
         link: None,
+        pictures: Vec::new(),
     }
 }
 
@@ -491,7 +583,8 @@ pub fn preview(body: &MessageBody) -> String {
         MessageBody::Contact { name, .. } => format!("Contact: {name}"),
         MessageBody::Location { live: Some(_), .. } => "Live location".into(),
         MessageBody::Location { label, .. } => format!("Location · {label}"),
-        MessageBody::Sticker { emoji, .. } => format!("{emoji} Sticker"),
+        MessageBody::LocationRequest { .. } => "Location request".into(),
+        MessageBody::Sticker { emoji, .. } => format!("{emoji} Sticker").trim_start().to_owned(),
         MessageBody::ViewOnce { photo: true, .. } => "View once photo".into(),
         MessageBody::ViewOnce { photo: false, .. } => "View once video".into(),
         MessageBody::Deleted => "This message was deleted".into(),
@@ -574,6 +667,34 @@ fn tally_rsvps(
     Ok(())
 }
 
+/// A location request's answers as this device has them now: only from someone
+/// other than its author, in its own chat.
+fn replies_now(
+    m: &Messenger,
+    row: &MessageRow,
+    body: &mut MessageBody,
+) -> songbird_app_core::Result<()> {
+    use songbird_app_core::store::LocationAnswer as A;
+    if let MessageBody::LocationRequest { replies, .. } = body {
+        *replies = m
+            .store
+            .location_replies(&row.author, &row.id)?
+            .into_iter()
+            .filter(|r| r.chat == row.chat && r.responder != row.author)
+            .map(|r| LocationReply {
+                who: r.responder,
+                answer: match r.answer {
+                    A::Place => LocationAnswer::Place,
+                    A::Live => LocationAnswer::Live,
+                    A::Declined => LocationAnswer::Declined,
+                },
+                reply: r.reply,
+            })
+            .collect();
+    }
+    Ok(())
+}
+
 /// A live location's position and state as this device has them now.
 fn live_now(
     m: &Messenger,
@@ -637,6 +758,7 @@ pub(crate) fn items(
         }
         tally_rsvps(m, &row, me, &mut body)?;
         live_now(m, &row, &mut body)?;
+        replies_now(m, &row, &mut body)?;
         let reply_to = quote_in(&row.content).map(|(author, id)| QuoteItem {
             author,
             id,
@@ -856,7 +978,7 @@ impl Core {
     }
 
     /// Sends `message` to `chat` (1:1 or group), shown as `preview` in lists.
-    async fn send(
+    pub(crate) async fn send(
         &self,
         chat: [u8; 16],
         message: schema::Message,
@@ -933,8 +1055,43 @@ impl Core {
         text: String,
         reply_to: Option<([u8; 16], [u8; 16])>,
     ) -> Result<[u8; 16], CoreError> {
+        self.send_text_with_pictures(chat, text, Vec::new(), reply_to)
+            .await
+    }
+
+    /// [`Self::send_text`] with pictures inside the text: a keyboard's Genmoji or
+    /// stickers among the words. `text` has U+FFFC where each picture sits and `pictures` are
+    /// those pictures in order, each a PNG or WebP up to 256 KiB with its description. Each
+    /// place carries its description, which shows wherever the picture can't; the pictures go
+    /// encrypted like any photo, before the message.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] when the places and the pictures don't match, or for a picture
+    /// that can't go; [`CoreError`].
+    pub async fn send_text_with_pictures(
+        &self,
+        chat: [u8; 16],
+        text: String,
+        pictures: Vec<songbird_app_core::inline::Picture>,
+        reply_to: Option<([u8; 16], [u8; 16])>,
+    ) -> Result<[u8; 16], CoreError> {
+        let (mut message, files) = if pictures.is_empty() {
+            check_text(&text)?;
+            (text_message(&text), Vec::new())
+        } else {
+            songbird_app_core::inline::compose(&text, &pictures).map_err(|_| {
+                CoreError::Invalid("a picture in this message can't be sent: it is too large")
+            })?
+        };
+        let text = message
+            .text
+            .as_ref()
+            .map(|t| t.body.clone())
+            .unwrap_or_default();
         check_text(&text)?;
-        let mut message = text_message(&text);
+        if text.len() > songbird_content::validate::MAX_TEXT {
+            return Err(CoreError::Invalid("that message is too long"));
+        }
         if let Some((author, id)) = reply_to {
             let s = self.session()?;
             let quoted = s
@@ -963,7 +1120,68 @@ impl Core {
                 image: None,
             }];
         }
-        self.send(chat, message, text).await
+        self.send_with_pictures(chat, message, files, text).await
+    }
+
+    /// Sends `message`; with pictures inside its text they upload first, as a photo
+    /// message's files do.
+    async fn send_with_pictures(
+        &self,
+        chat: [u8; 16],
+        message: schema::Message,
+        files: Vec<(Vec<u8>, songbird_app_core::attachments::FileMeta)>,
+        preview: String,
+    ) -> Result<[u8; 16], CoreError> {
+        if files.is_empty() {
+            return self.send(chat, message, preview).await;
+        }
+        let s = self.session()?;
+        let id = s
+            .actor
+            .with(move |m| m.prepare_inline_text(&chat, message, files))
+            .await??;
+        self.shared().views.touch();
+        self.upload_and_send(vec![id])?;
+        Ok(id)
+    }
+
+    /// A received text's pictures as they go again: the text with U+FFFC in each
+    /// picture's place, and the pictures, read here or downloaded first.
+    async fn pictures_of(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+        m: &schema::Message,
+    ) -> Result<(String, Vec<songbird_app_core::inline::Picture>), CoreError> {
+        let body = m.text.as_ref().map(|t| t.body.as_str()).unwrap_or_default();
+        let mut files = Vec::with_capacity(m.inline_files.len());
+        for i in 0..m.inline_files.len() {
+            files.push(
+                self.file(author, id, u32::try_from(i).unwrap_or(u32::MAX))
+                    .await?,
+            );
+        }
+        let mut text = String::with_capacity(body.len());
+        let mut pictures = Vec::new();
+        let mut at = 0;
+        for p in songbird_app_core::inline::places(&m.inline_images) {
+            let (Some(before), Some(words), Some(bytes)) = (
+                body.get(at..p.start),
+                body.get(p.start..p.start + p.len),
+                usize::try_from(p.file).ok().and_then(|f| files.get(f)),
+            ) else {
+                return Err(CoreError::Invalid("that message can't be forwarded"));
+            };
+            text.push_str(before);
+            text.push(songbird_app_core::inline::PLACEHOLDER);
+            pictures.push(songbird_app_core::inline::Picture {
+                bytes: bytes.clone(),
+                description: words.to_owned(),
+            });
+            at = p.start + p.len;
+        }
+        text.push_str(body.get(at..).unwrap_or_default());
+        Ok((text, pictures))
     }
 
     /// Edits this account's text message `id` in `chat`.
@@ -1380,13 +1598,53 @@ impl Core {
             .with(move |m| m.store.message(&author, &id))
             .await??
             .ok_or(CoreError::Invalid("that message is gone"))?;
-        if !attachments_of(&row.content).is_empty() {
+        let original = message_in(&row.content);
+        // A text with pictures goes as a text, its pictures uploaded again; a sticker
+        // made on a device goes as one.
+        let inline = original
+            .as_ref()
+            .is_some_and(|m| !m.inline_images.is_empty());
+        let own = original
+            .as_ref()
+            .and_then(|m| m.sticker.as_ref())
+            .filter(|s| s.pack_id == songbird_app_core::inline::OWN_PACK_ID && s.data.is_some());
+        if let Some(sticker) = own {
+            let bytes = self.file(author, id, 0).await?;
+            let mut ids = Vec::with_capacity(to.len());
+            for chat in to {
+                ids.push(
+                    self.send_own_sticker(chat, bytes.clone(), sticker.description.clone())
+                        .await?,
+                );
+            }
+            return Ok(ids);
+        }
+        if !inline && !attachments_of(&row.content).is_empty() {
             return self.forward_files(author, id, to).await;
         }
-        let mut message = message_in(&row.content)
-            .ok_or(CoreError::Invalid("that message can't be forwarded"))?;
+        let mut message = original.ok_or(CoreError::Invalid("that message can't be forwarded"))?;
         if message.view_once {
             return Err(CoreError::Invalid("a view once message can't be forwarded"));
+        }
+        // A request asks this chat, and a live location moves only in its own.
+        if message.location_request.is_some() {
+            return Err(CoreError::Invalid("a location request can't be forwarded"));
+        }
+        if let Some(l) = &mut message.location {
+            if l.live_s > 0 {
+                return Err(CoreError::Invalid("a live location can't be forwarded"));
+            }
+            l.answers = None;
+        }
+        let mut files = Vec::new();
+        if inline {
+            let (text, pictures) = self.pictures_of(author, id, &message).await?;
+            let (composed, f) = songbird_app_core::inline::compose(&text, &pictures)
+                .map_err(|_| CoreError::Invalid("that message can't be forwarded"))?;
+            message.text = composed.text;
+            message.inline_images = composed.inline_images;
+            message.inline_files = Vec::new();
+            files = f;
         }
         message.quote = None;
         message.album = None;
@@ -1394,7 +1652,10 @@ impl Core {
         let preview = preview_of(&row);
         let mut ids = Vec::with_capacity(to.len());
         for chat in to {
-            ids.push(self.send(chat, message.clone(), preview.clone()).await?);
+            ids.push(
+                self.send_with_pictures(chat, message.clone(), files.clone(), preview.clone())
+                    .await?,
+            );
         }
         Ok(ids)
     }

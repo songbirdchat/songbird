@@ -515,7 +515,7 @@ extension MessageEntry {
     /// The words a copy takes.
     var copyText: String {
         switch body {
-        case .text(let text, _, _, _): text
+        case .text(let text, _, _, _, _): text
         case .image(let caption, _, _, _, _, _): caption
         case .video(let caption, _): caption
         case .file(let name, _, _): name
@@ -523,12 +523,21 @@ extension MessageEntry {
         case .event(let title, _, _, _, let place, _, _, _, _): [title, place].filter { !$0.isEmpty }.joined(separator: " · ")
         case .contact(let name, _, let username): username.isEmpty ? name : "\(name) (@\(username))"
         case .location(let label, let address, let lat, let lon, _, _, _, _, _): [label, address, "\(lat), \(lon)"].filter { !$0.isEmpty }.joined(separator: "\n")
-        case .sticker(let emoji, _, _): emoji
+        case .sticker(let emoji, _, _, let description): emoji.isEmpty ? description : emoji
         default: ""
         }
     }
 
     var isText: Bool { if case .text = body { true } else { false } }
+
+    /// A location request asks its own chat, and a live location moves only there.
+    var forwardable: Bool {
+        switch body {
+        case .locationRequest: false
+        case .location(_, _, _, _, let liveSeconds, _, _, _, _): liveSeconds == 0
+        default: true
+        }
+    }
 }
 
 /// What a message's menu does.
@@ -807,7 +816,9 @@ struct MessageMenu: View {
         if !m.copyText.isEmpty {
             Button { onAction(.copy) } label: { Label("Copy", image: Icon.copy.rawValue) }
         }
-        Button { onAction(.forward) } label: { Label("Forward", image: Icon.forward.rawValue) }
+        if m.forwardable {
+            Button { onAction(.forward) } label: { Label("Forward", image: Icon.forward.rawValue) }
+        }
         Button { onAction(.star) } label: { Label(m.starred ? "Unstar" : "Star", image: Icon.star.rawValue) }
         if m.pinned {
             Button { onAction(.pin(0)) } label: { Label("Unpin", image: Icon.pin.rawValue) }
