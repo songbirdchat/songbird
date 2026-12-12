@@ -200,6 +200,52 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0327 — An iPhone put away goes offline, so its messages wake it; notices show who wrote
+
+- Date: 2026-12-12
+- Status: accepted by the agent (the owner reported the bug from two iPhones, and asked for the
+  sender's photo on notices "as WhatsApp does, groups too")
+- Decided by: agent
+- Context: with Songbird put away but the iPhone unlocked, a message raised nothing. iOS freezes
+  the app with its WebSocket still open. Delivery pushes only to a device with no session
+  (D-0036), and the server held the frozen one as live until the heartbeat closed it (60 s).
+  Meanwhile it wrote messages into a socket no one read, and woke nobody. When the heartbeat
+  closed it, nothing pushed either: those messages showed only once the app was next opened.
+  The sender saw no Delivered for the same reason. A locked phone was usually past those 60 s,
+  so pushes came, saying "Songbird / New message": the notification extension still can't
+  decrypt (D-0238, GAP-4).
+- Options considered:
+  - Push from delivery when a session ends with unacknowledged envelopes. Rejected: the mailbox
+    doesn't know which of them were `SILENT` (receipts, syncs, D-0095), so a dropped connection
+    would put a false "New message" on the phone, and it would still wait for the heartbeat.
+  - A shorter heartbeat. Rejected: it costs every phone radio wake-ups and still leaves a gap.
+  - **The app closes its connection as it's put away.** Chosen. The server sees it gone at once,
+    and the next message pushes.
+- Decision:
+  - `Core::go_offline()` (songbird-ffi `go_offline`) closes the delivery connection cleanly,
+    sending the last coalesced ACK first, so nothing is redelivered. It keeps the device, and
+    `reconnect()` (already called on coming to the front, and on a VoIP wake) opens it again.
+    Sends meanwhile fail as network failures and stay in the outbox, as offline.
+  - iOS: on going to the background, the app asks for a background task, waits 2 s for what's
+    in flight, and goes offline if still away. A call, or a live location being shared, keeps
+    the app running and so keeps its connection. Android is unchanged: its process isn't frozen
+    on leaving, and FCM covers Doze.
+  - **Who wrote, on the notice.** `Notice` gains `from`, `from_name` and `group`, filled only
+    when the notice shows its content. Hidden content, the app lock or a locked chat leave them
+    empty (THREAT_MODEL's notification row holds). A group's call names no member. iOS makes each
+    notice a communication notification: it donates an incoming `INSendMessageIntent` with the
+    sender as an `INPerson` and their photo. A group's notice also carries the group's name,
+    the group's photo, and this account among the recipients, so iOS draws the group's photo
+    with the sender's on its corner. The app adds the `usernotifications.communication`
+    entitlement and declares `INSendMessageIntent` in `NSUserActivityTypes`. A notice iOS
+    won't take this way shows as before.
+- Consequences: a message to a put-away iPhone now raises a push within the 2 s grace. The
+  push still says "Songbird / New message", and the sender still sees Delivered only once the
+  phone opens Songbird. Both need GAP-4: the notification extension fetching and decrypting the
+  message from a store shared with the app, under a lock across the two processes. With that,
+  pushed notices get the same photos. `the_app_lock_hides_who_and_what` and
+  `a_shown_notice_names_its_sender_for_the_photo_and_a_hidden_one_never_does` cover the rules.
+
 ## D-0326 — A linked device gets the phone's history; the desktop's other open items
 
 - Date: 2026-12-11

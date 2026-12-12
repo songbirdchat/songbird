@@ -755,6 +755,13 @@ pub struct Notification {
     pub silent: bool,
     /// The message tone or ringtone (SET-14), by name.
     pub tone: String,
+    /// Who it's from, for their photo on the notice; `None` when the content is hidden, and for
+    /// a group's call.
+    pub from: Option<Vec<u8>>,
+    /// Their name (empty when `from` is `None`).
+    pub from_name: String,
+    /// A group's notice (the group's photo leads); `false` when the content is hidden.
+    pub group: bool,
 }
 
 impl From<songbird_session::Notice> for Notification {
@@ -771,6 +778,9 @@ impl From<songbird_session::Notice> for Notification {
             body: n.body,
             silent: n.silent,
             tone: n.tone,
+            from: n.from.map(|a| a.to_vec()),
+            from_name: n.from_name,
+            group: n.group,
         }
     }
 }
@@ -1429,6 +1439,12 @@ impl SongbirdCore {
     /// Makes the delivery connection again (the network came back, or the user asked).
     pub fn reconnect(&self) -> Result<(), CoreFailure> {
         Ok(self.core()?.reconnect()?)
+    }
+
+    /// Closes the delivery connection until `reconnect` (the app was put away): the server
+    /// then wakes this device with a push rather than writing to a frozen connection.
+    pub fn go_offline(&self) -> Result<(), CoreFailure> {
+        Ok(self.core()?.go_offline()?)
     }
 
     /// Stops the core. A new one can be started afterwards.

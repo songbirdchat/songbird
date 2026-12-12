@@ -420,6 +420,16 @@ impl Core {
         Ok(())
     }
 
+    /// Closes the delivery connection until [`Self::reconnect`]: the app was put away, and the
+    /// server should wake this device with a push for what comes meanwhile.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub fn go_offline(&self) -> Result<(), CoreError> {
+        self.session()?.delivery.go_offline();
+        Ok(())
+    }
+
     // ------------------------------------------------------------------ calls
 
     /// Calls `peer` (1:1); the answer is the call's id.
