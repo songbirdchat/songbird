@@ -2308,8 +2308,8 @@ impl Store {
     }
 
     /// Counts a refusal of a sealed send in `chat` that the server couldn't explain (D-0332):
-    /// whether the user is to be told now ([`REFUSALS_TO_TELL`] within [`REFUSAL_WINDOW_MS`],
-    /// at most once per [`TELL_AGAIN_MS`]); telling starts the count again.
+    /// whether the user is to be told now (three within a day, at most once a week); telling
+    /// starts the count again.
     pub fn note_sealed_refusal(&self, chat: &[u8; 16], now_ms: u64) -> Result<bool> {
         let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
         let row: Option<(i64, i64, i64)> = db(self

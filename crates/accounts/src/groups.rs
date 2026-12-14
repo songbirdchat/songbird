@@ -777,7 +777,7 @@ fn roster_devices(roster: &[u8]) -> Value {
     )
 }
 
-/// The device IDs of a registry roster (format 2, as [`roster_devices`] reads it): who a
+/// The device IDs of a registry roster (format 2, as the commit checks read it): who a
 /// group's sealed batch may reach (D-0332). An unreadable roster names nobody.
 #[must_use]
 pub fn roster_device_ids(roster: &[u8]) -> Vec<[u8; 16]> {
