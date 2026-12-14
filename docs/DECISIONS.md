@@ -200,6 +200,49 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0329 — Maps load the way MapLibre does, and stay on the device, encrypted
+
+- Date: 2026-12-12
+- Status: accepted by the agent (the owner asked for the open map optimizations, and for what
+  Signal and WhatsApp do)
+- Decided by: agent
+- Context: after D-0318 and D-0325, maps had five gaps. An area stayed blank until its tile
+  came. Past 512 tiles everything not on its way was dropped at once. Every launch fetched again.
+  iOS and Android asked the core for line widths on every frame. Tiles were asked for in row
+  order. For comparison:
+  - Signal sends a picture of the map, made on the sender's phone with Google Maps (Android) or
+    MapKit (iOS), plus a Google Maps link. Google or Apple sees the sender's picking session,
+    and there is no live location.
+  - WhatsApp shares live location end to end. Its map and places come from providers it
+    doesn't name ("Location Data Providers").
+  - Threema hosts its own MapLibre tiles and places. Telegram renders previews on its server.
+  - MapLibre (Native and GL JS) is the reference for loading tiles: it draws a tile's loaded
+    children or ancestors while the tile comes, keeps an LRU cache sized to the view across five
+    zooms, keeps a 50 MB SQLite disk cache evicted by last use, and loads the centre first.
+- Options considered:
+  - **Keeping tiles on disk:** none (every launch asks the server again, which tells it again
+    where the person looks); plain files in the cache directory (which tiles are there says
+    where the person looked, readable from a device backup or by anyone who opens the files);
+    a table in the account's `SQLCipher` store (chosen: encrypted with everything else, gone
+    with the account).
+  - **What shows while a tile comes:** nothing (the blank square); a lower-zoom tile scaled up,
+    or the tile's four children when zooming out (chosen, as MapLibre).
+- Decision:
+  1. **On the device** (`app-core` store schema 16, `map_tiles`): each fetched tile as the server
+     sent it (gzip, or nothing for open sea), with when it was fetched and last used. At most
+     48 MiB; past that, the least recently used go first, down to 36 MiB. A tile fetched more
+     than 30 days ago is fetched again, so a rebuilt archive reaches the device. The core reads a
+     2×2 block from the store first and asks the server only for what's missing. A damaged
+     answer is not kept. The server is asked less often, so it learns less (D-0318's blocks).
+  2. **In the apps** (iOS, Android, desktop alike): up to 256 decoded tiles (384 on the
+     desktop), least recently drawn dropped first. A tile still on its way is drawn from its four
+     children when all are here, else from the nearest ancestor up to five zooms up, scaled and
+     clipped to the missing square. Stand-ins have no place names, so names never double. The
+     centre's tiles are asked for first. Line widths are asked once per zoom, not per frame.
+  3. On the desktop an ended live location keeps the person's avatar, faded, as the phones do.
+- Not done: cancelling a tile that leaves the view before it comes (MapLibre does). Tiles are
+  small and come as blocks, so it waits until it shows up in use.
+
 ## D-0328 — Android testers through Firebase App Distribution; FCM wakes Android by default
 
 - Date: 2026-12-12
@@ -246,6 +289,52 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   Lose the keystore and testers must uninstall before the next build installs: the owner keeps a
   copy in the password manager. Play testing later can enrol the same key as its upload key.
   Billing stays out (the Play Console account and Play Billing's sandbox need the owner first).
+
+## D-0327 — An iPhone put away goes offline, so its messages wake it; notices show who wrote
+
+- Date: 2026-12-12
+- Status: accepted by the agent (the owner reported the bug from two iPhones, and asked for the
+  sender's photo on notices "as WhatsApp does, groups too")
+- Decided by: agent
+- Context: with Songbird put away but the iPhone unlocked, a message raised nothing. iOS freezes
+  the app with its WebSocket still open. Delivery pushes only to a device with no session
+  (D-0036), and the server held the frozen one as live until the heartbeat closed it (60 s).
+  Meanwhile it wrote messages into a socket no one read, and woke nobody. When the heartbeat
+  closed it, nothing pushed either: those messages showed only once the app was next opened.
+  The sender saw no Delivered for the same reason. A locked phone was usually past those 60 s,
+  so pushes came, saying "Songbird / New message": the notification extension still can't
+  decrypt (D-0238, GAP-4).
+- Options considered:
+  - Push from delivery when a session ends with unacknowledged envelopes. Rejected: the mailbox
+    doesn't know which of them were `SILENT` (receipts, syncs, D-0095), so a dropped connection
+    would put a false "New message" on the phone, and it would still wait for the heartbeat.
+  - A shorter heartbeat. Rejected: it costs every phone radio wake-ups and still leaves a gap.
+  - **The app closes its connection as it's put away.** Chosen. The server sees it gone at once,
+    and the next message pushes.
+- Decision:
+  - `Core::go_offline()` (songbird-ffi `go_offline`) closes the delivery connection cleanly,
+    sending the last coalesced ACK first, so nothing is redelivered. It keeps the device, and
+    `reconnect()` (already called on coming to the front, and on a VoIP wake) opens it again.
+    Sends meanwhile fail as network failures and stay in the outbox, as offline.
+  - iOS: on going to the background, the app asks for a background task, waits 2 s for what's
+    in flight, and goes offline if still away. A call, or a live location being shared, keeps
+    the app running and so keeps its connection. Android is unchanged: its process isn't frozen
+    on leaving, and FCM covers Doze.
+  - **Who wrote, on the notice.** `Notice` gains `from`, `from_name` and `group`, filled only
+    when the notice shows its content. Hidden content, the app lock or a locked chat leave them
+    empty (THREAT_MODEL's notification row holds). A group's call names no member. iOS makes each
+    notice a communication notification: it donates an incoming `INSendMessageIntent` with the
+    sender as an `INPerson` and their photo. A group's notice also carries the group's name,
+    the group's photo, and this account among the recipients, so iOS draws the group's photo
+    with the sender's on its corner. The app adds the `usernotifications.communication`
+    entitlement and declares `INSendMessageIntent` in `NSUserActivityTypes`. A notice iOS
+    won't take this way shows as before.
+- Consequences: a message to a put-away iPhone now raises a push within the 2 s grace. The
+  push still says "Songbird / New message", and the sender still sees Delivered only once the
+  phone opens Songbird. Both need GAP-4: the notification extension fetching and decrypting the
+  message from a store shared with the app, under a lock across the two processes. With that,
+  pushed notices get the same photos. `the_app_lock_hides_who_and_what` and
+  `a_shown_notice_names_its_sender_for_the_photo_and_a_hidden_one_never_does` cover the rules.
 
 ## D-0326 — A linked device gets the phone's history; the desktop's other open items
 

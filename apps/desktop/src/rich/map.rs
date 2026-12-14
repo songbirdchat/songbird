@@ -90,6 +90,9 @@ enum Slot {
 #[derive(Default)]
 pub struct Tiles {
     slots: HashMap<Key, Slot>,
+    /// When each tile was last drawn (a counter), so the least recently used go first.
+    used: HashMap<Key, u64>,
+    clock: u64,
     /// Where the location sheet was last left, this session.
     pub(super) last: Option<(Geo, f64)>,
     /// This computer's last fix this session, with its accuracy in metres and when it came:
@@ -100,15 +103,13 @@ pub struct Tiles {
 impl Tiles {
     /// A tile's shapes if they are here; else asks for them (once) and answers `None` for now.
     fn shapes(&mut self, key: Key, cx: &mut Context<Store>) -> Option<Arc<Vec<MapShape>>> {
+        self.clock += 1;
+        self.used.insert(key, self.clock);
         match self.slots.get(&key) {
             Some(Slot::Ready(shapes)) => return Some(Arc::clone(shapes)),
             Some(Slot::Loading | Slot::Unknown) => return None,
             Some(Slot::Failed(at)) if at.elapsed() < RETRY => return None,
             Some(Slot::Failed(_)) | None => {}
-        }
-        // Past 512 tiles, all but those on their way are dropped.
-        if self.slots.len() > 512 {
-            self.slots.retain(|_, slot| matches!(slot, Slot::Loading));
         }
         self.slots.insert(key, Slot::Loading);
         let core = core(cx);
@@ -123,6 +124,7 @@ impl Tiles {
             let failed = matches!(slot, Slot::Failed(_));
             let _gone = this.update(cx, |s, cx| {
                 s.tiles.slots.insert(key, slot);
+                s.tiles.trim();
                 redraw(cx);
             });
             // A failed tile is asked again once the wait is over: draw again then, so a map
@@ -134,6 +136,84 @@ impl Tiles {
         })
         .detach();
         None
+    }
+
+    /// Past [`KEEP_TILES`], forgets the least recently drawn down to three quarters of it (not
+    /// those on their way).
+    fn trim(&mut self) {
+        if self.slots.len() <= KEEP_TILES {
+            return;
+        }
+        let mut old: Vec<(u64, Key)> = self
+            .slots
+            .iter()
+            .filter(|(_, slot)| !matches!(slot, Slot::Loading))
+            .map(|(k, _)| (self.used.get(k).copied().unwrap_or(0), *k))
+            .collect();
+        old.sort_unstable();
+        let over = self.slots.len() - KEEP_TILES * 3 / 4;
+        for (_, key) in old.into_iter().take(over) {
+            self.slots.remove(&key);
+            self.used.remove(&key);
+        }
+    }
+
+    /// A tile's shapes if they are here, without asking for them.
+    fn ready(&mut self, key: Key) -> Option<Arc<Vec<MapShape>>> {
+        if let Some(Slot::Ready(shapes)) = self.slots.get(&key) {
+            self.clock += 1;
+            self.used.insert(key, self.clock);
+            return Some(Arc::clone(shapes));
+        }
+        None
+    }
+
+    /// What stands in for a tile still on its way (as `MapLibre` does): its four children when
+    /// all are here (zooming out), else the nearest ancestor here, up to five zooms up (zooming
+    /// in), drawn only over the missing tile.
+    fn stand_ins(&mut self, (z, x, y): Key) -> Vec<SceneTile> {
+        let children: Vec<SceneTile> = (0..4u32)
+            .filter_map(|i| {
+                let k = (z + 1, x * 2 + (i & 1), y * 2 + (i >> 1));
+                self.ready(k).map(|shapes| SceneTile::of(k, shapes, None))
+            })
+            .collect();
+        if children.len() == 4 {
+            return children;
+        }
+        for up in 1..=z.min(5) {
+            let k = (z - up, x >> up, y >> up);
+            if let Some(shapes) = self.ready(k) {
+                return vec![SceneTile::of(k, shapes, Some((x, y)))];
+            }
+        }
+        Vec::new()
+    }
+}
+
+/// Decoded tiles kept at most: a window's tiles at a few zooms (`MapLibre` keeps five), so
+/// panning back and zooming out draw at once; the core keeps more on disk.
+const KEEP_TILES: usize = 384;
+
+/// A tile in a scene: the scene's zoom, or a stand-in's above or below it.
+struct SceneTile {
+    z: f64,
+    x: f64,
+    y: f64,
+    shapes: Arc<Vec<MapShape>>,
+    /// For an ancestor standing in: the scene-zoom tile it's drawn over, and only there.
+    over: Option<(f64, f64)>,
+}
+
+impl SceneTile {
+    fn of((z, x, y): Key, shapes: Arc<Vec<MapShape>>, over: Option<(u32, u32)>) -> Self {
+        Self {
+            z: f64::from(z),
+            x: f64::from(x),
+            y: f64::from(y),
+            shapes,
+            over: over.map(|(x, y)| (f64::from(x), f64::from(y))),
+        }
     }
 }
 
@@ -149,7 +229,7 @@ struct Scene {
     iz: f64,
     cx: f64,
     cy: f64,
-    tiles: Vec<(f64, f64, Arc<Vec<MapShape>>)>,
+    tiles: Vec<SceneTile>,
 }
 
 /// What a map at `center` and `zoom`, `w` by `h` points, draws now: the tiles at the integer
@@ -171,20 +251,35 @@ fn scene(center: Geo, zoom: f64, w: f64, h: f64, dark: bool, muted: bool, cx: &m
     let mut tiles = Vec::new();
     if w >= 1. && h >= 1. && x0 <= x1 && y0 <= y1 && (x1 - x0) * (y1 - y0) < 64. {
         let store = store(cx);
+        // The centre's tiles are asked for first (`MapLibre`'s order).
+        let mut keys = Vec::new();
+        let mut ty = y0;
+        while ty <= y1 {
+            let mut tx = x0;
+            while tx <= x1 {
+                keys.push((tx, ty));
+                tx += 1.;
+            }
+            ty += 1.;
+        }
+        keys.sort_by(|a, b| {
+            let d = |(tx, ty): &(f64, f64)| (tx + 0.5 - x).powi(2) + (ty + 0.5 - y).powi(2);
+            d(a).total_cmp(&d(b))
+        });
+        let mut standing = Vec::new();
         store.update(cx, |s, cx| {
-            let mut ty = y0;
-            while ty <= y1 {
-                let mut tx = x0;
-                while tx <= x1 {
-                    let key = (iz as u8, tx as u32, ty as u32);
-                    if let Some(shapes) = s.tiles.shapes(key, cx) {
-                        tiles.push((tx, ty, shapes));
-                    }
-                    tx += 1.;
+            for (tx, ty) in keys {
+                let key = (iz as u8, tx as u32, ty as u32);
+                if let Some(shapes) = s.tiles.shapes(key, cx) {
+                    tiles.push(SceneTile::of(key, shapes, None));
+                } else {
+                    standing.extend(s.tiles.stand_ins(key));
                 }
-                ty += 1.;
             }
         });
+        // Stand-ins first, so the real tiles' names are placed over theirs.
+        standing.append(&mut tiles);
+        tiles = standing;
     }
     Scene {
         dark,
@@ -298,6 +393,88 @@ impl Scene {
         if self.muted { grey(colour) } else { colour }
     }
 
+    /// One tile's fills (`pass` 0) or lines and names (`pass` 1).
+    #[allow(clippy::cast_possible_truncation, reason = "points on a screen")]
+    fn paint_tile(
+        &self,
+        tile: &SceneTile,
+        pass: u8,
+        (left, top, w, h): (f64, f64, f64, f64),
+        labels: &mut Vec<(u32, usize, String, f64, f64)>,
+        window: &mut Window,
+    ) {
+        // A stand-in from another zoom is `f` scene tiles across.
+        let f = 2_f64.powf(self.iz - tile.z);
+        let span = self.scale * f;
+        let ox = (tile.x * f - self.cx) * self.scale + w / 2.;
+        let oy = (tile.y * f - self.cy) * self.scale + h / 2.;
+        // A stand-in's names would sit where the real tile's go: left out.
+        let stand_in = (tile.z - self.iz).abs() > 0.5;
+        for shape in tile.shapes.iter() {
+            if shape.class == MapClass::Place {
+                if pass == 1
+                    && !stand_in
+                    && let Some(text) = &shape.label
+                    && let Some((x, y)) = shape.parts.first().and_then(|p| p.first())
+                {
+                    let (px_, py_) = (ox + f64::from(*x) * span, oy + f64::from(*y) * span);
+                    if px_ > -40. && px_ < w + 40. && py_ > 0. && py_ < h + 10. {
+                        labels.push((shape.rank, labels.len(), text.clone(), px_, py_));
+                    }
+                }
+                continue;
+            }
+            let filled = shape.class.filled();
+            if (pass == 0) != filled {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation, reason = "a zoom")]
+            let width = shape.class.width(self.zoom as f32).max(0.5);
+            let mut path = if filled {
+                PathBuilder::fill()
+            } else {
+                PathBuilder::stroke(px(width))
+            };
+            let mut any = false;
+            for part in &shape.parts {
+                if part.len() < 2 {
+                    continue;
+                }
+                // A part wholly off the map is not built.
+                let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) =
+                    (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+                for (x, y) in part {
+                    let (sx, sy) = (ox + f64::from(*x) * span, oy + f64::from(*y) * span);
+                    lo_x = lo_x.min(sx);
+                    hi_x = hi_x.max(sx);
+                    lo_y = lo_y.min(sy);
+                    hi_y = hi_y.max(sy);
+                }
+                if hi_x < -4. || lo_x > w + 4. || hi_y < -4. || lo_y > h + 4. {
+                    continue;
+                }
+                for (i, (x, y)) in part.iter().enumerate() {
+                    let at = point(
+                        px((left + ox + f64::from(*x) * span) as f32),
+                        px((top + oy + f64::from(*y) * span) as f32),
+                    );
+                    if i == 0 {
+                        path.move_to(at);
+                    } else {
+                        path.line_to(at);
+                    }
+                }
+                if filled {
+                    path.close();
+                }
+                any = true;
+            }
+            if any && let Ok(path) = path.build() {
+                window.paint_path(path, self.ink(shape.class));
+            }
+        }
+    }
+
     /// Fills first, then lines with their class's width, then place names: the most important
     /// first, none within 90 by 22 points of one already placed.
     #[allow(clippy::cast_possible_truncation, reason = "points on a screen")]
@@ -307,78 +484,23 @@ impl Scene {
         window.paint_quad(fill(bounds, ground));
         let (w, h) = (f64::from(bounds.size.width), f64::from(bounds.size.height));
         let (left, top) = (f64::from(bounds.origin.x), f64::from(bounds.origin.y));
-        let mut labels: Vec<(u32, usize, &str, f64, f64)> = Vec::new();
-        for pass in 0..2 {
-            for (tx, ty, shapes) in &self.tiles {
-                let ox = (tx - self.cx) * self.scale + w / 2.;
-                let oy = (ty - self.cy) * self.scale + h / 2.;
-                for shape in shapes.iter() {
-                    if shape.class == MapClass::Place {
-                        if pass == 1
-                            && let Some(text) = &shape.label
-                            && let Some((x, y)) = shape.parts.first().and_then(|p| p.first())
-                        {
-                            let (px_, py_) = (
-                                ox + f64::from(*x) * self.scale,
-                                oy + f64::from(*y) * self.scale,
-                            );
-                            if px_ > -40. && px_ < w + 40. && py_ > 0. && py_ < h + 10. {
-                                labels.push((shape.rank, labels.len(), text, px_, py_));
-                            }
-                        }
-                        continue;
+        let mut labels: Vec<(u32, usize, String, f64, f64)> = Vec::new();
+        for pass in 0..2u8 {
+            for tile in &self.tiles {
+                let mut draw = |window: &mut Window| {
+                    self.paint_tile(tile, pass, (left, top, w, h), &mut labels, window);
+                };
+                match tile.over {
+                    Some((x, y)) => {
+                        let at = point(
+                            px((left + (x - self.cx) * self.scale + w / 2.) as f32),
+                            px((top + (y - self.cy) * self.scale + h / 2.) as f32),
+                        );
+                        let side = px(self.scale as f32);
+                        let bounds = Bounds::new(at, gpui_kit::size(side, side));
+                        window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), draw);
                     }
-                    let filled = shape.class.filled();
-                    if (pass == 0) != filled {
-                        continue;
-                    }
-                    #[allow(clippy::cast_possible_truncation, reason = "a zoom")]
-                    let width = shape.class.width(self.zoom as f32).max(0.5);
-                    let mut path = if filled {
-                        PathBuilder::fill()
-                    } else {
-                        PathBuilder::stroke(px(width))
-                    };
-                    let mut any = false;
-                    for part in &shape.parts {
-                        if part.len() < 2 {
-                            continue;
-                        }
-                        // A part wholly off the map is not built.
-                        let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) =
-                            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-                        for (x, y) in part {
-                            let (sx, sy) = (
-                                ox + f64::from(*x) * self.scale,
-                                oy + f64::from(*y) * self.scale,
-                            );
-                            lo_x = lo_x.min(sx);
-                            hi_x = hi_x.max(sx);
-                            lo_y = lo_y.min(sy);
-                            hi_y = hi_y.max(sy);
-                        }
-                        if hi_x < -4. || lo_x > w + 4. || hi_y < -4. || lo_y > h + 4. {
-                            continue;
-                        }
-                        for (i, (x, y)) in part.iter().enumerate() {
-                            let at = point(
-                                px((left + ox + f64::from(*x) * self.scale) as f32),
-                                px((top + oy + f64::from(*y) * self.scale) as f32),
-                            );
-                            if i == 0 {
-                                path.move_to(at);
-                            } else {
-                                path.line_to(at);
-                            }
-                        }
-                        if filled {
-                            path.close();
-                        }
-                        any = true;
-                    }
-                    if any && let Ok(path) = path.build() {
-                        window.paint_path(path, self.ink(shape.class));
-                    }
+                    None => draw(window),
                 }
             }
         }
@@ -393,7 +515,7 @@ impl Scene {
                 continue;
             }
             placed.push((x, y));
-            let text: SharedString = text.to_owned().into();
+            let text: SharedString = text.into();
             let run = TextRun {
                 len: text.len(),
                 font: font.clone(),
