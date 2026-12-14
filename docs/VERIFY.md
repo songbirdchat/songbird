@@ -102,6 +102,10 @@ Two iPhones, plus the Android emulator or an Android phone.
       it on, and the test environment has it on (`deploy/dev-vps/setup.sh`). Still to do: two
       phones showing `songbird_api_sealed_sends_total` rising, and Prompt 12's ProVerif model of
       sender anonymity.
+- [ ] Sealed group sends (D-0331): the A2 gate passes with them, the healing included, and so
+      does the FFI suite with `two_cores`. On 2026-12-14 an iOS simulator and an Android emulator
+      wrote to each other in a group on the test server, both ways with the right authors
+      (`songbird_api_sealed_group_sends_total` 4, refused 0). Still to do: two phones.
 
 **Prompts 13 and 14**
 

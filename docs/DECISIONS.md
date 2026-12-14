@@ -200,6 +200,80 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0331 — Group members write sealed: a group access key per MLS epoch
+
+- Date: 2026-12-14
+- Status: built and tested by the agent at the owner's request ("ok do that for groups too",
+  2026-12-14; "I don't want to fall behind Signal in security and speed"). Switching it on in
+  the test environment rides on `[api.profiles] sealed_sender` (D-0330). Prompt 12's ProVerif
+  model of sender anonymity is still owed and now covers groups too.
+- Decided by: agent, under the owner's bar (no worse than Signal)
+- Context:
+  - After D-0330 every group message, call signal and title still went over the device's signed
+    connection: the server saw which member wrote to which group, and when.
+  - The send path authorized a group message by its device's place in the roster (D-0067), the
+    one thing a sealed send hides.
+  - The server already knows each group's roster (it orders commits, D-0066); it cannot read
+    any MLS secret.
+- Options considered:
+  - **Signal's group send endorsements** (zkgroup): the server issues each member a credential
+    per recipient, renewed about daily; a send proves possession of a combined endorsement for
+    its recipients in zero knowledge. Built for a server that does not know group membership.
+    Rejected for ours: it costs a zero-knowledge verification per send (hundreds of
+    microseconds of curve arithmetic) and new cryptography, and a removed member keeps sending
+    until the credential expires (up to a day).
+  - **Anonymous tokens** (`crates/tokens`, RFC 9497 POPRF): a batch per member per group,
+    one spent per send, nullifiers stored. Keeps a per-member rate limit, but adds issuance,
+    a nullifier write per send and the same removal window as tokens left unspent.
+  - **A key per MLS epoch.** Chosen.
+- Decision:
+  1. **The key.** Every member derives the group access key, 16 bytes, from MLS's exporter
+     (`songbird group access v1`, the group ID as context) at the group's epoch. Only that
+     epoch's members can; a removed member never gets the next one.
+  2. **The server keeps its SHA-256, per epoch** (`grp.access`). The member that makes an
+     epoch sends it: `POST /v1/groups`, `/commit` and `/join` take body version 2, ending with
+     the hash, written in the commit's own transaction. A commit without one (version 1, older
+     apps) leaves the new epoch without a key; the previous epoch's never carries over.
+  3. **A sealed group send** is `PUT /v1/messages/sealed` with the group's flag, the shared MLS
+     body, and the key in `unidentified-access-key`, on an unlinked connection (D-0330). The api
+     refuses it with one answer (401) unless the message's epoch is the group's and the key's
+     hash matches in constant time; then a budget per group, besides the per-range one. The send
+     path requires the epoch again (it may have moved since) and refuses channels (their rate
+     class needs the poster), then fans out to every member device.
+  4. **Roles stay with the recipients.** A key proves membership, not a role. In a group where
+     only admins send, recipients already drop a member's message (D-0070), as Signal's apps do,
+     so those sends go sealed too. Channels stay identified.
+  5. **The sender's own device gets the message too**: the server cannot tell which device sent
+     it, and leaving it out would name it. OpenMLS hands it back as its own message, dropped.
+     One extra envelope per send.
+  6. **Fallback**: no key at that epoch, a stale epoch, a channel, sealed sender off, or any
+     refusal sends it identified with the same idempotency key (nothing was stored).
+  7. **Self-healing.** A member whose sealed send was refused asks `POST /v1/groups/access`
+     (members only) for the epoch and stored hash, once per epoch. At its own epoch, a missing
+     or different hash is replaced by an empty commit carrying the right one. This also gives
+     groups made before this decision their first key.
+- Against Signal:
+  - Ahead: a removed member is cut off at the removal's epoch, not after a day; the check is
+    one SHA-256 and a comparison; one ciphertext per group send, not one per recipient.
+  - Even: the server learns "a member of this group wrote", not which; no per-sender limit on
+    sealed sends; admin-only groups seal, recipients enforce the role.
+  - Different: a member can store a wrong hash, which Signal's server-issued credentials rule
+    out. Its effect is one epoch of identified sends until the next refused member commits the
+    right one; the committer is named to every member by MLS and can be removed.
+  - Channels stay identified (Signal has none).
+- Evidence (macOS, `rustc 1.99.1`, compose stack):
+  - `crates/send`: `sealed_group_messages_need_the_current_epoch_and_reach_every_member`
+    (every member, the sender's device too; the previous epoch refused; admin-only accepted;
+    a channel refused; nothing refused stored).
+  - `services/api`: the report verdict for a sealed group stamp (unattested, group).
+  - `tests/e2e` A2: `group_members_write_sealed_and_a_wrong_key_hash_heals` (sealed both ways
+    with the right authors; no copy of one's own message; a poisoned hash refused, the message
+    sent identified, an empty commit with the right hash, sealed again); the whole gate (33),
+    `gate_p05` (14) and `send_api` (9) pass, three runs in a row.
+- Consequences:
+  - THREAT_MODEL §3.14 and §6, PROTOCOL §4.8, §6.2, §6.3, §6.5 and §6.8.
+  - The P12 ProVerif model covers both sealed lanes.
+
 ## D-0330 — Contacts write sealed: chat messages, receipts and call signals, on unlinked connections
 
 - Date: 2026-12-14

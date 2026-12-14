@@ -252,6 +252,23 @@ pub fn avatar_name(id: &[u8; 32]) -> String {
     s
 }
 
+/// The version of `POST /v1/groups`, `/commit` and `/join` bodies that end with the new epoch's
+/// group access key hash (D-0331).
+const VERSION_ACCESS: u8 = 2;
+
+/// A version 2 body as its version 1 body and the group access key hash it ends with; any other
+/// body as it is, with none. A commit is rare and small next to its bundle: the copy is fine.
+fn with_access(body: Bytes) -> Option<(Bytes, Option<[u8; 32]>)> {
+    if body.first() != Some(&VERSION_ACCESS) {
+        return Some((body, None));
+    }
+    let (head, access) = body.split_last_chunk::<32>()?;
+    let mut v1 = Vec::with_capacity(head.len());
+    v1.push(VERSION);
+    v1.extend_from_slice(head.get(1..)?);
+    Some((Bytes::from(v1), Some(*access)))
+}
+
 pub(crate) fn split(body: &[u8]) -> Option<([u8; 16], &[u8])> {
     let (&v, rest) = body.split_first()?;
     if v != VERSION || rest.len() < 16 {
@@ -283,6 +300,9 @@ impl Groups {
         device: DeviceId,
         body: Bytes,
     ) -> Outcome {
+        let Some((body, access)) = with_access(body) else {
+            return Outcome::Malformed("request");
+        };
         let Some((group, rest)) = split(&body) else {
             return Outcome::Malformed("request");
         };
@@ -302,7 +322,10 @@ impl Groups {
             Ok(Err(e)) => return Outcome::Malformed(reason(&e)),
             Err(_) => return Outcome::Unavailable,
         };
-        match registry.create_group(&group, &state, &roster).await {
+        match registry
+            .create_group_with(&group, &state, &roster, access.as_ref())
+            .await
+        {
             Ok(()) => Outcome::Done,
             Err(RegistryError::Exists) => Outcome::Conflict("exists"),
             Err(_) => Outcome::Unavailable,
@@ -318,10 +341,13 @@ impl Groups {
         body: Bytes,
         proofs: AddProofs,
     ) -> Outcome {
+        let Some((body, access)) = with_access(body) else {
+            return Outcome::Malformed("request");
+        };
         let Some((group, bundle)) = split(&body) else {
             return Outcome::Malformed("request");
         };
-        self.store_commit(registry, m, device, group, bundle, None, proofs)
+        self.store_commit(registry, m, device, group, bundle, None, access, proofs)
             .await
     }
 
@@ -415,6 +441,7 @@ impl Groups {
         group: [u8; 16],
         bundle: &[u8],
         link: Option<([u8; 16], bool)>,
+        access: Option<[u8; 32]>,
         proofs: AddProofs,
     ) -> Outcome {
         let Ok(parts) = Bundle::parse(bundle, self.limits.max_bundle) else {
@@ -509,6 +536,7 @@ impl Groups {
                     link: link.as_ref().map(|(h, _)| h),
                     joined: &joined,
                     prune: &dead,
+                    access: access.as_ref(),
                 },
             )
             .await
@@ -594,6 +622,44 @@ impl Groups {
     }
 
     /// `POST /v1/groups/state`.
+    /// `POST /v1/groups/access`: `version | group [16]` → `epoch u64 | n u8 | hash [32 × n]`,
+    /// the group's epoch and the stored hash of its group access key (D-0331), to members only
+    /// (404 to anyone else, as for an unknown group). A member whose sealed send was refused
+    /// checks it against the key it derives: a different hash at its own epoch means a committer
+    /// stored a wrong one, and the member commits again to replace it.
+    pub(crate) async fn access(
+        &self,
+        registry: &songbird_accounts::Registry,
+        m: &Messages,
+        device: DeviceId,
+        body: Bytes,
+    ) -> Outcome {
+        let Some((group, rest)) = split(&body) else {
+            return Outcome::Malformed("request");
+        };
+        if !rest.is_empty() {
+            return Outcome::Malformed("request");
+        }
+        let (epoch, roster, hash) = match registry.group_access(&group).await {
+            Ok(Some(v)) => v,
+            Ok(None) => return Outcome::NotFound,
+            Err(_) => return Outcome::Unavailable,
+        };
+        if !Self::may_read(m, &roster, &device) {
+            return Outcome::NotFound;
+        }
+        let mut out = Vec::with_capacity(41);
+        out.extend_from_slice(&epoch.to_be_bytes());
+        match hash {
+            Some(h) => {
+                out.push(1);
+                out.extend_from_slice(&h);
+            }
+            None => out.push(0),
+        }
+        Outcome::Blob(Bytes::from(out))
+    }
+
     pub(crate) async fn state(
         &self,
         registry: &songbird_accounts::Registry,
@@ -1368,6 +1434,9 @@ impl Groups {
         body: Bytes,
         proofs: AddProofs,
     ) -> Outcome {
+        let Some((body, access)) = with_access(body) else {
+            return Outcome::Malformed("request");
+        };
         let Some((handle, rest)) = split(&body) else {
             return Outcome::Malformed("request");
         };
@@ -1388,6 +1457,7 @@ impl Groups {
             o.group,
             bundle,
             Some((handle, o.usable)),
+            access,
             proofs,
         )
         .await

@@ -794,9 +794,20 @@ whenever it is on, D-0330):
   - The device-list check applies as for any send.
   - Throttles: per IP range and per recipient account.
   - The server learns who receives, never who sent.
-- **What the apps send sealed** (D-0330): every 1:1 send to another account whose profile key
-  they hold (messages, receipts and other silent notes, call signals). Sends to their own
-  devices, message requests and group messages go identified.
+- **Sealed group send** (D-0331): the same endpoint with a `Send` carrying `GROUP` and a shared
+  MLS application message; the header holds the **group access key** of the message's epoch,
+  not a combination of recipients' keys (MLS exporter, label `songbird group access v1`, the
+  group ID as context, 16 bytes).
+  - The server compares its SHA-256 in constant time with the hash stored for the group's epoch
+  (§6.3); a different epoch, an epoch without a hash, an unknown group or another key all get
+  401.
+  - Then the per-range throttle and one per group. The send path requires the epoch to still be
+  the group's and refuses channels (`NotAllowed`); it fans out to every member device, the
+  sender's own included (its app drops it). Roles are the recipients' to enforce (§6.6).
+- **What the apps send sealed** (D-0330, D-0331): every 1:1 send to another account whose
+  profile key they hold (messages, receipts and other silent notes, call signals), and every
+  group message, title and call signal except a channel's. Sends to their own devices and
+  message requests go identified.
   - Each sealed send goes on an **unlinked** connection: new, never reused, TLS resumption off
     (through the proxy, in both sessions). Presence batches (`PUT /v1/ephemeral/sealed`) go the
     same way.
@@ -1433,6 +1444,9 @@ channels follow in M2–M4.
 `version u8 (1) | group [16] | info_len u32 | GroupInfo | tree_len u32 | ratchet tree`, both parts
 `MLSMessage`/TLS as OpenMLS exports them, at most 4 MiB in all.
 
+- **Version 2** (D-0331) is the same body followed by `access_hash [32]`: SHA-256 of the group
+  access key at epoch 0 (§4.8), which sealed group sends present. Version 1 leaves the epoch
+  without one.
 - The group is at epoch 0, uses `0x004F`, and its only leaf is the requesting device, which
   signed the `GroupInfo`. Its context carries the extensions of §6.6 and `external_senders`
   naming the delivery service, exactly (§6.11).
@@ -1464,6 +1478,16 @@ The server validates the commit fully (RFC 9420, OpenMLS `PublicGroup`), then ch
 6. the group stays within 1,024 leaves;
 7. the Welcome holds exactly one secret per added KeyPackage, and nothing else;
 8. the `GroupInfo` is the new epoch's, signed by the committer's leaf.
+
+**Version 2** (D-0331): `version u8 (2) | group [16] | bundle | access_hash [32]`, the hash of
+the new epoch's group access key (§4.8), stored with the new state. `/v1/groups/join` (§6.8)
+takes version 2 the same way. A commit in version 1 leaves the new epoch without a hash, so
+sealed group sends at it are refused (401) and go identified.
+
+**`POST /v1/groups/access`** (D-0331): `version u8 (1) | group [16]` →
+`epoch u64 | n u8 | access_hash [32 × n]`, to a device that may read the group (else 404). A
+member whose sealed send was refused checks the hash at its own epoch, and replaces a missing or
+wrong one with an empty commit. Budget: the group reads'.
 
 The new state is written only if the group is still at the commit's epoch, in the same
 transaction as its fan-out. So of several concurrent commits from one epoch exactly one wins.
@@ -1536,9 +1560,13 @@ Delivery nodes cache rosters for at most a second, or less when a message names 
 A removed device can therefore still post at its last epoch for up to a second on a node that
 has not refreshed. Members who processed the removal know it was removed.
 
-The flag `0x01` (the MLS commit in a `Send`, D-0026) is retired: the decoder refuses it, and
-the sealed endpoint refuses `GROUP` (a sealed send hides the device membership is checked
-against). The mailboxes still hold their unused epoch table; it goes with their next storage
+A sealed group message (§4.8, D-0331) has no sending device: the group access key of its
+epoch is the authorization instead. It must be at the roster's epoch (not the one before: a
+member removed since holds that key), the group must not be a channel (`NotAllowed`), and every
+member device receives it, the sender's own included.
+
+The flag `0x01` (the MLS commit in a `Send`, D-0026) is retired: the decoder refuses it. The
+mailboxes still hold their unused epoch table; it goes with their next storage
 format change.
 
 ### 6.6 Roles and permissions (M2, D-0070)

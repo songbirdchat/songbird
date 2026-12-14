@@ -70,6 +70,11 @@ struct TestNet {
     offline_uploads: std::sync::atomic::AtomicBool,
     /// Fails group sends before they leave (no connection) while set.
     offline_groups: std::sync::atomic::AtomicBool,
+    /// Group messages that went sealed, and those the server refused sealed (D-0331).
+    sealed_groups: std::sync::atomic::AtomicUsize,
+    unsealed_groups: std::sync::atomic::AtomicUsize,
+    /// The next group commit stores a wrong access key hash.
+    poison_access: std::sync::atomic::AtomicBool,
     /// Sends group messages but loses the server's answer (a connection that died after the
     /// send) while set.
     lose_group_answers: std::sync::atomic::AtomicBool,
@@ -102,6 +107,17 @@ impl Net for TestNet {
                 .load(std::sync::atomic::Ordering::SeqCst)
         {
             return Err(songbird_app_core::Error::Network);
+        }
+        // A committer storing a wrong group access key hash (D-0331).
+        let mut body = body;
+        if path == "/v1/groups/commit"
+            && body.first() == Some(&2)
+            && self
+                .poison_access
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            && let Some(last) = body.last_mut()
+        {
+            *last ^= 1;
         }
         let has_body = !body.is_empty();
         let (authz, hash) = self
@@ -258,6 +274,58 @@ impl Net for TestNet {
                     .collect(),
             ),
         };
+        let answer = self.put_sealed(frame, access).await?;
+        match &answer {
+            Some(SendStatus::Accepted) => self.sealed.fetch_add(1, SeqCst),
+            None => self.unsealed.fetch_add(1, SeqCst),
+            Some(_) => 0,
+        };
+        Ok(answer)
+    }
+
+    async fn send_group_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        body: Vec<u8>,
+        mut access: [u8; 16],
+    ) -> songbird_app_core::Result<Option<SendStatus>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.offline_groups.load(SeqCst) {
+            return Err(songbird_app_core::Error::Network);
+        }
+        if self.stale_access.load(SeqCst) {
+            access[0] ^= 1;
+        }
+        let frame = songbird_proto::frame::SendFrame {
+            req_id: 0,
+            idempotency_key,
+            hints,
+            payload: songbird_proto::frame::SendPayload::Shared {
+                devices: Vec::new(),
+                body: Bytes::from(body),
+            },
+        };
+        let answer = self.put_sealed(frame, access).await?;
+        if self.lose_group_answers.load(SeqCst) {
+            return Err(songbird_app_core::Error::Network);
+        }
+        match &answer {
+            Some(SendStatus::Accepted) => self.sealed_groups.fetch_add(1, SeqCst),
+            None => self.unsealed_groups.fetch_add(1, SeqCst),
+            Some(_) => 0,
+        };
+        Ok(answer)
+    }
+}
+
+impl TestNet {
+    /// `PUT /v1/messages/sealed`, unsigned, with `access` in the header.
+    async fn put_sealed(
+        &self,
+        frame: songbird_proto::frame::SendFrame,
+        access: [u8; 16],
+    ) -> songbird_app_core::Result<Option<SendStatus>> {
         let body = songbird_proto::frame::ClientFrame::Send(frame).to_bytes();
         let (status, reply) = songbird_api::client::unsigned_body(
             self.addr,
@@ -275,11 +343,6 @@ impl Net for TestNet {
         ) {
             (200, Ok(songbird_proto::ServerFrame::SendResult { status, .. })) => Some(status),
             _ => None,
-        };
-        match &answer {
-            Some(SendStatus::Accepted) => self.sealed.fetch_add(1, SeqCst),
-            None => self.unsealed.fetch_add(1, SeqCst),
-            Some(_) => 0,
         };
         Ok(answer)
     }
@@ -341,6 +404,9 @@ async fn person(r: Registered, api: std::net::SocketAddr, ws: std::net::SocketAd
         fail_device_list: std::sync::atomic::AtomicBool::new(false),
         offline_uploads: std::sync::atomic::AtomicBool::new(false),
         offline_groups: std::sync::atomic::AtomicBool::new(false),
+        sealed_groups: std::sync::atomic::AtomicUsize::new(0),
+        unsealed_groups: std::sync::atomic::AtomicUsize::new(0),
+        poison_access: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
         stale_access: std::sync::atomic::AtomicBool::new(false),
         sealed: std::sync::atomic::AtomicUsize::new(0),
@@ -1819,13 +1885,101 @@ async fn pump_past_key(p: &mut Person) -> Received {
     }
 }
 
-async fn pump_app(p: &mut Person) -> Received {
+/// The next envelope's result past this device's own sealed group messages (D-0331), which it
+/// drops as `Nothing`.
+async fn pump_past_own(p: &mut Person) -> Received {
     loop {
         let r = pump(p).await;
-        if r != Received::System {
+        if r != Received::Nothing {
             return r;
         }
     }
+}
+
+async fn pump_app(p: &mut Person) -> Received {
+    loop {
+        let r = pump(p).await;
+        // `Nothing`: a sealed group message reaches its own sender's device too, which drops it
+        // (D-0331).
+        if r != Received::System && r != Received::Nothing {
+            return r;
+        }
+    }
+}
+
+/// Group members write sealed (D-0331): the server checks the epoch's group access key, never
+/// learns which member wrote, and members still see who did. A committer storing a wrong hash
+/// sends members identified for that epoch only: the next one to be refused checks the hash and
+/// commits again with the right one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn group_members_write_sealed_and_a_wrong_key_hash_heals() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some((app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    let server = || app.profiles.as_ref().unwrap().metrics.sealed_groups.get();
+    let gid = group_of_two(&mut alice, &mut bob).await;
+    // The title went as a group message already, sealed too.
+    let (a0, s0) = (alice.core.net().sealed_groups.load(SeqCst), server());
+    assert!(a0 >= 1, "the title went sealed");
+    assert_eq!(alice.core.net().unsealed_groups.load(SeqCst), 0);
+    let id = alice
+        .core
+        .send_group_text(&gid, "Sealed hello")
+        .await
+        .unwrap();
+    assert_eq!(alice.core.net().sealed_groups.load(SeqCst), a0 + 1);
+    assert_eq!(server(), s0 + 1);
+    let Received::Message(m) = pump_app(&mut bob).await else {
+        panic!("a group message")
+    };
+    assert_eq!(
+        (m.chat, m.author, m.id, m.text.as_str()),
+        (gid, alice.account, id, "Sealed hello")
+    );
+    // Alice's own device dropped its copy: one row, hers.
+    let id = bob.core.send_group_text(&gid, "Sealed back").await.unwrap();
+    let Received::Message(m) = pump_app(&mut alice).await else {
+        panic!("a group message")
+    };
+    assert_eq!((m.author, m.id), (bob.account, id));
+    let b0 = bob.core.net().sealed_groups.load(SeqCst);
+    assert!(b0 >= 1);
+    assert_eq!(
+        alice.core.store.messages(&gid, None, 50).unwrap().len(),
+        2,
+        "no copy of her own message"
+    );
+
+    // Alice commits a wrong hash (a link's commit): the new epoch's sealed sends are refused.
+    alice.core.net().poison_access.store(true, SeqCst);
+    alice.core.create_link(&gid, false).await.unwrap();
+    assert!(!alice.core.net().poison_access.load(SeqCst), "it went");
+    // Bob drops his own copy of "Sealed back", then takes the commit (no event of its own).
+    assert_eq!(pump(&mut bob).await, Received::Nothing);
+    let _ = pump(&mut bob).await;
+    let id = bob
+        .core
+        .send_group_text(&gid, "Refused sealed")
+        .await
+        .unwrap();
+    assert_eq!(bob.core.net().unsealed_groups.load(SeqCst), 1, "refused");
+    assert_eq!(bob.core.net().sealed_groups.load(SeqCst), b0);
+    // It went identified, and Bob replaced the hash with an empty commit.
+    let Received::Message(m) = pump_app(&mut alice).await else {
+        panic!("a group message")
+    };
+    assert_eq!((m.author, m.id), (bob.account, id));
+    // Sealed again.
+    let id = bob.core.send_group_text(&gid, "Healed").await.unwrap();
+    assert_eq!(bob.core.net().sealed_groups.load(SeqCst), b0 + 1);
+    loop {
+        if let Received::Message(m) = pump_app(&mut alice).await {
+            assert_eq!((m.author, m.id), (bob.account, id));
+            break;
+        }
+    }
+    assert_eq!(server(), s0 + 1 + u64::try_from(b0).unwrap() + 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2978,6 +3132,8 @@ async fn a_new_device_joins_its_accounts_groups() {
         .unwrap();
     assert_eq!(pump_app(&mut bob).await, Received::Joined { group: gid });
     let _ = pump_app(&mut bob).await; // the title
+    // Alice's own device drops its copy of the sealed title (D-0331).
+    assert_eq!(pump(&mut alice).await, Received::Nothing);
 
     // An old device of Alice's joins; Alice's phone hands it the key and the title.
     let (mut old, old_device) = link_device(&app, &mut alice, &[]).await;
@@ -3001,7 +3157,7 @@ async fn a_new_device_joins_its_accounts_groups() {
     let (mut phone, _) = link_device(&app, &mut alice, &[old_device]).await;
     phone.core.join_own_group(&gid).await.unwrap();
     assert!(phone.core.in_group(&gid).unwrap());
-    assert_eq!(pump(&mut alice).await, Received::System);
+    assert_eq!(pump_past_own(&mut alice).await, Received::System);
     let devices: Vec<[u8; 16]> = alice.core.group_devices(&gid).unwrap();
     assert_eq!(devices.len(), 3, "the old leaf is gone");
     assert!(!devices.contains(old_device.as_bytes()));
@@ -3125,6 +3281,9 @@ async fn linked(
         fail_device_list: std::sync::atomic::AtomicBool::new(false),
         offline_uploads: std::sync::atomic::AtomicBool::new(false),
         offline_groups: std::sync::atomic::AtomicBool::new(false),
+        sealed_groups: std::sync::atomic::AtomicUsize::new(0),
+        unsealed_groups: std::sync::atomic::AtomicUsize::new(0),
+        poison_access: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
         stale_access: std::sync::atomic::AtomicBool::new(false),
         sealed: std::sync::atomic::AtomicUsize::new(0),
