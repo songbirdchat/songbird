@@ -6,12 +6,12 @@ use std::collections::HashMap;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, Role, SharedString,
-    Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, FontWeight, Role,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{
-    ChatKind, CoreError, Member, MessageBody, MessageItem, ReceiptTimes, Status, preview,
+    ChatKind, CoreError, Member, MessageBody, MessageItem, ReceiptTimes, SentAs, Status, preview,
 };
 
 use super::rows::name;
@@ -257,13 +257,44 @@ impl Render for Forward {
 
 // ---------------------------------------------------------------- message info
 
-/// Message info: when this account's message was sent, and who it reached, read or played.
+/// Message info: when this account's message was sent, who it reached, read or played, and
+/// whether the server was told who sent it (D-0332).
 struct Info {
     message: MessageItem,
     group: bool,
     members: Vec<Member>,
     names: HashMap<[u8; 16], String>,
     receipts: Option<Vec<ReceiptTimes>>,
+    sent_as: SentAs,
+}
+
+/// Why a sent message went as it did, in words; `None` when there's nothing to say.
+fn sent_as_words(how: SentAs) -> Option<&'static str> {
+    Some(match how {
+        SentAs::Sealed => "Songbird's servers weren't told it came from you.",
+        SentAs::Request => {
+            "Message requests show the server who sent them, so they can be blocked and reported."
+        }
+        SentAs::Channel => "Channel posts show the server who posts them.",
+        SentAs::ServerOff => "This server doesn't take sealed messages.",
+        SentAs::Refused => "The server refused to take it sealed, so it went with your name.",
+        SentAs::GroupChanging => "It went while the group was changing.",
+        SentAs::Unknown | SentAs::Own | SentAs::Nudge => return None,
+    })
+}
+
+/// Why "Only send sealed" kept it from going; `None` when that isn't why.
+fn not_sealed_words(how: SentAs) -> Option<&'static str> {
+    Some(match how {
+        SentAs::Request => "Only send sealed is on, and message requests can't be sealed.",
+        SentAs::Channel => "Only send sealed is on, and channel posts can't be sealed.",
+        SentAs::ServerOff => {
+            "Only send sealed is on, and this server doesn't take sealed messages."
+        }
+        SentAs::Refused => "Only send sealed is on, and the server refused to take it sealed.",
+        SentAs::GroupChanging => "Only send sealed is on, and the group was changing.",
+        SentAs::Unknown | SentAs::Sealed | SentAs::Own | SentAs::Nudge => return None,
+    })
 }
 
 /// Opens Message info for `message`.
@@ -288,12 +319,21 @@ pub(super) fn info(
                 cx.notify();
             },
         );
+        run(
+            cx,
+            move |core| async move { core.sent_as(author, id).await },
+            |this: &mut Info, read: Result<SentAs, CoreError>, cx| {
+                this.sent_as = read.unwrap_or(SentAs::Unknown);
+                cx.notify();
+            },
+        );
         Info {
             message,
             group,
             members,
             names,
             receipts: None,
+            sent_as: SentAs::Unknown,
         }
     });
     overlay::sheet("Message info", view.into(), window, cx);
@@ -339,10 +379,14 @@ impl Render for Info {
             return body.child(div().px_4().pt_4().child(muted("Loading…", l)));
         };
         if m.status == Status::Failed {
+            let why = not_sealed_words(self.sent_as).map_or_else(
+                || "Press Retry under the message to try again".to_owned(),
+                |w| format!("{w} Press Retry under the message to try again."),
+            );
             return body.child(
                 div().pt_4().child(group(
                     [row("info-failed", "Not sent")
-                        .subtitle("Press Retry under the message to try again")
+                        .subtitle(why)
                         .into_any_element()],
                     16.,
                     l,
@@ -380,7 +424,7 @@ impl Render for Info {
                 l,
             ));
             rows.push(fact("info-sent", "Sent", sent, l));
-            return body.child(div().pt_4().child(group(rows, 16., l)));
+            return self.sender(body.child(div().pt_4().child(group(rows, 16., l))), l);
         }
         body = body.child(div().pt_4().child(group(
             [fact("info-sent", "Sent", sent.clone(), l)],
@@ -514,7 +558,32 @@ impl Render for Info {
                 .child(section_title("Not delivered yet", l))
                 .child(group(rows, 60., l));
         }
-        body
+        self.sender(body, l)
+    }
+}
+
+impl Info {
+    /// `body` and, when there's something to say, whether the server was told who sent it.
+    fn sender(&self, body: Div, l: crate::design::Look) -> Div {
+        let Some(why) = sent_as_words(self.sent_as) else {
+            return body;
+        };
+        let sealed = self.sent_as == SentAs::Sealed;
+        body.child(section_title("Privacy", l)).child(group(
+            [row(
+                "info-sender",
+                if sealed {
+                    "Sender hidden"
+                } else {
+                    "Sender shown to the server"
+                },
+            )
+            .tile(if sealed { Icon::Shield } else { Icon::Eye })
+            .subtitle(why)
+            .into_any_element()],
+            crate::design::rows::INSET_TILE,
+            l,
+        ))
     }
 }
 

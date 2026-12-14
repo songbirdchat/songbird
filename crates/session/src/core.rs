@@ -225,6 +225,9 @@ pub(crate) struct Shared {
     pub(crate) pack_install: Mutex<Option<Arc<songbird_app_core::packs::InstallProgress>>>,
     /// Bytes this device moved and hasn't kept in the store yet (`usage.rs`).
     pub(crate) traffic: Arc<crate::usage::Traffic>,
+    /// Bumped to end the sealed sends' burst connection (D-0332): when the delivery connection
+    /// comes back (the network changed or dropped) and when the app goes away.
+    pub(crate) bursts: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The core. The app starts one at launch (with PushKit and CallKit on iOS, from the
@@ -288,6 +291,7 @@ impl Core {
             transfer: Mutex::new(crate::backup::Transfer::default()),
             pack_install: Mutex::new(None),
             traffic: Arc::default(),
+            bursts: Arc::default(),
             views: Views::new(),
         });
         {
@@ -753,7 +757,9 @@ pub(crate) fn http_for(shared: &Shared, endpoint: &Endpoint) -> Result<Http, End
             endpoint.own_hosts(),
         )
     });
-    Ok(Http::new(shared.handle.clone(), tls, proxy).counting(Arc::clone(&shared.traffic)))
+    Ok(Http::new(shared.handle.clone(), tls, proxy)
+        .counting(Arc::clone(&shared.traffic))
+        .bursts_end_with(Arc::clone(&shared.bursts)))
 }
 
 /// Opens the account's session: the store on the actor's thread (created on `first`), the
@@ -864,6 +870,27 @@ pub(crate) async fn open_session(
             }
         });
     }
+    // "Only send sealed" (D-0332), followed as the settings change, here or by sync.
+    {
+        let actor = actor.clone();
+        let mut settings = shared.views.settings.changes();
+        shared.handle.spawn(async move {
+            let mut last = None;
+            while let Some(s) = settings.next().await {
+                if last == Some(s.sealed_only) {
+                    continue;
+                }
+                last = Some(s.sealed_only);
+                if actor
+                    .with(move |m| m.sealed_only = s.sealed_only)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+    }
     let records = Records::load(shared.handle.clone(), actor.clone(), net.clone()).await;
     if let Some(key) = storage_key {
         records.adopt_key(key);
@@ -912,6 +939,7 @@ pub(crate) async fn open_session(
         actor: actor.clone(),
         calls,
         events: shared.events.clone(),
+        bursts: Arc::clone(&shared.bursts),
         hooks: crate::services::Hooks {
             history_dir: shared.data_dir().to_path_buf(),
             views: Arc::clone(&shared.views),
@@ -1139,6 +1167,8 @@ struct CoreInbox {
     calls: Calls,
     events: broadcast::Sender<CoreEvent>,
     hooks: crate::services::Hooks,
+    /// [`Shared::bursts`].
+    bursts: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl CoreInbox {
@@ -1198,6 +1228,9 @@ impl Inbox for CoreInbox {
     fn connected(&self) -> BoxFuture<'static, ()> {
         let actor = self.actor.clone();
         let hooks = self.hooks.clone();
+        // Connected again, maybe on another network: a burst connection from before isn't
+        // reused (D-0332).
+        crate::http::end_bursts(&self.bursts);
         Box::pin(async move {
             hooks.connected();
             let _ = actor

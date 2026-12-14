@@ -378,8 +378,9 @@ the key directory (M3) and key transparency (M6).
 | **Sending sealed without being a contact** (spam, harassment) | S, E | Anyone | A sealed send needs every closed recipient account's access key (derived from the profile key, compared in constant time); accounts without one are unreachable sealed unless open; throttles per IP range and per recipient account | `profiles_certificates_and_sealed_sends` (wrong key, no key, no profile: 401; combined keys) |
 | **Impersonating a sender** inside a sealed message | S | Malicious client (a contact holding the access key) | The sealed layer names the sending account and device; the recipient takes that device's identity key from the sender's signed device list (checked against key transparency, D-0168), and the session refuses a prekey message from any other identity and a message its keys don't authenticate. No server certificate is involved (D-0330); the server's certificates (D-0054) stay for other clients and are optional | `contacts_write_sealed_and_a_stale_key_falls_back` (sealed messages arrive attributed to their real senders); `certificate_vector` for the optional certificates |
 | Learning who sent a sealed message | I | Server, insider | The sealed endpoint takes no device signature; the sender's IP range is used only for a keyed throttle record; the envelope is end-to-end encrypted. The apps send it on an **unlinked** connection: new, never reused, TLS resumption off, so neither a kept connection nor a session ticket ties it to the device's signed requests (D-0330) | `unlinked_requests_share_no_connection_and_resume_no_session`; `contacts_write_sealed_and_a_stale_key_falls_back`; D-0054 |
-| Sealed sender running before it is verified | E | Configuration error | Off by default (`[api.profiles] sealed_sender`); off answers 404 and the apps send identified | the e2e test (flag off); `a_sealed_answer_falls_back_only_when_the_server_takes_none` |
-| **The server forcing identified sends** (refusing sealed ones so the app falls back) | I | Malicious or compromised server | Residual (§6), accepted by the owner (D-0330): the apps fall back on any refusal but a rate limit, as Signal's do; a rate limit is waited out, never answered identified | `a_sealed_answer_falls_back_only_when_the_server_takes_none` |
+| Sealed sender running before it is verified | E | Configuration error | Off by default (`[api.profiles] sealed_sender`); off answers 404 and the apps send identified | the e2e test (flag off); `a_sealed_answer_says_why_it_went_no_further` |
+| **The server forcing identified sends** (refusing sealed ones so the app falls back) | I | Malicious or compromised server | Residual (§6), accepted by the owner (D-0330): the apps fall back on a 401 or 404, as Signal's do; a rate limit or server error is waited out, never answered identified. Since D-0332 each message records how it went (Message info), refusals the server contradicts itself on (the key still opens the contact's profile; the group's stored hash matches) leave a notice in the chat after three in a day, and "Only send sealed" refuses to fall back at all | `a_sealed_answer_says_why_it_went_no_further`; `typing_goes_sealed_and_a_sender_can_see_and_insist` |
+| **Typing naming its sender** (to a contact, or the member who writes next in a group) | I | Server, insider | Typing goes in the sealed batch (D-0332): a contact's under their access key; a group's (version 2) under the epoch's group access key, checked as for a sealed group message, delivered only to roster devices, 204 whatever happened | `typing_goes_sealed_and_a_sender_can_see_and_insist` (a wrong group key reaches nobody) |
 | **Sending sealed to a group without being a member** (D-0331) | S, E | Anyone; a removed member | A sealed group send needs the group access key of the message's epoch (MLS exporter), whose SHA-256 the server compares in constant time; the epoch must still be the group's, so a member removed since (who holds only older keys) is refused; one 401 for every failure; per-range and per-group throttles | `sealed_group_messages_need_the_current_epoch_and_reach_every_member`; `group_members_write_sealed_and_a_wrong_key_hash_heals` |
 | Learning which member sent a sealed group message | I | Server, insider | The key is the same for every member; no device is named; the message reaches every member device, the sender's own too (leaving it out would name it); unlinked connection as above. The server still learns the group, the epoch, the size and the timing (§6) | the same tests (every member device receives) |
 | **A member storing a wrong group access key hash** | D | Malicious member | Sealed group sends at that epoch are refused and go identified; the next member refused reads the hash (`/v1/groups/access`, members only) and replaces it with an empty commit; the committer is named to every member by MLS and can be removed. Signal's server-issued credentials do not have this; its effect is one epoch | `group_members_write_sealed_and_a_wrong_key_hash_heals` |
@@ -884,12 +885,20 @@ data than of any account, plus the policy row in §1.
   need that hidden use the proxy or Tor. The access key is shared with every contact who has the
   profile key, so revoking a contact means rotating the profile key. Spam from one contact is
   bounded by the per-recipient throttle, not by identity. The apps need no certificate key
-  (D-0330). A server that refuses sealed sends makes the apps send identified, and the user
-  isn't told. The owner accepted this risk, the IP and timing one and the carrier-NAT throttle
-  one on 2026-12-14 (D-0330).
-  Each sealed send costs a new TCP and TLS handshake, and its timing next to the device's own
-  connection can still link the two. A sealed send's per-range throttle can hold back messages
-  from many people behind one carrier NAT.
+  (D-0330). A server that refuses sealed sends makes the apps send identified. The owner accepted
+  this risk, the IP and timing one and the carrier-NAT throttle one on 2026-12-14 (D-0330).
+  Since D-0332 the user can see it: each message's Message info says whether it went sealed and
+  why not, refusals the server contradicts itself on leave a notice in the chat, and "Only send
+  sealed" refuses to send identified at all (requests, channel posts and nudges then can't be
+  sent). A 5xx is no longer a reason to send identified.
+  The timing of a sealed send next to the device's own connection can still link the two. Sends
+  of one burst (D-0332) share a connection, so they are tied to each other (not to the device's
+  signed requests) for at most 60 s; they already were, by address and time, except behind the
+  proxy or Tor, where nothing is reused. A sealed send's per-range throttle can hold back
+  messages from many people behind one carrier NAT.
+  Typing goes sealed too (D-0332). In a chat with no key, a channel or during this device's own
+  commit it goes identified, unless "Only send sealed". Nudges stay identified: the server knows
+  who nudges whom (D-0108).
   Sealed group sends (D-0331) carry the same three risks, and the server learns which group
   received a message and its epoch, as Signal's learns a group's recipient set. There is no
   per-member limit on them, only per range and per group: a member who floods is named to the

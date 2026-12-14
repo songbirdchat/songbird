@@ -98,7 +98,9 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
 import chat.songbird.app.core.Route
+import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Times
+import chat.songbird.app.you.SettingsIndex
 import chat.songbird.app.calls.callDirection
 import chat.songbird.app.calls.callLength
 import chat.songbird.core.CallDirection
@@ -624,6 +626,19 @@ fun SecurityNotice(line: SecurityLine, chat: ByteArray, onVerify: (() -> Unit)?)
         is SecurityLineKind.TimerChanged -> Quiet(Icon.Timer, timerWords(kind.secs, if (kind.mine) null else line.who.ifEmpty { AppModel.name(chat) }))
         SecurityLineKind.NudgeSent -> Quiet(Icon.Zap, "You sent a nudge")
         SecurityLineKind.NudgeReceived -> Quiet(Icon.Zap, "${AppModel.name(chat)} sent you a nudge")
+        // The server kept refusing to take messages here sealed (D-0332): Privacy has the switch.
+        SecurityLineKind.SealedRefused -> Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button) { SettingsIndex.push(SettingsPage.Privacy) }
+                .padding(horizontal = 24.dp, vertical = 8.dp).semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Glyph(Icon.Eye, 13.dp, t.warning)
+            Text(
+                "The server kept refusing to hide that messages here are from you, so they went with your name. Tap to change this.",
+                style = sbStyle(SBText.Caption), color = t.warning, textAlign = TextAlign.Center,
+            )
+        }
         else -> {
             val mismatch = kind is SecurityLineKind.KeyLogMismatch
             val text = when (kind) {

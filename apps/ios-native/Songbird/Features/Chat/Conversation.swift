@@ -926,6 +926,22 @@ struct SecurityNotice: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 8)
             .accessibilityElement(children: .combine)
+        } else if line.kind == .sealedRefused {
+            // The server kept refusing to take messages here sealed (D-0332): Privacy has the
+            // switch that stops them going with your name.
+            Button { SettingsIndex.push(.privacy) } label: {
+                HStack(spacing: 6) {
+                    Glyph(.eye, size: 13)
+                    Text("The server kept refusing to hide that messages here are from you, so they went with your name. Tap to change this.")
+                }
+                .sbFont(.caption)
+                .foregroundStyle(sb.warning)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens Privacy")
         } else if line.kind == .nudgeSent || line.kind == .nudgeReceived {
             HStack(spacing: 6) {
                 Glyph(.zap, size: 13)
@@ -963,7 +979,7 @@ struct SecurityNotice: View {
         switch line.kind {
         case .newDevices(let count): count == 1 ? "\(AppModel.shared.name(of: chat)) added a device. Tap to check." : "\(AppModel.shared.name(of: chat)) added \(count) devices. Tap to check."
         case .keyLogMismatch: "Songbird couldn't confirm this person's keys. Tap to learn more."
-        case .nudgeSent, .nudgeReceived, .timerChanged: ""
+        case .nudgeSent, .nudgeReceived, .timerChanged, .sealedRefused: ""
         }
     }
 

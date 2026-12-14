@@ -808,12 +808,34 @@ whenever it is on, D-0330):
   profile key they hold (messages, receipts and other silent notes, call signals), and every
   group message, title and call signal except a channel's. Sends to their own devices and
   message requests go identified.
-  - Each sealed send goes on an **unlinked** connection: new, never reused, TLS resumption off
-    (through the proxy, in both sessions). Presence batches (`PUT /v1/ephemeral/sealed`) go the
-    same way.
-  - 401 (a stale access key), 404 (off), any other refusal or an unreadable answer: the same
-    send goes identified, with the same idempotency key. 429: it stays in the outbox. No
-    answer: it stays in the outbox, and the retry tries sealed first again.
+  - Each sealed send goes on an **unlinked** connection: never shared with the device's own
+    requests, TLS resumption off (through the proxy, in both sessions). Sealed message sends and
+    typing reuse one such **burst** connection while they keep coming (D-0332): it closes after
+    8 s without one, at 60 s of age, when the app goes to the background and when the delivery
+    connection reconnects (a network change); only one is kept; through the proxy every send
+    gets its own. Presence batches never use it: each gets a new connection.
+  - 401 (a refused access key: stale, or the server lying), 404 (sealed sender off) or any
+    other 4xx: the same send goes identified, with the same idempotency key. A 5xx or an
+    unreadable answer: it stays in the outbox and goes sealed again (D-0332), never identified
+    for a moment's trouble. 429: it stays in the outbox. No answer: likewise, and the retry
+    tries sealed first again.
+  - **Each sent message records how it went** (D-0332), on this device only: sealed, or
+    identified because it was a message request, a channel post, sealed sender was off, the
+    server refused it, or this device's group commit was in flight. Message info shows it.
+  - **Refusals the server can't explain** (D-0332). After a 401 on a 1:1 send that then goes
+    identified anyway, the app fetches the contact's profile: if it still opens with the
+    profile key the access key came from, the server refused a key it holds. After a 401 or
+    `NotAllowed` on a group send, `POST /v1/groups/access`: the group at this device's epoch
+    with this device's hash is the same contradiction (a missing or wrong hash is replaced by a
+    commit, once per epoch). Three in one chat within a day leave a notice in that chat, at most
+    once a week. A sealed send that goes through starts the count again.
+  - **"Only send sealed"** (`s/sealed_only`, synced, off by default; D-0332): nothing to another
+    account goes identified. What can't go sealed fails with its reason (`NotSealed`): a
+    message request, a channel post, a refused or off server, a nudge; a group message waits
+    while this device's commit is in flight. Typing with no key isn't sent. Neither refusal
+    check runs (each is a signed request whose timing would tell the server whose sealed send it
+    refused), so a group's wrong hash is replaced only by the next commit of any member. Sends
+    to this account's own devices are unaffected.
 
 ### 4.9 Key transparency and security notifications
 
@@ -2462,7 +2484,17 @@ contact's devices:
 PUT /v1/ephemeral/sealed   (no device signature)
 Unidentified-Access-Key: hex(16)   the XOR of the access keys of every addressed account that is not open
 body: version u8 (1) | n u16 (1..=1024) | (device [16] | len u16 (1..=4096) | payload) * n   (at most 512 KiB)
+      version u8 (2) | group [16] | epoch u64 | n u16 | (device [16] | len u16 | payload) * n   (a group's batch)
 ```
+
+The same batch carries **typing** (D-0332): to a contact under their access key, version 1; to a
+group, version 2, under the group access key of `epoch` (§4.8). For a version 2 batch the server
+loads the group's epoch, roster and access key hash from the registry; the epoch must be the
+group's and the key's SHA-256 must equal the hash (constant time), else the batch is dropped
+with the same 204 and counted refused. Then a budget per group (counted per device addressed,
+the presence rate, under a keyed name), and only devices in the roster and the directory get
+it. A chat with no key, a channel, or a group with this device's commit in flight types
+identified over the WebSocket, unless "Only send sealed" (then not at all).
 
 - The server maps devices to accounts from its directory snapshot, recomputes the combined key
   and compares it in constant time: "contacts only" is enforced cryptographically, and a stranger

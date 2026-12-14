@@ -174,7 +174,10 @@ fn batch(
         return None;
     }
     Some((
-        SealedBatch { events },
+        SealedBatch {
+            group: None,
+            events,
+        },
         songbird_keys::sealed::combine(keys.iter()),
     ))
 }

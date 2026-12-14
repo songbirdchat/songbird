@@ -179,6 +179,16 @@ impl Conversation {
                 ink,
             )
             .into_any_element(),
+            // The server kept refusing to take messages here sealed (D-0332).
+            ChatNoticeKind::SealedRefused => notice_line(
+                ("notice", index),
+                Icon::Eye,
+                "The server kept refusing to hide that messages here are from you, so they went \
+                 with your name. Only send sealed, in Privacy, stops that."
+                    .to_owned(),
+                ink,
+            )
+            .into_any_element(),
             ChatNoticeKind::NudgeReceived => notice_line(
                 ("notice", index),
                 Icon::Zap,

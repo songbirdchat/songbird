@@ -15,6 +15,11 @@
 //!   nothing with the device's own: each goes on a connection of its own, closed after its
 //!   answer, with TLS session resumption off (a resumed session's ticket would tie it to the
 //!   connection that got the ticket). The server still sees the IP address and the time.
+//! - **A burst** ([`Request::burst`]: sealed message sends, D-0332) is unlinked too, but sends
+//!   that follow each other closely share one such connection: it is kept for [`BURST_IDLE`]
+//!   after a send and at most [`BURST_LIFE`] in all, only one at a time, and dropped whenever the
+//!   network changes or the app goes away ([`Http::end_burst`]). It saves the sends after the
+//!   first a TCP and a TLS handshake; they were already tied together by address and time.
 //! - **Every request runs on the core's runtime** and has a deadline, so a connection that died
 //!   without a word can't hold a caller for the system's idle limit.
 //! - **Bodies go in frames** of [`FRAME`] bytes, so an upload can say how much has gone
@@ -37,6 +42,19 @@ use crate::endpoint::{EndpointError, parse_url};
 
 /// How long a kept connection may sit unused before it is closed rather than reused.
 pub(crate) const IDLE: Duration = Duration::from_secs(30);
+/// How long a burst connection may sit unused (D-0332): below the api's 10 s header timeout,
+/// so the server never closes it first.
+pub(crate) const BURST_IDLE: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    Duration::from_secs(8)
+};
+/// How long a burst connection may live in all (D-0332).
+pub(crate) const BURST_LIFE: Duration = if cfg!(test) {
+    Duration::from_millis(1_200)
+} else {
+    Duration::from_secs(60)
+};
 
 /// Whether a connection kept at `wall` (the wall clock) is still young enough to reuse: the
 /// wall clock goes on while the computer sleeps. A clock set back counts as fresh.
@@ -86,6 +104,8 @@ pub struct Request {
     pub(crate) progress: Option<Progress>,
     /// On a connection of its own, with no TLS resumption ([`Self::unlinked`]).
     pub(crate) unlinked: bool,
+    /// Unlinked, on the burst connection ([`Self::burst`]).
+    pub(crate) burst: bool,
 }
 
 impl std::fmt::Debug for Request {
@@ -95,6 +115,7 @@ impl std::fmt::Debug for Request {
             .field("method", &self.method)
             .field("body_len", &self.body.len())
             .field("unlinked", &self.unlinked)
+            .field("burst", &self.burst)
             .finish_non_exhaustive()
     }
 }
@@ -143,6 +164,55 @@ impl Request {
         self.unlinked = true;
         self
     }
+
+    /// [`Self::unlinked`], but on the burst connection when one is open and young enough
+    /// (D-0332): sealed message sends, which come in bursts while someone chats. Nothing else
+    /// uses that connection, and through a proxy each request still gets its own.
+    #[must_use]
+    pub fn burst(mut self) -> Self {
+        self.unlinked = true;
+        self.burst = true;
+        self
+    }
+}
+
+/// The burst connection (D-0332), with when it was opened and last used, by both clocks (the
+/// wall clock goes on while the computer sleeps), and the generation it belongs to.
+struct Burst {
+    origin: Origin,
+    sender: Sender,
+    born: (Instant, SystemTime),
+    used: (Instant, SystemTime),
+    generation: u64,
+}
+
+impl Burst {
+    /// Still usable for `origin` in `generation`: open, used within [`BURST_IDLE`] and opened
+    /// within [`BURST_LIFE`], by both clocks (a clock set back counts as fresh).
+    fn usable(&self, origin: &Origin, generation: u64) -> bool {
+        let within = |at: &(Instant, SystemTime), limit: Duration| {
+            at.0.elapsed() < limit
+                && SystemTime::now()
+                    .duration_since(at.1)
+                    .map_or(true, |d| d < limit)
+        };
+        self.origin == *origin
+            && self.generation == generation
+            && !self.sender.is_closed()
+            && within(&self.used, BURST_IDLE)
+            && within(&self.born, BURST_LIFE)
+    }
+}
+
+/// Where a connection goes after its answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum After {
+    /// Closed (unlinked).
+    Close,
+    /// Kept for reuse.
+    Keep,
+    /// Back as the burst connection, opened at this time.
+    Burst((Instant, SystemTime)),
 }
 
 /// A request body handed over in frames of [`FRAME`], counted as each goes.
@@ -282,6 +352,10 @@ struct Inner {
     proxy: Option<(Tunnel, Vec<String>)>,
     /// The proxy route with resumption off in both sessions, for unlinked requests.
     unlinked_proxy: Option<Tunnel>,
+    /// The burst connection, when one is open (D-0332).
+    burst: Mutex<Option<Burst>>,
+    /// Bumped to end the burst (a network change, the app going away): shared with the core.
+    generation: Arc<std::sync::atomic::AtomicU64>,
     /// Where what crosses the network is counted (network usage), when it is.
     traffic: Option<Arc<crate::usage::Traffic>>,
 }
@@ -341,6 +415,8 @@ impl Http {
                 idle: Mutex::new(HashMap::new()),
                 proxy,
                 unlinked_proxy,
+                burst: Mutex::new(None),
+                generation: Arc::default(),
                 traffic: None,
             }),
         }
@@ -354,6 +430,27 @@ impl Http {
             inner.traffic = Some(traffic);
         }
         self
+    }
+
+    /// This client, ending its burst whenever `generation` is bumped ([`Self::end_burst`] on
+    /// any clone of it): the core bumps it when the network changes or the app goes away.
+    /// Called as it's made, before it has a clone.
+    #[must_use]
+    pub(crate) fn bursts_end_with(mut self, generation: Arc<std::sync::atomic::AtomicU64>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.generation = generation;
+        }
+        self
+    }
+
+    /// Ends the burst connection now (D-0332): the next sealed send opens a new one.
+    pub fn end_burst(&self) {
+        end_bursts(&self.inner.generation);
+        self.inner
+            .burst
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 
     /// Sends `req` and reads the whole answer, within `deadline`. Runs on the core's runtime,
@@ -427,9 +524,28 @@ impl Inner {
             });
         }
         let origin = Origin { tls, host, port };
+        if req.burst
+            && let Some((mut sender, born)) = self.take_burst(&origin)
+            && sender.ready().await.is_ok()
+        {
+            match self
+                .exchange(sender, &origin, &path, &req, After::Burst(born))
+                .await
+            {
+                // The server had closed it: a new one below.
+                Err(Exchange::NotSent) => {}
+                Err(Exchange::Failed(e)) => return Err(e),
+                Ok(r) => return Ok(r),
+            }
+        }
         if req.unlinked {
             let sender = self.connect(&origin, &self.unlinked_tls).await?;
-            return match self.exchange(sender, &origin, &path, &req, false).await {
+            let after = if req.burst {
+                After::Burst((Instant::now(), SystemTime::now()))
+            } else {
+                After::Close
+            };
+            return match self.exchange(sender, &origin, &path, &req, after).await {
                 Ok(r) => Ok(r),
                 Err(Exchange::NotSent) => Err(HttpError::Request),
                 Err(Exchange::Failed(e)) => Err(e),
@@ -439,7 +555,10 @@ impl Inner {
             if sender.ready().await.is_err() {
                 continue;
             }
-            match self.exchange(sender, &origin, &path, &req, true).await {
+            match self
+                .exchange(sender, &origin, &path, &req, After::Keep)
+                .await
+            {
                 // It never left: the server had closed this connection. Another one.
                 Err(Exchange::NotSent) => {}
                 Err(Exchange::Failed(e)) => return Err(e),
@@ -447,10 +566,46 @@ impl Inner {
             }
         }
         let sender = self.connect(&origin, &self.tls).await?;
-        match self.exchange(sender, &origin, &path, &req, true).await {
+        match self
+            .exchange(sender, &origin, &path, &req, After::Keep)
+            .await
+        {
             Ok(r) => Ok(r),
             Err(Exchange::NotSent) => Err(HttpError::Request),
             Err(Exchange::Failed(e)) => Err(e),
+        }
+    }
+
+    /// The burst connection, taken out while a request uses it (a second send meanwhile opens
+    /// a new one), when it is still usable for `origin`; dropped otherwise.
+    fn take_burst(&self, origin: &Origin) -> Option<(Sender, (Instant, SystemTime))> {
+        let generation = self.generation.load(std::sync::atomic::Ordering::Acquire);
+        let burst = self
+            .burst
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        burst
+            .usable(origin, generation)
+            .then_some((burst.sender, burst.born))
+    }
+
+    /// Keeps `sender` as the burst connection, unless one is already kept (a send that ran
+    /// alongside), it is closed or too old, or the burst ended while it was in use.
+    fn keep_burst(&self, origin: &Origin, sender: Sender, born: (Instant, SystemTime)) {
+        let burst = Burst {
+            origin: origin.clone(),
+            sender,
+            born,
+            used: (Instant::now(), SystemTime::now()),
+            generation: self.generation.load(std::sync::atomic::Ordering::Acquire),
+        };
+        if !burst.usable(origin, burst.generation) {
+            return;
+        }
+        let mut slot = self.burst.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(burst);
         }
     }
 
@@ -510,7 +665,7 @@ impl Inner {
         origin: &Origin,
         path: &str,
         req: &Request,
-        keep: bool,
+        after: After,
     ) -> Result<Response, Exchange> {
         let mut builder = hyper::Request::builder()
             .method(req.method.as_str())
@@ -548,8 +703,10 @@ impl Inner {
             .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
             .collect();
         let body = read_body(res.into_body()).await.map_err(Exchange::Failed)?;
-        if keep {
-            self.keep(origin, sender);
+        match after {
+            After::Close => {}
+            After::Keep => self.keep(origin, sender),
+            After::Burst(born) => self.keep_burst(origin, sender, born),
         }
         Ok(Response {
             status,
@@ -587,6 +744,11 @@ async fn read_body(body: hyper::body::Incoming) -> Result<Vec<u8>, HttpError> {
             }
         }
     }
+}
+
+/// Ends every burst of the clients sharing `generation` (D-0332).
+pub(crate) fn end_bursts(generation: &std::sync::atomic::AtomicU64) {
+    generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
 enum Exchange {
@@ -947,6 +1109,63 @@ mod tests {
             resumed.load(Ordering::SeqCst),
             1,
             "ordinary sessions resume"
+        );
+    }
+
+    /// D-0332: sealed sends in a burst share one unlinked connection, never the device's own,
+    /// never one an unlinked request (presence) used, never resumed; it ends when idle, when
+    /// old, and when the core ends it (a network change, the app going away).
+    #[test]
+    fn a_burst_shares_one_unlinked_connection_until_idle_old_or_ended() {
+        let rt = rt();
+        let (server, roots) = tls_server(&["localhost"]);
+        let (addr, conns, resumed) = rt.block_on(tls_counting(server));
+        let url = format!("https://localhost:{}/v1/x", addr.port());
+        let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let http = Http::new(rt.handle().clone(), client_tls(roots), None)
+            .bursts_end_with(Arc::clone(&generation));
+        let send = |r: Request| {
+            let r = rt.block_on(http.send(r, Duration::from_secs(5))).unwrap();
+            assert_eq!(r.status, 200);
+        };
+        let opened = || conns.load(Ordering::SeqCst);
+        // The device's own request and a presence batch: neither is the burst's.
+        send(Request::new("GET", url.clone()));
+        send(Request::new("PUT", url.clone()).unlinked());
+        assert_eq!(opened(), 2);
+        // A burst: one new connection for three sends.
+        for _ in 0..3 {
+            send(Request::new("PUT", url.clone()).burst());
+        }
+        assert_eq!(opened(), 3, "the burst's sends share its connection");
+        assert_eq!(http.kept(), 1, "the burst isn't among the kept connections");
+        // Presence meanwhile never takes it, and doesn't end it.
+        send(Request::new("PUT", url.clone()).unlinked());
+        assert_eq!(opened(), 4);
+        send(Request::new("PUT", url.clone()).burst());
+        assert_eq!(opened(), 4, "still the burst's connection");
+        // Idle past BURST_IDLE: a new one.
+        std::thread::sleep(BURST_IDLE + Duration::from_millis(100));
+        send(Request::new("PUT", url.clone()).burst());
+        assert_eq!(opened(), 5, "an idle burst ends");
+        // Ended by the core (here through the shared generation, as a reconnect does).
+        end_bursts(&generation);
+        send(Request::new("PUT", url.clone()).burst());
+        assert_eq!(opened(), 6, "an ended burst isn't reused");
+        // Kept busy, it still ends at BURST_LIFE.
+        let start = Instant::now();
+        while start.elapsed() < BURST_LIFE + Duration::from_millis(100) {
+            send(Request::new("PUT", url.clone()).burst());
+            std::thread::sleep(BURST_IDLE / 4);
+        }
+        assert_eq!(opened(), 7, "a busy burst ends at its age limit, once");
+        http.end_burst();
+        send(Request::new("PUT", url.clone()).burst());
+        assert_eq!(opened(), 8, "end_burst drops it at once");
+        assert_eq!(
+            resumed.load(Ordering::SeqCst),
+            0,
+            "no burst resumes a session"
         );
     }
 

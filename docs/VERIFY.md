@@ -106,6 +106,20 @@ Two iPhones, plus the Android emulator or an Android phone.
       does the FFI suite with `two_cores`. On 2026-12-14 an iOS simulator and an Android emulator
       wrote to each other in a group on the test server, both ways with the right authors
       (`songbird_api_sealed_group_sends_total` 4, refused 0). Still to do: two phones.
+- [ ] D-0332 (the burst connection, sealed typing, Message info's sender row, the refusal notice,
+      "Only send sealed"): the A2 gate (`typing_goes_sealed_and_a_sender_can_see_and_insist`) and
+      the FFI suite pass, and the iOS, Android and desktop apps build. On 2026-12-14, with the
+      server deployed to the test VPS, an iOS simulator and an Android emulator:
+      - typing showed both ways in a group (`songbird_api_sealed_group_batches_total` 2,
+        refused 0) and 1:1 (a sealed batch counted);
+      - Message info said "Sender hidden" on both (group and 1:1);
+      - with "Only send sealed" on, a nudge was refused with its explanation and nothing sent,
+        and an ordinary message still went sealed;
+      - from this Mac to the test server, a sealed request on a new connection took about
+        215 ms; on the burst connection the first took the same and each next one about 45 ms
+        (three rounds of ten).
+      Still to do: two phones, the refusal notice against a misbehaving server (the A2 gate
+      covers it), and a message request failing under "Only send sealed" on a device.
 
 **Prompts 13 and 14**
 
