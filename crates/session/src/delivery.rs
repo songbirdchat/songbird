@@ -341,6 +341,15 @@ impl Delivery {
         );
     }
 
+    /// Closes the connection cleanly until the next [`Self::reconnect`], keeping the device: an
+    /// app put away on a phone (iOS freezes it, its socket open) says so here, so the server
+    /// sees it gone at once and wakes it with a push instead of writing to a frozen socket
+    /// until the heartbeat gives up.
+    pub fn go_offline(&self) {
+        self.disconnect();
+        self.inner.link.set(Link::Off);
+    }
+
     /// Stops for good: closes the connection and forgets the device.
     pub fn stop(&self) {
         self.inner

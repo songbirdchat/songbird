@@ -43,6 +43,15 @@ pub struct Notice {
     pub silent: bool,
     /// The sound: the message tone, or the ringtone for a call.
     pub tone: String,
+    /// Who it's from, for the sender's photo on the notice (iOS's communication notifications,
+    /// Android's `MessagingStyle`): the author of a message or reaction, the caller of a 1:1
+    /// call. `None` when the content is hidden, and for a group's call.
+    pub from: Option<[u8; 16]>,
+    /// Their name, as the title names them in a 1:1 chat; empty when `from` is `None`.
+    pub from_name: String,
+    /// A group's notice: the group's photo leads, the sender's beside it. `false` when the
+    /// content is hidden.
+    pub group: bool,
 }
 
 /// The title shown when content is hidden.
@@ -123,10 +132,7 @@ pub(crate) fn decide(
             (NoticeKind::Call, format!("Incoming {what} call"))
         }
     };
-    // With the app lock on, a notice shows neither who nor what (PHX-M6, D-0307): the person
-    // put the app's content behind a passcode, and a banner, the lock screen or the system's
-    // notification store would otherwise hold it outside the lock.
-    let (title, body) = if s.hide_notification_content || chat.locked || s.app_lock {
+    let (title, body) = if hides_content(s, chat) {
         let generic = if kind == NoticeKind::Call {
             "Incoming call"
         } else {
@@ -148,7 +154,18 @@ pub(crate) fn decide(
         body,
         silent: !s.notify_sound || tone == "None",
         tone,
+        from: None,
+        from_name: String::new(),
+        group: false,
     })
+}
+
+/// With the app lock on, a notice shows neither who nor what (PHX-M6, D-0307): the person put
+/// the app's content behind a passcode, and a banner, the lock screen or the system's
+/// notification store would otherwise hold it outside the lock. Hidden content, or a locked
+/// chat, the same.
+fn hides_content(s: &Settings, chat: &ChatFacts) -> bool {
+    s.hide_notification_content || chat.locked || s.app_lock
 }
 
 /// Whether the app is in front (the app says so as it comes and goes).
@@ -293,6 +310,7 @@ async fn notice(
         .await
         .ok()
         .flatten()?;
+    let from_name = name.clone();
     let event = match event {
         Event::Message { preview, .. } => Event::Message {
             sender: name,
@@ -305,7 +323,21 @@ async fn notice(
         call @ Event::Call { .. } => call,
     };
     let reading = focus.get() && views.conversation.get().chat == Some(chat);
-    decide(&event, &facts, &views.settings.get(), reading)
+    let settings = views.settings.get();
+    let mut n = decide(&event, &facts, &settings, reading)?;
+    with_sender(&mut n, &facts, &settings, sender, from_name);
+    Some(n)
+}
+
+/// Names who a shown notice is from (their photo goes on it); a hidden one stays anonymous. A
+/// group's call is the group's, not one member's.
+fn with_sender(n: &mut Notice, chat: &ChatFacts, s: &Settings, sender: [u8; 16], name: String) {
+    if hides_content(s, chat) || (chat.group && n.kind == NoticeKind::Call) {
+        return;
+    }
+    n.from = Some(sender);
+    n.from_name = name;
+    n.group = chat.group;
 }
 
 /// The badge: unread messages in the chats the list shows at once — not muted, archived,
@@ -469,6 +501,54 @@ mod tests {
         };
         let n = decide(&msg("secret"), &locked, &Settings::default(), false).unwrap();
         assert_eq!(n.body, "New message");
+    }
+
+    #[test]
+    fn a_shown_notice_names_its_sender_for_the_photo_and_a_hidden_one_never_does() {
+        let ben = [9; 16];
+        let shown = |c: &ChatFacts, s: &Settings, e: &Event| {
+            let mut n = decide(e, c, s, false).unwrap();
+            with_sender(&mut n, c, s, ben, "Ben".into());
+            n
+        };
+        let n = shown(&chat(true, false), &Settings::default(), &msg("hi"));
+        assert_eq!(
+            (n.from, n.from_name.as_str(), n.group),
+            (Some(ben), "Ben", true)
+        );
+        // A group's call is the group's: no one member's photo.
+        let call = Event::Call { video: false };
+        let n = shown(&chat(true, false), &Settings::default(), &call);
+        assert_eq!((n.from, n.group), (None, false));
+        let n = shown(&chat(false, false), &Settings::default(), &call);
+        assert_eq!(n.from, Some(ben));
+        // Hidden content, the app lock or a locked chat: nobody, and not even "a group".
+        for (s, c) in [
+            (
+                Settings {
+                    hide_notification_content: true,
+                    ..Settings::default()
+                },
+                chat(true, false),
+            ),
+            (
+                Settings {
+                    app_lock: true,
+                    ..Settings::default()
+                },
+                chat(true, false),
+            ),
+            (
+                Settings::default(),
+                ChatFacts {
+                    locked: true,
+                    ..chat(true, false)
+                },
+            ),
+        ] {
+            let n = shown(&c, &s, &msg("secret"));
+            assert_eq!((n.from, n.from_name.as_str(), n.group), (None, "", false));
+        }
     }
 
     #[test]
