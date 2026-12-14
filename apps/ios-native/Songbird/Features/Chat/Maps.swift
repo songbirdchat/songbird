@@ -76,12 +76,23 @@ final class MapTiles {
     /// Bumps when a tile arrives, so maps draw again.
     private(set) var revision: UInt64 = 0
     @ObservationIgnored private var slots: [Key: Slot] = [:]
+    /// When each tile was last drawn (a counter), so the least recently used go first.
+    @ObservationIgnored private var used: [Key: UInt64] = [:]
+    @ObservationIgnored private var clock: UInt64 = 0
+    /// The line widths last asked of the core, for the zoom they were asked at.
+    @ObservationIgnored private var widthsAt: (zoom: Double, widths: [MapClass: CGFloat])?
+
+    /// Decoded tiles kept at most: a phone screen's tiles at about eight zooms (MapLibre keeps
+    /// five), so panning back and zooming out draw at once; the core keeps more on disk.
+    private static let keepTiles = 256
 
     /// How long a failed tile waits before it's asked again.
     private static let retryAfter: Duration = .seconds(15)
 
     /// A tile's shapes if it's here; else asks for it (once) and answers nil for now.
     func shapes(_ key: Key, from core: SongbirdCore) -> [MapShape]? {
+        clock &+= 1
+        used[key] = clock
         switch slots[key] {
         case .ready(let shapes): return shapes
         case .loading, .unknown: return nil
@@ -101,11 +112,8 @@ final class MapTiles {
         } catch {
             slot = .failed(.now)
         }
-        // Keep the cache bounded: past 512 tiles, drop all but those on their way.
-        if slots.count > 512 {
-            slots = slots.filter { if case .loading = $0.value { true } else { false } }
-        }
         slots[key] = slot
+        trim()
         revision &+= 1
         // A failed tile is asked again once the wait is over: draw again then, so a map that
         // opened offline fills in without being touched.
@@ -113,6 +121,52 @@ final class MapTiles {
             try? await Task.sleep(for: Self.retryAfter)
             revision &+= 1
         }
+    }
+
+    /// Past [`keepTiles`], forgets the least recently drawn down to three quarters of it (not
+    /// those on their way).
+    private func trim() {
+        guard slots.count > Self.keepTiles else { return }
+        let old = slots.keys
+            .filter { if case .loading = slots[$0] { false } else { true } }
+            .sorted { (used[$0] ?? 0) < (used[$1] ?? 0) }
+            .prefix(slots.count - Self.keepTiles * 3 / 4)
+        for key in old {
+            slots[key] = nil
+            used[key] = nil
+        }
+    }
+
+    /// A tile's shapes if they're here, without asking for them.
+    private func ready(_ key: Key) -> [MapShape]? {
+        if case .ready(let shapes) = slots[key] {
+            clock &+= 1
+            used[key] = clock
+            return shapes
+        }
+        return nil
+    }
+
+    /// What stands in for a tile still on its way (as MapLibre does): its four children when
+    /// all are here (zooming out), else the nearest ancestor here, up to five zooms up (zooming
+    /// in), drawn only over the missing tile.
+    private func standIns(for key: Key) -> [MapScene.Tile] {
+        let z = Int(key.z)
+        let below = (0..<4).map { i in
+            Key(z: key.z &+ 1, x: key.x * 2 + UInt32(i & 1), y: key.y * 2 + UInt32(i >> 1))
+        }
+        let children = below.compactMap { k in ready(k).map { (k, $0) } }
+        if children.count == 4 {
+            return children.map { MapScene.Tile(z: z + 1, x: Int($0.0.x), y: Int($0.0.y), shapes: $0.1, over: nil) }
+        }
+        for up in stride(from: 1, through: min(5, z), by: 1) {
+            let k = Key(z: UInt8(z - up), x: key.x >> UInt32(up), y: key.y >> UInt32(up))
+            if let shapes = ready(k) {
+                return [MapScene.Tile(z: z - up, x: Int(k.x), y: Int(k.y), shapes: shapes,
+                                      over: (Int(key.x), Int(key.y)))]
+            }
+        }
+        return []
     }
 
     /// What a map at `center` and `zoom`, `size` points large, draws now: the tiles at the
@@ -135,19 +189,36 @@ final class MapTiles {
             let y0 = Int(max((cy - h / 2 / scale).rounded(.down), 0))
             let y1 = Int(min((cy + h / 2 / scale).rounded(.down), n - 1))
             if x0 <= x1, y0 <= y1 {
-                for ty in y0...y1 {
-                    for tx in x0...x1 {
-                        let key = Key(z: UInt8(iz), x: UInt32(tx), y: UInt32(ty))
-                        if let shapes = shapes(key, from: core) {
-                            tiles.append(MapScene.Tile(x: tx, y: ty, shapes: shapes))
-                        }
+                // The centre's tiles are asked for first (MapLibre's order).
+                let keys = (y0...y1).flatMap { ty in (x0...x1).map { (tx: $0, ty: ty) } }
+                    .sorted { a, b in
+                        let da = pow(Double(a.tx) + 0.5 - cx, 2) + pow(Double(a.ty) + 0.5 - cy, 2)
+                        let db = pow(Double(b.tx) + 0.5 - cx, 2) + pow(Double(b.ty) + 0.5 - cy, 2)
+                        return da < db
+                    }
+                var standing: [MapScene.Tile] = []
+                for (tx, ty) in keys {
+                    let key = Key(z: UInt8(iz), x: UInt32(tx), y: UInt32(ty))
+                    if let shapes = shapes(key, from: core) {
+                        tiles.append(MapScene.Tile(z: Int(iz), x: tx, y: ty, shapes: shapes, over: nil))
+                    } else {
+                        standing += standIns(for: key)
                     }
                 }
+                // Stand-ins first, so the real tiles' names are placed over theirs.
+                tiles = standing + tiles
             }
         }
-        var widths: [MapClass: CGFloat] = [:]
-        for c in MapClass.allCases {
-            widths[c] = CGFloat(core.mapLineWidth(class: c, zoom: Float(zoom)))
+        let widths: [MapClass: CGFloat]
+        if let w = widthsAt, w.zoom == zoom {
+            widths = w.widths
+        } else {
+            var fresh: [MapClass: CGFloat] = [:]
+            for c in MapClass.allCases {
+                fresh[c] = CGFloat(core.mapLineWidth(class: c, zoom: Float(zoom)))
+            }
+            widthsAt = (zoom, fresh)
+            widths = fresh
         }
         return MapScene(dark: dark, iz: iz, scale: scale, cx: cx, cy: cy, tiles: tiles, widths: widths)
     }
@@ -158,9 +229,13 @@ final class MapTiles {
 /// One frame of a map, ready to paint.
 struct MapScene {
     struct Tile {
+        /// The tile's own zoom: the scene's, or a stand-in's above or below it.
+        let z: Int
         let x: Int
         let y: Int
         let shapes: [MapShape]
+        /// For an ancestor standing in: the scene-zoom tile it's drawn over, and only there.
+        let over: (x: Int, y: Int)?
     }
 
     let dark: Bool
@@ -204,14 +279,25 @@ struct MapScene {
         var labels: [(rank: UInt32, order: Int, text: String, at: CGPoint)] = []
         for pass in 0..<2 {
             for tile in tiles {
-                let ox = (Double(tile.x) - cx) * scale + w / 2
-                let oy = (Double(tile.y) - cy) * scale + h / 2
+                // A stand-in from another zoom is `f` scene tiles across.
+                let f = pow(2, iz - Double(tile.z))
+                let ox = (Double(tile.x) * f - cx) * scale + w / 2
+                let oy = (Double(tile.y) * f - cy) * scale + h / 2
+                let span = scale * f
                 func at(_ points: [Float], _ i: Int) -> CGPoint {
-                    CGPoint(x: ox + Double(points[2 * i]) * scale, y: oy + Double(points[2 * i + 1]) * scale)
+                    CGPoint(x: ox + Double(points[2 * i]) * span, y: oy + Double(points[2 * i + 1]) * span)
                 }
+                var ctx = ctx
+                if let over = tile.over {
+                    ctx.clip(to: Path(CGRect(x: (Double(over.x) - cx) * scale + w / 2,
+                                             y: (Double(over.y) - cy) * scale + h / 2,
+                                             width: scale, height: scale)))
+                }
+                let standIn = tile.z != Int(iz)
                 for s in tile.shapes {
                     if s.class == .place {
-                        if pass == 1, let text = s.label, s.points.count >= 2, (s.ends.first ?? 0) > 0 {
+                        // A stand-in's names would sit where the real tile's go: left out.
+                        if pass == 1, !standIn, let text = s.label, s.points.count >= 2, (s.ends.first ?? 0) > 0 {
                             labels.append((s.rank, labels.count, text, at(s.points, 0)))
                         }
                         continue

@@ -61,8 +61,20 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
     key
 }
 
+/// A map tile: zoom, column, row.
+pub type MapTileKey = (u8, u32, u32);
+
+/// A kept map tile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapTileRow {
+    /// Whether the server has the tile (`false`: outside its archive, nothing to draw).
+    pub known: bool,
+    /// The tile as the server sent it (gzip or not; empty for an empty tile).
+    pub body: Vec<u8>,
+}
+
 /// The schema version this code writes.
-pub const SCHEMA: i64 = 15;
+pub const SCHEMA: i64 = 16;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -646,7 +658,24 @@ impl Store {
         if v < 15 {
             self.migrate_15()?;
         }
+        if v < 16 {
+            self.migrate_16()?;
+        }
         Ok(())
+    }
+
+    /// Map tiles kept on this device: public `OpenStreetMap` data, but which ones are
+    /// here says where the person looked, so they live in this encrypted store and go with it.
+    fn migrate_16(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "CREATE TABLE map_tiles (z INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL,
+                 known INTEGER NOT NULL, body BLOB NOT NULL, fetched_ms INTEGER NOT NULL,
+                 used_ms INTEGER NOT NULL, PRIMARY KEY (z, x, y));
+             CREATE INDEX map_tiles_used ON map_tiles (used_ms);
+             PRAGMA user_version = 16;",
+        ))?;
+        db(tx.commit())
     }
 
     /// Answers to location requests: each person's last one, with the message that
@@ -1512,6 +1541,90 @@ impl Store {
             params![&author[..], &id[..], i64::from(idx), bytes],
         ))
         .map(|_| ())
+    }
+
+    /// The kept map tiles among `keys` fetched since `fresh_from_ms`, each marked used at
+    /// `now_ms`: `None` for one not kept (or too old), else whether the server has it and its
+    /// body as the server sent it.
+    pub fn map_tiles(
+        &self,
+        keys: &[MapTileKey],
+        fresh_from_ms: u64,
+        now_ms: u64,
+    ) -> Result<Vec<Option<MapTileRow>>> {
+        let mut read = db(self.db.prepare_cached(
+            "SELECT known, body FROM map_tiles WHERE z = ?1 AND x = ?2 AND y = ?3 AND fetched_ms >= ?4",
+        ))?;
+        let mut used = db(self.db.prepare_cached(
+            "UPDATE map_tiles SET used_ms = ?4 WHERE z = ?1 AND x = ?2 AND y = ?3",
+        ))?;
+        let fresh = sql_ms(fresh_from_ms);
+        let mut out = Vec::with_capacity(keys.len());
+        for &(z, x, y) in keys {
+            let row = db(read
+                .query_row(params![z, x, y, fresh], |r| {
+                    Ok(MapTileRow {
+                        known: r.get::<_, bool>(0)?,
+                        body: r.get(1)?,
+                    })
+                })
+                .optional())?;
+            if row.is_some() {
+                db(used.execute(params![z, x, y, sql_ms(now_ms)]))?;
+            }
+            out.push(row);
+        }
+        Ok(out)
+    }
+
+    /// Keeps fetched map tiles, then forgets the least recently used past `cap_bytes` (down to
+    /// three quarters of it, so it isn't trimmed at every fetch).
+    pub fn put_map_tiles(
+        &mut self,
+        tiles: &[(MapTileKey, MapTileRow)],
+        now_ms: u64,
+        cap_bytes: u64,
+    ) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        {
+            let mut put = db(tx.prepare_cached(
+                "INSERT OR REPLACE INTO map_tiles (z, x, y, known, body, fetched_ms, used_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            ))?;
+            for ((z, x, y), t) in tiles {
+                db(put.execute(params![z, x, y, t.known, &t.body, sql_ms(now_ms)]))?;
+            }
+            let total: i64 = db(tx.query_row(
+                // 64 bytes a row for its key and times, so empty tiles count too.
+                "SELECT COALESCE(SUM(LENGTH(body) + 64), 0) FROM map_tiles",
+                [],
+                |r| r.get(0),
+            ))?;
+            let total = u64::try_from(total).unwrap_or(0);
+            if total > cap_bytes {
+                let mut drop = total - cap_bytes / 4 * 3;
+                let old: Vec<(i64, i64, i64, i64)> = {
+                    let mut q = db(tx.prepare(
+                        "SELECT z, x, y, LENGTH(body) + 64 FROM map_tiles ORDER BY used_ms",
+                    ))?;
+                    let rows =
+                        db(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))?;
+                    rows.collect::<std::result::Result<_, _>>()
+                        .map_err(|_| Error::Storage)?
+                };
+                let mut gone = db(
+                    tx.prepare_cached("DELETE FROM map_tiles WHERE z = ?1 AND x = ?2 AND y = ?3")
+                )?;
+                for (z, x, y, size) in old {
+                    if drop == 0 {
+                        break;
+                    }
+                    db(gone.execute(params![z, x, y]))?;
+                    drop = drop.saturating_sub(u64::try_from(size).unwrap_or(0));
+                }
+            }
+        }
+        db(tx.commit())
     }
 
     /// An attachment's plaintext, if this device has it.
@@ -2776,6 +2889,7 @@ mod tests {
              DROP TABLE chat_notices;
              DROP TABLE live_locations;
              DROP TABLE location_replies;
+             DROP TABLE map_tiles;
              PRAGMA user_version = 7;",
         )
         .unwrap();
@@ -2787,6 +2901,46 @@ mod tests {
             })
             .unwrap();
         assert_eq!(n, 77);
+    }
+
+    #[test]
+    fn map_tiles_are_kept_fresh_and_trimmed_least_used_first() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let t = |n: usize| MapTileRow {
+            known: true,
+            body: vec![7; n],
+        };
+        let sea = MapTileRow {
+            known: false,
+            body: Vec::new(),
+        };
+        s.put_map_tiles(
+            &[((14, 1, 1), t(936)), ((14, 1, 2), sea.clone())],
+            1_000,
+            10_000,
+        )
+        .unwrap();
+        let got = s
+            .map_tiles(&[(14, 1, 1), (14, 1, 2), (14, 9, 9)], 0, 2_000)
+            .unwrap();
+        assert_eq!(got, vec![Some(t(936)), Some(sea), None]);
+        // Fetched before the freshness line: asked again.
+        assert_eq!(
+            s.map_tiles(&[(14, 1, 1)], 1_001, 2_000).unwrap(),
+            vec![None]
+        );
+        // (14, 1, 1) was used at 2,000, (14, 1, 2) too; a third tile used later passes the
+        // cap of 2,000 bytes (1,000 + 64 + 1,000): trimmed to 1,500, least used first.
+        s.map_tiles(&[(14, 1, 2)], 0, 3_000).unwrap();
+        s.put_map_tiles(&[((14, 5, 5), t(936))], 4_000, 2_000)
+            .unwrap();
+        let got = s
+            .map_tiles(&[(14, 1, 1), (14, 1, 2), (14, 5, 5)], 0, 5_000)
+            .unwrap();
+        assert_eq!(
+            got.iter().map(Option::is_some).collect::<Vec<_>>(),
+            [false, true, true]
+        );
     }
 
     #[test]
