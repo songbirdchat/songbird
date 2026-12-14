@@ -156,6 +156,26 @@ pub enum Preview {
     },
 }
 
+/// Who is typing in a group, in words, from their first names in the order they started:
+/// "Ana is typing…", "Ana and Bo are typing…", "Ana, Bo and Cy are typing…", "Ana, Bo and 2
+/// others are typing…". A direct chat says "typing…".
+#[must_use]
+pub fn typing_words(names: &[String]) -> String {
+    let first = |n: &String| first_name(n);
+    match names {
+        [] => "typing…".to_owned(),
+        [a] => format!("{} is typing…", first(a)),
+        [a, b] => format!("{} and {} are typing…", first(a), first(b)),
+        [a, b, c] => format!("{}, {} and {} are typing…", first(a), first(b), first(c)),
+        [a, b, rest @ ..] => format!(
+            "{}, {} and {} others are typing…",
+            first(a),
+            first(b),
+            rest.len()
+        ),
+    }
+}
+
 /// The preview of `chat`: who is typing replaces it; a draft leads it, except in the open
 /// chat (the draft is in the composer right there).
 #[must_use]
@@ -339,9 +359,14 @@ pub fn archived(chats: &[ChatItem]) -> (usize, bool) {
     inside.fold((0, false), |(n, unread), c| (n + 1, unread || is_unread(c)))
 }
 
-/// The first word of a name that has a letter or a digit ("🏡 Familia Pop" → "Familia").
+/// The first word of a name that has a letter or a digit ("🏡 Familia Pop" → "Familia"). An
+/// @username, or the core's "Songbird user 1a2b3c" for someone with no name, stays whole: its
+/// first word alone would make everyone "Songbird".
 #[must_use]
 pub fn first_name(name: &str) -> String {
+    if name.starts_with('@') || name.starts_with("Songbird user ") {
+        return name.to_owned();
+    }
     name.split_whitespace()
         .find(|w| w.chars().any(char::is_alphanumeric))
         .map_or_else(|| name.to_owned(), str::to_owned)
@@ -614,6 +639,25 @@ mod tests {
             Preview::Message { .. }
         ));
         assert_eq!(preview(&group, true, false), Preview::Typing);
+        let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(typing_words(&[]), "typing…");
+        assert_eq!(typing_words(&names(&["Ana Pop"])), "Ana is typing…");
+        assert_eq!(
+            typing_words(&names(&["Ana", "Bo"])),
+            "Ana and Bo are typing…"
+        );
+        assert_eq!(
+            typing_words(&names(&["Songbird user 1a2b3c", "@bo"])),
+            "Songbird user 1a2b3c and @bo are typing…"
+        );
+        assert_eq!(
+            typing_words(&names(&["Ana", "Bo", "Cy"])),
+            "Ana, Bo and Cy are typing…"
+        );
+        assert_eq!(
+            typing_words(&names(&["Ana", "Bo", "Cy", "Di"])),
+            "Ana, Bo and 2 others are typing…"
+        );
         group.last_mine = true;
         group.draft.clear();
         assert_eq!(

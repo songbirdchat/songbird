@@ -206,7 +206,7 @@ private fun Preview(chat: ChatEntry, typing: Boolean) {
     val t = sb
     val style = sbStyle(SBText.Preview)
     when {
-        typing -> Text("typing…", style = style, color = t.primary, maxLines = 1)
+        typing -> Text(if (chat.isGroup) AppModel.typingLine(chat.id) else "typing…", style = style, color = t.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         chat.draft.isNotEmpty() -> Text(
             buildAnnotatedString {
                 withStyle(SpanStyle(color = t.primary, fontWeight = FontWeight.Medium)) { append("Draft: ") }

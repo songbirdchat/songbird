@@ -51,6 +51,7 @@ fn chat_rows(
             let place = Place {
                 open: open == Some(chat.id),
                 typing: false,
+                typists: Vec::new(),
                 index,
                 count,
                 query: None,

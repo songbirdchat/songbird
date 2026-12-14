@@ -441,21 +441,32 @@ impl Conversation {
             )
             .into_any_element()
         };
+        let bubble = div()
+            .id("typing")
+            .spoken(label)
+            .h(px(36.))
+            .px(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .rounded(px(l.r.bubble))
+            .bg(c(ink.inc))
+            .children((0..3).map(dot));
+        if !self.is_group(cx) || self.typing.is_empty() {
+            return div().flex().pt(px(10.)).child(bubble).into_any_element();
+        }
         div()
             .flex()
+            .flex_col()
             .pt(px(10.))
+            .child(self.typing_names(ink, l, cx))
             .child(
                 div()
-                    .id("typing")
-                    .spoken(label)
-                    .h(px(36.))
-                    .px(px(14.))
                     .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .rounded(px(l.r.bubble))
-                    .bg(c(ink.inc))
-                    .children((0..3).map(dot)),
+                    .items_end()
+                    .gap(px(8.))
+                    .child(self.typing_faces(ink, l, cx))
+                    .child(bubble),
             )
             .into_any_element()
     }
@@ -478,17 +489,81 @@ impl Conversation {
     }
 
     fn group_typing_words(&self, cx: &Context<Self>) -> String {
-        match self.typing.as_slice() {
-            [(one, _)] => {
-                let name = self.author_name(*one, cx);
-                if name == "Someone" {
-                    "Someone is typing…".to_owned()
-                } else {
-                    format!("{} is typing…", super::parts::first_name(&name))
-                }
-            }
-            _ => "Several people are typing…".to_owned(),
+        let names: Vec<String> = self
+            .typing
+            .iter()
+            .map(|(who, _)| self.author_name(*who, cx))
+            .collect();
+        crate::chats::typing_words(&names)
+    }
+
+    /// In a group, who is typing sits where their next message will: up to three avatars,
+    /// overlapping, the first to start in front and each ringed in the canvas, then "+N".
+    fn typing_faces(&self, ink: Ink, l: Look, cx: &mut Context<Self>) -> Div {
+        const FACE: f32 = 28.;
+        const OVERLAP: f32 = 10.;
+        let shown: Vec<[u8; 16]> = self.typing.iter().take(3).map(|(who, _)| *who).collect();
+        let more = self.typing.len().saturating_sub(shown.len());
+        let ring = |el: Div| {
+            el.flex_none()
+                .rounded_full()
+                .border_2()
+                .border_color(c(ink.canvas))
+        };
+        let mut row = div().flex().flex_none().items_end();
+        for (i, who) in shown.iter().enumerate() {
+            let name = self.author_name(*who, cx);
+            let face = ring(div().child(avatar(*who, &name, FACE, l, cx)));
+            row = row.child(if i == 0 { face } else { face.ml(px(-OVERLAP)) });
         }
+        if more > 0 {
+            row = row.child(
+                ring(
+                    div()
+                        .ml(px(-OVERLAP))
+                        .size(px(FACE + 4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(c(ink.inc)),
+                )
+                .child(
+                    text(format!("+{more}"), dt::font::CAPTION, 16., ink.on_inc)
+                        .font_weight(FontWeight::SEMIBOLD),
+                ),
+            );
+        }
+        row
+    }
+
+    /// Over the bubble: one typist's name in their colour, as their message will show it, or
+    /// several names, quietly.
+    fn typing_names(&self, ink: Ink, l: Look, cx: &Context<Self>) -> Div {
+        // The faces' width (each 32 with its ring, 22 apart) and the gap to the bubble.
+        let faces = self.typing.len().min(3) + usize::from(self.typing.len() > 3);
+        let lead = 32. + 22. * faces.saturating_sub(1) as f32 + 8.;
+        let (words, hue) = match self.typing.as_slice() {
+            [(one, _)] => (
+                self.author_name(*one, cx),
+                ink.sender(crate::design::avatar::hue(one, l), l),
+            ),
+            list => {
+                let mut names: Vec<String> = list
+                    .iter()
+                    .take(3)
+                    .map(|(who, _)| crate::chats::first_name(&self.author_name(*who, cx)))
+                    .collect();
+                if list.len() > 3 {
+                    names.push(format!("+{}", list.len() - 3));
+                }
+                (names.join(", "), ink.meta)
+            }
+        };
+        text(words, dt::font::CAPTION, 16., hue)
+            .font_weight(FontWeight::SEMIBOLD)
+            .pl(px(lead + 12.))
+            .pb(px(2.))
+            .truncate()
     }
 
     /// What a screen reader says for a message.

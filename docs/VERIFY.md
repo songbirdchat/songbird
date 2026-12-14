@@ -120,6 +120,13 @@ Two iPhones, plus the Android emulator or an Android phone.
         (three rounds of ten).
       Still to do: two phones, the refusal notice against a misbehaving server (the A2 gate
       covers it), and a message request failing under "Only send sealed" on a device.
+- [ ] Group typing says who (iOS, Android, desktop): the chat list and header say "Ana is
+      typing…", "Ana and Bo are typing…", "Ana, Bo and Cy are typing…" or "Ana, Bo and 2 others
+      are typing…", and the bubble shows the typist's avatar and coloured name where their
+      message will land; with several typing, up to three avatars overlap, then "+N". On
+      2026-12-14 the simulator and emulator showed one typist each way, and someone with no name
+      stays "Songbird user 1a2b3c" rather than "Songbird". Still to do: three or more people typing
+      at once (needs a third device), and the desktop bubble on screen.
 
 **Prompts 13 and 14**
 
