@@ -19,9 +19,36 @@ android {
         applicationId = "chat.songbird.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        // Raised for every build testers get (docs/RUNBOOKS/android-testers.md): Android
+        // installs an update only over a lower versionCode signed by the same key.
+        versionCode = 2
         versionName = "0.1.0"
         ndk { abiFilters += "arm64-v8a" }
+    }
+
+    // The release key lives outside the repository (D-0328): its path and password come from
+    // the environment, so a checkout alone can't sign. Without them, release builds come out
+    // unsigned (CI), which no phone installs.
+    val releaseKeystore = System.getenv("SONGBIRD_ANDROID_KEYSTORE")
+    if (releaseKeystore != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("SONGBIRD_ANDROID_KEYSTORE_PASSWORD")
+                    ?: error("set SONGBIRD_ANDROID_KEYSTORE_PASSWORD with SONGBIRD_ANDROID_KEYSTORE")
+                keyAlias = System.getenv("SONGBIRD_ANDROID_KEY_ALIAS") ?: "songbird"
+                keyPassword = storePassword
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            if (releaseKeystore != null) signingConfig = signingConfigs.getByName("release")
+        }
     }
 
     buildFeatures { compose = true }
@@ -67,6 +94,11 @@ dependencies {
     // UnifiedPush (Apache-2.0): pushes through the user's own distributor, no Google services
     // (D-0176).
     implementation("org.unifiedpush.android:connector:3.3.6")
+    // Firebase Cloud Messaging (D-0328): the default wake-up where Google Play services run, as
+    // most phones have; a UnifiedPush distributor, once installed, replaces it. Configured from
+    // res/values/firebase.xml (no google-services plugin); no Analytics.
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    implementation("com.google.firebase:firebase-messaging")
     // Google Play Billing (D-0178): plans bought in Play, verified by Songbird's billing service.
     implementation("com.android.billingclient:billing:9.1.0")
     // libwebrtc's Java half, built with the core's native half (D-0253): calls' audio, cameras

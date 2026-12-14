@@ -26,6 +26,9 @@ import chat.songbird.core.Notification as CoreNotice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.google.firebase.messaging.FirebaseMessaging
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.PushService
 import org.unifiedpush.android.connector.UnifiedPush
@@ -196,10 +199,12 @@ object Notices {
 }
 
 /**
- * Push through UnifiedPush (D-0176): the user's own distributor wakes Songbird, with no Google
- * services. The endpoint and its keys go to Songbird's api as a Web Push registration. A push
- * carries nothing but "fetch your mail" (PROTOCOL §9): the core connects, fetches, and shows
- * what came under the notification rules; a ring becomes the call's own notification (CL-20).
+ * How Songbird is woken while closed (D-0328): Google's push service (FCM) by default, as on
+ * most phones; a UnifiedPush distributor instead once one is installed (D-0176), with its
+ * endpoint and keys sent as a Web Push registration. The server keeps one registration per
+ * device, so the last one sent wins. Either push carries nothing but "fetch your mail"
+ * (PROTOCOL §9): the core connects, fetches, and shows what came under the notification rules;
+ * a ring becomes the call's own notification (CL-20).
  */
 object Push {
     private const val PREFS = "songbird.push"
@@ -211,6 +216,8 @@ object Push {
     /** Where versions before the sealing kept the keys, in plain. */
     private const val PLAIN_P256DH = "p256dh"
     private const val PLAIN_AUTH = "auth"
+    /** The FCM registration token (not a secret: it only addresses this install). */
+    private const val FCM_TOKEN = "fcm.token"
     private val P256DH_AAD = "songbird.push.p256dh".toByteArray()
     private val AUTH_AAD = "songbird.push.auth".toByteArray()
 
@@ -220,7 +227,10 @@ object Push {
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** Registers with the distributor the person has (or picks the only one), once allowed. */
+    /**
+     * Registers with the distributor the person has (or picks the only one), once allowed;
+     * without one, with FCM.
+     */
     fun register(c: Context) {
         val distributors = UnifiedPush.getDistributors(c)
         val saved = UnifiedPush.getSavedDistributor(c)
@@ -230,8 +240,37 @@ object Push {
                 UnifiedPush.saveDistributor(c, distributors[0])
                 UnifiedPush.register(c)
             }
-            else -> {}
+            distributors.isEmpty() -> registerFcm(c)
+            else -> registerFcm(c) // several: FCM until the person picks one in Settings
         }
+    }
+
+    /**
+     * Asks FCM for this install's token. Without Google Play services (or a Firebase
+     * configuration) it fails quietly: Songbird then receives only while open, and Settings says
+     * so.
+     */
+    private fun registerFcm(c: Context) {
+        val app = c.applicationContext
+        runCatching {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { keepFcm(app, it) }
+        }
+    }
+
+    /** FCM's token, kept; sent unless a distributor wakes Songbird instead. */
+    fun keepFcm(c: Context, token: String) {
+        prefs(c).edit().putString(FCM_TOKEN, token).apply()
+        if (prefs(c).getString(ENDPOINT, null) == null) sendFcm(token)
+    }
+
+    /** Whether FCM wakes Songbird: it has a token and no distributor is registered. */
+    fun viaFcm(c: Context): Boolean =
+        prefs(c).getString(ENDPOINT, null) == null && prefs(c).getString(FCM_TOKEN, null) != null
+
+    private fun sendFcm(token: String) {
+        val core = AppModel.core ?: return
+        if (AppModel.account == null) return
+        AppModel.scope.launch { runCatching { core.setFcmToken(token) } }
     }
 
     /** The distributors installed, and the one chosen. */
@@ -276,19 +315,31 @@ object Push {
         edit.apply()
     }
 
+    /**
+     * The distributor let Songbird go: its endpoint and keys are forgotten, and FCM wakes
+     * Songbird again where it can (its token replaces the Web Push registration on the server).
+     */
     fun clear(c: Context) {
-        prefs(c).edit().clear().apply()
-        AppModel.launch { it.clearPush() }
+        val p = prefs(c)
+        p.edit().remove(ENDPOINT).remove(P256DH).remove(AUTH).remove(PLAIN_P256DH).remove(PLAIN_AUTH).apply()
+        val token = p.getString(FCM_TOKEN, null)
+        if (token != null) sendFcm(token) else AppModel.launch { it.clearPush() }
+        registerFcm(c)
     }
 
     /** Whether a push endpoint is registered on this device. */
-    fun registered(c: Context): Boolean = prefs(c).getString(ENDPOINT, null) != null
+    fun registered(c: Context): Boolean =
+        prefs(c).getString(ENDPOINT, null) != null || prefs(c).getString(FCM_TOKEN, null) != null
 
     /** Sends the endpoint once there's an account; again whenever an account appears. */
     fun send() {
         if (AppModel.core == null || AppModel.account == null) return
         val c = AppModel.app
-        val url = prefs(c).getString(ENDPOINT, null) ?: return
+        val url = prefs(c).getString(ENDPOINT, null)
+        if (url == null) {
+            prefs(c).getString(FCM_TOKEN, null)?.let { sendFcm(it) }
+            return
+        }
         AppModel.scope.launch {
             val keys = withContext(Dispatchers.IO) { runCatching { keys(c) }.getOrNull() }
             if (keys == null) {
@@ -365,5 +416,16 @@ class SongbirdPushService : PushService() {
 
     override fun onUnregistered(instance: String) {
         Push.clear(this)
+    }
+}
+
+/** FCM's service (D-0328): a new token, and each wake-up, which carries no data. */
+class SongbirdFcmService : FirebaseMessagingService() {
+    override fun onNewToken(token: String) {
+        Push.keepFcm(this, token)
+    }
+
+    override fun onMessageReceived(message: RemoteMessage) {
+        Push.wake(this)
     }
 }
