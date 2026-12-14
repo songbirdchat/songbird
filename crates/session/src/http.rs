@@ -11,6 +11,10 @@
 //!   the caller's to repeat.
 //! - **The proxy** (PROTOCOL §1.1, D-0164): with one set, requests to Songbird's own hosts go
 //!   through it (TLS to the proxy, the server's own TLS inside), never around it.
+//! - **Unlinked requests** ([`Request::unlinked`]: sealed sends and presence, D-0330) share
+//!   nothing with the device's own: each goes on a connection of its own, closed after its
+//!   answer, with TLS session resumption off (a resumed session's ticket would tie it to the
+//!   connection that got the ticket). The server still sees the IP address and the time.
 //! - **Every request runs on the core's runtime** and has a deadline, so a connection that died
 //!   without a word can't hold a caller for the system's idle limit.
 //! - **Bodies go in frames** of [`FRAME`] bytes, so an upload can say how much has gone
@@ -80,6 +84,8 @@ pub struct Request {
     pub body: Vec<u8>,
     /// Told as the body goes ([`Self::on_progress`]).
     pub(crate) progress: Option<Progress>,
+    /// On a connection of its own, with no TLS resumption ([`Self::unlinked`]).
+    pub(crate) unlinked: bool,
 }
 
 impl std::fmt::Debug for Request {
@@ -88,6 +94,7 @@ impl std::fmt::Debug for Request {
         f.debug_struct("Request")
             .field("method", &self.method)
             .field("body_len", &self.body.len())
+            .field("unlinked", &self.unlinked)
             .finish_non_exhaustive()
     }
 }
@@ -124,6 +131,16 @@ impl Request {
     #[must_use]
     pub(crate) fn on_progress(mut self, progress: Progress) -> Self {
         self.progress = Some(progress);
+        self
+    }
+
+    /// Sends this request so that nothing ties it to the device's other requests (D-0330): a
+    /// new connection, never reused or kept, whose TLS session resumes none and leaves none to
+    /// resume. For what the server must not attribute to this device (sealed sends, presence),
+    /// which carries no device signature either.
+    #[must_use]
+    pub fn unlinked(mut self) -> Self {
+        self.unlinked = true;
         self
     }
 }
@@ -255,12 +272,16 @@ impl Origin {
 struct Inner {
     handle: Handle,
     tls: Arc<rustls::ClientConfig>,
+    /// `tls` with session resumption off, for unlinked requests.
+    unlinked_tls: Arc<rustls::ClientConfig>,
     /// Kept connections, with when each was kept by both clocks: `Instant` stops while the
     /// computer sleeps (macOS), the wall clock doesn't, so one kept before a sleep is never
     /// reused after it (the server has long closed it, and the request would wait out its
     /// timeout instead of failing at once).
     idle: Mutex<HashMap<Origin, Vec<Kept>>>,
     proxy: Option<(Tunnel, Vec<String>)>,
+    /// The proxy route with resumption off in both sessions, for unlinked requests.
+    unlinked_proxy: Option<Tunnel>,
     /// Where what crosses the network is counted (network usage), when it is.
     traffic: Option<Arc<crate::usage::Traffic>>,
 }
@@ -277,6 +298,15 @@ impl std::fmt::Debug for Http {
             .field("proxy", &self.inner.proxy.is_some())
             .finish_non_exhaustive()
     }
+}
+
+/// `c` with TLS session resumption off: no ticket or session ID offered, none stored. Clones of
+/// a config share its session store, so the store is replaced, not merely left unused.
+#[must_use]
+pub(crate) fn without_resumption(c: &rustls::ClientConfig) -> Arc<rustls::ClientConfig> {
+    let mut c = c.clone();
+    c.resumption = rustls::client::Resumption::disabled();
+    Arc::new(c)
 }
 
 /// TLS settings for HTTP: `base` (rustls on aws-lc-rs) offering HTTP/1.1.
@@ -296,12 +326,21 @@ impl Http {
         tls: Arc<rustls::ClientConfig>,
         proxy: Option<(Tunnel, Vec<String>)>,
     ) -> Self {
+        let unlinked_tls = without_resumption(&tls);
+        let unlinked_proxy = proxy.as_ref().map(|(t, _)| {
+            let mut t = t.clone();
+            t.inner = without_resumption(&t.inner);
+            t.proxy.tls = without_resumption(&t.proxy.tls);
+            t
+        });
         Self {
             inner: Arc::new(Inner {
                 handle,
                 tls,
+                unlinked_tls,
                 idle: Mutex::new(HashMap::new()),
                 proxy,
+                unlinked_proxy,
                 traffic: None,
             }),
         }
@@ -368,6 +407,11 @@ impl Inner {
         if let Some((tunnel, own)) = &self.proxy
             && own.contains(&host)
         {
+            // The tunnel makes a connection per request; unlinked, its sessions resume none.
+            let tunnel = match (&self.unlinked_proxy, req.unlinked) {
+                (Some(t), true) => t,
+                _ => tunnel,
+            };
             let len = u64::try_from(req.body.len()).unwrap_or(u64::MAX);
             let r = tunnel
                 .request(&req.method, &req.url, &req.headers, req.body, false)
@@ -383,19 +427,27 @@ impl Inner {
             });
         }
         let origin = Origin { tls, host, port };
+        if req.unlinked {
+            let sender = self.connect(&origin, &self.unlinked_tls).await?;
+            return match self.exchange(sender, &origin, &path, &req, false).await {
+                Ok(r) => Ok(r),
+                Err(Exchange::NotSent) => Err(HttpError::Request),
+                Err(Exchange::Failed(e)) => Err(e),
+            };
+        }
         while let Some(mut sender) = self.kept(&origin) {
             if sender.ready().await.is_err() {
                 continue;
             }
-            match self.exchange(sender, &origin, &path, &req).await {
+            match self.exchange(sender, &origin, &path, &req, true).await {
                 // It never left: the server had closed this connection. Another one.
                 Err(Exchange::NotSent) => {}
                 Err(Exchange::Failed(e)) => return Err(e),
                 Ok(r) => return Ok(r),
             }
         }
-        let sender = self.connect(&origin).await?;
-        match self.exchange(sender, &origin, &path, &req).await {
+        let sender = self.connect(&origin, &self.tls).await?;
+        match self.exchange(sender, &origin, &path, &req, true).await {
             Ok(r) => Ok(r),
             Err(Exchange::NotSent) => Err(HttpError::Request),
             Err(Exchange::Failed(e)) => Err(e),
@@ -425,7 +477,11 @@ impl Inner {
         }
     }
 
-    async fn connect(&self, origin: &Origin) -> Result<Sender, HttpError> {
+    async fn connect(
+        &self,
+        origin: &Origin,
+        tls: &Arc<rustls::ClientConfig>,
+    ) -> Result<Sender, HttpError> {
         let connecting = async {
             let tcp = TcpStream::connect((origin.host.as_str(), origin.port))
                 .await
@@ -434,7 +490,7 @@ impl Inner {
             if origin.tls {
                 let name = rustls_pki_types::ServerName::try_from(origin.host.clone())
                     .map_err(|_| HttpError::Url(EndpointError::Invalid("host")))?;
-                let stream = tokio_rustls::TlsConnector::from(Arc::clone(&self.tls))
+                let stream = tokio_rustls::TlsConnector::from(Arc::clone(tls))
                     .connect(name, tcp)
                     .await
                     .map_err(|_| HttpError::Tls)?;
@@ -454,6 +510,7 @@ impl Inner {
         origin: &Origin,
         path: &str,
         req: &Request,
+        keep: bool,
     ) -> Result<Response, Exchange> {
         let mut builder = hyper::Request::builder()
             .method(req.method.as_str())
@@ -491,7 +548,9 @@ impl Inner {
             .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
             .collect();
         let body = read_body(res.into_body()).await.map_err(Exchange::Failed)?;
-        self.keep(origin, sender);
+        if keep {
+            self.keep(origin, sender);
+        }
         Ok(Response {
             status,
             headers,
@@ -820,6 +879,75 @@ mod tests {
             Duration::from_secs(5),
         ));
         assert_eq!(r, Err(HttpError::Tls));
+    }
+
+    /// A TLS server answering `200 ok` to each request, counting connections and resumed
+    /// handshakes.
+    async fn tls_counting(
+        tls: Arc<rustls::ServerConfig>,
+    ) -> (std::net::SocketAddr, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let conns = Arc::new(AtomicUsize::new(0));
+        let resumed = Arc::new(AtomicUsize::new(0));
+        let (c, r) = (Arc::clone(&conns), Arc::clone(&resumed));
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                c.fetch_add(1, Ordering::SeqCst);
+                let (tls, r) = (Arc::clone(&tls), Arc::clone(&r));
+                tokio::spawn(async move {
+                    let Ok(s) = tokio_rustls::TlsAcceptor::from(tls).accept(tcp).await else {
+                        return;
+                    };
+                    if s.get_ref().1.handshake_kind() == Some(rustls::HandshakeKind::Resumed) {
+                        r.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let svc = service_fn(|_req: hyper::Request<hyper::body::Incoming>| async {
+                        Ok::<_, Infallible>(hyper::Response::new(Full::new(Bytes::from("ok"))))
+                    });
+                    let _ = server::Builder::new()
+                        .serve_connection(TokioIo::new(s), svc)
+                        .await;
+                });
+            }
+        });
+        (addr, conns, resumed)
+    }
+
+    #[test]
+    fn unlinked_requests_share_no_connection_and_resume_no_session() {
+        let rt = rt();
+        let (server, roots) = tls_server(&["localhost"]);
+        let (addr, conns, resumed) = rt.block_on(tls_counting(server));
+        let url = format!("https://localhost:{}/v1/x", addr.port());
+        let http = Http::new(rt.handle().clone(), client_tls(roots), None);
+        let send = |r: Request| {
+            let r = rt.block_on(http.send(r, Duration::from_secs(5))).unwrap();
+            assert_eq!(r.status, 200);
+        };
+        // The device's own request: its connection is kept, and its session can be resumed.
+        send(Request::new("GET", url.clone()));
+        assert_eq!(http.kept(), 1);
+        // Unlinked: a connection each, never the kept one, never kept, never resumed.
+        for _ in 0..3 {
+            send(Request::new("PUT", url.clone()).unlinked());
+        }
+        assert_eq!(conns.load(Ordering::SeqCst), 4, "a new connection each");
+        assert_eq!(http.kept(), 1, "unlinked connections aren't kept");
+        assert_eq!(resumed.load(Ordering::SeqCst), 0);
+        // The check can fail: a second ordinary connection does resume the first's session.
+        http.inner
+            .idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        send(Request::new("GET", url));
+        assert_eq!(conns.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            resumed.load(Ordering::SeqCst),
+            1,
+            "ordinary sessions resume"
+        );
     }
 
     #[test]

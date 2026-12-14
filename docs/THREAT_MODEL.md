@@ -376,9 +376,10 @@ the key directory (M3) and key transparency (M6).
 | Reading profiles or avatars on the server | I | Insider, seized server, backups | Encrypted by the client under a profile key the server never holds; stored opaque; avatars under random IDs | `profiles_certificates_and_sealed_sends` (the server stores and returns only ciphertext) |
 | Rolling a profile back to an older one | T | Malicious client, replay | Versions only grow | `profiles_only_grow_and_access_keys_follow_devices`; the e2e test (409) |
 | **Sending sealed without being a contact** (spam, harassment) | S, E | Anyone | A sealed send needs every closed recipient account's access key (derived from the profile key, compared in constant time); accounts without one are unreachable sealed unless open; throttles per IP range and per recipient account | `profiles_certificates_and_sealed_sends` (wrong key, no key, no profile: 401; combined keys) |
-| **Impersonating a sender** inside a sealed message | S | Malicious client | Certificates signed by the server's certificate key, bound to the account, device and identity key, valid 24 hours; the recipient checks them | `certificate_vector` (OpenSSL cross-check; another device, expiry); the e2e test |
-| Learning who sent a sealed message | I | Server, insider | The sealed endpoint takes no device signature; the sender's IP range is used only for a keyed throttle record; the envelope (with the certificate) is end-to-end encrypted | D-0054; the code path (`SEALED_SENDER`) |
-| Sealed sender running before it is verified | E | Configuration error | Off by default; on needs a certificate key; off answers 404 | the e2e test (flag off) |
+| **Impersonating a sender** inside a sealed message | S | Malicious client (a contact holding the access key) | The sealed layer names the sending account and device; the recipient takes that device's identity key from the sender's signed device list (checked against key transparency, D-0168), and the session refuses a prekey message from any other identity and a message its keys don't authenticate. No server certificate is involved (D-0330); the server's certificates (D-0054) stay for other clients and are optional | `contacts_write_sealed_and_a_stale_key_falls_back` (sealed messages arrive attributed to their real senders); `certificate_vector` for the optional certificates |
+| Learning who sent a sealed message | I | Server, insider | The sealed endpoint takes no device signature; the sender's IP range is used only for a keyed throttle record; the envelope is end-to-end encrypted. The apps send it on an **unlinked** connection: new, never reused, TLS resumption off, so neither a kept connection nor a session ticket ties it to the device's signed requests (D-0330) | `unlinked_requests_share_no_connection_and_resume_no_session`; `contacts_write_sealed_and_a_stale_key_falls_back`; D-0054 |
+| Sealed sender running before it is verified | E | Configuration error | Off by default (`[api.profiles] sealed_sender`); off answers 404 and the apps send identified | the e2e test (flag off); `a_sealed_answer_falls_back_only_when_the_server_takes_none` |
+| **The server forcing identified sends** (refusing sealed ones so the app falls back) | I | Malicious or compromised server | Residual (§6), accepted by the owner (D-0330): the apps fall back on any refusal but a rate limit, as Signal's do; a rate limit is waited out, never answered identified | `a_sealed_answer_falls_back_only_when_the_server_takes_none` |
 | Malformed certificate or profile bytes | T | Malicious client | Strict, bounded decoders; fuzzed | `uploads_and_certificates_round_trip_and_decode_strictly`; fuzz `profile` |
 
 ### 3.15 Key transparency on `akd` (Prompt 3, milestone 6; D-0057)
@@ -878,8 +879,13 @@ data than of any account, plus the policy row in §1.
   request) and the time, so traffic analysis can link a sealed send to a connection. Users who
   need that hidden use the proxy or Tor. The access key is shared with every contact who has the
   profile key, so revoking a contact means rotating the profile key. Spam from one contact is
-  bounded by the per-recipient throttle, not by identity. The certificate key is not deployed yet
-  (it goes in the secrets store at deployment; rotation by `key_id`).
+  bounded by the per-recipient throttle, not by identity. The apps need no certificate key
+  (D-0330). A server that refuses sealed sends makes the apps send identified, and the user
+  isn't told. The owner accepted this risk, the IP and timing one and the carrier-NAT throttle
+  one on 2026-12-14 (D-0330).
+  Each sealed send costs a new TCP and TLS handshake, and its timing next to the device's own
+  connection can still link the two. A sealed send's per-range throttle can hold back messages
+  from many people behind one carrier NAT.
 - Key transparency (D-0057): `akd` 0.13 brings 27 newly exempted crates into cargo-vet, among
   them a second Ed25519 and curve25519 stack (`ed25519-dalek`, `curve25519-dalek` 4) and
   protobuf code generation at build time. `akd` cannot tombstone values in 0.13, which is why

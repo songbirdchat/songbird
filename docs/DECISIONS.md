@@ -200,6 +200,80 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0330 — Contacts write sealed: chat messages, receipts and call signals, on unlinked connections
+
+- Date: 2026-12-14
+- Status: built and tested by the agent at the owner's request ("Yes, start it", 2026-12-14).
+  Switching it on in the test environment and in production waits for the owner. Prompt 12's
+  ProVerif model of sender anonymity (P12-plan M2) is still owed.
+- Decided by: agent
+- Context:
+  - D-0054 built sealed sends on the server and kept them off until verified. Nothing in the
+    apps used them for messages: every 1:1 message, receipt and call signal went over the
+    device's signed delivery connection, so the server saw who wrote to whom.
+  - Presence, the one thing sent sealed (D-0104), went on the core's kept HTTP connections,
+    the same ones as the device's signed requests. rustls also resumes TLS sessions by default,
+    so even a new connection carried a ticket from an old one. Either one ties a "sealed" batch
+    to its device. `unlinked_requests_share_no_connection_and_resume_no_session` shows the
+    resumption happening on an ordinary connection.
+  - The apps never used the sender certificate. Envelopes already carry the sender inside the
+    sealed layer, and the recipient checks that claim against the sender's signed device list
+    (key transparency, D-0168) and the session, which refuses any other identity.
+- Options considered:
+  - Signal's design: a certificate from the server inside each envelope. Not needed: the signed
+    device list already proves the sender without any key held by the server.
+  - A sealed lane on the delivery WebSocket. Rejected: that connection is authenticated by the
+    device, which is exactly what must not be seen.
+  - **HTTP sends on unlinked connections.** Chosen.
+- Decision:
+  1. **Unlinked requests** (`crates/session/src/http.rs`, `Request::unlinked`): each one uses a
+     new connection that is never kept or reused, with TLS resumption off. Through the proxy,
+     both the outer and the inner TLS session have it off. Sealed sends and presence use them.
+  2. **app-core sends sealed** when writing to another account whose profile key it holds:
+     messages, receipts and other silent notes, and 1:1 call signals (`Messenger::submit`).
+     They go identified to this account's own devices, as message requests (identified by
+     design, D-0062) and in groups (MLS, §6.5).
+  3. **Falling back.** A 401 (stale access key), a 404 (sealed sender off), any other refusal
+     or an unreadable answer sends the message identified, with the same idempotency key. A 429
+     keeps it in the outbox and never falls back. A network failure keeps it in the outbox, and
+     the retry tries sealed again (a stored send is answered from its idempotency record).
+  4. **The certificate key is optional** with `sealed_sender` on. Without it,
+     `GET /v1/certificate` answers 404.
+  5. **Sealed sender needs the api's franking key.** Sealed sends are stored by the api's send
+     path, and every visible message is franked, so without `[api.send] franking_key` (the
+     delivery nodes' key) each one was refused as unavailable. `two_cores` found this. The api
+     now refuses to start with `sealed_sender` on and no franking key, in every environment.
+     Staging and production already required it.
+- Evidence:
+  - `contacts_write_sealed_and_a_stale_key_falls_back` (A2 gate, against the real api,
+    delivery, SurrealDB and Valkey): a request goes identified. A reply and the next message go
+    sealed, with the server's `sealed` counter showing it, and arrive attributed to their real
+    senders. A stale key gets a 401 and the message arrives identified, once.
+  - The other 31 A2 tests now run with sealed sender on and pass.
+  - `a_sealed_answer_falls_back_only_when_the_server_takes_none`;
+    `unlinked_requests_share_no_connection_and_resume_no_session`.
+  - `send_api` (the D-0054 server tests) and the app-core, session and api suites pass.
+    Clippy is clean with `-D warnings`.
+  - `songbird-ffi`'s `two_cores` runs the real api, delivery and billing binaries with sealed
+    sender on and asserts the api's `api_sealed_sends` counter (libwebrtc fetched with
+    `scripts/fetch-libwebrtc.sh`). Its first run found item 5.
+- Consequences:
+  - The server no longer learns who writes to a contact. Each sealed send costs a TCP and TLS
+    handshake.
+  - **Three residual risks, accepted by the owner on 2026-12-14** ("lets keep them if even
+    they didnt solve this", after comparing with Signal and Threema, which leave them open):
+    1. The server still sees the IP address and time of every send, so timing next to the
+       device's own connection can link the two (THREAT_MODEL §6). Possible later: an
+       Oblivious HTTP relay run by someone else; delayed or batched receipts.
+    2. The server can force identified sends by refusing sealed ones (a downgrade), as
+       Signal's can. Possible later: never fall back once a contact has received sealed sends.
+    3. The per-range limit (3,600 an hour, a burst of 200, per /24 or /48) can hold back
+       messages from many people behind one carrier NAT. Possible later: blind tokens
+       (`crates/tokens`) to limit per account without naming it. Watch the throttle counts
+       once it's on.
+  - Deploying needs `[api.profiles] sealed_sender = true` (with `secret`). `deploy/dev-vps`
+    writes no `[api.profiles]` today.
+
 ## D-0329 — Maps load the way MapLibre does, and stay on the device, encrypted
 
 - Date: 2026-12-12

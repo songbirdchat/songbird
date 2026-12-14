@@ -76,8 +76,8 @@ filter = "info"
 # Profiles and sealed sender (Prompt 3, M5, D-0054). Absent: those endpoints answer 503.
 # [api.profiles]
 # secret = { file = "/path/to/profiles-secret.hex" }             # 64 hex; same on every api node
-# certificate_key = { file = "/path/to/certificate-seed.hex" }   # with sealed_sender
-# sealed_sender = false                                           # the flag; Prompt 12 verifies it
+# certificate_key = { file = "/path/to/certificate-seed.hex" }   # optional: the apps use none (D-0330)
+# sealed_sender = false                                           # sealed sends and presence (D-0054, D-0330)
 #
 # The account record store: synced settings, contacts, lists (Prompt 9, M1, D-0102). Absent:
 # those endpoints answer 503.

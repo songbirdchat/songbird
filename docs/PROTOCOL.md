@@ -767,13 +767,16 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
 - `GET /v1/profile/avatar/<id>` serves only an account's current avatar. Replaced ones are
   deleted by the worker after an hour; all of them go when the account is deleted.
 
-**Sealed sender** (behind `[api.profiles] sealed_sender`, off by default; Prompt 12 verifies it):
+**Sealed sender** (behind `[api.profiles] sealed_sender`, off by default; the apps use it
+whenever it is on, D-0330):
 
 - **Access key.** `access_key = HKDF-SHA256(salt = "songbird.v1", ikm = profile_key,
   info = "unidentified-access")[..16]` (`songbird_keys::sealed::access_key`). Contacts derive it
   from the profile key. The server stores only it, plus the "anyone may send" flag.
-- **Sender certificate.** `GET /v1/certificate`, from a listed device that has uploaded its
-  identity key:
+- **Sender certificate** (optional, for other clients; Songbird's apps use none: the sealed
+  layer names the sender, and the recipient checks it against the sender's signed device list,
+  §4.4, D-0330). `GET /v1/certificate`, from a listed device that has uploaded its identity key,
+  when a certificate key is configured (else 404):
   `version u8 (1) | key_id [8] | account [16] | device [16] | identity_key [33] | expires_ms u64 | signature [64]`.
   - The signature is Ed25519 by the certificate key over `"songbird.v1/sender-certificate\0"`
     followed by every byte before it.
@@ -791,6 +794,15 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
   - The device-list check applies as for any send.
   - Throttles: per IP range and per recipient account.
   - The server learns who receives, never who sent.
+- **What the apps send sealed** (D-0330): every 1:1 send to another account whose profile key
+  they hold (messages, receipts and other silent notes, call signals). Sends to their own
+  devices, message requests and group messages go identified.
+  - Each sealed send goes on an **unlinked** connection: new, never reused, TLS resumption off
+    (through the proxy, in both sessions). Presence batches (`PUT /v1/ephemeral/sealed`) go the
+    same way.
+  - 401 (a stale access key), 404 (off), any other refusal or an unreadable answer: the same
+    send goes identified, with the same idempotency key. 429: it stays in the outbox. No
+    answer: it stays in the outbox, and the retry tries sealed first again.
 
 ### 4.9 Key transparency and security notifications
 
@@ -943,7 +955,7 @@ of the `Send` frame (§1.2), never inside the ciphertext.
 ```
 Send frame (§1.2): per-device envelopes or one shared body, plus the server's fields (M3, M4)
   └─ envelope: the session layer's ciphertext (pairwise PQXDH and Double Ratchet, §4.4;
-     MLS for groups, Prompt 5; sealed sender wraps it with the sender certificate, §4.8)
+     MLS for groups, Prompt 5; the sealed layer names the sender inside it, §4.4, §4.8)
        └─ padded plaintext: encode(Plaintext) || 0x80 || 0x00*, to a multiple of 160 bytes
             └─ Plaintext { content: encode(Content), franking_key, profile_key }
                  └─ Content { version, required_version, message_id, sent_at_ms,
@@ -1282,8 +1294,8 @@ What is not gated, stated plainly:
   contact still holding the access key is cut off by a client rule: **blocking rotates the
   profile key**, sharing the new one with every remaining contact (as Signal does), so the old
   access key fails (reason 10) and only the request lane, where the block applies, is left.
-- **Sealed senders** are blocked by the client: it drops sealed messages whose certificate names
-  a blocked account. Rotating the profile key also ends their sealed access.
+- **Sealed senders** are blocked by the client: it drops sealed messages whose sealed layer
+  names a blocked account. Rotating the profile key also ends their sealed access.
 - **The full block list** (accounts and groups) syncs between the user's own devices as an
   encrypted `blocked` sync message (§5.8).
 - **Deletion:** an account's block rows are deleted with it (found by its owner tag) and
