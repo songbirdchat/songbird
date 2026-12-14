@@ -200,6 +200,49 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0329 — Maps load the way MapLibre does, and stay on the device, encrypted
+
+- Date: 2026-12-12
+- Status: accepted by the agent (the owner asked for the open map optimizations, and for what
+  Signal and WhatsApp do)
+- Decided by: agent
+- Context: after D-0318 and D-0325, maps had five gaps. An area stayed blank until its tile
+  came. Past 512 tiles everything not on its way was dropped at once. Every launch fetched again.
+  iOS and Android asked the core for line widths on every frame. Tiles were asked for in row
+  order. For comparison:
+  - Signal sends a picture of the map, made on the sender's phone with Google Maps (Android) or
+    MapKit (iOS), plus a Google Maps link. Google or Apple sees the sender's picking session,
+    and there is no live location.
+  - WhatsApp shares live location end to end. Its map and places come from providers it
+    doesn't name ("Location Data Providers").
+  - Threema hosts its own MapLibre tiles and places. Telegram renders previews on its server.
+  - MapLibre (Native and GL JS) is the reference for loading tiles: it draws a tile's loaded
+    children or ancestors while the tile comes, keeps an LRU cache sized to the view across five
+    zooms, keeps a 50 MB SQLite disk cache evicted by last use, and loads the centre first.
+- Options considered:
+  - **Keeping tiles on disk:** none (every launch asks the server again, which tells it again
+    where the person looks); plain files in the cache directory (which tiles are there says
+    where the person looked, readable from a device backup or by anyone who opens the files);
+    a table in the account's `SQLCipher` store (chosen: encrypted with everything else, gone
+    with the account).
+  - **What shows while a tile comes:** nothing (the blank square); a lower-zoom tile scaled up,
+    or the tile's four children when zooming out (chosen, as MapLibre).
+- Decision:
+  1. **On the device** (`app-core` store schema 16, `map_tiles`): each fetched tile as the server
+     sent it (gzip, or nothing for open sea), with when it was fetched and last used. At most
+     48 MiB; past that, the least recently used go first, down to 36 MiB. A tile fetched more
+     than 30 days ago is fetched again, so a rebuilt archive reaches the device. The core reads a
+     2×2 block from the store first and asks the server only for what's missing. A damaged
+     answer is not kept. The server is asked less often, so it learns less (D-0318's blocks).
+  2. **In the apps** (iOS, Android, desktop alike): up to 256 decoded tiles (384 on the
+     desktop), least recently drawn dropped first. A tile still on its way is drawn from its four
+     children when all are here, else from the nearest ancestor up to five zooms up, scaled and
+     clipped to the missing square. Stand-ins have no place names, so names never double. The
+     centre's tiles are asked for first. Line widths are asked once per zoom, not per frame.
+  3. On the desktop an ended live location keeps the person's avatar, faded, as the phones do.
+- Not done: cancelling a tile that leaves the view before it comes (MapLibre does). Tiles are
+  small and come as blocks, so it waits until it shows up in use.
+
 ## D-0327 — An iPhone put away goes offline, so its messages wake it; notices show who wrote
 
 - Date: 2026-12-12

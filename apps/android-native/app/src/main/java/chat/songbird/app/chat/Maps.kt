@@ -47,10 +47,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
@@ -188,7 +190,17 @@ private object MapTiles {
     /** Bumps when a tile arrives, so maps draw again. */
     var revision by mutableLongStateOf(0L)
         private set
-    private var slots = HashMap<Key, Slot>()
+    /** In access order: the least recently drawn come first, and go first. */
+    private val slots = LinkedHashMap<Key, Slot>(64, 0.75f, true)
+
+    /**
+     * Decoded tiles kept at most: a phone screen's tiles at about eight zooms (MapLibre keeps
+     * five), so panning back and zooming out draw at once; the core keeps more on disk.
+     */
+    private const val KEEP_TILES = 256
+
+    /** The line widths last asked of the core, and the zoom they were asked at. */
+    private var widthsAt: Pair<Double, Map<MapClass, Float>>? = null
 
     /** How long a failed tile waits before it's asked again. */
     private const val RETRY_AFTER_MS = 15_000L
@@ -215,9 +227,8 @@ private object MapTiles {
         } catch (_: Exception) {
             Slot.Failed(SystemClock.elapsedRealtime())
         }
-        // Keep the cache bounded: past 512 tiles, drop all but those on their way.
-        if (slots.size > 512) slots = HashMap(slots.filterValues { it == Slot.Loading })
         slots[key] = slot
+        trim()
         revision++
         // A failed tile is asked again once the wait is over: draw again then, so a map that
         // opened offline fills in without being touched.
@@ -225,6 +236,37 @@ private object MapTiles {
             delay(RETRY_AFTER_MS)
             revision++
         }
+    }
+
+    /** Past [KEEP_TILES], forgets the least recently drawn down to three quarters (not those on their way). */
+    private fun trim() {
+        if (slots.size <= KEEP_TILES) return
+        val it = slots.entries.iterator()
+        while (slots.size > KEEP_TILES * 3 / 4 && it.hasNext()) {
+            if (it.next().value != Slot.Loading) it.remove()
+        }
+    }
+
+    /** A tile if it's here, without asking for it. */
+    private fun ready(key: Key): Ready? = (slots[key] as? Slot.Here)?.tile
+
+    /**
+     * What stands in for a tile still on its way (as MapLibre does): its four children when all
+     * are here (zooming out), else the nearest ancestor here, up to five zooms up (zooming in),
+     * drawn only over the missing tile.
+     */
+    private fun standIns(key: Key): List<MapScene.Tile> {
+        val z = key.z.toInt()
+        val children = (0..3).mapNotNull { i ->
+            val k = Key((z + 1).toUByte(), key.x * 2u + (i and 1).toUInt(), key.y * 2u + (i shr 1).toUInt())
+            ready(k)?.let { k to it }
+        }
+        if (children.size == 4) return children.map { (k, r) -> MapScene.Tile(z + 1, k.x.toInt(), k.y.toInt(), r, null) }
+        for (up in 1..minOf(5, z)) {
+            val k = Key((z - up).toUByte(), key.x shr up, key.y shr up)
+            ready(k)?.let { return listOf(MapScene.Tile(z - up, k.x.toInt(), k.y.toInt(), it, key.x.toInt() to key.y.toInt())) }
+        }
+        return emptyList()
     }
 
     /** A shape's path in tile units; none for place names. */
@@ -261,11 +303,21 @@ private object MapTiles {
             val x1 = floor(cx + w / 2 / scale).coerceAtMost(n - 1).toInt()
             val y0 = floor(cy - h / 2 / scale).coerceAtLeast(0.0).toInt()
             val y1 = floor(cy + h / 2 / scale).coerceAtMost(n - 1).toInt()
-            for (ty in y0..y1) for (tx in x0..x1) {
-                tile(Key(iz.toInt().toUByte(), tx.toUInt(), ty.toUInt()), core)?.let { tiles += MapScene.Tile(tx, ty, it) }
+            // The centre's tiles are asked for first (MapLibre's order).
+            val keys = (y0..y1).flatMap { ty -> (x0..x1).map { tx -> tx to ty } }
+                .sortedBy { (tx, ty) -> (tx + 0.5 - cx).pow(2) + (ty + 0.5 - cy).pow(2) }
+            val standing = ArrayList<MapScene.Tile>()
+            for ((tx, ty) in keys) {
+                val key = Key(iz.toInt().toUByte(), tx.toUInt(), ty.toUInt())
+                val here = tile(key, core)
+                if (here != null) tiles += MapScene.Tile(iz.toInt(), tx, ty, here, null) else standing += standIns(key)
             }
+            // Stand-ins first, so the real tiles' names are placed over theirs.
+            tiles.addAll(0, standing)
         }
-        val widths = MapClass.entries.associateWith { c -> runCatching { core.mapLineWidth(c, zoom.toFloat()) }.getOrDefault(1f) }
+        val widths = widthsAt?.takeIf { it.first == zoom }?.second
+            ?: MapClass.entries.associateWith { c -> runCatching { core.mapLineWidth(c, zoom.toFloat()) }.getOrDefault(1f) }
+                .also { widthsAt = zoom to it }
         return MapScene(dark, iz, scale, cx, cy, tiles, widths)
     }
 }
@@ -284,7 +336,11 @@ private class MapScene(
     val tiles: List<Tile>,
     val widths: Map<MapClass, Float>,
 ) {
-    class Tile(val x: Int, val y: Int, val ready: MapTiles.Ready)
+    /**
+     * A tile at zoom `z`: the scene's, or a stand-in's above or below it; an ancestor standing in
+     * is drawn only over the scene-zoom tile `over`.
+     */
+    class Tile(val z: Int, val x: Int, val y: Int, val ready: MapTiles.Ready, val over: Pair<Int, Int>?)
 
     private class Label(val rank: UInt, val order: Int, val text: String, val at: Offset)
 
@@ -322,27 +378,40 @@ private class MapScene(
         val labels = ArrayList<Label>()
         for (pass in 0..1) {
             for (tile in tiles) {
-                val ox = (((tile.x - cx) * scale + w / 2) * dp).toFloat()
-                val oy = (((tile.y - cy) * scale + h / 2) * dp).toFloat()
-                for ((s, path) in tile.ready.shapes) {
-                    if (s.`class` == MapClass.PLACE) {
-                        val label = s.label
-                        @OptIn(ExperimentalUnsignedTypes::class)
-                        val located = (s.ends.firstOrNull() ?: 0u) > 0u
-                        if (pass == 1 && label != null && s.points.size >= 2 && located) {
-                            labels += Label(s.rank, labels.size, label, Offset(ox + s.points[0] * px, oy + s.points[1] * px))
+                // A stand-in from another zoom is `f` scene tiles across.
+                val f = 2.0.pow(iz - tile.z)
+                val ox = (((tile.x * f - cx) * scale + w / 2) * dp).toFloat()
+                val oy = (((tile.y * f - cy) * scale + h / 2) * dp).toFloat()
+                val tpx = (px * f).toFloat()
+                val standIn = tile.z != iz.toInt()
+                val clip = tile.over?.let { (x, y) ->
+                    val l = (((x - cx) * scale + w / 2) * dp).toFloat()
+                    val t = (((y - cy) * scale + h / 2) * dp).toFloat()
+                    Rect(l, t, l + px, t + px)
+                }
+                fun shapes() {
+                    for ((s, path) in tile.ready.shapes) {
+                        if (s.`class` == MapClass.PLACE) {
+                            val label = s.label
+                            @OptIn(ExperimentalUnsignedTypes::class)
+                            val located = (s.ends.firstOrNull() ?: 0u) > 0u
+                            // A stand-in's names would sit where the real tile's go: left out.
+                            if (pass == 1 && !standIn && label != null && s.points.size >= 2 && located) {
+                                labels += Label(s.rank, labels.size, label, Offset(ox + s.points[0] * tpx, oy + s.points[1] * tpx))
+                            }
+                            continue
                         }
-                        continue
-                    }
-                    if ((pass == 0) != s.filled || path == null) continue
-                    val color = color(s.`class`, dark)
-                    translate(ox, oy) {
-                        scale(px, px, pivot = Offset.Zero) {
-                            if (s.filled) drawPath(path, color)
-                            else drawPath(path, color, style = Stroke(width = (widths[s.`class`] ?: 1f) * dp / px))
+                        if ((pass == 0) != s.filled || path == null) continue
+                        val color = color(s.`class`, dark)
+                        translate(ox, oy) {
+                            scale(tpx, tpx, pivot = Offset.Zero) {
+                                if (s.filled) drawPath(path, color)
+                                else drawPath(path, color, style = Stroke(width = (widths[s.`class`] ?: 1f) * dp / tpx))
+                            }
                         }
                     }
                 }
+                if (clip != null) clipRect(clip.left, clip.top, clip.right, clip.bottom) { shapes() } else shapes()
             }
         }
         labels.sortWith(compareBy<Label>({ it.rank }, { it.order }))
