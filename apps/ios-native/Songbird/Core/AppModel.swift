@@ -59,11 +59,16 @@ final class AppModel {
     /// The contacts' presence as their apps last said.
     private(set) var contactPresence: [Data: ContactPresence] = [:]
 
-    /// Who is typing, by chat (the account, for direct chats; the group's id), with when it
-    /// started.
-    private(set) var typing: [Data: Date] = [:]
-    /// The account typing in each chat in `typing`, so their message clears it.
-    private var typists: [Data: Data] = [:]
+    /// Who is typing, by chat (the account, for direct chats; the group's id): each person in
+    /// the order they started, with when they last said so. In a group several can type at
+    /// once; each goes on their own (stopped, their message, or 15 s of silence).
+    private(set) var typing: [Data: [Typist]] = [:]
+    /// One person typing in a chat, and when they last said so.
+    struct Typist: Equatable {
+        let account: Data
+        var at: Date
+    }
+
     /// A security alert to show at once (SH-2 layer), cleared once seen.
     var securityAlert: SecurityAlert?
     /// The latest nudge: who, and when (the open chat with them shakes; MSG-8).
@@ -257,20 +262,24 @@ final class AppModel {
     private func handle(_ event: CoreEvent) {
         switch event {
         case .typing(let chat, let account, let started):
+            guard account != me else { break }
             if started {
-                typing[chat] = Date()
-                typists[chat] = account
-                // PROTOCOL §5.7: "typing" ends 15 seconds after the last "started".
+                let now = Date()
+                var list = typing[chat] ?? []
+                if let i = list.firstIndex(where: { $0.account == account }) { list[i].at = now } else { list.append(Typist(account: account, at: now)) }
+                typing[chat] = list
+                // PROTOCOL §5.7: "typing" ends 15 seconds after that person's last "started".
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(15))
-                    guard let self, let at = self.typing[chat], Date().timeIntervalSince(at) >= 14.9 else { return }
-                    self.typing[chat] = nil
+                    guard let self, let t = self.typing[chat]?.first(where: { $0.account == account }),
+                          Date().timeIntervalSince(t.at) >= 14.9 else { return }
+                    self.stopTyping(account, in: chat)
                 }
-            } else if typists[chat] == account {
-                typing[chat] = nil
+            } else {
+                stopTyping(account, in: chat)
             }
         case .message(let message):
-            if typists[message.chat] == message.author { typing[message.chat] = nil }
+            stopTyping(message.author, in: message.chat)
         case .notice(let notice):
             Notices.show(notice)
         case .security(let alert):
@@ -284,7 +293,37 @@ final class AppModel {
         }
     }
 
-    func isTyping(_ chat: Data) -> Bool { typing[chat] != nil }
+    func isTyping(_ chat: Data) -> Bool { !(typing[chat] ?? []).isEmpty }
+
+    /// Who is typing in `chat`, in the order they started.
+    func typists(_ chat: Data) -> [Data] { (typing[chat] ?? []).map(\.account) }
+
+    private func stopTyping(_ account: Data, in chat: Data) {
+        guard var list = typing[chat], let i = list.firstIndex(where: { $0.account == account }) else { return }
+        list.remove(at: i)
+        typing[chat] = list.isEmpty ? nil : list
+    }
+
+    /// Who is typing in a group, in words: "Ana is typing…", "Ana and Bo are typing…",
+    /// "Ana, Bo and Cy are typing…", "Ana, Bo and 2 others are typing…". First names, as a
+    /// group's previews use them.
+    func typingLine(_ chat: Data) -> String {
+        let names = typists(chat).map { first(name(of: $0)) }
+        switch names.count {
+        case 0: return ""
+        case 1: return "\(names[0]) is typing…"
+        case 2: return "\(names[0]) and \(names[1]) are typing…"
+        case 3: return "\(names[0]), \(names[1]) and \(names[2]) are typing…"
+        default: return "\(names[0]), \(names[1]) and \(names.count - 2) others are typing…"
+        }
+    }
+
+    /// A first name; an @username, or the core's "Songbird user 1a2b3c" for someone with no
+    /// name, stays whole (its first word alone would make everyone "Songbird").
+    func first(_ name: String) -> String {
+        if name.hasPrefix("@") || name.hasPrefix("Songbird user ") { return name }
+        return String(name.split(separator: " ").first ?? Substring(name))
+    }
 
     /// A nudge came (the core already dropped it if nudges are off for them): a buzz, unless
     /// this account is Busy; the chat shakes if it's open, else a toast says who.

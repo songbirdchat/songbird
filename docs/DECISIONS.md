@@ -200,6 +200,70 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0332 — Sealed sends: a short-lived connection, sealed typing, and a sender who can see and insist
+
+- Date: 2026-12-14
+- Status: built by the agent at the owner's request ("do it as if you were a top Proton
+  engineer", 2026-12-14), after comparing Signal, WhatsApp and Threema. Nudges stay identified
+  pending the owner (see 5). The per-group typing budget is a third new "server may see" record,
+  awaiting the owner with the two of D-0331.
+- Decided by: agent
+- Context:
+  - D-0330 put every sealed send on a new connection: two extra round trips (TCP, TLS) per
+    message, before the sent tick.
+  - The app falls back to an identified send on any refusal and never says so (accepted residual,
+    D-0330): a server that refuses on purpose turns sealed sender off unseen.
+  - Typing indicators (1:1 and group) and nudges still go over the device's signed WebSocket.
+    Typing tells the server who is writing to whom, and in a group it names the sender of the
+    sealed message that follows a second later.
+  - Signal: sealed sends on one unauthenticated WebSocket for the whole session; silent fallback;
+    typing sent sealed. WhatsApp and Threema don't hide senders at all.
+- Decision:
+  1. **A burst connection** (`crates/session/src/http.rs`, `Request::burst`): sealed message
+     sends reuse one unlinked connection while they keep coming. It is closed after 8 s without a
+     send (below the api's 10 s header timeout), at 60 s of age, on a network change, and when
+     the app goes to the background; TLS resumption stays off; only one is kept; nothing else
+     ever uses it, not even presence (periodic batches would keep it alive and tie presence to
+     messages). Through the proxy every send still gets its own connection.
+     Sends of one burst are tied to each other on that connection; they already were, by address
+     and time, except behind the proxy or Tor, where nothing is reused. Signal ties a whole
+     session's sealed sends together.
+  2. **Typing goes sealed.** 1:1: in the presence batch (`PUT /v1/ephemeral/sealed`) under the
+     contact's access key. Groups: the same endpoint, body version 2, naming the group and its
+     epoch under the group access key (D-0331); the server checks them as for a sealed group
+     message, keeps only roster devices and answers 204 whatever happened (D-0108). A chat with
+     no key, a channel, or a group with a change in flight types identified, unless sealed-only.
+  3. **Every message records how it went**: sealed, or identified and why (a message request, a
+     channel, sealed sender off on the server, refused by the server, a group change in flight).
+     Message info shows it.
+  4. **Refusals the server can't explain are counted.** 1:1: a refused sealed send is followed by
+     a profile fetch only when the message goes identified anyway (it reveals nothing more then);
+     if the contact's current profile opens with the key the access key came from, the server
+     contradicted itself. Groups: if `/v1/groups/access` shows the group at this device's epoch
+     with this device's hash, likewise. Three such refusals in a chat within a day put a notice in
+     that chat, at most once a week: the server refused sealed delivery, so it could see the
+     messages came from this account.
+  5. **"Only send sealed"**, a synced setting, off by default. On: nothing that would name this
+     account to a recipient is sent identified. A refused message fails with its reason (tap to
+     retry); a message request, a channel post or a nudge can't be sent and the app says why;
+     typing without a key isn't sent; 1:1 refusals are not followed by a profile fetch. Sends to
+     this account's own devices are unaffected (the server knows them). Signal has no such mode.
+     Nudges stay identified otherwise: sealing them replaces the per-pair abuse budget (D-0108)
+     with a per-recipient one, the owner's decision.
+  6. **A server error is not a refusal**: a 5xx or an unreadable answer leaves the message in the
+     outbox to go sealed again; only 401 (refused) and 404 or another 4xx (off) send it
+     identified. In strict mode neither refusal check runs (each is a signed request whose
+     timing names the sender), so a group's wrong hash heals only at the next commit of any
+     member, and a group message waits while this device's own commit is in flight.
+- Found while building it: a send the server refused never showed as failed. The store only
+  let a status move forward and Failed sorts below Sending, so `advance(Failed)` did nothing and
+  such messages stayed "Sending" for good. Sending may now become Failed; the store test checks
+  it for real.
+- Consequences:
+  - PROTOCOL §4.8 and §10.5 (the version 2 batch), THREAT_MODEL §3.14 and §6.
+  - Store schema 17: `messages.sent_as`, `sealed_refusals`.
+  - The P12 ProVerif model covers typing.
+
 ## D-0331 — Group members write sealed: a group access key per MLS epoch
 
 - Date: 2026-12-14

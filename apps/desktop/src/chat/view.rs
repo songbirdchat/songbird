@@ -1012,6 +1012,12 @@ impl Conversation {
     /// Someone started or stopped typing. A sign that isn't followed by another, or by their
     /// message, ends by itself.
     fn typing_sign(&mut self, who: [u8; 16], started: bool, cx: &mut Context<Self>) {
+        if self.model.read(cx).me() == Some(who) {
+            return;
+        }
+        if started {
+            self.learn_name(who, cx);
+        }
         let was = !self.typing.is_empty();
         self.typing.retain(|(account, _)| *account != who);
         if started {

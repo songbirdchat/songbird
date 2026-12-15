@@ -769,7 +769,19 @@ impl Registry {
 /// u8)`, written by `songbird_groups`), as an indexed array: an account's groups are found by
 /// its devices (GDPR export, D-0073). An unreadable roster names nobody.
 fn roster_devices(roster: &[u8]) -> Value {
-    let devices = roster
+    Value::Array(
+        roster_device_ids(roster)
+            .iter()
+            .map(|d| bytes(&d[..]))
+            .collect(),
+    )
+}
+
+/// The device IDs of a registry roster (format 2, as the commit checks read it): who a
+/// group's sealed batch may reach (D-0332). An unreadable roster names nobody.
+#[must_use]
+pub fn roster_device_ids(roster: &[u8]) -> Vec<[u8; 16]> {
+    roster
         .split_first()
         .filter(|(v, _)| **v == 2)
         .and_then(|(_, rest)| rest.get(7..))
@@ -777,11 +789,10 @@ fn roster_devices(roster: &[u8]) -> Value {
             rest.as_chunks::<17>()
                 .0
                 .iter()
-                .map(|c| bytes(&c[..16]))
+                .filter_map(|c| c.first_chunk::<16>().copied())
                 .collect()
         })
-        .unwrap_or_default();
-    Value::Array(devices)
+        .unwrap_or_default()
 }
 
 impl Registry {

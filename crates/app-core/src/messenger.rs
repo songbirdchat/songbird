@@ -42,8 +42,19 @@ use zeroize::Zeroizing;
 use crate::crypto::pqxdh::Bundle;
 use crate::crypto::{Reader, random};
 use crate::session::{Local, Prekeys, Sessions};
-use crate::store::{MessageRow, Status, Store};
+use crate::store::{MessageRow, SentAs, Status, Store};
 use crate::{Error, Result};
+
+/// What a sealed send came to (D-0332).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sealed {
+    /// The server answered it.
+    Sent(SendStatus),
+    /// The server takes no sealed sends.
+    Off,
+    /// The server refused the access key.
+    Refused,
+}
 
 /// How many times a send is retried after device mismatches.
 const MISMATCH_RETRIES: usize = 3;
@@ -110,32 +121,41 @@ pub trait Net {
     /// own requests (its own connection, no TLS resumption), so the server learns who receives,
     /// not who sends. `hints` carry no access key and are never a request.
     ///
-    /// `Ok(None)` when the server takes no sealed send now: sealed sender is off there, the
-    /// access key is stale (the recipient changed their profile key), or any refusal but a
-    /// rate limit. The caller then sends identified. A host that can't send unlinked answers
-    /// `Ok(None)` always.
+    /// [`Sealed::Off`] when the server takes no sealed send (and from a host that can't send
+    /// unlinked), [`Sealed::Refused`] when it refused the access key (stale: the recipient
+    /// changed their profile key, or the server lies). A server error is `Err`: the send waits
+    /// and goes sealed again, never identified for a moment's trouble.
     async fn send_sealed(
         &self,
         idempotency_key: [u8; 16],
         hints: SendHints,
         recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
         access: [u8; 16],
-    ) -> Result<Option<SendStatus>> {
+    ) -> Result<Sealed> {
         let _ = (idempotency_key, hints, recipients, access);
-        Ok(None)
+        Ok(Sealed::Off)
     }
     /// A sealed group message (`PUT /v1/messages/sealed`, D-0331): the shared MLS body, with
     /// the group access key of its epoch in place of a device signature. The answers mean what
-    /// [`Self::send_sealed`]'s do; `None` (the default: a host without it) sends it identified.
+    /// [`Self::send_sealed`]'s do.
     async fn send_group_sealed(
         &self,
         idempotency_key: [u8; 16],
         hints: SendHints,
         body: Vec<u8>,
         access: [u8; 16],
-    ) -> Result<Option<SendStatus>> {
+    ) -> Result<Sealed> {
         let _ = (idempotency_key, hints, body, access);
-        Ok(None)
+        Ok(Sealed::Off)
+    }
+    /// A sealed batch of ephemeral events (`PUT /v1/ephemeral/sealed`, D-0332): typing, under
+    /// the contact's access key, or a group's batch under the group access key of its epoch.
+    /// `Ok(true)` when the server takes sealed batches (it answers the same whether or not the
+    /// key was right, D-0108); `Ok(false)` when it takes none (sealed sender off there, or a
+    /// host without it), so the caller may send them identified.
+    async fn ephemeral_sealed(&self, batch: Vec<u8>, access: [u8; 16]) -> Result<bool> {
+        let _ = (batch, access);
+        Ok(false)
     }
 }
 
@@ -420,6 +440,9 @@ pub struct Messenger<N> {
     /// How many times the server refused the access key a waiting message was sent with, by
     /// its idempotency key (D-0322): kept in memory, a restart only gives it its tries again.
     access_refused: std::collections::HashMap<[u8; 16], u32>,
+    /// "Only send sealed" (D-0332): nothing that would name this account to a recipient goes
+    /// identified. Set by the host from the synced setting.
+    pub sealed_only: bool,
 }
 
 /// What a host is told when a send leaves a message waiting in an outbox while it may still be
@@ -599,6 +622,7 @@ impl<N: Net> Messenger<N> {
             creating: false,
             waiting: OutboxWaiting::default(),
             access_refused: std::collections::HashMap::new(),
+            sealed_only: false,
         })
     }
 
@@ -1842,6 +1866,7 @@ impl<N: Net> Messenger<N> {
             })),
         };
         let (padded, _) = songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
+        let mut events = Vec::new();
         for (d, _) in self.store.devices(to)? {
             let addr = (*to, d);
             if !self.sessions.has(&addr) {
@@ -1849,6 +1874,56 @@ impl<N: Net> Messenger<N> {
             }
             let env = self.sessions.encrypt(&self.local, &addr, &padded)?;
             self.store.save_sessions(&self.sessions, &addr)?;
+            events.push((d, env));
+        }
+        // Sealed under the contact's access key (D-0332): the server isn't told who types to
+        // whom. A chat with no key (a request), or a server without sealed batches, types
+        // identified, unless only sealed sends are allowed.
+        let access = if *to == self.local.account {
+            None
+        } else {
+            self.store
+                .profile_key(to)?
+                .map(|k| songbird_keys::sealed::access_key(&k))
+        };
+        self.send_typing(None, access, events).await
+    }
+
+    /// Sends typing `events` sealed under `access` (a contact's access key, or the group access
+    /// key of `group`'s epoch), else identified one by one, unless [`Self::sealed_only`] (then
+    /// not at all). Best effort, as typing is.
+    pub(crate) async fn send_typing(
+        &self,
+        group: Option<([u8; 16], u64)>,
+        access: Option<[u8; 16]>,
+        events: Vec<([u8; 16], Vec<u8>)>,
+    ) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        if let Some(access) = access {
+            let batch = songbird_proto::ephemeral::SealedBatch {
+                group,
+                events: events
+                    .iter()
+                    .map(|(d, e)| (songbird_types::DeviceId::from_bytes(*d), e.clone()))
+                    .collect(),
+            };
+            if let Ok(bytes) = batch.encode()
+                && self
+                    .net
+                    .ephemeral_sealed(bytes, access)
+                    .await
+                    .unwrap_or(true)
+            {
+                // Taken, or lost on the way: never sent again identified.
+                return Ok(());
+            }
+        }
+        if self.sealed_only {
+            return Ok(());
+        }
+        for (d, env) in events {
             let _ = self.net.ephemeral(d, env).await;
         }
         Ok(())
@@ -1876,6 +1951,7 @@ impl<N: Net> Messenger<N> {
             })),
         };
         let (padded, _) = songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
+        let mut events = Vec::new();
         for d in devices {
             let Some(a) = accounts.get(&d).copied() else {
                 continue;
@@ -1886,9 +1962,16 @@ impl<N: Net> Messenger<N> {
             }
             let env = self.sessions.encrypt(&self.local, &addr, &padded)?;
             self.store.save_sessions(&self.sessions, &addr)?;
-            let _ = self.net.ephemeral(d, env).await;
+            events.push((d, env));
         }
-        Ok(())
+        // Sealed under the group access key of this epoch (D-0332), as the messages that follow
+        // are (D-0331): typing would otherwise name their sender.
+        let sealing = self.group_sealing(gid)?;
+        let (group, access) = match sealing {
+            Some((epoch, key)) => (Some((*gid, epoch)), Some(key)),
+            None => (None, None),
+        };
+        self.send_typing(group, access, events).await
     }
 
     /// Whether `device` of `account` is a member of group `gid` as this device knows it: in the
@@ -2061,9 +2144,21 @@ impl<N: Net> Messenger<N> {
                 recipients.push((*d, self.sessions.encrypt(&self.local, &(*to, *d), &padded)?));
             }
             self.save_sessions_of(to, &devices)?;
-            match self.submit(to, idem, hints, recipients).await? {
+            let (status, how) = match self.submit(to, idem, hints, recipients).await {
+                Ok(sent) => sent,
+                // Only sealed sends are allowed, and this one couldn't go sealed (D-0332): it
+                // fails, with why, for the user to see and retry.
+                Err(Error::NotSealed(why)) => {
+                    log::info!("a message wasn't sent: it couldn't go sealed ({why:?})");
+                    self.store.set_sent_as(&self.local.account, id, why)?;
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            match status {
                 SendStatus::Accepted => {
                     self.access_refused.remove(&idem);
+                    self.store.set_sent_as(&self.local.account, id, how)?;
                     self.store.advance(&self.local.account, id, Status::Sent)?;
                     self.store.outbox_done(&idem)?;
                     self.sync_sent(to, content, &franking).await;
@@ -2117,34 +2212,99 @@ impl<N: Net> Messenger<N> {
     /// Sends a 1:1 envelope set to `to`'s devices: sealed when `to` is another account whose
     /// access key `hints` carry (D-0330), so the server isn't told who sent it; identified when
     /// it's this account (the server knows its own devices), a message request (identified by
-    /// design, D-0062), or the server takes no sealed send now. A retry makes the same choice
-    /// with the same key: a sealed send stored but unanswered is answered from its idempotency
-    /// record the next time.
+    /// design, D-0062), or the server takes no sealed send now. With [`Self::sealed_only`]
+    /// (D-0332) anything but the first two fails with [`Error::NotSealed`] instead, and so does a
+    /// request. A retry makes the same choice with the same key: a sealed send stored but
+    /// unanswered is answered from its idempotency record the next time.
     pub(crate) async fn submit(
-        &self,
+        &mut self,
         to: &[u8; 16],
         idempotency_key: [u8; 16],
         hints: SendHints,
         recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
-    ) -> Result<SendStatus> {
-        if *to != self.local.account
-            && !hints.request
-            && hints.group.is_none()
-            && let Some(access) = hints.access
-        {
+    ) -> Result<(SendStatus, SentAs)> {
+        let how = if *to == self.local.account {
+            SentAs::Own
+        } else if hints.request || hints.group.is_some() {
+            SentAs::Request
+        } else if let Some(access) = hints.access {
             let sealed = SendHints {
                 access: None,
                 ..hints
             };
-            if let Some(status) = self
+            match self
                 .net
                 .send_sealed(idempotency_key, sealed, recipients.clone(), access)
                 .await?
             {
-                return Ok(status);
+                Sealed::Sent(status) => {
+                    if status == SendStatus::Accepted {
+                        self.store.clear_sealed_refusals(to)?;
+                    }
+                    return Ok((status, SentAs::Sealed));
+                }
+                Sealed::Off => SentAs::ServerOff,
+                Sealed::Refused => {
+                    // Only outside strict mode: the check is an identified request, and its
+                    // timing would tell the server whose sealed send it refused.
+                    if !self.sealed_only {
+                        self.check_refusal(to).await;
+                    }
+                    SentAs::Refused
+                }
             }
+        } else {
+            SentAs::Request
+        };
+        if self.sealed_only && how != SentAs::Own {
+            return Err(Error::NotSealed(how));
         }
-        self.net.send(idempotency_key, hints, recipients).await
+        Ok((
+            self.net.send(idempotency_key, hints, recipients).await?,
+            how,
+        ))
+    }
+
+    /// After the server refused `to`'s access key (D-0332): if the profile key they shared
+    /// still opens their current profile, the key was right and the server contradicted
+    /// itself, which counts toward telling the user. A key that no longer opens it was stale
+    /// (they changed it): nothing is wrong. Best effort.
+    async fn check_refusal(&mut self, to: &[u8; 16]) {
+        let Ok(Some(key)) = self.store.profile_key(to) else {
+            return;
+        };
+        let body = serde_json::json!({ "account": hex(to) })
+            .to_string()
+            .into_bytes();
+        let Ok((200, answer)) = self.net.api("POST", "/v1/profile/fetch", body).await else {
+            return;
+        };
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&answer) else {
+            return;
+        };
+        let (Some(version), Some(blob)) = (
+            v.get("version").and_then(serde_json::Value::as_u64),
+            v.get("profile")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|h| unhex_vec(h).ok()),
+        ) else {
+            return;
+        };
+        if songbird_content::profile::open(&key, version, &blob).is_ok() {
+            log::warn!("the server refused a sealed send with an access key it should take");
+            self.unexplained_refusal(to);
+        }
+    }
+
+    /// Counts a refusal the server couldn't explain in `chat`, and leaves the notice in it when
+    /// they keep coming (D-0332).
+    pub(crate) fn unexplained_refusal(&self, chat: &[u8; 16]) {
+        let now = now_ms();
+        if self.store.note_sealed_refusal(chat, now).unwrap_or(false) {
+            let _ = self
+                .store
+                .add_chat_notice(chat, now, crate::store::NOTICE_SEALED_REFUSED, 0);
+        }
     }
 
     pub(crate) fn on_mismatch(&mut self, to: &[u8; 16], m: &DeviceMismatch) -> Result<()> {
@@ -2335,7 +2495,11 @@ impl<N: Net> Messenger<N> {
             silent: true,
             ..SendHints::default()
         };
-        match self.submit(to, *random::<16>()?, hints, recipients).await? {
+        match self
+            .submit(to, *random::<16>()?, hints, recipients)
+            .await?
+            .0
+        {
             SendStatus::Accepted => Ok(()),
             // The devices changed: stale sessions go; the caller may fetch the list and retry.
             SendStatus::DeviceMismatch(m) => {
@@ -2410,6 +2574,10 @@ impl<N: Net> Messenger<N> {
     /// Nudges a contact: an attention event sealed for each of their devices (§10.5). The server
     /// drops it when over a budget, blocked or offline; nothing tells whether it arrived.
     pub async fn nudge(&mut self, account: &[u8; 16]) -> Result<usize> {
+        // A nudge names its sender: the server keeps a budget per pair (D-0108).
+        if self.sealed_only {
+            return Err(Error::NotSealed(SentAs::Nudge));
+        }
         let content = Content {
             version: songbird_content::VERSION,
             required_version: 1,

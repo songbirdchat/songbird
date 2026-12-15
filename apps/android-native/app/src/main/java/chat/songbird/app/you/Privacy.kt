@@ -143,6 +143,13 @@ fun PrivacyPage() {
                 ) { copy(crashReports = it) }
             }
             item { SBRow("Proxy", icon = Icon.Globe, end = RowEnd.Value(if (ProxySetting.address == null) "Off" else "On"), onClick = { SettingsIndex.push(SettingsPage.Proxy("")) }) }
+            item {
+                SettingToggle(
+                    "Only send sealed",
+                    "Songbird hides who sent each message from its servers when it can, and Message info says when it couldn't. With this on, what can't be hidden isn't sent: message requests, channel posts and nudges included.",
+                    Icon.Shield, default = false, get = { it.sealedOnly },
+                ) { copy(sealedOnly = it) }
+            }
         }
     }
 }

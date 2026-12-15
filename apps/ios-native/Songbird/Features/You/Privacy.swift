@@ -80,6 +80,7 @@ struct PrivacyPage: View {
                 SBRow("IP address in calls", icon: .shield, subtitle: "Calls always go through Songbird's servers, so the people you call never see your IP address.")
                 ToggleRow("Send crash reports", subtitle: "Off by default. Reports are scrubbed on your device before sending: no messages, names or numbers.", icon: .alert, isOn: model.setting(\.crashReports, false))
                 SBRow("Proxy", icon: .globe, end: .value(ProxySetting.address == nil ? "Off" : "On")) { SettingsIndex.push(.proxy("")) }
+                ToggleRow("Only send sealed", subtitle: "Songbird hides who sent each message from its servers when it can, and Message info says when it couldn't. With this on, what can't be hidden isn't sent: message requests, channel posts and nudges included.", icon: .shield, isOn: model.setting(\.sealedOnly, false))
             }
         }
         .navigationTitle("Privacy")

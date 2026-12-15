@@ -26,6 +26,7 @@ const NOT_IN_LOG: u8 = 2;
 const NUDGE_SENT: u8 = 3;
 const NUDGE_RECEIVED: u8 = 4;
 const TIMER_SET: u8 = 5;
+const SEALED_REFUSED: u8 = songbird_app_core::store::NOTICE_SEALED_REFUSED;
 
 /// What a security line in a chat says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,10 @@ pub enum ChatNoticeKind {
         /// This account set it.
         mine: bool,
     },
+    /// The server kept refusing to deliver this account's messages here sealed, with no reason
+    /// this device could find (D-0332): they went identified, the server seeing who sent them.
+    /// "Only send sealed" stops that.
+    SealedRefused,
 }
 
 /// A line in a chat, placed among its messages by time.
@@ -91,6 +96,7 @@ impl ChatNotice {
             NUDGE_SENT => ChatNoticeKind::NudgeSent,
             NUDGE_RECEIVED => ChatNoticeKind::NudgeReceived,
             TIMER_SET => ChatNoticeKind::TimerChanged { secs: count, mine },
+            SEALED_REFUSED => ChatNoticeKind::SealedRefused,
             _ => return None,
         };
         let who = match account {

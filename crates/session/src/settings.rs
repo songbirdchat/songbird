@@ -130,6 +130,9 @@ pub struct Settings {
     pub groups_add: Audience,
     /// Read receipts, sent and shown.
     pub read_receipts: bool,
+    /// "Only send sealed" (D-0332): nothing goes to another account in a way that names this
+    /// one to the server; what can't go sealed fails, saying why.
+    pub sealed_only: bool,
     /// Typing indicators, sent and shown.
     pub typing_indicators: bool,
     /// The timer new chats start with.
@@ -235,6 +238,7 @@ impl Default for Settings {
             status: Audience::Contacts,
             groups_add: Audience::Contacts,
             read_receipts: true,
+            sealed_only: false,
             typing_indicators: true,
             default_timer: None,
             link_previews: true,
@@ -472,6 +476,7 @@ pub(crate) const SYNCED: &[(&str, Get, Set)] = &[
     field!("s/status", status, audience, p_audience),
     field!("s/groups_add", groups_add, audience, p_audience),
     flag!("s/read_receipts", read_receipts),
+    flag!("s/sealed_only", sealed_only),
     flag!("s/typing", typing_indicators),
     field!("s/default_timer", default_timer, timer, p_timer),
     flag!("s/link_previews", link_previews),

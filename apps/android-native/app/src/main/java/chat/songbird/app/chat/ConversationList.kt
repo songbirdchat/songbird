@@ -4,6 +4,12 @@ package chat.songbird.app.chat
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import chat.songbird.design.Legible
+import chat.songbird.app.core.hex
+import chat.songbird.design.Avatar
+import androidx.compose.ui.zIndex
+import androidx.compose.runtime.key
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -98,7 +104,9 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
 import chat.songbird.app.core.Route
+import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Times
+import chat.songbird.app.you.SettingsIndex
 import chat.songbird.app.calls.callDirection
 import chat.songbird.app.calls.callLength
 import chat.songbird.core.CallDirection
@@ -296,7 +304,7 @@ fun MessageList(
                     is ListRow.Change -> ChangeNotice(row.text)
                     is ListRow.Call -> CallRecord(row.call, ink, onCallBack)
                     is ListRow.Message -> MessageRow(state, row, group, ink, onAction)
-                    ListRow.Typing -> TypingBubble(ink)
+                    ListRow.Typing -> TypingBubble(ink, if (group) AppModel.typists(state.chatId) else emptyList(), if (group) AppModel.typingLine(state.chatId) else "Typing")
                     ListRow.Bottom -> Spacer(Modifier.fillMaxWidth().height(8.dp))
                 }
             }
@@ -624,6 +632,19 @@ fun SecurityNotice(line: SecurityLine, chat: ByteArray, onVerify: (() -> Unit)?)
         is SecurityLineKind.TimerChanged -> Quiet(Icon.Timer, timerWords(kind.secs, if (kind.mine) null else line.who.ifEmpty { AppModel.name(chat) }))
         SecurityLineKind.NudgeSent -> Quiet(Icon.Zap, "You sent a nudge")
         SecurityLineKind.NudgeReceived -> Quiet(Icon.Zap, "${AppModel.name(chat)} sent you a nudge")
+        // The server kept refusing to take messages here sealed (D-0332): Privacy has the switch.
+        SecurityLineKind.SealedRefused -> Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button) { SettingsIndex.push(SettingsPage.Privacy) }
+                .padding(horizontal = 24.dp, vertical = 8.dp).semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Glyph(Icon.Eye, 13.dp, t.warning)
+            Text(
+                "The server kept refusing to hide that messages here are from you, so they went with your name. Tap to change this.",
+                style = sbStyle(SBText.Caption), color = t.warning, textAlign = TextAlign.Center,
+            )
+        }
         else -> {
             val mismatch = kind is SecurityLineKind.KeyLogMismatch
             val text = when (kind) {
@@ -727,13 +748,66 @@ fun ChangeNotice(text: String) {
     }
 }
 
-/** Three dots in a bubble at the end of the chat while the other person types (MSG-10). */
+/**
+ * Three dots in a bubble at the end of the chat while the other person types (MSG-10). In a group
+ * it sits where the typist's next message will: their avatar in the avatar column and their name
+ * above, in their colour. Several at once overlap their avatars, three at most, then "+N", and
+ * the line above names them.
+ */
 @Composable
-fun TypingBubble(ink: BubbleInk) {
+fun TypingBubble(ink: BubbleInk, typists: List<ByteArray> = emptyList(), line: String = "Typing") {
+    val t = sb
     val reduce = LocalReduceMotion.current
     val time = rememberInfiniteTransition(label = "typing")
     val phase by time.animateFloat(0f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart), label = "dots")
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp).clearAndSetSemantics { contentDescription = "Typing" }) {
+    val face = 28.dp
+    val overlap = 10.dp
+    val shown = typists.take(3)
+    val more = typists.size - shown.size
+    Column(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp).animateContentSize()
+            .clearAndSetSemantics { contentDescription = line },
+    ) {
+        if (typists.isNotEmpty()) {
+            val lead = (face - overlap) * (shown.size - 1 + if (more > 0) 1 else 0)
+            val one = typists.singleOrNull()
+            Text(
+                if (one != null) AppModel.name(one)
+                else shown.joinToString(", ") { AppModel.firstName(AppModel.name(it)) } + if (more > 0) " +$more" else "",
+                style = sbStyle(SBText.Caption, FontWeight.SemiBold),
+                color = if (one != null) Legible.sender(t.avatar(one), t.mutedFg, ink.canvas) else t.mutedFg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                // Where a message's sender name starts: past the avatar column, into the bubble.
+                modifier = Modifier.padding(start = 48.dp + lead, bottom = 2.dp),
+            )
+        }
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (typists.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(-overlap)) {
+                    shown.forEachIndexed { i, account ->
+                        key(account.hex()) {
+                            Box(Modifier.zIndex((shown.size - i).toFloat()).size(face + 2.dp).clip(CircleShape).background(ink.canvas), contentAlignment = Alignment.Center) {
+                                Avatar(AppModel.name(account), account, face - 2.dp, AppModel.photoOf(account))
+                            }
+                        }
+                    }
+                    if (more > 0) {
+                        Box(Modifier.size(face + 2.dp).clip(CircleShape).background(ink.canvas), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(face - 2.dp).clip(CircleShape).background(ink.inFill), contentAlignment = Alignment.Center) {
+                                Text("+$more", style = sbStyle(SBText.Caption, FontWeight.SemiBold), color = t.fg)
+                            }
+                        }
+                    }
+                }
+            }
+            TypingDots(ink, phase, reduce)
+        }
+    }
+}
+
+@Composable
+private fun TypingDots(ink: BubbleInk, phase: Float, reduce: Boolean) {
         Row(
             Modifier.height(36.dp).clip(RoundedCornerShape(18.dp)).background(ink.inFill).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -747,7 +821,6 @@ fun TypingBubble(ink: BubbleInk) {
                 )
             }
         }
-    }
 }
 
 /** Back to the newest message, with how many arrived while scrolled up (MSG-11). */

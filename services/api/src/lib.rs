@@ -592,8 +592,8 @@ impl App {
                     .ok_or_else(unavailable)?;
                 let key = header_key(&req, "unidentified-access-key");
                 let body = bounded_body(req, songbird_proto::ephemeral::MAX_BODY).await?;
-                p.sealed_presence(&self.hot, self.messages.as_ref(), peer, key, &body)
-                    .await
+                let to = (&*self.registry, &self.hot, self.messages.as_ref());
+                p.sealed_presence(to, peer, key, &body).await
             }
             (&Method::GET, "/v1/certificate") => {
                 let (device, _) = self.authenticate_json(req).await?;

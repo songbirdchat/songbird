@@ -191,6 +191,31 @@ impl std::fmt::Display for CoreFailure {
 
 impl std::error::Error for CoreFailure {}
 
+/// Why something wasn't sent with "Only send sealed" on (D-0332), in the user's words.
+fn not_sealed(why: songbird_session::SentAs) -> &'static str {
+    use songbird_session::SentAs as S;
+    match why {
+        S::Request | S::Unknown | S::Own | S::Sealed => {
+            "Only send sealed is on, and this chat has no key to seal it with yet: they \
+             haven't written back. Turn it off in Privacy to send this."
+        }
+        S::Channel => {
+            "Only send sealed is on, and channel posts always show the server who posts them. \
+             Turn it off in Privacy to post."
+        }
+        S::ServerOff => {
+            "Only send sealed is on, and this server doesn't take sealed messages. Turn it off \
+             in Privacy to send this."
+        }
+        S::Refused => "Only send sealed is on, and the server refused to deliver this sealed.",
+        S::GroupChanging => "Only send sealed is on, and the group is changing. Try again shortly.",
+        S::Nudge => {
+            "Only send sealed is on, and nudges always show the server who sent them. Turn it \
+             off in Privacy to nudge."
+        }
+    }
+}
+
 impl From<CoreError> for CoreFailure {
     fn from(e: CoreError) -> Self {
         match e {
@@ -204,6 +229,11 @@ impl From<CoreError> for CoreFailure {
             CoreError::Register(RegisterError::Invite) => Self::InvalidInvite,
             CoreError::Register(RegisterError::Network(_))
             | CoreError::Messenger(songbird_session::MessengerError::Network) => Self::Network,
+            CoreError::Messenger(songbird_session::MessengerError::NotSealed(why)) => {
+                Self::Explained {
+                    message: not_sealed(why).to_owned(),
+                }
+            }
             CoreError::Messenger(songbird_session::MessengerError::Server(status)) => {
                 Self::Refused {
                     status,
