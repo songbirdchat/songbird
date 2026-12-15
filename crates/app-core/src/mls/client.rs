@@ -36,6 +36,41 @@ use crate::messenger::{Messenger, Net, Received, data_row, hex, now_ms};
 use crate::store::Status;
 use crate::{Error, Result};
 
+/// The MLS exporter label of a group's access key (D-0331).
+const GROUP_ACCESS_LABEL: &str = "songbird group access v1";
+
+/// A group's access key at the epoch it is moving to (a pending commit's) or else at its
+/// current one (D-0331): 16 bytes from MLS's exporter, with the group ID as context. Only that
+/// epoch's members can derive it; the server keeps its SHA-256 and a sealed group send
+/// presents the key.
+pub(crate) fn group_access_key<C: OpenMlsCrypto>(
+    group: &MlsGroup,
+    crypto: &C,
+) -> Result<Zeroizing<[u8; 16]>> {
+    let context = group.group_id().as_slice().to_vec();
+    let exported = Zeroizing::new(
+        match group.pending_commit() {
+            Some(staged) => staged.export_secret(crypto, GROUP_ACCESS_LABEL, &context, 16),
+            None => group.export_secret(crypto, GROUP_ACCESS_LABEL, &context, 16),
+        }
+        .map_err(|_| Error::Malformed)?,
+    );
+    let mut key = Zeroizing::new([0u8; 16]);
+    key.copy_from_slice(exported.get(..16).ok_or(Error::Malformed)?);
+    Ok(key)
+}
+
+/// What a group request body ends with (version 2, D-0331): SHA-256 of the access key of the
+/// epoch the request makes.
+pub(crate) fn group_access_hash<C: OpenMlsCrypto>(
+    group: &MlsGroup,
+    crypto: &C,
+) -> Result<[u8; 32]> {
+    let key = group_access_key(group, crypto)?;
+    let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, key.as_ref());
+    d.as_ref().try_into().map_err(|_| Error::Malformed)
+}
+
 /// KeyPackages kept on the server (single use).
 pub const KEY_PACKAGES: usize = 20;
 
@@ -344,10 +379,11 @@ impl<N: Net> Messenger<N> {
             .export_group_info(self.mls.crypto(), &self.mls_signer, false)
             .map_err(|_| Error::Malformed)?)?;
         let tree = tls(&group.export_ratchet_tree())?;
-        let mut body = vec![1];
+        let mut body = vec![2];
         body.extend_from_slice(&gid);
         crate::crypto::put_bytes32(&mut body, &info)?;
         crate::crypto::put_bytes32(&mut body, &tree)?;
+        body.extend_from_slice(&group_access_hash(&group, self.mls.crypto())?);
         self.save_mls()?;
         let (status, _) = self.net.api("POST", "/v1/groups", body).await?;
         if status != 204 && status != 200 {
@@ -569,9 +605,10 @@ impl<N: Net> Messenger<N> {
             log: log.as_deref(),
         }
         .encode();
-        let mut body = vec![1];
+        let mut body = vec![2];
         body.extend_from_slice(gid);
         body.extend_from_slice(&bundle);
+        body.extend_from_slice(&group_access_hash(&group, self.mls.crypto())?);
         self.save_mls()?;
         let (status, _) = self.net.api("POST", "/v1/groups/commit", body).await?;
         if status == 200 {
@@ -838,11 +875,13 @@ impl<N: Net> Messenger<N> {
             commitment: entry.commitment.as_slice().try_into().ok(),
             ..SendHints::default()
         };
-        let status = self
-            .net
-            .send_group(entry.idem, hints, entry.body.clone())
+        let (status, refused) = self
+            .submit_group(&group, entry.idem, hints, entry.body.clone())
             .await?;
         self.store.group_outbox_done(&entry.message)?;
+        if refused {
+            let _ = self.heal_group_access(&entry.gid).await;
+        }
         if status == SendStatus::Accepted {
             self.store.advance(&me, &entry.message, Status::Sent)?;
             Ok(())
@@ -879,16 +918,93 @@ impl<N: Net> Messenger<N> {
             group: Some(*gid),
             ..SendHints::default()
         };
-        if self
-            .net
-            .send_group(*random::<16>()?, hints, tls(&msg)?)
-            .await?
-            == SendStatus::Accepted
-        {
+        let (status, refused) = self
+            .submit_group(&group, *random::<16>()?, hints, tls(&msg)?)
+            .await?;
+        if refused {
+            let _ = self.heal_group_access(gid).await;
+        }
+        if status == SendStatus::Accepted {
             Ok(())
         } else {
             Err(Error::Server(0))
         }
+    }
+
+    /// Sends a group message sealed when it can (D-0331): with the group access key of the
+    /// group's epoch, unless the group is a channel (its posts are identified). The server
+    /// refusing the key (401, an epoch it holds none for), sealed sender off (404), a stale
+    /// epoch or a channel sends it identified instead, with the same idempotency key (nothing
+    /// was stored); a rate limit or a stored answer stands. Also says whether the server refused
+    /// the sealed send, for [`Self::heal_group_access`].
+    pub(crate) async fn submit_group(
+        &self,
+        group: &MlsGroup,
+        idem: [u8; 16],
+        hints: SendHints,
+        body: Vec<u8>,
+    ) -> Result<(SendStatus, bool)> {
+        let channel = songbird_groups::ds::roles_in(group.extensions())
+            .is_ok_and(|r| r.policy.flags & songbird_groups::roles::FLAG_CHANNEL != 0);
+        if !channel && group.pending_commit().is_none() {
+            let key = group_access_key(group, self.mls.crypto())?;
+            match self
+                .net
+                .send_group_sealed(idem, hints, body.clone(), *key)
+                .await?
+            {
+                Some(SendStatus::Rejected {
+                    reason:
+                        songbird_proto::frame::RejectReason::StaleEpoch
+                        | songbird_proto::frame::RejectReason::NotAllowed,
+                    ..
+                })
+                | None => {
+                    let status = self.net.send_group(idem, hints, body).await?;
+                    return Ok((status, true));
+                }
+                Some(status) => return Ok((status, false)),
+            }
+        }
+        Ok((self.net.send_group(idem, hints, body).await?, false))
+    }
+
+    /// After a refused sealed group send (D-0331), once per epoch: asks the server for the
+    /// group's stored access key hash (`POST /v1/groups/access`). At this device's own epoch, a
+    /// hash other than the one it derives, or none (a committer that sent none or a wrong one; a
+    /// group made before D-0331), is replaced by an empty commit with the right one. Any other
+    /// answer leaves it: another epoch is not this device's to judge. Best effort: a failure
+    /// waits for the next refusal at a later epoch.
+    pub(crate) async fn heal_group_access(&mut self, gid: &[u8; 16]) -> Result<()> {
+        let group = self.load_group(gid)?;
+        let epoch = group.epoch().as_u64();
+        let mark = format!("group_access_checked.{}", hex(gid));
+        if self
+            .store
+            .secret(&mark)?
+            .is_some_and(|v| v.as_slice() == epoch.to_be_bytes())
+        {
+            return Ok(());
+        }
+        self.store.put_secret(&mark, &epoch.to_be_bytes())?;
+        let mut body = vec![1];
+        body.extend_from_slice(gid);
+        let (status, answer) = self.net.api("POST", "/v1/groups/access", body).await?;
+        if status != 200 {
+            return Ok(());
+        }
+        let mut r = crate::crypto::Reader::new(&answer);
+        let at = r.u64()?;
+        let stored: Option<[u8; 32]> = match r.u8()? {
+            0 => None,
+            _ => Some(r.array()?),
+        };
+        r.finish()?;
+        if at != epoch || stored == Some(group_access_hash(&group, self.mls.crypto())?) {
+            return Ok(());
+        }
+        log::warn!("a group's access key hash is missing or wrong: committing to replace it");
+        self.commit(gid, Vec::new(), Vec::new(), None).await
     }
 
     /// Handles an MLS envelope: a Welcome, a commit or a group message.

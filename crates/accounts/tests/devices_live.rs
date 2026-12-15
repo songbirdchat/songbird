@@ -624,6 +624,7 @@ async fn departing_devices_mark_the_groups_that_hold_them() {
             link: None,
             joined: &[],
             prune: &[*d3.as_bytes(), *other.device.as_bytes()],
+            access: None,
         },
     )
     .await

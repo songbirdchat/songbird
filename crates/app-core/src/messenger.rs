@@ -124,6 +124,19 @@ pub trait Net {
         let _ = (idempotency_key, hints, recipients, access);
         Ok(None)
     }
+    /// A sealed group message (`PUT /v1/messages/sealed`, D-0331): the shared MLS body, with
+    /// the group access key of its epoch in place of a device signature. The answers mean what
+    /// [`Self::send_sealed`]'s do; `None` (the default: a host without it) sends it identified.
+    async fn send_group_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        body: Vec<u8>,
+        access: [u8; 16],
+    ) -> Result<Option<SendStatus>> {
+        let _ = (idempotency_key, hints, body, access);
+        Ok(None)
+    }
 }
 
 /// A device ID's 16 bytes.

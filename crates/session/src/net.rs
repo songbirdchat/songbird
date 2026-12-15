@@ -433,19 +433,50 @@ impl Net for CoreNet {
         recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
         access: [u8; 16],
     ) -> CoreResult<Option<SendStatus>> {
+        let payload = SendPayload::PerDevice(
+            recipients
+                .into_iter()
+                .map(|(d, e)| Recipient {
+                    device: DeviceId::from_bytes(d),
+                    envelope: e.into(),
+                })
+                .collect(),
+        );
+        self.put_sealed(idempotency_key, hints, payload, access)
+            .await
+    }
+
+    async fn send_group_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        body: Vec<u8>,
+        access: [u8; 16],
+    ) -> CoreResult<Option<SendStatus>> {
+        let payload = SendPayload::Shared {
+            devices: Vec::new(),
+            body: body.into(),
+        };
+        self.put_sealed(idempotency_key, hints, payload, access)
+            .await
+    }
+}
+
+impl CoreNet {
+    /// `PUT /v1/messages/sealed` on an unlinked connection: 1:1 sends with the recipients'
+    /// combined access key, group sends with the group's (D-0330, D-0331).
+    async fn put_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        payload: SendPayload,
+        access: [u8; 16],
+    ) -> CoreResult<Option<SendStatus>> {
         let frame = SendFrame {
             req_id: 0,
             idempotency_key,
             hints,
-            payload: SendPayload::PerDevice(
-                recipients
-                    .into_iter()
-                    .map(|(d, e)| Recipient {
-                        device: DeviceId::from_bytes(d),
-                        envelope: e.into(),
-                    })
-                    .collect(),
-            ),
+            payload,
         };
         let body = ClientFrame::Send(frame).to_bytes().to_vec();
         self.delivery.count(body.len(), 0);

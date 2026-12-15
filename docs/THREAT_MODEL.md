@@ -380,6 +380,10 @@ the key directory (M3) and key transparency (M6).
 | Learning who sent a sealed message | I | Server, insider | The sealed endpoint takes no device signature; the sender's IP range is used only for a keyed throttle record; the envelope is end-to-end encrypted. The apps send it on an **unlinked** connection: new, never reused, TLS resumption off, so neither a kept connection nor a session ticket ties it to the device's signed requests (D-0330) | `unlinked_requests_share_no_connection_and_resume_no_session`; `contacts_write_sealed_and_a_stale_key_falls_back`; D-0054 |
 | Sealed sender running before it is verified | E | Configuration error | Off by default (`[api.profiles] sealed_sender`); off answers 404 and the apps send identified | the e2e test (flag off); `a_sealed_answer_falls_back_only_when_the_server_takes_none` |
 | **The server forcing identified sends** (refusing sealed ones so the app falls back) | I | Malicious or compromised server | Residual (§6), accepted by the owner (D-0330): the apps fall back on any refusal but a rate limit, as Signal's do; a rate limit is waited out, never answered identified | `a_sealed_answer_falls_back_only_when_the_server_takes_none` |
+| **Sending sealed to a group without being a member** (D-0331) | S, E | Anyone; a removed member | A sealed group send needs the group access key of the message's epoch (MLS exporter), whose SHA-256 the server compares in constant time; the epoch must still be the group's, so a member removed since (who holds only older keys) is refused; one 401 for every failure; per-range and per-group throttles | `sealed_group_messages_need_the_current_epoch_and_reach_every_member`; `group_members_write_sealed_and_a_wrong_key_hash_heals` |
+| Learning which member sent a sealed group message | I | Server, insider | The key is the same for every member; no device is named; the message reaches every member device, the sender's own too (leaving it out would name it); unlinked connection as above. The server still learns the group, the epoch, the size and the timing (§6) | the same tests (every member device receives) |
+| **A member storing a wrong group access key hash** | D | Malicious member | Sealed group sends at that epoch are refused and go identified; the next member refused reads the hash (`/v1/groups/access`, members only) and replaces it with an empty commit; the committer is named to every member by MLS and can be removed. Signal's server-issued credentials do not have this; its effect is one epoch | `group_members_write_sealed_and_a_wrong_key_hash_heals` |
+| A member sealing a message its role forbids (admin-only groups) | E | Malicious member | Recipients verify roles (D-0070) and drop it, as Signal's apps do; channels stay identified so the server enforces their rate class and poster | `sealed_group_messages_need_the_current_epoch_and_reach_every_member` (channel refused) |
 | Malformed certificate or profile bytes | T | Malicious client | Strict, bounded decoders; fuzzed | `uploads_and_certificates_round_trip_and_decode_strictly`; fuzz `profile` |
 
 ### 3.15 Key transparency on `akd` (Prompt 3, milestone 6; D-0057)
@@ -886,6 +890,11 @@ data than of any account, plus the policy row in §1.
   Each sealed send costs a new TCP and TLS handshake, and its timing next to the device's own
   connection can still link the two. A sealed send's per-range throttle can hold back messages
   from many people behind one carrier NAT.
+  Sealed group sends (D-0331) carry the same three risks, and the server learns which group
+  received a message and its epoch, as Signal's learns a group's recipient set. There is no
+  per-member limit on them, only per range and per group: a member who floods is named to the
+  others by MLS and can be removed. A member can store a wrong group access key hash, sending
+  everyone identified for one epoch until another member replaces it. Channels stay identified.
 - Key transparency (D-0057): `akd` 0.13 brings 27 newly exempted crates into cargo-vet, among
   them a second Ed25519 and curve25519 stack (`ed25519-dalek`, `curve25519-dalek` 4) and
   protobuf code generation at build time. `akd` cannot tombstone values in 0.13, which is why
