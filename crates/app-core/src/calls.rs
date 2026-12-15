@@ -690,7 +690,7 @@ impl<N: Net> Messenger<N> {
                 expire_after_s: Some(60),
                 ..SendHints::default()
             };
-            match self.net.send(*random::<16>()?, hints, recipients).await? {
+            match self.submit(to, *random::<16>()?, hints, recipients).await? {
                 SendStatus::Accepted => return Ok(()),
                 SendStatus::DeviceMismatch(m) if !force => {
                     self.on_mismatch(to, &m)?;

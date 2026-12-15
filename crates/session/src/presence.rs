@@ -438,7 +438,10 @@ impl Presence {
             let request = Request::new("PUT", api.url("/v1/ephemeral/sealed"))
                 .header("unidentified-access-key", crate::wire::hex(&key))
                 .header("content-type", "application/octet-stream")
-                .body(body.clone());
+                .body(body.clone())
+                // On a connection of its own: a kept one, or a resumed TLS session, would tie
+                // the batch to this device's signed requests (D-0330).
+                .unlinked();
             match api.send(request, api_deadline(body.len())).await {
                 Ok(r) if r.status >= 400 => log::debug!("presence answered {}", r.status),
                 Ok(_) => {}

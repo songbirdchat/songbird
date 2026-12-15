@@ -105,6 +105,25 @@ pub trait Net {
         hints: SendHints,
         recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
     ) -> Result<SendStatus>;
+    /// A sealed send (`PUT /v1/messages/sealed`; D-0054, D-0330): no device signature, the
+    /// recipients' combined `access` key in its header, and nothing shared with this device's
+    /// own requests (its own connection, no TLS resumption), so the server learns who receives,
+    /// not who sends. `hints` carry no access key and are never a request.
+    ///
+    /// `Ok(None)` when the server takes no sealed send now: sealed sender is off there, the
+    /// access key is stale (the recipient changed their profile key), or any refusal but a
+    /// rate limit. The caller then sends identified. A host that can't send unlinked answers
+    /// `Ok(None)` always.
+    async fn send_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
+        access: [u8; 16],
+    ) -> Result<Option<SendStatus>> {
+        let _ = (idempotency_key, hints, recipients, access);
+        Ok(None)
+    }
 }
 
 /// A device ID's 16 bytes.
@@ -2029,7 +2048,7 @@ impl<N: Net> Messenger<N> {
                 recipients.push((*d, self.sessions.encrypt(&self.local, &(*to, *d), &padded)?));
             }
             self.save_sessions_of(to, &devices)?;
-            match self.net.send(idem, hints, recipients).await? {
+            match self.submit(to, idem, hints, recipients).await? {
                 SendStatus::Accepted => {
                     self.access_refused.remove(&idem);
                     self.store.advance(&self.local.account, id, Status::Sent)?;
@@ -2080,6 +2099,39 @@ impl<N: Net> Messenger<N> {
         self.store
             .advance(&self.local.account, id, Status::Failed)?;
         self.store.outbox_done(&idem)
+    }
+
+    /// Sends a 1:1 envelope set to `to`'s devices: sealed when `to` is another account whose
+    /// access key `hints` carry (D-0330), so the server isn't told who sent it; identified when
+    /// it's this account (the server knows its own devices), a message request (identified by
+    /// design, D-0062), or the server takes no sealed send now. A retry makes the same choice
+    /// with the same key: a sealed send stored but unanswered is answered from its idempotency
+    /// record the next time.
+    pub(crate) async fn submit(
+        &self,
+        to: &[u8; 16],
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
+    ) -> Result<SendStatus> {
+        if *to != self.local.account
+            && !hints.request
+            && hints.group.is_none()
+            && let Some(access) = hints.access
+        {
+            let sealed = SendHints {
+                access: None,
+                ..hints
+            };
+            if let Some(status) = self
+                .net
+                .send_sealed(idempotency_key, sealed, recipients.clone(), access)
+                .await?
+            {
+                return Ok(status);
+            }
+        }
+        self.net.send(idempotency_key, hints, recipients).await
     }
 
     pub(crate) fn on_mismatch(&mut self, to: &[u8; 16], m: &DeviceMismatch) -> Result<()> {
@@ -2270,7 +2322,7 @@ impl<N: Net> Messenger<N> {
             silent: true,
             ..SendHints::default()
         };
-        match self.net.send(*random::<16>()?, hints, recipients).await? {
+        match self.submit(to, *random::<16>()?, hints, recipients).await? {
             SendStatus::Accepted => Ok(()),
             // The devices changed: stale sessions go; the caller may fetch the list and retry.
             SendStatus::DeviceMismatch(m) => {

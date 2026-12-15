@@ -73,6 +73,13 @@ struct TestNet {
     /// Sends group messages but loses the server's answer (a connection that died after the
     /// send) while set.
     lose_group_answers: std::sync::atomic::AtomicBool,
+    /// Sealed sends with a wrong access key while set (a recipient who changed their profile
+    /// key): the server refuses them, and app-core sends identified instead.
+    stale_access: std::sync::atomic::AtomicBool,
+    /// Sealed sends the server stored (`Accepted`).
+    sealed: std::sync::atomic::AtomicUsize,
+    /// Sealed sends the server refused, sent identified instead.
+    unsealed: std::sync::atomic::AtomicUsize,
 }
 
 impl Net for TestNet {
@@ -223,6 +230,59 @@ impl Net for TestNet {
             .await
             .map_err(|_| songbird_app_core::Error::Network)
     }
+
+    /// `PUT /v1/messages/sealed` as the apps send it: unsigned, the access key in its header, on
+    /// a connection of its own (`unsigned_body` makes one per request).
+    async fn send_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
+        mut access: [u8; 16],
+    ) -> songbird_app_core::Result<Option<SendStatus>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.stale_access.load(SeqCst) {
+            access[0] ^= 1;
+        }
+        let frame = songbird_proto::frame::SendFrame {
+            req_id: 0,
+            idempotency_key,
+            hints,
+            payload: songbird_proto::frame::SendPayload::PerDevice(
+                recipients
+                    .into_iter()
+                    .map(|(d, e)| Recipient {
+                        device: DeviceId::from_bytes(d),
+                        envelope: Bytes::from(e),
+                    })
+                    .collect(),
+            ),
+        };
+        let body = songbird_proto::frame::ClientFrame::Send(frame).to_bytes();
+        let (status, reply) = songbird_api::client::unsigned_body(
+            self.addr,
+            API,
+            "PUT",
+            "/v1/messages/sealed",
+            &[("unidentified-access-key", hex::encode(access))],
+            body,
+        )
+        .await
+        .map_err(|_| songbird_app_core::Error::Network)?;
+        let answer = match (
+            status,
+            songbird_proto::ServerFrame::decode(&reply, &songbird_proto::frame::Limits::DEFAULT),
+        ) {
+            (200, Ok(songbird_proto::ServerFrame::SendResult { status, .. })) => Some(status),
+            _ => None,
+        };
+        match &answer {
+            Some(SendStatus::Accepted) => self.sealed.fetch_add(1, SeqCst),
+            None => self.unsealed.fetch_add(1, SeqCst),
+            Some(_) => 0,
+        };
+        Ok(answer)
+    }
 }
 
 /// One person: an account with one device, its app-core and its delivery events.
@@ -282,6 +342,9 @@ async fn person(r: Registered, api: std::net::SocketAddr, ws: std::net::SocketAd
         offline_uploads: std::sync::atomic::AtomicBool::new(false),
         offline_groups: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
+        stale_access: std::sync::atomic::AtomicBool::new(false),
+        sealed: std::sync::atomic::AtomicUsize::new(0),
+        unsealed: std::sync::atomic::AtomicUsize::new(0),
     };
     let local = Local {
         account: *r.n.account.as_bytes(),
@@ -588,8 +651,9 @@ async fn stack3() -> Option<(Arc<App>, Person, Person, Person, watch::Sender<boo
             songbird_api::profiles::Profiles::new(
                 songbird_api::config::ProfileSettings {
                     secret: songbird_types::SecretRef::Env("UNUSED".into()),
+                    // On, as deployed (D-0330): every test here sends contacts' messages sealed.
                     certificate_key: None,
-                    sealed_sender: false,
+                    sealed_sender: true,
                     certificate_hours: 24,
                     fetches_per_hour: 600,
                     fetch_burst: 120,
@@ -752,6 +816,84 @@ async fn two_app_cores_exchange_messages_and_receipts_end_to_end() {
             .len(),
         7
     );
+}
+
+/// Sealed sender end to end (D-0330): once two people have each other's profile key, their
+/// messages, receipts and replies go sealed, unsigned, and arrive attributed to the right sender
+/// (the sealed layer and the sender's signed device list, no server certificate). A request is
+/// never sealed. A stale access key is refused by the server and the message goes identified.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn contacts_write_sealed_and_a_stale_key_falls_back() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some((app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    let sealed = |p: &Person| p.core.net().sealed.load(SeqCst);
+    let unsealed = |p: &Person| p.core.net().unsealed.load(SeqCst);
+    let server_sealed = || app.profiles.as_ref().unwrap().metrics.sealed.get();
+    // A request: identified, never sealed (Alice has no access key of Bob's).
+    let first = alice.core.send_text(&bob.account, "hi Bob").await.unwrap();
+    assert_eq!((sealed(&alice), unsealed(&alice)), (0, 0));
+    let Received::Message(m) = pump(&mut bob).await else {
+        panic!("a message")
+    };
+    assert_eq!((m.author, m.id), (alice.account, first));
+    // The request shared Alice's profile key; Bob accepts and replies: sealed.
+    bob.core.accept_request(&alice.account).await.unwrap();
+    let before = sealed(&bob);
+    let reply = bob
+        .core
+        .send_text(&alice.account, "hi Alice")
+        .await
+        .unwrap();
+    assert!(sealed(&bob) > before, "Bob's reply went sealed");
+    let m = next_message(&mut alice).await;
+    assert_eq!(
+        (m.chat, m.author, m.id, m.text.as_str()),
+        (bob.account, bob.account, reply, "hi Alice")
+    );
+    // Bob's reply shared his profile key: Alice's next message goes sealed too.
+    let before = sealed(&alice);
+    let next = alice
+        .core
+        .send_text(&bob.account, "sealed now")
+        .await
+        .unwrap();
+    assert!(sealed(&alice) > before, "Alice's message went sealed");
+    assert_eq!(unsealed(&alice), 0);
+    let m = next_message(&mut bob).await;
+    assert_eq!(
+        (m.chat, m.author, m.id),
+        (alice.account, alice.account, next)
+    );
+    assert!(
+        server_sealed() >= 2,
+        "the server took them on the sealed path"
+    );
+    // A stale access key: the server refuses the sealed send (401) and it goes identified,
+    // still from Alice, still once.
+    alice.core.net().stale_access.store(true, SeqCst);
+    let stale = alice
+        .core
+        .send_text(&bob.account, "after a key change")
+        .await
+        .unwrap();
+    assert!(unsealed(&alice) >= 1);
+    let m = next_message(&mut bob).await;
+    assert_eq!(
+        (m.author, m.id, m.text.as_str()),
+        (alice.account, stale, "after a key change")
+    );
+}
+
+/// The next message `p` receives, pumping past receipts and notes.
+async fn next_message(p: &mut Person) -> songbird_app_core::store::MessageRow {
+    for _ in 0..8 {
+        if let Received::Message(m) = pump(p).await {
+            return m;
+        }
+    }
+    panic!("no message")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2984,6 +3126,9 @@ async fn linked(
         offline_uploads: std::sync::atomic::AtomicBool::new(false),
         offline_groups: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
+        stale_access: std::sync::atomic::AtomicBool::new(false),
+        sealed: std::sync::atomic::AtomicUsize::new(0),
+        unsealed: std::sync::atomic::AtomicUsize::new(0),
     };
     let local = Local {
         account: *r.n.account.as_bytes(),

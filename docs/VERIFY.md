@@ -95,9 +95,13 @@ Two iPhones, plus the Android emulator or an Android phone.
 
 - [ ] An external audit of app-core's cryptography, and a Tamarin or ProVerif model of the
       post-quantum ratchet step and the envelope (`A2-plan.md` §4).
-- [ ] Prompt 12 (security hardening and verification). Sealed sender stays off until it is
-      verified there (D-0054, `P03-gate.md`). Its branch (`claude/p12-security-f5d816`)
-      predates D-0135 and D-0136 on `main` and needs renumbering.
+- [ ] Prompt 12 (security hardening and verification). Its branch
+      (`claude/p12-security-f5d816`) predates D-0135 and D-0136 on `main` and needs
+      renumbering.
+- [ ] Sealed sender on (D-0330): the apps send sealed, and the A2 gate and `two_cores` pass with
+      it on, and the test environment has it on (`deploy/dev-vps/setup.sh`). Still to do: two
+      phones showing `songbird_api_sealed_sends_total` rising, and Prompt 12's ProVerif model of
+      sender anonymity.
 
 **Prompts 13 and 14**
 

@@ -9,7 +9,10 @@ use std::time::Duration;
 use aws_lc_rs::signature::Ed25519KeyPair;
 use songbird_app_core::messenger::{DeviceIdBytes, Net};
 use songbird_app_core::{Error as CoreError, Result as CoreResult};
-use songbird_proto::frame::{Recipient, SendHints, SendPayload, SendStatus};
+use songbird_proto::frame::{
+    ClientFrame, Limits, Recipient, RejectReason, SendFrame, SendHints, SendPayload, SendStatus,
+    ServerFrame,
+};
 use songbird_types::DeviceId;
 
 use crate::delivery::Delivery;
@@ -422,6 +425,68 @@ impl Net for CoreNet {
         self.answered(client.send_hinted(idempotency_key, hints, r))
             .await
     }
+
+    async fn send_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
+        access: [u8; 16],
+    ) -> CoreResult<Option<SendStatus>> {
+        let frame = SendFrame {
+            req_id: 0,
+            idempotency_key,
+            hints,
+            payload: SendPayload::PerDevice(
+                recipients
+                    .into_iter()
+                    .map(|(d, e)| Recipient {
+                        device: DeviceId::from_bytes(d),
+                        envelope: e.into(),
+                    })
+                    .collect(),
+            ),
+        };
+        let body = ClientFrame::Send(frame).to_bytes().to_vec();
+        self.delivery.count(body.len(), 0);
+        // No signature, and nothing shared with this device's requests (D-0330).
+        let req = Request::new("PUT", self.api.url("/v1/messages/sealed"))
+            .header("unidentified-access-key", wire::hex(&access))
+            .header("content-type", "application/octet-stream")
+            .body(body)
+            .unlinked();
+        let deadline = api_deadline(req.body.len()).min(SEND_DEADLINE);
+        let r = self
+            .api
+            .send(req, deadline)
+            .await
+            .map_err(|e| network("PUT", "/v1/messages/sealed", &e))?;
+        Ok(sealed_answer(&r))
+    }
+}
+
+/// What a sealed send's answer means for app-core: a send result (200), a rate limit (429,
+/// kept in the outbox, never sent identified instead), or `None`, sent identified instead
+/// (404: sealed sender is off; 401: a stale access key; anything else).
+fn sealed_answer(r: &Response) -> Option<SendStatus> {
+    match r.status {
+        200 => match ServerFrame::decode(&bytes::Bytes::copy_from_slice(&r.body), &Limits::DEFAULT)
+        {
+            Ok(ServerFrame::SendResult { status, .. }) => Some(status),
+            _ => None,
+        },
+        429 => {
+            let secs = r
+                .header("retry-after")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(1);
+            Some(SendStatus::Rejected {
+                reason: RejectReason::RateLimited,
+                retry_after_ms: secs.saturating_mul(1000),
+            })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -435,6 +500,37 @@ mod tests {
             "/v1/devices/list"
         );
         assert_eq!(call_of("/v1/keys"), "/v1/keys");
+    }
+
+    #[test]
+    fn a_sealed_answer_falls_back_only_when_the_server_takes_none() {
+        let answer = |status: u16, headers: Vec<(String, String)>, body: Vec<u8>| {
+            sealed_answer(&Response {
+                status,
+                headers,
+                body,
+            })
+        };
+        let result = ServerFrame::SendResult {
+            req_id: 0,
+            status: SendStatus::Accepted,
+        }
+        .to_bytes()
+        .to_vec();
+        assert_eq!(answer(200, vec![], result), Some(SendStatus::Accepted));
+        // Off (404), a stale access key (401), unavailable or unknown: sent identified instead.
+        for status in [401, 404, 400, 503] {
+            assert_eq!(answer(status, vec![], vec![]), None, "{status}");
+        }
+        assert_eq!(answer(200, vec![], b"not a frame".to_vec()), None);
+        // A rate limit is waited out, never answered by an identified send.
+        assert_eq!(
+            answer(429, vec![("retry-after".into(), "3".into())], vec![]),
+            Some(SendStatus::Rejected {
+                reason: RejectReason::RateLimited,
+                retry_after_ms: 3000,
+            })
+        );
     }
 
     #[test]
