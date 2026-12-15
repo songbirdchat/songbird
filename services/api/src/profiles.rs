@@ -23,7 +23,7 @@ use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use aws_lc_rs::{digest, hkdf, hmac};
 use bytes::Bytes;
 use songbird_accounts::{Registry, RegistryError};
-use songbird_proto::frame::{RejectReason, SendStatus};
+use songbird_proto::frame::{RejectReason, SendPayload, SendStatus};
 use songbird_proto::profile::{ProfileUpload, SenderCertificate};
 use songbird_types::{AccountId, DeviceId};
 use songbird_valkey::ValkeyConn;
@@ -44,12 +44,16 @@ pub struct ProfileMetrics {
     pub certificates: songbird_service::telemetry::sharded::ShardedCounter,
     /// Sealed sends accepted by the access check.
     pub sealed: songbird_service::telemetry::sharded::ShardedCounter,
+    /// Sealed group sends past the group access key check.
+    pub sealed_groups: songbird_service::telemetry::sharded::ShardedCounter,
     /// Sealed sends refused by the access check.
     pub sealed_refused: songbird_service::telemetry::sharded::ShardedCounter,
     /// Requests refused by a throttle.
     pub throttled: songbird_service::telemetry::sharded::ShardedCounter,
     /// Sealed presence batches accepted.
     pub presence: songbird_service::telemetry::sharded::ShardedCounter,
+    /// Sealed group batches (typing) past the group access key check.
+    pub group_batches: songbird_service::telemetry::sharded::ShardedCounter,
 }
 
 impl ProfileMetrics {
@@ -78,6 +82,11 @@ impl ProfileMetrics {
                 &self.sealed,
             ),
             (
+                "api_sealed_group_sends",
+                "Sealed group sends past the group access key check",
+                &self.sealed_groups,
+            ),
+            (
                 "api_sealed_refused",
                 "Sealed sends refused by the access check",
                 &self.sealed_refused,
@@ -86,6 +95,11 @@ impl ProfileMetrics {
                 "api_sealed_presence",
                 "Sealed presence batches past the access check",
                 &self.presence,
+            ),
+            (
+                "api_sealed_group_batches",
+                "Sealed group batches (typing) past the group access key check",
+                &self.group_batches,
             ),
             (
                 "api_profile_throttled",
@@ -469,10 +483,12 @@ impl Profiles {
         let Some(frame) = crate::messages::decode(&body, &m.limits) else {
             return Outcome::Malformed("request");
         };
-        // A group message is authorized by its sending device's membership (PROTOCOL §6.5),
-        // which a sealed send hides.
-        if frame.hints.group.is_some() {
-            return Outcome::Malformed("group");
+        // A group message: the header holds the group access key of the message's
+        // epoch, not a combination of recipients' keys.
+        if let Some(group) = frame.hints.group {
+            return self
+                .sealed_group(registry, hot, m, group, access_key, frame, received)
+                .await;
         }
         // The access keys are in the header; a sealed send is never a request (requests are
         // identified, so they can be blocked and reported).
@@ -532,13 +548,71 @@ impl Profiles {
 }
 
 impl Profiles {
+    /// A sealed group send: authorized by the group access key of the message's epoch,
+    /// which only that epoch's members can derive (MLS's exporter). The registry holds its
+    /// SHA-256, written with the commit that began the epoch. The send path then requires the
+    /// epoch to still be the group's and the group to let members send, and fans out to every
+    /// member device.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the send's parts, as `sealed_send` has them"
+    )]
+    async fn sealed_group(
+        &self,
+        registry: &Registry,
+        hot: &ValkeyConn,
+        m: &crate::messages::Messages,
+        group: [u8; 16],
+        access_key: Option<[u8; 16]>,
+        frame: songbird_proto::frame::SendFrame,
+        received: Instant,
+    ) -> Outcome {
+        let s = &self.settings;
+        if frame.hints.access.is_some() || frame.hints.request {
+            return Outcome::Malformed("hints");
+        }
+        let SendPayload::Shared { body, .. } = &frame.payload else {
+            return Outcome::Malformed("group");
+        };
+        let Ok(prefix) = songbird_proto::mls::private_prefix(body) else {
+            return Outcome::Malformed("group");
+        };
+        let Ok(stored) = registry.group_access(&group).await else {
+            return Outcome::Unavailable;
+        };
+        // An unknown group, another epoch, an epoch without a key, or the wrong key: one
+        // answer, so the endpoint tells nothing about a group to someone outside it.
+        let ok = match (stored, access_key) {
+            (Some((epoch, _, Some(hash))), Some(key)) if epoch == prefix.epoch => {
+                let presented = digest::digest(&digest::SHA256, &key);
+                aws_lc_rs::constant_time::verify_slices_are_equal(presented.as_ref(), &hash).is_ok()
+            }
+            _ => false,
+        };
+        if !ok {
+            self.metrics.sealed_refused.inc();
+            return Outcome::Unauthorized;
+        }
+        // Per group too, so one member cannot flood a group from many ranges.
+        if let Err(o) = self
+            .throttle(hot, "g", &group, s.sealed_per_account_hour, s.sealed_burst)
+            .await
+        {
+            return o;
+        }
+        self.metrics.sealed_groups.inc();
+        let req_id = frame.req_id;
+        let status = m.path.submit(&SEALED_SENDER, frame, received).await;
+        Outcome::Sent(crate::messages::result_frame(req_id, status))
+    }
+
     /// `PUT /v1/ephemeral/sealed`: a batch of never-stored events
-    /// (presence, last seen) authorized by the recipients' access keys, with no sender. 204
+    /// (presence, last seen, typing) authorized by the recipients' access keys, or a group's
+    /// batch (typing) by the group access key of its epoch, with no sender. 204
     /// whatever reached whom: the sender never learns who is online.
     pub async fn sealed_presence(
         &self,
-        hot: &ValkeyConn,
-        messages: Option<&crate::messages::Messages>,
+        (registry, hot, messages): (&Registry, &ValkeyConn, Option<&crate::messages::Messages>),
         peer: IpAddr,
         access_key: Option<[u8; 16]>,
         body: &[u8],
@@ -574,6 +648,11 @@ impl Profiles {
                 return Outcome::Throttled(w);
             }
             Err(_) => return Outcome::Unavailable,
+        }
+        if let Some((group, epoch)) = batch.group {
+            return self
+                .sealed_group_batch(registry, hot, m, (group, epoch), access_key, batch.events)
+                .await;
         }
         // The directory snapshot (it follows the registry within a second): no store round
         // trip per recipient. Devices that are not listed are left out.
@@ -614,6 +693,72 @@ impl Profiles {
         }
         self.metrics.presence.inc();
         let _queued = m.path.ephemeral(events).await;
+        Outcome::Done
+    }
+}
+
+impl Profiles {
+    /// A group's sealed batch (typing): the group access key of `epoch`, checked as for
+    /// a sealed group message, with the group still at that epoch; then a budget per
+    /// group (the presence one, counted per device); then only the roster's listed devices get
+    /// it. Every refusal is the same 204 as a batch that reached everyone.
+    async fn sealed_group_batch(
+        &self,
+        registry: &Registry,
+        hot: &ValkeyConn,
+        m: &crate::messages::Messages,
+        (group, epoch): ([u8; 16], u64),
+        access_key: Option<[u8; 16]>,
+        events: Vec<(DeviceId, Vec<u8>)>,
+    ) -> Outcome {
+        let s = &self.settings;
+        let Ok(stored) = registry.group_access(&group).await else {
+            return Outcome::Unavailable;
+        };
+        let roster = match (stored, access_key) {
+            (Some((at, roster, Some(hash))), Some(key)) if at == epoch => {
+                let presented = digest::digest(&digest::SHA256, &key);
+                aws_lc_rs::constant_time::verify_slices_are_equal(presented.as_ref(), &hash)
+                    .is_ok()
+                    .then_some(roster)
+            }
+            _ => None,
+        };
+        let Some(roster) = roster else {
+            self.metrics.sealed_refused.inc();
+            return Outcome::Done;
+        };
+        let interval_us = 3_600_000_000 / u64::from(s.presence_per_hour.max(1));
+        let wait = hot
+            .query::<i64>(
+                redis::cmd("EVAL")
+                    .arg(songbird_send::gate::GCRA_COST)
+                    .arg(1)
+                    .arg(self.record("gt", &group))
+                    .arg(interval_us)
+                    .arg(interval_us.saturating_mul(u64::from(s.presence_burst.max(1))))
+                    .arg(events.len()),
+            )
+            .await;
+        match wait.map(|w| u64::try_from(w).unwrap_or(0)) {
+            Ok(0) => {}
+            Ok(w) => {
+                self.metrics.throttled.inc();
+                return Outcome::Throttled(w);
+            }
+            Err(_) => return Outcome::Unavailable,
+        }
+        let members = songbird_accounts::groups::roster_device_ids(&roster);
+        let dir = m.path.directory();
+        let events: Vec<(DeviceId, Bytes)> = events
+            .into_iter()
+            .filter(|(d, _)| members.contains(d.as_bytes()) && dir.listed_account(d).is_some())
+            .map(|(d, p)| (d, Bytes::from(p)))
+            .collect();
+        self.metrics.group_batches.inc();
+        if !events.is_empty() {
+            let _queued = m.path.ephemeral(events).await;
+        }
         Outcome::Done
     }
 }

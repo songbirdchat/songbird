@@ -136,9 +136,12 @@ object AppModel {
     /** The contacts' presence as their apps last said. */
     val contactPresence = mutableStateMapOf<Id, ContactPresence>()
 
-    /** Who is typing, by chat, with when it started (elapsed realtime, ms). */
-    val typing = mutableStateMapOf<Id, Long>()
-    private val typists = mutableMapOf<Id, Id>()
+    /**
+     * Who is typing, by chat: each person in the order they started, with when they last said so
+     * (elapsed realtime, ms). In a group several can type at once; each goes on their own
+     * (stopped, their message, or 15 s of silence).
+     */
+    val typing = mutableStateMapOf<Id, List<Pair<Id, Long>>>()
     /** A security alert to show at once (layer), cleared once seen. */
     var securityAlert by mutableStateOf<SecurityAlert?>(null)
     /** The latest nudge: who, and when (the open chat with them shakes). */
@@ -360,22 +363,23 @@ object AppModel {
             is CoreEvent.Typing -> {
                 val chat = Id.of(event.chat)
                 val who = Id.of(event.account)
+                if (me?.let { Id.of(it) } == who) return
                 if (event.started) {
                     val at = SystemClock.elapsedRealtime()
-                    typing[chat] = at
-                    typists[chat] = who
-                    // PROTOCOL §5.7: "typing" ends 15 seconds after the last "started".
+                    val list = typing[chat].orEmpty()
+                    typing[chat] = if (list.any { it.first == who }) list.map { if (it.first == who) who to at else it } else list + (who to at)
+                    // PROTOCOL §5.7: "typing" ends 15 seconds after that person's last "started".
                     scope.launch {
                         delay(15_000)
-                        if (typing[chat] == at) typing.remove(chat)
+                        if (typing[chat]?.firstOrNull { it.first == who }?.second == at) stopTyping(who, chat)
                     }
-                } else if (typists[chat] == who) {
-                    typing.remove(chat)
+                } else {
+                    stopTyping(who, chat)
                 }
             }
             is CoreEvent.Message -> {
                 val chat = Id.of(event.message.chat)
-                if (typists[chat] == Id.of(event.message.author)) typing.remove(chat)
+                stopTyping(Id.of(event.message.author), chat)
                 LiveLocation.changed()
             }
             is CoreEvent.ChatChanged, CoreEvent.Changed, CoreEvent.Lagged -> LiveLocation.changed()
@@ -389,7 +393,38 @@ object AppModel {
         }
     }
 
-    fun isTyping(chat: ByteArray) = typing.containsKey(Id.of(chat))
+    fun isTyping(chat: ByteArray) = !typing[Id.of(chat)].isNullOrEmpty()
+
+    /** Who is typing in `chat`, in the order they started. */
+    fun typists(chat: ByteArray): List<ByteArray> = typing[Id.of(chat)].orEmpty().map { it.first.bytes }
+
+    private fun stopTyping(who: Id, chat: Id) {
+        val list = typing[chat] ?: return
+        val left = list.filterNot { it.first == who }
+        if (left.isEmpty()) typing.remove(chat) else if (left.size != list.size) typing[chat] = left
+    }
+
+    /**
+     * Who is typing in a group, in words: "Ana is typing…", "Ana and Bo are typing…", "Ana, Bo
+     * and Cy are typing…", "Ana, Bo and 2 others are typing…". First names, as previews use them.
+     */
+    fun typingLine(chat: ByteArray): String {
+        val names = typists(chat).map { firstName(name(it)) }
+        return when (names.size) {
+            0 -> ""
+            1 -> "${names[0]} is typing…"
+            2 -> "${names[0]} and ${names[1]} are typing…"
+            3 -> "${names[0]}, ${names[1]} and ${names[2]} are typing…"
+            else -> "${names[0]}, ${names[1]} and ${names.size - 2} others are typing…"
+        }
+    }
+
+    /**
+     * A first name; an @username, or the core's "Songbird user 1a2b3c" for someone with no
+     * name, stays whole (its first word alone would make everyone "Songbird").
+     */
+    fun firstName(name: String) =
+        if (name.startsWith("@") || name.startsWith("Songbird user ")) name else name.substringBefore(' ')
 
     /**
      * A nudge came (the core already dropped it if nudges are off for them): a buzz, unless this

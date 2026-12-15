@@ -156,7 +156,7 @@ struct ChatRow: View {
 
     @ViewBuilder private func preview(typing: Bool) -> some View {
         if typing {
-            Text("typing…").sbFont(.preview).foregroundStyle(sb.primary).lineLimit(1)
+            Text(chat.isGroup ? AppModel.shared.typingLine(chat.id) : "typing…").sbFont(.preview).foregroundStyle(sb.primary).lineLimit(1)
         } else if !chat.draft.isEmpty {
             (Text("Draft: ").fontWeight(.medium).foregroundColor(sb.primary) + Text(chat.draft).foregroundColor(sb.mutedFg))
                 .sbFont(.preview)

@@ -193,11 +193,13 @@ struct ForwardPicker: View {
 
 /// Message info: the message on the chat's own canvas, then when it was sent and who
 /// it reached, read or played, each with its time ("Earlier" when the receipt came without one).
-/// In a group, the members it hasn't reached yet too.
+/// In a group, the members it hasn't reached yet too. Last, whether Songbird's servers were told
+/// who sent it.
 struct MessageInfoSheet: View {
     let m: MessageEntry
     let group: Bool
     @State private var receipts: [Receipt] = []
+    @State private var sentAs: SentAs = .unknown
     @State private var members: [GroupMember] = []
     @State private var loaded = false
     @Environment(\.dismiss) private var dismiss
@@ -216,6 +218,7 @@ struct MessageInfoSheet: View {
                         .overlay(alignment: .bottom) { Rectangle().fill(sb.border).frame(height: 1 / UIScreen.main.scale) }
                     if loaded {
                         if group { groupReceipts } else { directReceipts.padding(.top, 16) }
+                        sender
                     }
                 }
                 .padding(.bottom, 32)
@@ -227,6 +230,7 @@ struct MessageInfoSheet: View {
             .task {
                 let core = AppModel.shared.core
                 receipts = (try? await core?.receipts(author: m.author, id: m.id)) ?? []
+                sentAs = (try? await core?.sentAs(author: m.author, id: m.id)) ?? .unknown
                 if group { members = (try? await core?.groupInfo(group: m.chat))?.members ?? [] }
                 loaded = true
             }
@@ -238,7 +242,7 @@ struct MessageInfoSheet: View {
     @ViewBuilder private var directReceipts: some View {
         if m.status == .failed {
             SBGroup(inset: 58) {
-                SBRow(title: "Not sent", subtitle: "Tap the message to try again") { mark(.failed) } trailing: { EmptyView() }
+                SBRow(title: "Not sent", subtitle: Self.notSealed(sentAs).map { "\($0) Tap the message to try again." } ?? "Tap the message to try again") { mark(.failed) } trailing: { EmptyView() }
             }
         } else {
             let r = receipts.first
@@ -278,6 +282,44 @@ struct MessageInfoSheet: View {
                     } trailing: { EmptyView() }
                 }
             }
+        }
+    }
+
+    /// Whether the server was told who sent it: sealed, or why not. Nothing for a
+    /// message it couldn't know (another device's, an older one) or one that wasn't sent.
+    @ViewBuilder private var sender: some View {
+        if m.status != .failed, let why = Self.shown(sentAs) {
+            SectionTitle("Privacy")
+            SBGroup(inset: 58) {
+                SBRow(title: sentAs == .sealed ? "Sender hidden" : "Sender shown to the server", subtitle: why) {
+                    Glyph(sentAs == .sealed ? .shield : .eye, size: 18).foregroundStyle(sb.mutedFg).frame(width: 30)
+                } trailing: { EmptyView() }
+            }
+        }
+    }
+
+    /// Why a sent message went as it did, in words; nil when there's nothing to say.
+    static func shown(_ how: SentAs) -> String? {
+        switch how {
+        case .sealed: "Songbird's servers weren't told it came from you."
+        case .request: "Message requests show the server who sent them, so they can be blocked and reported."
+        case .channel: "Channel posts show the server who posts them."
+        case .serverOff: "This server doesn't take sealed messages."
+        case .refused: "The server refused to take it sealed, so it went with your name."
+        case .groupChanging: "It went while the group was changing."
+        case .unknown, .own, .nudge: nil
+        }
+    }
+
+    /// Why "Only send sealed" kept it from going; nil when that isn't why.
+    static func notSealed(_ how: SentAs) -> String? {
+        switch how {
+        case .request: "Only send sealed is on, and message requests can't be sealed."
+        case .channel: "Only send sealed is on, and channel posts can't be sealed."
+        case .serverOff: "Only send sealed is on, and this server doesn't take sealed messages."
+        case .refused: "Only send sealed is on, and the server refused to take it sealed."
+        case .groupChanging: "Only send sealed is on, and the group was changing."
+        case .unknown, .sealed, .own, .nudge: nil
         }
     }
 

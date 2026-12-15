@@ -406,7 +406,15 @@ impl<N: Net> Messenger<N> {
         }
         .encode();
         let mut body = link_head(&link)?;
+        // Version 2: the new epoch's group access key hash at the end.
+        if let Some(v) = body.first_mut() {
+            *v = 2;
+        }
         body.extend_from_slice(&bundle);
+        body.extend_from_slice(&super::client::group_access_hash(
+            &group,
+            self.mls.crypto(),
+        )?);
         let (status, _) = self.net.api("POST", "/v1/groups/join", body).await?;
         if status != 200 {
             let _ = group.delete(self.mls.storage());

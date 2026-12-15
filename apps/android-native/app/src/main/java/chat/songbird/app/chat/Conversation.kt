@@ -410,7 +410,7 @@ private fun Header(
 }
 
 private fun subtitle(chatId: ByteArray, chat: ChatEntry?, state: ConversationState): String {
-    if (AppModel.isTyping(chatId)) return if (chat?.isGroup == true) "Someone is typing…" else "typing…"
+    if (AppModel.isTyping(chatId)) return if (chat?.isGroup == true) AppModel.typingLine(chatId) else "typing…"
     chat ?: return ""
     if (chat.blocked) return "Blocked"
     return when (chat.kind) {

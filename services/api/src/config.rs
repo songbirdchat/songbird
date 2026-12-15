@@ -645,10 +645,14 @@ impl Validate for StorageSettings {
 pub struct ProfileSettings {
     /// 32 bytes (64 hex characters), the same on every `api` node: keys the throttle records.
     pub secret: SecretRef,
-    /// The sender-certificate key's Ed25519 seed (64 hex characters); with `sealed_sender`.
+    /// The sender-certificate key's Ed25519 seed (64 hex characters). Optional: without it
+    /// `GET /v1/certificate` answers 404 and sealed sends still work, because Songbird's apps
+    /// prove the sender with the sealed layer and the sender's signed device list, never a
+    /// certificate.
     #[serde(default)]
     pub certificate_key: Option<SecretRef>,
-    /// Sealed sender on (the flag security verifies). Off: certificates and sealed sends 404.
+    /// Sealed sender on (verified in). Off: certificates and sealed sends 404,
+    /// and the apps send identified.
     #[serde(default)]
     pub sealed_sender: bool,
     /// Sender certificate lifetime (hours).
@@ -727,11 +731,6 @@ const fn default_v6() -> u8 {
 impl Validate for ProfileSettings {
     fn validate(&self, v: &mut Validator) {
         v.check(
-            !self.sealed_sender || self.certificate_key.is_some(),
-            "certificate_key",
-            "must be set when sealed_sender is on",
-        );
-        v.check(
             (1..=168).contains(&self.certificate_hours),
             "certificate_hours",
             "must be in 1..=168",
@@ -783,6 +782,16 @@ impl Validate for ApiSettings {
         }
         if let Some(r) = &self.requests {
             v.section("requests.limits", &r.limits);
+        }
+        if let Some(p) = &self.profiles {
+            // Sealed sends store through this node's send path, and a visible message is
+            // franked: without the delivery nodes' franking key every one would be refused as
+            // unavailable (found by `two_cores`).
+            v.check(
+                !p.sealed_sender || self.send.as_ref().is_some_and(|s| s.franking_key.is_some()),
+                "profiles.sealed_sender",
+                "needs [api.send] with the delivery nodes' franking_key",
+            );
         }
         if let Some(r) = &self.reports {
             v.section("reports", r);

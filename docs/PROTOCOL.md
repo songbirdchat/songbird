@@ -764,13 +764,16 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
 - `GET /v1/profile/avatar/<id>` serves only an account's current avatar. Replaced ones are
   deleted by the worker after an hour; all of them go when the account is deleted.
 
-**Sealed sender** (behind `[api.profiles] sealed_sender`, off by default; security verifies it):
+**Sealed sender** (behind `[api.profiles] sealed_sender`, off by default; the apps use it
+whenever it is on):
 
 - **Access key.** `access_key = HKDF-SHA256(salt = "songbird.v1", ikm = profile_key,
   info = "unidentified-access")[..16]` (`songbird_keys::sealed::access_key`). Contacts derive it
   from the profile key. The server stores only it, plus the "anyone may send" flag.
-- **Sender certificate.** `GET /v1/certificate`, from a listed device that has uploaded its
-  identity key:
+- **Sender certificate** (optional, for other clients; Songbird's apps use none: the sealed
+  layer names the sender, and the recipient checks it against the sender's signed device list,
+  §4.4). `GET /v1/certificate`, from a listed device that has uploaded its identity key,
+  when a certificate key is configured (else 404):
   `version u8 (1) | key_id [8] | account [16] | device [16] | identity_key [33] | expires_ms u64 | signature [64]`.
   - The signature is Ed25519 by the certificate key over `"songbird.v1/sender-certificate\0"`
     followed by every byte before it.
@@ -788,6 +791,48 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
   - The device-list check applies as for any send.
   - Throttles: per IP range and per recipient account.
   - The server learns who receives, never who sent.
+- **Sealed group send**: the same endpoint with a `Send` carrying `GROUP` and a shared
+  MLS application message; the header holds the **group access key** of the message's epoch,
+  not a combination of recipients' keys (MLS exporter, label `songbird group access v1`, the
+  group ID as context, 16 bytes).
+  - The server compares its SHA-256 in constant time with the hash stored for the group's epoch
+  (§6.3); a different epoch, an epoch without a hash, an unknown group or another key all get
+  401.
+  - Then the per-range throttle and one per group. The send path requires the epoch to still be
+  the group's and refuses channels (`NotAllowed`); it fans out to every member device, the
+  sender's own included (its app drops it). Roles are the recipients' to enforce (§6.6).
+- **What the apps send sealed**: every 1:1 send to another account whose
+  profile key they hold (messages, receipts and other silent notes, call signals), and every
+  group message, title and call signal except a channel's. Sends to their own devices and
+  message requests go identified.
+  - Each sealed send goes on an **unlinked** connection: never shared with the device's own
+    requests, TLS resumption off (through the proxy, in both sessions). Sealed message sends and
+    typing reuse one such **burst** connection while they keep coming: it closes after
+    8 s without one, at 60 s of age, when the app goes to the background and when the delivery
+    connection reconnects (a network change); only one is kept; through the proxy every send
+    gets its own. Presence batches never use it: each gets a new connection.
+  - 401 (a refused access key: stale, or the server lying), 404 (sealed sender off) or any
+    other 4xx: the same send goes identified, with the same idempotency key. A 5xx or an
+    unreadable answer: it stays in the outbox and goes sealed again, never identified
+    for a moment's trouble. 429: it stays in the outbox. No answer: likewise, and the retry
+    tries sealed first again.
+  - **Each sent message records how it went**, on this device only: sealed, or
+    identified because it was a message request, a channel post, sealed sender was off, the
+    server refused it, or this device's group commit was in flight. Message info shows it.
+  - **Refusals the server can't explain**. After a 401 on a 1:1 send that then goes
+    identified anyway, the app fetches the contact's profile: if it still opens with the
+    profile key the access key came from, the server refused a key it holds. After a 401 or
+    `NotAllowed` on a group send, `POST /v1/groups/access`: the group at this device's epoch
+    with this device's hash is the same contradiction (a missing or wrong hash is replaced by a
+    commit, once per epoch). Three in one chat within a day leave a notice in that chat, at most
+    once a week. A sealed send that goes through starts the count again.
+  - **"Only send sealed"** (`s/sealed_only`, synced, off by default): nothing to another
+    account goes identified. What can't go sealed fails with its reason (`NotSealed`): a
+    message request, a channel post, a refused or off server, a nudge; a group message waits
+    while this device's commit is in flight. Typing with no key isn't sent. Neither refusal
+    check runs (each is a signed request whose timing would tell the server whose sealed send it
+    refused), so a group's wrong hash is replaced only by the next commit of any member. Sends
+    to this account's own devices are unaffected.
 
 ### 4.9 Key transparency and security notifications
 
@@ -938,7 +983,7 @@ of the `Send` frame (§1.2), never inside the ciphertext.
 ```
 Send frame (§1.2): per-device envelopes or one shared body, plus the server's fields
   └─ envelope: the session layer's ciphertext (pairwise PQXDH and Double Ratchet, §4.4;
-     MLS for groups; sealed sender wraps it with the sender certificate, §4.8)
+     MLS for groups; the sealed layer names the sender inside it, §4.4, §4.8)
        └─ padded plaintext: encode(Plaintext) || 0x80 || 0x00*, to a multiple of 160 bytes
             └─ Plaintext { content: encode(Content), franking_key, profile_key }
                  └─ Content { version, required_version, message_id, sent_at_ms,
@@ -1276,8 +1321,8 @@ What is not gated, stated plainly:
   contact still holding the access key is cut off by a client rule: **blocking rotates the
   profile key**, sharing the new one with every remaining contact (as Signal does), so the old
   access key fails (reason 10) and only the request lane, where the block applies, is left.
-- **Sealed senders** are blocked by the client: it drops sealed messages whose certificate names
-  a blocked account. Rotating the profile key also ends their sealed access.
+- **Sealed senders** are blocked by the client: it drops sealed messages whose sealed layer
+  names a blocked account. Rotating the profile key also ends their sealed access.
 - **The full block list** (accounts and groups) syncs between the user's own devices as an
   encrypted `blocked` sync message (§5.8).
 - **Deletion:** an account's block rows are deleted with it (found by its owner tag) and
@@ -1414,6 +1459,9 @@ channels are specified separately.
 `version u8 (1) | group [16] | info_len u32 | GroupInfo | tree_len u32 | ratchet tree`, both parts
 `MLSMessage`/TLS as OpenMLS exports them, at most 4 MiB in all.
 
+- **Version 2** is the same body followed by `access_hash [32]`: SHA-256 of the group
+  access key at epoch 0 (§4.8), which sealed group sends present. Version 1 leaves the epoch
+  without one.
 - The group is at epoch 0, uses `0x004F`, and its only leaf is the requesting device, which
   signed the `GroupInfo`. Its context carries the extensions of §6.6 and `external_senders`
   naming the delivery service, exactly (§6.11).
@@ -1445,6 +1493,16 @@ The server validates the commit fully (RFC 9420, OpenMLS `PublicGroup`), then ch
 6. the group stays within 1,024 leaves;
 7. the Welcome holds exactly one secret per added KeyPackage, and nothing else;
 8. the `GroupInfo` is the new epoch's, signed by the committer's leaf.
+
+**Version 2**: `version u8 (2) | group [16] | bundle | access_hash [32]`, the hash of
+the new epoch's group access key (§4.8), stored with the new state. `/v1/groups/join` (§6.8)
+takes version 2 the same way. A commit in version 1 leaves the new epoch without a hash, so
+sealed group sends at it are refused (401) and go identified.
+
+**`POST /v1/groups/access`**: `version u8 (1) | group [16]` →
+`epoch u64 | n u8 | access_hash [32 × n]`, to a device that may read the group (else 404). A
+member whose sealed send was refused checks the hash at its own epoch, and replaces a missing or
+wrong one with an empty commit. Budget: the group reads'.
 
 The new state is written only if the group is still at the commit's epoch, in the same
 transaction as its fan-out. So of several concurrent commits from one epoch exactly one wins.
@@ -1516,9 +1574,13 @@ Delivery nodes cache rosters for at most a second, or less when a message names 
 A removed device can therefore still post at its last epoch for up to a second on a node that
 has not refreshed. Members who processed the removal know it was removed.
 
-The flag `0x01` (the MLS commit in a `Send`) is retired: the decoder refuses it, and
-the sealed endpoint refuses `GROUP` (a sealed send hides the device membership is checked
-against). The mailboxes still hold their unused epoch table; it goes with their next storage
+A sealed group message (§4.8) has no sending device: the group access key of its
+epoch is the authorization instead. It must be at the roster's epoch (not the one before: a
+member removed since holds that key), the group must not be a channel (`NotAllowed`), and every
+member device receives it, the sender's own included.
+
+The flag `0x01` (the MLS commit in a `Send`) is retired: the decoder refuses it. The
+mailboxes still hold their unused epoch table; it goes with their next storage
 format change.
 
 ### 6.6 Roles and permissions
@@ -2413,7 +2475,17 @@ contact's devices:
 PUT /v1/ephemeral/sealed   (no device signature)
 Unidentified-Access-Key: hex(16)   the XOR of the access keys of every addressed account that is not open
 body: version u8 (1) | n u16 (1..=1024) | (device [16] | len u16 (1..=4096) | payload) * n   (at most 512 KiB)
+      version u8 (2) | group [16] | epoch u64 | n u16 | (device [16] | len u16 | payload) * n   (a group's batch)
 ```
+
+The same batch carries **typing**: to a contact under their access key, version 1; to a
+group, version 2, under the group access key of `epoch` (§4.8). For a version 2 batch the server
+loads the group's epoch, roster and access key hash from the registry; the epoch must be the
+group's and the key's SHA-256 must equal the hash (constant time), else the batch is dropped
+with the same 204 and counted refused. Then a budget per group (counted per device addressed,
+the presence rate, under a keyed name), and only devices in the roster and the directory get
+it. A chat with no key, a channel, or a group with this device's commit in flight types
+identified over the WebSocket, unless "Only send sealed" (then not at all).
 
 - The server maps devices to accounts from its directory snapshot, recomputes the combined key
   and compares it in constant time: "contacts only" is enforced cryptographically, and a stranger

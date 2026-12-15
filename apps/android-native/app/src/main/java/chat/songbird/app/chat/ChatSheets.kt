@@ -76,6 +76,7 @@ import chat.songbird.core.MessageBody
 import chat.songbird.core.MessageEntry
 import chat.songbird.core.MessageStatus
 import chat.songbird.core.Receipt
+import chat.songbird.core.SentAs
 import chat.songbird.design.Avatar
 import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
@@ -290,9 +291,11 @@ fun MessageInfoSheet(m: MessageEntry, group: Boolean, onDismiss: () -> Unit) {
     var receipts by remember { mutableStateOf<List<Receipt>>(emptyList()) }
     var members by remember { mutableStateOf<List<GroupMember>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
+    var sentAs by remember { mutableStateOf(SentAs.UNKNOWN) }
     LaunchedEffect(Unit) {
         val core = AppModel.core
         receipts = runCatching { core?.receipts(m.author, m.id) }.getOrNull() ?: emptyList()
+        sentAs = runCatching { core?.sentAs(m.author, m.id) }.getOrNull() ?: SentAs.UNKNOWN
         if (group) members = runCatching { core?.groupInfo(m.chat)?.members }.getOrNull() ?: emptyList()
         loaded = true
     }
@@ -307,10 +310,54 @@ fun MessageInfoSheet(m: MessageEntry, group: Boolean, onDismiss: () -> Unit) {
             }
             HorizontalDivider(thickness = 0.5.dp, color = t.border)
             if (loaded) {
-                if (group) GroupReceipts(m, receipts, members) else DirectReceipts(m, receipts)
+                if (group) GroupReceipts(m, receipts, members) else DirectReceipts(m, receipts, sentAs)
+                SenderRow(m, sentAs)
             }
         }
     }
+}
+
+/**
+ * Whether the server was told who sent it: sealed, or why not. Nothing for a message it
+ * couldn't know (another device's, an older one) or one that wasn't sent.
+ */
+@Composable
+private fun SenderRow(m: MessageEntry, sentAs: SentAs) {
+    val t = sb
+    val why = sentAsWords(sentAs)
+    if (m.status == MessageStatus.FAILED || why == null) return
+    val sealed = sentAs == SentAs.SEALED
+    SectionTitle("Privacy")
+    SBGroup(58.dp) {
+        item {
+            SBRow(
+                if (sealed) "Sender hidden" else "Sender shown to the server",
+                subtitle = why,
+                leading = { Box(Modifier.width(30.dp), contentAlignment = Alignment.Center) { Glyph(if (sealed) Icon.Shield else Icon.Eye, 18.dp, t.mutedFg) } },
+            )
+        }
+    }
+}
+
+/** Why a sent message went as it did, in words; null when there's nothing to say. */
+fun sentAsWords(how: SentAs): String? = when (how) {
+    SentAs.SEALED -> "Songbird's servers weren't told it came from you."
+    SentAs.REQUEST -> "Message requests show the server who sent them, so they can be blocked and reported."
+    SentAs.CHANNEL -> "Channel posts show the server who posts them."
+    SentAs.SERVER_OFF -> "This server doesn't take sealed messages."
+    SentAs.REFUSED -> "The server refused to take it sealed, so it went with your name."
+    SentAs.GROUP_CHANGING -> "It went while the group was changing."
+    SentAs.UNKNOWN, SentAs.OWN, SentAs.NUDGE -> null
+}
+
+/** Why "Only send sealed" kept it from going; null when that isn't why. */
+fun notSealedWords(how: SentAs): String? = when (how) {
+    SentAs.REQUEST -> "Only send sealed is on, and message requests can't be sealed."
+    SentAs.CHANNEL -> "Only send sealed is on, and channel posts can't be sealed."
+    SentAs.SERVER_OFF -> "Only send sealed is on, and this server doesn't take sealed messages."
+    SentAs.REFUSED -> "Only send sealed is on, and the server refused to take it sealed."
+    SentAs.GROUP_CHANGING -> "Only send sealed is on, and the group was changing."
+    SentAs.UNKNOWN, SentAs.SEALED, SentAs.OWN, SentAs.NUDGE -> null
 }
 
 /** The tick in an icon tile's width, so the titles line up with every other card's. */
@@ -329,10 +376,11 @@ private fun infoTime(ms: ULong?, reached: Boolean): String? = when {
 
 /** A direct chat: Played, Read, Delivered and Sent, or "Not sent". */
 @Composable
-private fun DirectReceipts(m: MessageEntry, receipts: List<Receipt>) {
+private fun DirectReceipts(m: MessageEntry, receipts: List<Receipt>, sentAs: SentAs) {
     Box(Modifier.padding(top = 16.dp)) {
         if (m.status == MessageStatus.FAILED) {
-            SBGroup(58.dp) { item { SBRow("Not sent", subtitle = "Tap the message to try again", leading = { InfoMark(Tick.Failed) }) } }
+            val why = notSealedWords(sentAs)?.let { "$it Tap the message to try again." } ?: "Tap the message to try again"
+            SBGroup(58.dp) { item { SBRow("Not sent", subtitle = why, leading = { InfoMark(Tick.Failed) }) } }
         } else {
             val r = receipts.firstOrNull()
             val level = m.status.ordinal

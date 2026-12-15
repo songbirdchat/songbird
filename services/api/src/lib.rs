@@ -488,6 +488,7 @@ impl App {
                 "/v1/groups"
                 | "/v1/groups/commit"
                 | "/v1/groups/state"
+                | "/v1/groups/access"
                 | "/v1/groups/propose"
                 | "/v1/groups/meta"
                 | "/v1/groups/log"
@@ -591,8 +592,8 @@ impl App {
                     .ok_or_else(unavailable)?;
                 let key = header_key(&req, "unidentified-access-key");
                 let body = bounded_body(req, songbird_proto::ephemeral::MAX_BODY).await?;
-                p.sealed_presence(&self.hot, self.messages.as_ref(), peer, key, &body)
-                    .await
+                let to = (&*self.registry, &self.hot, self.messages.as_ref());
+                p.sealed_presence(to, peer, key, &body).await
             }
             (&Method::GET, "/v1/certificate") => {
                 let (device, _) = self.authenticate_json(req).await?;
@@ -1203,6 +1204,7 @@ impl App {
         let budget = match path.as_str() {
             // Reads rebuild the tree: their own budget.
             "/v1/groups/state"
+            | "/v1/groups/access"
             | "/v1/groups/log"
             | "/v1/groups/avatar/fetch"
             | "/v1/communities/state"
@@ -1255,6 +1257,7 @@ impl App {
             "/v1/groups/requests/list" => g.requests(r, device, body).await,
             "/v1/groups/requests/decline" => g.decline(r, device, body).await,
             "/v1/groups/ds" => g.ds_key(&body),
+            "/v1/groups/access" => g.access(r, m, device, body).await,
             "/v1/communities" => g.create_community(r, device, body).await,
             "/v1/communities/groups/add" => g.add_community_group(r, device, body).await,
             "/v1/communities/groups/remove" => g.remove_community_group(r, device, body).await,

@@ -144,6 +144,7 @@ pub use songbird_app_core::calls::HELLO_TOPIC;
 /// A picture inside a text, to send.
 pub use songbird_app_core::inline::Picture as OutgoingPicture;
 pub use songbird_app_core::messenger::Received;
+pub use songbird_app_core::store::SentAs;
 pub use songbird_app_core::store::{ChatRow, MessageRow, ReceiptTimes, Status};
 /// A member's role in a group.
 pub use songbird_groups::roles::Role;

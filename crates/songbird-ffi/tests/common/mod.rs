@@ -76,11 +76,39 @@ fn binary(var: &str, name: &str) -> Option<PathBuf> {
 pub struct Servers {
     children: Vec<Child>,
     pub endpoint: Endpoint,
+    /// The api's admin port (`/metrics`).
+    pub api_admin: u16,
     /// The deployment's token secret (billing issues under it, the api redeems).
     pub token_secret: [u8; 32],
     /// The support key's private half.
     pub support_private: [u8; 32],
     _dir: tempfile::TempDir,
+}
+
+impl Servers {
+    /// A counter from the api's `/metrics`, by its registered name (0 when it isn't there).
+    pub async fn api_counter(&self, name: &str) -> u64 {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", self.api_admin))
+            .await
+            .unwrap();
+        tcp.write_all(b"GET /metrics HTTP/1.0\r\nhost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        tcp.read_to_string(&mut out).await.unwrap();
+        // Exposed as `songbird_<name>_total`, with or without labels.
+        let full = format!("songbird_{name}_total");
+        out.lines()
+            .filter(|l| {
+                l.split([' ', '{'])
+                    .next()
+                    .is_some_and(|metric| metric == full)
+            })
+            // Counters are whole numbers in the exposition.
+            .filter_map(|l| l.rsplit(' ').next()?.parse::<u64>().ok())
+            .sum()
+    }
 }
 
 impl Drop for Servers {
@@ -259,6 +287,8 @@ pub async fn servers_polling(tls: bool, poll_ms: u64) -> Option<Servers> {
     let stream = format!("it_{}", &database[3..]);
     let idempotency = secret(d, "idempotency");
     let cluster_secret = secret(d, "cluster");
+    // One franking key for delivery and the api: sealed sends are franked by the api.
+    let franking = secret(d, "franking");
     let link_port = free_port();
     let key_dir = d.join("mailbox-keys");
     std::fs::DirBuilder::new().create(&key_dir).unwrap();
@@ -329,6 +359,7 @@ secret = {{ file = "{usernames}" }}
 secret = {{ file = "{keys}" }}
 [api.profiles]
 secret = {{ file = "{profiles}" }}
+sealed_sender = true
 [api.storage]
 secret = {{ file = "{storage}" }}
 [api.media]
@@ -340,6 +371,7 @@ stream = "{stream}"
 topic = "mailbox"
 partitions = 2
 idempotency_secret = {{ file = "{idempotency}" }}
+franking_key = {{ file = "{franking}" }}
 cluster_secret = {{ file = "{cluster_secret}" }}
 node_name = "{api_node}"
 cert_chain = "{dd}/{api_node}.crt"
@@ -431,7 +463,6 @@ database = "{database}"
 pass = {{ env = "SB_TEST_SURREAL_PASS" }}
 timeout_ms = 30000
 "#,
-        franking = secret(d, "franking"),
         delivery_name = if tls { "127.0.0.1" } else { "localhost" },
         master = secret(d, "mailbox-master"),
     );
@@ -505,6 +536,7 @@ secret = {{ file = "{tokens}" }}
     };
     let mut servers = Servers {
         children: Vec::new(),
+        api_admin,
         endpoint: Endpoint {
             api: format!(
                 "{}://127.0.0.1:{api_port}",

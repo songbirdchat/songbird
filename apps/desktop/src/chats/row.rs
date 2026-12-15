@@ -55,6 +55,8 @@ pub struct Place {
     pub open: bool,
     /// Someone is typing in it.
     pub typing: bool,
+    /// Who, by name, in a group (empty in a direct chat, or before their names are known).
+    pub typists: Vec<String>,
     /// Its place in its list, from 0, and the list's length.
     pub index: usize,
     /// The list's length.
@@ -265,8 +267,11 @@ pub fn chat_row(
             preview_line = preview_line.child(div().flex_1());
         }
         Preview::Typing => {
-            preview_line =
-                preview_line.child(small("typing…".into(), l.p.primary).flex_1().truncate());
+            preview_line = preview_line.child(
+                small(model::typing_words(&place.typists), l.p.primary)
+                    .flex_1()
+                    .truncate(),
+            );
         }
         Preview::Draft(draft) => {
             preview_line = preview_line

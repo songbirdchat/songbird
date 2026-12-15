@@ -74,7 +74,7 @@ pub struct MapTileRow {
 }
 
 /// The schema version this code writes.
-pub const SCHEMA: i64 = 16;
+pub const SCHEMA: i64 = 17;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,9 +121,80 @@ impl Status {
     /// Whether `self` may become `next`.
     #[must_use]
     pub fn may_become(self, next: Self) -> bool {
-        next > self || (self == Self::Failed && next == Self::Sending)
+        next > self
+            || (self == Self::Failed && next == Self::Sending)
+            || (self == Self::Sending && next == Self::Failed)
     }
 }
+
+/// How a message this account sent reached the server, kept per message for Message
+/// info. Everything but [`Self::Sealed`] went identified: the server saw it came from this
+/// account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAs {
+    /// Not known: sent before, by another device of this account, or not sent yet.
+    Unknown,
+    /// Sealed: the server wasn't told who sent it.
+    Sealed,
+    /// A message request, or to someone who hasn't shared their profile key: no access key to
+    /// seal it with.
+    Request,
+    /// A post in a channel: the server checks who posts.
+    Channel,
+    /// The server takes no sealed sends.
+    ServerOff,
+    /// The server refused it sealed.
+    Refused,
+    /// This device's own group change was in flight.
+    GroupChanging,
+    /// To this account's own devices: the server knows them.
+    Own,
+    /// A nudge: the server keeps a budget per pair, so it knows who nudges whom.
+    Nudge,
+}
+
+impl SentAs {
+    /// As stored.
+    #[must_use]
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Unknown => 0,
+            Self::Sealed => 1,
+            Self::Request => 2,
+            Self::Channel => 3,
+            Self::ServerOff => 4,
+            Self::Refused => 5,
+            Self::GroupChanging => 6,
+            Self::Own => 7,
+            Self::Nudge => 8,
+        }
+    }
+
+    /// The stored code's meaning ([`Self::Unknown`] for one this version doesn't know).
+    #[must_use]
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            1 => Self::Sealed,
+            2 => Self::Request,
+            3 => Self::Channel,
+            4 => Self::ServerOff,
+            5 => Self::Refused,
+            6 => Self::GroupChanging,
+            7 => Self::Own,
+            8 => Self::Nudge,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// The chat notice code for "the server refused sealed delivery here".
+pub const NOTICE_SEALED_REFUSED: u8 = 6;
+/// Unexplained refusals in one chat before the user is told.
+const REFUSALS_TO_TELL: i64 = 3;
+/// …within this long (a day).
+const REFUSAL_WINDOW_MS: i64 = 86_400_000;
+/// The user is told at most this often per chat (a week).
+const TELL_AGAIN_MS: i64 = 7 * 86_400_000;
 
 /// One recipient's receipts for a message this account sent (Message info).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -661,7 +732,23 @@ impl Store {
         if v < 16 {
             self.migrate_16()?;
         }
+        if v < 17 {
+            self.migrate_17()?;
+        }
         Ok(())
+    }
+
+    /// How each message this account sent reached the server, and refusals of sealed sends the
+    /// server couldn't explain, per chat.
+    fn migrate_17(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "ALTER TABLE messages ADD COLUMN sent_as INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE sealed_refusals (chat BLOB PRIMARY KEY, count INTEGER NOT NULL,
+                 first_ms INTEGER NOT NULL, told_ms INTEGER NOT NULL);
+             PRAGMA user_version = 17;",
+        ))?;
+        db(tx.commit())
     }
 
     /// Map tiles kept on this device: public `OpenStreetMap` data, but which ones are
@@ -2197,6 +2284,68 @@ impl Store {
         Ok(true)
     }
 
+    /// Keeps how one of this account's messages reached the server.
+    pub fn set_sent_as(&self, author: &[u8; 16], id: &[u8; 16], how: SentAs) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE messages SET sent_as = ?3 WHERE author = ?1 AND id = ?2",
+            params![&author[..], &id[..], how.code()],
+        ))?;
+        Ok(())
+    }
+
+    /// How one of this account's messages reached the server ([`SentAs::Unknown`] for one sent
+    /// before, by another device, not sent yet, or not there).
+    pub fn sent_as(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<SentAs> {
+        let v: Option<i64> = db(self
+            .db
+            .query_row(
+                "SELECT sent_as FROM messages WHERE author = ?1 AND id = ?2",
+                params![&author[..], &id[..]],
+                |r| r.get(0),
+            )
+            .optional())?;
+        Ok(v.map_or(SentAs::Unknown, SentAs::from_i64))
+    }
+
+    /// Counts a refusal of a sealed send in `chat` that the server couldn't explain:
+    /// whether the user is to be told now (three within a day, at most once a week); telling
+    /// starts the count again.
+    pub fn note_sealed_refusal(&self, chat: &[u8; 16], now_ms: u64) -> Result<bool> {
+        let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        let row: Option<(i64, i64, i64)> = db(self
+            .db
+            .query_row(
+                "SELECT count, first_ms, told_ms FROM sealed_refusals WHERE chat = ?1",
+                [&chat[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional())?;
+        let (count, first, told) = match row {
+            Some((c, f, t)) if now.saturating_sub(f) <= REFUSAL_WINDOW_MS => (c + 1, f, t),
+            Some((_, _, t)) => (1, now, t),
+            None => (1, now, 0),
+        };
+        let tell =
+            count >= REFUSALS_TO_TELL && (told == 0 || now.saturating_sub(told) >= TELL_AGAIN_MS);
+        let (count, told) = if tell { (0, now) } else { (count, told) };
+        db(self.db.execute(
+            "INSERT INTO sealed_refusals (chat, count, first_ms, told_ms) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (chat) DO UPDATE SET count = ?2, first_ms = ?3, told_ms = ?4",
+            params![&chat[..], count, first, told],
+        ))?;
+        Ok(tell)
+    }
+
+    /// A sealed send in `chat` went through: its count of refusals starts again (the last
+    /// time the user was told is kept).
+    pub fn clear_sealed_refusals(&self, chat: &[u8; 16]) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE sealed_refusals SET count = 0 WHERE chat = ?1",
+            [&chat[..]],
+        ))?;
+        Ok(())
+    }
+
     /// The receipts for one of this account's messages, per recipient, with each level's time.
     pub fn receipt_times(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<ReceiptTimes>> {
         let mut st = db(self.db.prepare(
@@ -2810,6 +2959,33 @@ mod tests {
     fn security_lines_are_kept_per_chat_and_go_with_it() {
         let mut s = Store::memory(&[1; 32]).unwrap();
         let (chat, other) = ([3; 16], [4; 16]);
+        // three unexplained refusals within a day tell the user, then not again for a
+        // week; a sealed send starts the count again.
+        assert!(!s.note_sealed_refusal(&chat, 1_000).unwrap());
+        assert!(!s.note_sealed_refusal(&chat, 2_000).unwrap());
+        s.clear_sealed_refusals(&chat).unwrap();
+        assert!(!s.note_sealed_refusal(&chat, 3_000).unwrap());
+        assert!(!s.note_sealed_refusal(&chat, 4_000).unwrap());
+        assert!(
+            s.note_sealed_refusal(&chat, 5_000).unwrap(),
+            "the third tells"
+        );
+        for at in [6_000, 7_000, 8_000] {
+            assert!(
+                !s.note_sealed_refusal(&chat, at).unwrap(),
+                "not again within a week"
+            );
+        }
+        let later = 5_000 + 7 * 86_400_000;
+        assert!(
+            !s.note_sealed_refusal(&chat, later).unwrap(),
+            "an old count starts again"
+        );
+        assert!(!s.note_sealed_refusal(&chat, later + 1).unwrap());
+        assert!(
+            s.note_sealed_refusal(&chat, later + 2).unwrap(),
+            "a week on, told again"
+        );
         s.add_chat_notice(&chat, 10, 1, 2).unwrap();
         s.add_chat_notice(&chat, 20, 2, 0).unwrap();
         s.add_chat_notice(&other, 15, 1, 1).unwrap();
@@ -2890,6 +3066,8 @@ mod tests {
              DROP TABLE live_locations;
              DROP TABLE location_replies;
              DROP TABLE map_tiles;
+             ALTER TABLE messages DROP COLUMN sent_as;
+             DROP TABLE sealed_refusals;
              PRAGMA user_version = 7;",
         )
         .unwrap();
@@ -3018,7 +3196,16 @@ mod tests {
         );
         let f = msg(1, 2, 4, 11, "x");
         s.insert_message(&f, false).unwrap();
-        assert!(s.advance(&f.author, &f.id, Status::Failed).is_ok());
+        // A send that fails shows as failed (it stayed "Sending" for good before), may
+        // be retried, and a sent message never becomes failed.
+        assert!(s.advance(&f.author, &f.id, Status::Failed).unwrap());
+        assert_eq!(
+            s.message(&f.author, &f.id).unwrap().unwrap().status,
+            Status::Failed
+        );
+        assert!(!s.advance(&f.author, &f.id, Status::Failed).unwrap());
+        assert!(s.advance(&f.author, &f.id, Status::Sending).unwrap());
+        assert!(s.advance(&f.author, &f.id, Status::Sent).unwrap());
         assert!(!s.advance(&f.author, &f.id, Status::Failed).unwrap());
     }
 

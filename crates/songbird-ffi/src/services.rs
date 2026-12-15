@@ -743,6 +743,9 @@ pub enum SecurityLineKind {
     /// The disappearing-messages timer was set (`secs` 0: off), by this account (`mine`) or by
     /// the line's `who`.
     TimerChanged { secs: u32, mine: bool },
+    /// The server kept refusing this account's messages here sealed, with no reason this
+    /// device could find: they went identified. "Only send sealed" stops that.
+    SealedRefused,
 }
 
 /// A line in a chat this device keeps (its own, never sent): a security notice, a nudge or a
@@ -772,8 +775,51 @@ impl From<core::ChatNotice> for SecurityLine {
                 core::ChatNoticeKind::TimerChanged { secs, mine } => {
                     SecurityLineKind::TimerChanged { secs, mine }
                 }
+                core::ChatNoticeKind::SealedRefused => SecurityLineKind::SealedRefused,
             },
             who: n.who,
+        }
+    }
+}
+
+/// How one of this account's messages reached the server, for Message info.
+/// Everything but `Sealed` went identified: the server saw who sent it.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAs {
+    /// Not known: sent before this was kept, by another device, or not sent yet.
+    Unknown,
+    /// Sealed: the server wasn't told who sent it.
+    Sealed,
+    /// A message request, or to someone who hasn't shared their profile key.
+    Request,
+    /// A channel post: the server checks who posts.
+    Channel,
+    /// The server takes no sealed sends.
+    ServerOff,
+    /// The server refused it sealed.
+    Refused,
+    /// This device's own group change was in flight.
+    GroupChanging,
+    /// To this account's own devices.
+    Own,
+    /// A nudge (the server knows who nudges whom).
+    Nudge,
+}
+
+impl From<songbird_session::SentAs> for SentAs {
+    fn from(v: songbird_session::SentAs) -> Self {
+        use songbird_session::SentAs as S;
+        match v {
+            S::Unknown => Self::Unknown,
+            S::Sealed => Self::Sealed,
+            S::Request => Self::Request,
+            S::Channel => Self::Channel,
+            S::ServerOff => Self::ServerOff,
+            S::Refused => Self::Refused,
+            S::GroupChanging => Self::GroupChanging,
+            S::Own => Self::Own,
+            S::Nudge => Self::Nudge,
         }
     }
 }
@@ -1380,6 +1426,8 @@ pub struct AppSettings {
     pub status: Audience,
     pub groups_add: Audience,
     pub read_receipts: bool,
+    /// "Only send sealed": what can't go sealed to another account fails, saying why.
+    pub sealed_only: bool,
     pub typing_indicators: bool,
     /// The default disappearing timer for new chats (s; 0 off).
     pub default_timer_secs: u32,
@@ -1442,6 +1490,7 @@ impl From<core::Settings> for AppSettings {
             status: s.status.into(),
             groups_add: s.groups_add.into(),
             read_receipts: s.read_receipts,
+            sealed_only: s.sealed_only,
             typing_indicators: s.typing_indicators,
             default_timer_secs: s.default_timer.map_or(0, core::Disappear::secs),
             link_previews: s.link_previews,
@@ -1520,6 +1569,7 @@ impl TryFrom<AppSettings> for core::Settings {
             status: s.status.into(),
             groups_add: s.groups_add.into(),
             read_receipts: s.read_receipts,
+            sealed_only: s.sealed_only,
             typing_indicators: s.typing_indicators,
             default_timer,
             link_previews: s.link_previews,
@@ -2924,6 +2974,14 @@ impl SongbirdCore {
                 played_ms: r.played_ms,
             })
             .collect())
+    }
+
+    /// How one of this account's messages reached the server.
+    pub async fn sent_as(&self, author: Vec<u8>, id: Vec<u8>) -> Result<SentAs, CoreFailure> {
+        let (author, id) = (id16(&author, "the author")?, id16(&id, "the message")?);
+        self.on_core(move |core| async move { core.sent_as(author, id).await })
+            .await
+            .map(SentAs::from)
     }
 
     // ---------------------------------------------------------------- media

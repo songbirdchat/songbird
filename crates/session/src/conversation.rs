@@ -1820,6 +1820,18 @@ impl Core {
             .with(move |m| m.store.receipt_times(&author, &id))
             .await??)
     }
+
+    /// How one of this account's messages reached the server: sealed, or identified and why
+    pub async fn sent_as(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+    ) -> Result<songbird_app_core::store::SentAs, CoreError> {
+        let s = self.session()?;
+        Ok(s.actor
+            .with(move |m| m.store.sent_as(&author, &id))
+            .await??)
+    }
 }
 
 /// A message's key: (author, id).

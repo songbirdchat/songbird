@@ -52,5 +52,6 @@ pub use row::{confirm_delete, key, sentence, shown_title};
 mod compose;
 mod list;
 mod model;
+pub use model::{first_name, typing_words};
 mod pages;
 mod row;

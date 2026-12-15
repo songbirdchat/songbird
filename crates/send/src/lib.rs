@@ -419,15 +419,30 @@ impl<M: StoreSend, R: Router> SendPath<'_, M, R> {
             .await
             .map_err(|()| reject(RejectReason::Unavailable, RETRY_MS))?
             .ok_or_else(|| reject(RejectReason::NotMember, 0))?;
-        let Some(role) = roster.role(sender) else {
-            return Err(reject(RejectReason::NotMember, 0));
-        };
-        // "Only admins can send", a channel's subscribers.
-        if role < roster.send_min {
-            return Err(reject(RejectReason::NotAllowed, 0));
-        }
-        if p.epoch != roster.epoch && p.epoch.checked_add(1) != Some(roster.epoch) {
-            return Err(reject(RejectReason::StaleEpoch, 0));
+        if *sender == SEALED_SENDER {
+            // A sealed group send: the sealed endpoint checked the group access key of
+            // the message's epoch, which only that epoch's members hold. So the epoch must still
+            // be the group's (a member removed since then holds the previous one). The key proves
+            // membership, not a role: in a group where only admins send, recipients drop a
+            // member's message themselves (they verify roles), as Signal's apps do. A
+            // channel's posts take its rate class, which needs the poster: identified only.
+            if p.epoch != roster.epoch {
+                return Err(reject(RejectReason::StaleEpoch, 0));
+            }
+            if roster.is_channel() {
+                return Err(reject(RejectReason::NotAllowed, 0));
+            }
+        } else {
+            let Some(role) = roster.role(sender) else {
+                return Err(reject(RejectReason::NotMember, 0));
+            };
+            // "Only admins can send", a channel's subscribers.
+            if role < roster.send_min {
+                return Err(reject(RejectReason::NotAllowed, 0));
+            }
+            if p.epoch != roster.epoch && p.epoch.checked_add(1) != Some(roster.epoch) {
+                return Err(reject(RejectReason::StaleEpoch, 0));
+            }
         }
         // The channel rate class: a post reaches every subscriber.
         if roster.is_channel() {
@@ -435,7 +450,8 @@ impl<M: StoreSend, R: Router> SendPath<'_, M, R> {
         }
         devices.clear();
         // A deleted account's or removed device stays in the roster until a member commits its
-        // removal; it gets nothing meanwhile.
+        // removal; it gets nothing meanwhile. A sealed send reaches its own sending
+        // device too (the server cannot tell which it is); that device drops its own message.
         let dir = self.directory.load();
         devices.extend(
             roster

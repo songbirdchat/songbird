@@ -63,7 +63,7 @@ object SettingsIndex {
         SettingsEntry("Account", "security notifications two-step pin delete request info report inactivity", Icon.Key) { push(SettingsPage.Account) },
         SettingsEntry("Two-step PIN", "account security pin", Icon.Key) { push(SettingsPage.AccountSecurity) },
         SettingsEntry("Request account info", "account report data gdpr export", Icon.File) { push(SettingsPage.AccountInfo) },
-        SettingsEntry("Privacy", "last seen online profile photo about status read receipts typing groups requests username blocked timer disappearing app lock screenshots switcher link previews ip", Icon.Lock) { push(SettingsPage.Privacy) },
+        SettingsEntry("Privacy", "last seen online profile photo about status read receipts typing groups requests username blocked timer disappearing sealed sender app lock screenshots switcher link previews ip", Icon.Lock) { push(SettingsPage.Privacy) },
         SettingsEntry("Last seen and online", "privacy presence invisible", Icon.Eye) { push(SettingsPage.LastSeen) },
         SettingsEntry("Blocked contacts", "privacy block unblock", Icon.Ban) { push(SettingsPage.Blocked) },
         SettingsEntry("Default message timer", "privacy disappearing messages timer", Icon.Timer) { push(SettingsPage.DefaultTimer) },

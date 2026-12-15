@@ -501,6 +501,13 @@ async fn two_cores_exchange_messages_and_a_call_with_no_ui() {
         .await
         .unwrap();
     alice.receives(b.id, "welcome back").await;
+    // Contacts write sealed: the core sent these unsigned, on connections of their
+    // own, and the server took them on the sealed path; requests (carol's) never are.
+    assert!(
+        stack.api_counter("api_sealed_sends").await >= 2,
+        "the contacts' messages went sealed"
+    );
+    assert_eq!(stack.api_counter("api_sealed_refused").await, 0);
 
     for d in [&mut alice, &mut bob, &mut carol] {
         d.stop().await;

@@ -7,9 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aws_lc_rs::signature::Ed25519KeyPair;
-use songbird_app_core::messenger::{DeviceIdBytes, Net};
+use songbird_app_core::messenger::{DeviceIdBytes, Net, Sealed};
 use songbird_app_core::{Error as CoreError, Result as CoreResult};
-use songbird_proto::frame::{Recipient, SendHints, SendPayload, SendStatus};
+use songbird_proto::frame::{
+    ClientFrame, Limits, Recipient, RejectReason, SendFrame, SendHints, SendPayload, SendStatus,
+    ServerFrame,
+};
 use songbird_types::DeviceId;
 
 use crate::delivery::Delivery;
@@ -422,6 +425,121 @@ impl Net for CoreNet {
         self.answered(client.send_hinted(idempotency_key, hints, r))
             .await
     }
+
+    async fn send_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
+        access: [u8; 16],
+    ) -> CoreResult<Sealed> {
+        let payload = SendPayload::PerDevice(
+            recipients
+                .into_iter()
+                .map(|(d, e)| Recipient {
+                    device: DeviceId::from_bytes(d),
+                    envelope: e.into(),
+                })
+                .collect(),
+        );
+        self.put_sealed(idempotency_key, hints, payload, access)
+            .await
+    }
+
+    async fn ephemeral_sealed(&self, batch: Vec<u8>, access: [u8; 16]) -> CoreResult<bool> {
+        self.delivery.count(batch.len(), 0);
+        // Typing comes just before a message: the burst's connection.
+        let req = Request::new("PUT", self.api.url("/v1/ephemeral/sealed"))
+            .header("unidentified-access-key", wire::hex(&access))
+            .header("content-type", "application/octet-stream")
+            .body(batch)
+            .burst();
+        let r = self
+            .api
+            .send(req, SEND_DEADLINE)
+            .await
+            .map_err(|e| network("PUT", "/v1/ephemeral/sealed", &e))?;
+        Ok(r.status == 204)
+    }
+
+    async fn send_group_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        body: Vec<u8>,
+        access: [u8; 16],
+    ) -> CoreResult<Sealed> {
+        let payload = SendPayload::Shared {
+            devices: Vec::new(),
+            body: body.into(),
+        };
+        self.put_sealed(idempotency_key, hints, payload, access)
+            .await
+    }
+}
+
+impl CoreNet {
+    /// `PUT /v1/messages/sealed` on an unlinked connection, the burst's while sends keep coming
+    ///: 1:1 sends with the recipients' combined access key, group sends with the
+    /// group's.
+    async fn put_sealed(
+        &self,
+        idempotency_key: [u8; 16],
+        hints: SendHints,
+        payload: SendPayload,
+        access: [u8; 16],
+    ) -> CoreResult<Sealed> {
+        let frame = SendFrame {
+            req_id: 0,
+            idempotency_key,
+            hints,
+            payload,
+        };
+        let body = ClientFrame::Send(frame).to_bytes().to_vec();
+        self.delivery.count(body.len(), 0);
+        // No signature, and nothing shared with this device's requests.
+        let req = Request::new("PUT", self.api.url("/v1/messages/sealed"))
+            .header("unidentified-access-key", wire::hex(&access))
+            .header("content-type", "application/octet-stream")
+            .body(body)
+            .burst();
+        let deadline = api_deadline(req.body.len()).min(SEND_DEADLINE);
+        let r = self
+            .api
+            .send(req, deadline)
+            .await
+            .map_err(|e| network("PUT", "/v1/messages/sealed", &e))?;
+        sealed_answer(&r)
+    }
+}
+
+/// What a sealed send's answer means: 401 a refused access key, 404 no sealed sends
+/// here, a server error or an unreadable answer a failure to try again (sealed, never
+/// identified for a moment's trouble).
+fn sealed_answer(r: &Response) -> CoreResult<Sealed> {
+    match r.status {
+        200 => match ServerFrame::decode(&bytes::Bytes::copy_from_slice(&r.body), &Limits::DEFAULT)
+        {
+            Ok(ServerFrame::SendResult { status, .. }) => Ok(Sealed::Sent(status)),
+            _ => Err(CoreError::Network),
+        },
+        429 => {
+            let secs = r
+                .header("retry-after")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(1);
+            Ok(Sealed::Sent(SendStatus::Rejected {
+                reason: RejectReason::RateLimited,
+                retry_after_ms: secs.saturating_mul(1000),
+            }))
+        }
+        401 => Ok(Sealed::Refused),
+        500.. => {
+            log::info!("PUT /v1/messages/sealed answered {}", r.status);
+            Err(CoreError::Network)
+        }
+        _ => Ok(Sealed::Off),
+    }
 }
 
 #[cfg(test)]
@@ -435,6 +553,52 @@ mod tests {
             "/v1/devices/list"
         );
         assert_eq!(call_of("/v1/keys"), "/v1/keys");
+    }
+
+    #[test]
+    fn a_sealed_answer_says_why_it_went_no_further() {
+        let answer = |status: u16, headers: Vec<(String, String)>, body: Vec<u8>| {
+            sealed_answer(&Response {
+                status,
+                headers,
+                body,
+            })
+        };
+        let result = ServerFrame::SendResult {
+            req_id: 0,
+            status: SendStatus::Accepted,
+        }
+        .to_bytes()
+        .to_vec();
+        assert_eq!(
+            answer(200, vec![], result),
+            Ok(Sealed::Sent(SendStatus::Accepted))
+        );
+        // A refused key and a server without sealed sends are told apart.
+        assert_eq!(answer(401, vec![], vec![]), Ok(Sealed::Refused));
+        for status in [404, 400] {
+            assert_eq!(answer(status, vec![], vec![]), Ok(Sealed::Off), "{status}");
+        }
+        // A server error or an unreadable answer is tried again later, sealed.
+        for status in [500, 503] {
+            assert_eq!(
+                answer(status, vec![], vec![]),
+                Err(CoreError::Network),
+                "{status}"
+            );
+        }
+        assert_eq!(
+            answer(200, vec![], b"not a frame".to_vec()),
+            Err(CoreError::Network)
+        );
+        // A rate limit is waited out, never answered by an identified send.
+        assert_eq!(
+            answer(429, vec![("retry-after".into(), "3".into())], vec![]),
+            Ok(Sealed::Sent(SendStatus::Rejected {
+                reason: RejectReason::RateLimited,
+                retry_after_ms: 3000,
+            }))
+        );
     }
 
     #[test]

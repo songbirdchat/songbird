@@ -96,9 +96,13 @@ impl<N: Net> Messenger<N> {
             log: None,
         }
         .encode();
-        let mut body = vec![1];
+        let mut body = vec![2];
         body.extend_from_slice(gid);
         body.extend_from_slice(&bundle);
+        body.extend_from_slice(&super::client::group_access_hash(
+            &group,
+            self.mls.crypto(),
+        )?);
         let (status, _) = self.net.api("POST", "/v1/groups/commit", body).await?;
         if status != 200 {
             let _ = group.delete(self.mls.storage());

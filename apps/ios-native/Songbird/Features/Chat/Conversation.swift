@@ -297,7 +297,7 @@ struct ConversationScreen: View {
     }
 
     private var subtitle: String {
-        if model.isTyping(chatId) { return chat?.isGroup == true ? "Someone is typing…" : "typing…" }
+        if model.isTyping(chatId) { return chat?.isGroup == true ? model.typingLine(chatId) : "typing…" }
         guard let chat else { return "" }
         if chat.blocked { return "Blocked" }
         switch chat.kind {
@@ -623,7 +623,11 @@ struct MessageList: View {
                     ForEach(shownCalls.filter { $0.atMs > after }.reversed(), id: \.id) { call in
                         CallRecord(call: call, ink: ink, onCallBack: onCallBack)
                     }
-                    if typing { TypingBubble(ink: ink).id("typing") }
+                    if typing {
+                        TypingBubble(ink: ink, typists: group ? AppModel.shared.typists(state.chatId) : [], line: group ? AppModel.shared.typingLine(state.chatId) : "Typing")
+                            .id("typing")
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                     Color.clear.frame(height: 8).id("bottom")
                         .onAppear {
                             atBottom = true
@@ -926,6 +930,22 @@ struct SecurityNotice: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 8)
             .accessibilityElement(children: .combine)
+        } else if line.kind == .sealedRefused {
+            // The server kept refusing to take messages here sealed: Privacy has the
+            // switch that stops them going with your name.
+            Button { SettingsIndex.push(.privacy) } label: {
+                HStack(spacing: 6) {
+                    Glyph(.eye, size: 13)
+                    Text("The server kept refusing to hide that messages here are from you, so they went with your name. Tap to change this.")
+                }
+                .sbFont(.caption)
+                .foregroundStyle(sb.warning)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens Privacy")
         } else if line.kind == .nudgeSent || line.kind == .nudgeReceived {
             HStack(spacing: 6) {
                 Glyph(.zap, size: 13)
@@ -963,7 +983,7 @@ struct SecurityNotice: View {
         switch line.kind {
         case .newDevices(let count): count == 1 ? "\(AppModel.shared.name(of: chat)) added a device. Tap to check." : "\(AppModel.shared.name(of: chat)) added \(count) devices. Tap to check."
         case .keyLogMismatch: "Songbird couldn't confirm this person's keys. Tap to learn more."
-        case .nudgeSent, .nudgeReceived, .timerChanged: ""
+        case .nudgeSent, .nudgeReceived, .timerChanged, .sealedRefused: ""
         }
     }
 
@@ -1231,14 +1251,86 @@ struct Shake: GeometryEffect {
     }
 }
 
-/// Three dots in a bubble at the end of the chat while the other person types.
+/// Three dots in a bubble at the end of the chat while the other person types. In a
+/// group it sits where the typist's next message will: their avatar in the avatar column and
+/// their name above, in their colour. Several at once overlap their avatars, three at most, then
+/// "+N", and the line above names them.
 struct TypingBubble: View {
     let ink: BubbleInk
+    /// Who is typing, in the order they started; empty in a direct chat.
+    var typists: [Data] = []
+    /// What VoiceOver says.
+    var line = "Typing"
     @Environment(\.sb) private var sb
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private static let face: CGFloat = 28
+    private static let overlap: CGFloat = 10
+
     var body: some View {
-        HStack {
+        VStack(alignment: .leading, spacing: 2) {
+            if !typists.isEmpty { names }
+            HStack(alignment: .bottom, spacing: 8) {
+                if !typists.isEmpty { faces }
+                dots
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: typists)
+        .accessibilityElement()
+        .accessibilityLabel(line)
+    }
+
+    /// One typist: their name in their colour, as their message will show it. Several: who, quietly.
+    @ViewBuilder private var names: some View {
+        let model = AppModel.shared
+        let lead = CGFloat(min(typists.count, 3) - 1) * (Self.face - Self.overlap) + (typists.count > 3 ? Self.face - Self.overlap : 0)
+        Group {
+            if typists.count == 1, let one = typists.first {
+                Text(model.name(of: one))
+                    .foregroundStyle(Legible.sender(hue: sb.avatar(one), quiet: sb.mutedFg, canvas: ink.canvas, scheme: scheme))
+            } else {
+                Text(typists.prefix(3).map { model.first(model.name(of: $0)) }.joined(separator: ", ")
+                     + (typists.count > 3 ? " +\(typists.count - 3)" : ""))
+                    .foregroundStyle(sb.mutedFg)
+            }
+        }
+        .sbFont(.caption, .semibold)
+        .lineLimit(1)
+        // Where a message's sender name starts: past the avatar column and into the bubble.
+        .padding(.leading, 48 + lead)
+        .padding(.bottom, 2)
+        .contentTransition(.opacity)
+    }
+
+    /// Up to three avatars, the first started in front, each ringed in the canvas so they read
+    /// apart; more show as "+N".
+    private var faces: some View {
+        let model = AppModel.shared
+        let shown = Array(typists.prefix(3))
+        return HStack(spacing: -Self.overlap) {
+            ForEach(Array(shown.enumerated()), id: \.element) { i, account in
+                Avatar(name: model.name(of: account), id: account, size: Self.face, photo: model.photo(of: account))
+                    .overlay(Circle().strokeBorder(ink.canvas, lineWidth: 2).padding(-1))
+                    .zIndex(Double(shown.count - i))
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+            if typists.count > 3 {
+                Text("+\(typists.count - 3)")
+                    .sbFont(.caption, .semibold)
+                    .foregroundStyle(sb.fg)
+                    .frame(width: Self.face, height: Self.face)
+                    .background(ink.inFill, in: Circle())
+                    .overlay(Circle().strokeBorder(ink.canvas, lineWidth: 2).padding(-1))
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+        }
+    }
+
+    private var dots: some View {
             TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 HStack(spacing: 4) {
@@ -1255,12 +1347,6 @@ struct TypingBubble: View {
             .padding(.horizontal, 14)
             .frame(height: 36)
             .background(ink.inFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .accessibilityElement()
-        .accessibilityLabel("Typing")
     }
 }
 

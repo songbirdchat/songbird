@@ -611,6 +611,7 @@ async fn a_lost_answer_is_recognised_and_an_interrupted_fan_out_is_redriven() {
                 link: None,
                 joined: &[],
                 prune: &[],
+                access: None,
             },
         )
         .await

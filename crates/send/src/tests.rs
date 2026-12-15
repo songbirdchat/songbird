@@ -965,6 +965,82 @@ async fn group_messages_go_to_the_roster_and_only_from_members() {
 }
 
 #[tokio::test]
+async fn sealed_group_messages_need_the_current_epoch_and_reach_every_member() {
+    // the sealed endpoint checked the epoch's group access key; the path adds the epoch
+    // and role rules a key cannot prove, and fans out to every member device, the sender's too.
+    const G: [u8; 16] = [0x5C; 16];
+    let mut f = Fixture::new();
+    with_rosters(&mut f, G, 4, &[dev(1), dev(2)]);
+    let mut scratch = Vec::new();
+    let st = f
+        .path()
+        .send(
+            &SEALED_SENDER,
+            group_send(G, group_message(G, 4, 1)),
+            Instant::now(),
+            &mut scratch,
+        )
+        .await;
+    assert_eq!(st, SendStatus::Accepted, "{st:?}");
+    assert_eq!(f.mailbox.count_pending(&dev(1)).await.unwrap(), 1);
+    assert_eq!(f.mailbox.count_pending(&dev(2)).await.unwrap(), 1);
+    assert_eq!(f.mailbox.count_pending(&dev(3)).await.unwrap(), 0);
+
+    // The previous epoch's key is held by members removed since: refused, unlike identified.
+    let mut prev = group_send(G, group_message(G, 3, 1));
+    prev.idempotency_key = [0x79; 16];
+    let st = f
+        .path()
+        .send(&SEALED_SENDER, prev, Instant::now(), &mut scratch)
+        .await;
+    assert_eq!(
+        st,
+        SendStatus::Rejected {
+            reason: RejectReason::StaleEpoch,
+            retry_after_ms: 0
+        }
+    );
+
+    // Only admins send: the key proves membership, not a role; recipients check the role, so
+    // the send goes through (as Signal's announcement groups).
+    let members = vec![(dev(1), 3), (dev(2), groups::ROLE_MEMBER)];
+    let r = MemoryRosters::default();
+    r.set_roles(G, 4, [3, 1, 1, 3, 1, 1, 0], members.clone());
+    f.policy.rosters = Some(Arc::new(r));
+    let mut admins = group_send(G, group_message(G, 4, 1));
+    admins.idempotency_key = [0x7A; 16];
+    let st = f
+        .path()
+        .send(&SEALED_SENDER, admins, Instant::now(), &mut scratch)
+        .await;
+    assert_eq!(st, SendStatus::Accepted, "{st:?}");
+    assert_eq!(f.mailbox.count_pending(&dev(2)).await.unwrap(), 2);
+
+    // A channel: its rate class needs the poster.
+    let r = MemoryRosters::default();
+    r.set_roles(G, 4, [3, 1, 1, 3, 1, 1, groups::FLAG_CHANNEL], members);
+    f.policy.rosters = Some(Arc::new(r));
+    let mut post = group_send(G, group_message(G, 4, 1));
+    post.idempotency_key = [0x7B; 16];
+    let st = f
+        .path()
+        .send(&SEALED_SENDER, post, Instant::now(), &mut scratch)
+        .await;
+    assert_eq!(
+        st,
+        SendStatus::Rejected {
+            reason: RejectReason::NotAllowed,
+            retry_after_ms: 0
+        }
+    );
+    assert_eq!(
+        f.mailbox.count_pending(&dev(2)).await.unwrap(),
+        2,
+        "nothing refused was stored"
+    );
+}
+
+#[tokio::test]
 async fn group_messages_without_rosters_are_unavailable() {
     let f = Fixture::new();
     let g = [0x5B; 16];

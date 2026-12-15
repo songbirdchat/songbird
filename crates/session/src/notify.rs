@@ -361,6 +361,10 @@ impl crate::core::Core {
             return;
         }
         views.focus.set(focused);
+        // Gone away: the sealed sends' burst connection ends.
+        if !focused {
+            crate::http::end_bursts(&self.shared().bursts);
+        }
         // The presence rules spawn on the core's runtime, never the caller's thread.
         views.presence.set_focused(focused);
     }
