@@ -26,8 +26,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   M2 waits until the native apps reach parity (D-0190, M6); M3 waits for its own plan. The
   IP-hiding relay was dropped.
 - Two §1 rows found by D-0333's field check (`MDH-M1.md`, "Merged with `main`"): group photos
-  (D-0240) and group access-key hashes (D-0331) are stored without a row. Both are drafted in
-  §1, **waiting for the owner**; and whether to drop `gavatar.at`, which nothing reads.
+  (D-0240) and group access-key hashes (D-0331), stored without a row, were **approved by the
+  owner on 2026-12-16** ("Approve both rows"). Still open: whether to drop `gavatar.at`, which
+  nothing reads.
 - Prompt 11 gate (`P11-gate.md`, D-0127 to D-0134): **approved by the owner on 2026-11-19**
   ("Approve all"), with the threat-model rows (§1, §3.27, §3.28, §4, §6). PR #70 waits for the
   owner to merge. Still the owner's: App Store Connect, Google Play and Mollie test accounts

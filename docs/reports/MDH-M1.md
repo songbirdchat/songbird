@@ -137,8 +137,8 @@ same way on `verify-checklist`, the commit before M1. None of the three touches 
   there since this branch started). The commits before the merge still say D-0191.
 - **Two stores without a §1 row, found by the new check.** `main` added group photos (D-0240:
   `grp.avatar` and the `gavatar` table) and group access-key hashes (D-0331: `grp.access`)
-  without §1 rows. Both rows are drafted in `THREAT_MODEL.md` §1, marked **waiting for the
-  owner**, and listed in `docs/server-fields.toml`, so CI passes while the owner decides.
+  without §1 rows. Both rows are drafted in `THREAT_MODEL.md` §1 and listed in
+  `docs/server-fields.toml`; the owner **approved both on 2026-12-16** ("Approve both rows").
 - **`gavatar.at` is written and never read.** It is listed as an exact time. Removing it, as
   M1 removed the push time, is the owner's call along with its row.
 
