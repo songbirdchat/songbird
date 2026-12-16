@@ -20,11 +20,11 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Open owner decisions
 
-- Less metadata than Signal (D-0191): M1 is **built and waits for the owner's gate**
-  (`MDH-M1.md`, branch `metadata-m1`): approve it with its §1 rows (the day a device was added,
-  creation and passkey days, the keyed username, the directory's commitments). M2 waits until
-  the native apps reach parity (D-0190, M6); M3 waits for its own plan. The IP-hiding relay was
-  dropped.
+- Less metadata than Signal (D-0191): M1's gate (`MDH-M1.md`, branch `metadata-m1`) was
+  **approved by the owner on 2026-12-16** ("Approve the gate"), with its §1 rows (the day a
+  device was added, creation and passkey days, the keyed username, the directory's commitments).
+  M2 waits until the native apps reach parity (D-0190, M6); M3 waits for its own plan. The
+  IP-hiding relay was dropped.
 - Prompt 11 gate (`P11-gate.md`, D-0127 to D-0134): **approved by the owner on 2026-11-19**
   ("Approve all"), with the threat-model rows (§1, §3.27, §3.28, §4, §6). PR #70 waits for the
   owner to merge. Still the owner's: App Store Connect, Google Play and Mollie test accounts
@@ -208,7 +208,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 - Date: 2026-12-16
 - Status: accepted. M1 approved by the owner on 2026-12-16 with its threat-model §1 changes, and
-  **built** (report `MDH-M1.md`, branch `metadata-m1`; its gate waits for the owner); M2 after
+  **built** (report `MDH-M1.md`, branch `metadata-m1`), its gate **approved by the owner on
+  2026-12-16** ("Approve the gate"); M2 after
   native-app parity; M3 to be planned; the relay dropped
 - Decided by: owner ("i think we can surpass signal too"; "Drop M3"; "approve M1, M2 after
   parity. we nned to have the best cha tproduct in the world"); design by agent

@@ -4,7 +4,8 @@
 - Decision: D-0191, "Less metadata than Signal". M1 was approved by the owner on 2026-12-16
   ("approve M1, M2 after parity"), with its changes to `THREAT_MODEL.md` §1.
 - Branch: `metadata-m1`
-- Status: **waiting for the owner** (the gate below)
+- Status: **approved by the owner on 2026-12-16** ("Approve the gate"), with the §1 changes listed
+  under "For the owner"
 
 ## Why
 
