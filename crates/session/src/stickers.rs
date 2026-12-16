@@ -54,7 +54,18 @@ pub enum PackKind {
 }
 
 impl PackKind {
-    fn of(kind: Kind) -> Option<Self> {
+    /// The format's kind.
+    #[must_use]
+    pub(crate) const fn wire(self) -> Kind {
+        match self {
+            Self::Stickers => Kind::Stickers,
+            Self::Scene => Kind::Scene,
+            Self::Sounds => Kind::Sounds,
+            Self::Emoticons => Kind::Emoticons,
+        }
+    }
+
+    pub(crate) fn of(kind: Kind) -> Option<Self> {
         match kind {
             Kind::Stickers => Some(Self::Stickers),
             Kind::Scene => Some(Self::Scene),
@@ -70,10 +81,20 @@ impl PackKind {
 pub struct PackItem {
     /// Its object number in the pack.
     pub object: u32,
-    /// The emoji it stands for.
+    /// The emoji it stands for (its first; empty for none).
     pub emoji: String,
+    /// Every emoji it stands for (search finds it by any).
+    pub all_emoji: Vec<String>,
     /// Its media type (`image/webp`, `image/png`, `audio/ogg` …).
     pub content_type: String,
+    /// What it shows, for screen readers (empty when the pack gives none).
+    pub description: String,
+    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0329).
+    pub duration_ms: u32,
+    /// A sound sticker's sound: another object of the pack (fetch it as any item), or 0.
+    pub sound: u32,
+    /// An emoticon's shortcodes, as `:name:` (D-0331).
+    pub shortcodes: Vec<String>,
 }
 
 /// An installed pack.
@@ -84,22 +105,33 @@ pub struct PackInfo {
     pub title: String,
     pub author: String,
     pub items: Vec<PackItem>,
+    /// The item shown for the pack (its object number).
+    pub cover: u32,
+    /// This account made it (it can be deleted from the server).
+    pub own: bool,
 }
 
 impl PackInfo {
-    fn of(p: songbird_app_core::packs::Pack) -> Option<Self> {
+    pub(crate) fn of(p: songbird_app_core::packs::Pack) -> Option<Self> {
         Some(Self {
             id: p.id,
             kind: PackKind::of(p.kind)?,
             title: p.title,
             author: p.author,
+            cover: p.cover,
+            own: p.own,
             items: p
                 .items
                 .into_iter()
-                .map(|(object, emoji, content_type)| PackItem {
-                    object,
-                    emoji,
-                    content_type,
+                .map(|i| PackItem {
+                    object: i.object,
+                    emoji: i.first_emoji().to_owned(),
+                    all_emoji: i.emoji,
+                    content_type: i.content_type,
+                    description: i.description,
+                    duration_ms: i.duration_ms,
+                    sound: i.sound,
+                    shortcodes: i.shortcodes,
                 })
                 .collect(),
         })
@@ -198,21 +230,12 @@ impl Core {
         if songbird_app_core::packs::parse_link(&link).is_none() {
             return Err(CoreError::Invalid("that isn't a sticker pack link"));
         }
-        let progress = Arc::new(songbird_app_core::packs::InstallProgress::default());
-        *self.pack_slot() = Some(Arc::clone(&progress));
-        let p = Arc::clone(&progress);
-        let got = s
-            .actor
-            .run(move |m| Box::pin(async move { m.install_pack_with(&link, &p).await }))
-            .await;
-        {
-            let mut slot = self.pack_slot();
-            if slot.as_ref().is_some_and(|x| Arc::ptr_eq(x, &progress)) {
-                *slot = None;
-            }
+        let preview = self.preview_pack(link).await?;
+        if !preview.added {
+            self.add_previewed_pack(preview.pack.id).await?;
         }
-        let pack = got??.ok_or(CoreError::Invalid("adding the pack was cancelled"))?;
-        PackInfo::of(pack).ok_or(CoreError::Invalid("this kind of pack isn't known"))
+        let _ = s;
+        Ok(preview.pack)
     }
 
     /// The pack being installed: objects done and in all (0 until its manifest is read), or
@@ -234,13 +257,24 @@ impl Core {
         }
     }
 
-    fn pack_slot(
+    pub(crate) fn pack_slot(
         &self,
     ) -> std::sync::MutexGuard<'_, Option<Arc<songbird_app_core::packs::InstallProgress>>> {
         self.shared()
             .pack_install
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Clears the install progress if it's still `progress`'s.
+    pub(crate) fn clear_pack_slot(
+        &self,
+        progress: &Arc<songbird_app_core::packs::InstallProgress>,
+    ) {
+        let mut slot = self.pack_slot();
+        if slot.as_ref().is_some_and(|x| Arc::ptr_eq(x, progress)) {
+            *slot = None;
+        }
     }
 
     /// One object of an installed pack (a sticker's artwork, a sound).
@@ -262,7 +296,7 @@ impl Core {
     pub async fn remove_pack(&self, pack: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
         s.actor.with(move |m| m.remove_pack(&pack)).await??;
-        Ok(())
+        self.packs_changed(Some(pack)).await
     }
 
     /// Moves an installed pack up or down the picker.
@@ -272,7 +306,7 @@ impl Core {
     pub async fn move_pack(&self, pack: [u8; 16], up: bool) -> Result<(), CoreError> {
         let s = self.session()?;
         s.actor.with(move |m| m.move_pack(&pack, up)).await??;
-        Ok(())
+        self.packs_changed(None).await
     }
 
     /// Sends a sticker to `chat`: the built-in pack's `object`-th sticker (`pack` `None`), or an
@@ -302,13 +336,30 @@ impl Core {
                 .map(|i| i.emoji)
                 .ok_or(CoreError::Invalid("that sticker isn't installed"))?,
         };
+        if let Some(p) = pack {
+            // It goes alone (D-0328), through the media queue like any sticker made here: kept
+            // on this device, sent again after a failure.
+            let (entry, art, sound) = self.pack_sticker_entry(p, object).await?;
+            let id = self
+                .queue_sticker(
+                    chat,
+                    art.clone(),
+                    entry.description.clone(),
+                    emoji,
+                    sound.clone(),
+                )
+                .await?;
+            self.remember_recent(entry, Some(art), sound).await;
+            return Ok(id);
+        }
         let id = s
             .actor
             .run(move |m| {
-                Box::pin(async move { m.send_sticker(&chat, pack.as_ref(), object, &emoji).await })
+                Box::pin(async move { m.send_sticker(&chat, None, object, &emoji).await })
             })
             .await??;
         self.shared().views.touch();
+        self.note_recent_sticker(id).await;
         Ok(id)
     }
 

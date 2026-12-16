@@ -76,6 +76,21 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-
 # The system's language, for a place search's answers in it (D-0318). Already in the tree
 # under GPUI.
 sys-locale = "0.3"
+# A WhatsApp `.wastickers` pack or a zip of stickers, read in the pack maker (D-0329). Already
+# in the tree (LiveKit's build helper); stored and Deflate entries only, Deflate through flate2's
+# Rust backend that the tree already runs. Entries are read bounded, never written to disk.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+# Text on a sticker in the maker (D-0329's text layers on the desktop): the layers are written
+# as SVG and drawn with the system's fonts, the same for the preview and every frame of the
+# sticker. Already in the tree under GPUI, with these features (pure Rust: usvg, tiny-skia).
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
+# Animated single emoji (D-0332): Linebender's velato (Apache-2.0 OR MIT, pure Rust) reads the
+# core's Lottie, without its vello (GPU) renderer; the desktop draws velato's shapes with
+# tiny-skia (already in the tree under resvg) on the CPU into frames GPUI shows. kurbo and
+# peniko are velato's own geometry and paint types, at its versions.
+velato = { version = "0.13", default-features = false }
+kurbo = "0.13"
+peniko = "0.6"
 
 # AppKit, for what GPUI has no call for. Already in the tree under GPUI; the development driver
 # reads the accessibility tree VoiceOver reads with them (D-0285).
@@ -94,6 +109,11 @@ objc2-core-location = { version = "0.3", default-features = false, features = ["
 # under GPUI, at these versions.
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNUserNotificationCenter"] }
 block2 = "0.6"
+# Smart select in the sticker maker: Vision's foreground instance masks (macOS 14+), each
+# subject a mask of its own, so a click keeps or drops one. objc2-vision is new to the tree
+# (the same objc2 project, Zlib OR Apache-2.0 OR MIT); objc2-core-video is already in it.
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-video", "VNRequest", "VNRequestHandler", "VNObservation", "VNGenerateForegroundInstanceMaskRequest", "VNTypes"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 
 # Windows' notification-area icon (DT-5), which GPUI has no call for: the Tauri team's tray-icon
 # (MIT OR Apache-2.0), with its menu crate muda; on Windows only, so macOS (AppKit, above) and

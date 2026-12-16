@@ -1,5 +1,6 @@
 package chat.songbird.app.core
 
+import chat.songbird.core.stickerShelfStates
 import chat.songbird.design.toast
 import android.app.Application
 import android.content.Context
@@ -129,6 +130,8 @@ object AppModel {
     var backup by mutableStateOf<BackupState?>(null); private set
     var transfer by mutableStateOf<TransferStage?>(null); private set
     var plan by mutableStateOf<PlanInfo?>(null); private set
+    /** The sticker tray (D-0328): favorites, recents, added packs and packs being made. */
+    var stickerShelf by mutableStateOf(chat.songbird.core.StickerShelf(emptyList(), emptyList(), emptyList(), emptyList())); private set
     /** What the last run left of a crash went to the core (once a process). */
     private var crashesHandedOver = false
     /** What the user chose for themselves: online, away, busy, invisible. */
@@ -147,6 +150,9 @@ object AppModel {
     var openRequest by mutableStateOf<ByteArray?>(null)
     /** A Songbird link to follow (a scanned code, a tapped link): the shell opens what it names. */
     var pendingLink by mutableStateOf<String?>(null)
+    /** Pictures, GIFs or videos shared to "Make a sticker": the shell opens the maker (one) or
+     *  makes a pack of them (several, or a pack file) once the app is open and unlocked. */
+    var sharedForStickers by mutableStateOf<List<android.net.Uri>?>(null)
     /** "Pick up" on the notification of a call another device asks this one to carry on
      *  (D-0319): the shell switches it here once the app is open and unlocked. */
     var pendingSwitch by mutableStateOf(false)
@@ -307,6 +313,8 @@ object AppModel {
         read(core.transferStages()) { transfer = it }
         plan = core.plan()
         read(core.planStates()) { plan = it }
+        stickerShelf = core.stickerShelf()
+        read(core.stickerShelfStates()) { stickerShelf = it }
         // A Play purchase not yet redeemed by the core is handed to it again (PL-6).
         chat.songbird.app.plans.PlayStore.start()
         presence = core.presence()

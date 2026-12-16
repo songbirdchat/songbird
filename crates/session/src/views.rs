@@ -57,6 +57,8 @@ pub(crate) struct Views {
     pub(crate) plan: Observable<crate::plans::Entitlement>,
     /// The user's presence and their contacts' (`presence.rs`).
     pub(crate) presence: Arc<crate::presence::Presence>,
+    /// What the sticker tray shows (D-0328).
+    pub(crate) stickers: Observable<crate::sticker_shelf::StickerShelf>,
     /// The app lock's guesses and when the app went away (`applock.rs`).
     pub(crate) app_lock: crate::applock::AppLock,
     dirty: Notify,
@@ -69,6 +71,7 @@ impl Views {
             settings: Observable::new(Settings::default()),
             profile: Observable::new(MyProfile::default()),
             contacts: Observable::new(Vec::new()),
+            stickers: Observable::new(crate::sticker_shelf::StickerShelf::default()),
             sync_problem: Observable::new(None),
             conversation: Observable::new(Conversation::default()),
             calls: Observable::new(Vec::new()),

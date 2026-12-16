@@ -392,6 +392,34 @@ fn a_stickers_description_is_bounded() {
 }
 
 #[test]
+fn a_stickers_sound_is_audio_beside_its_artwork() {
+    use crate::schema::{AttachmentPointer, StickerRef};
+    let png = |n: u8, content_type: &str| AttachmentPointer {
+        object_id: vec![n; 32],
+        key: vec![2; 64],
+        digest: vec![3; 32],
+        size: 1_000,
+        content_type: content_type.into(),
+        ..Default::default()
+    };
+    let with = |data: Option<AttachmentPointer>, sound: AttachmentPointer| Message {
+        sticker: Some(StickerRef {
+            pack_id: vec![0; 16],
+            pack_key: vec![0; 32],
+            data,
+            sound: Some(sound),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let art = png(1, "image/webp");
+    let sound = png(2, "audio/mp4");
+    assert!(validate::message_for_tests(&with(Some(art.clone()), sound.clone())).is_ok());
+    assert!(validate::message_for_tests(&with(None, sound)).is_err());
+    assert!(validate::message_for_tests(&with(Some(art), png(3, "image/png"))).is_err());
+}
+
+#[test]
 fn a_location_request_is_the_whole_message_and_answers_name_it() {
     use crate::schema::{EventCreate, LocationDecline, LocationPin, LocationRequest};
     let check = |m: Message| validate::message_for_tests(&m);

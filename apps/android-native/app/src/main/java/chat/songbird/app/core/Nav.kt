@@ -76,6 +76,10 @@ sealed interface SettingsPage {
     data object Chats : SettingsPage
     data object Appearance : SettingsPage
     data object Packs : SettingsPage
+    /** My stickers (D-0328): packs being made and packs added, from the tray or Settings. */
+    data object MyStickers : SettingsPage
+    /** One pack being made. */
+    data class StickerDraft(val id: Id) : SettingsPage
     data object Notifications : SettingsPage
     data object Ringtone : SettingsPage
     data object MessageTone : SettingsPage
@@ -127,6 +131,24 @@ sealed interface Sheet {
     data object NewGroup : Sheet
     data object Scan : Sheet
     data class Share(val text: String) : Sheet
+    /** A sticker pack's sheet (D-0328): from a link, a sticker in a chat, or an added pack. */
+    data class Pack(val from: PackSource) : Sheet
+}
+
+/** Where a pack's sheet finds the pack. */
+sealed interface PackSource {
+    /** A pack link (`https://songbird.chat/pack#…`, `songbird://pack#…`). */
+    data class Link(val link: String) : PackSource
+    /** The pack a message's sticker comes from. */
+    data class Message(val author: Id, val id: Id) : PackSource
+    /** A pack added on this device. */
+    data class Added(val pack: Id) : PackSource
+}
+
+/** A Songbird sticker pack link: `https://songbird.chat/pack#…` or `songbird://pack#…`. */
+fun isPackLink(text: String): Boolean {
+    val t = text.trim()
+    return t.startsWith("https://songbird.chat/pack#") || t.startsWith("songbird://pack#")
 }
 
 /** Where the app is: the tab, and each tab's stack of pages. */
@@ -225,6 +247,11 @@ object Nav {
     fun follow(link: String, camera: Boolean = false) {
         val text = link.trim()
         if (text.isEmpty()) return
+        // A sticker pack's link opens its sheet (D-0328), whichever app it was tapped in.
+        if (isPackLink(text)) {
+            sheet = Sheet.Pack(PackSource.Link(text))
+            return
+        }
         AppModel.scope.launch {
             // A proxy link only fills the Proxy page: the person connects through it themselves.
             if (ProxySetting.parse(text) != null) {

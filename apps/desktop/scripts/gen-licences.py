@@ -9,7 +9,8 @@ authors ship:
   only; build tools and tests don't ship), with the LICENSE, COPYING and NOTICE files from each
   crate's source;
 - libwebrtc (calls), with the LICENSE.md LiveKit's build carries (its third-party notices too);
-- Lucide's icons, with its ISC notice and the Feather MIT notice it carries.
+- Lucide's icons, with its ISC notice and the Feather MIT notice it carries;
+- Google's Animated Noto Emoji (D-0332), CC BY 4.0, with the licence's link.
 
 Identical texts are kept once. The file is plain text the app reads without a parser of its
 own: one component a line (name, version, licence, text keys; tab separated), a line holding
@@ -30,6 +31,15 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 APP = ROOT / "apps/desktop"
 OUT = APP / "src/you/licences.txt"
 IOS = ROOT / "apps/ios-native"
+
+NOTO = """Animated Noto Emoji © Google, CC BY 4.0.
+
+Songbird plays these animations when a message is a single emoji. They are Google's Lottie
+files, repackaged unchanged (minified and compressed) inside the app; nothing is fetched.
+
+Licence: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+Source: https://googlefonts.github.io/noto-emoji-animation/"""
 
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
 
@@ -122,6 +132,8 @@ def main():
         entries.append((c["name"], c["version"], c["licence"], [keep(t) for t in c["texts"]]))
     entries.append(("WebRTC", "libwebrtc, LiveKit's build", "BSD-3-Clause, and its third-party notices", [keep(webrtc_text())]))
     entries.append(("Lucide icons", "", "ISC, and MIT (Feather)", [keep(ios_generator().LUCIDE.strip())]))
+    # The animated single emoji (D-0332), inside songbird-emoji.
+    entries.append(("Animated Noto Emoji", "Google", "CC BY 4.0, repackaged unchanged", [keep(NOTO)]))
     entries.sort(key=lambda e: (e[0].lower(), e[1]))
 
     lines = ["\t".join([name, version, licence.replace("\t", " "), ",".join(keys)]) for name, version, licence, keys in entries]

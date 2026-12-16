@@ -309,6 +309,9 @@ impl Plans {
         serde_json::json!({
             "level": level.name(),
             "last_day": entry.map(|e| e.last_day),
+            // The testing floor's last day while it lifts everyone (D-0330): the apps say the
+            // plan is free while testing instead of offering to buy it.
+            "testing_until": self.live.floor().map(|f| f.last_day),
             // The app shows a limited or suspended account why, and offers the appeal (D-0131).
             "standing": match self.live.standing(account) {
                 songbird_entitlements::Standing::Good => "good",
@@ -567,6 +570,16 @@ mod tests {
         let d = plans.describe(&b);
         assert_eq!(d["level"], "free");
         assert!(d["last_day"].is_null());
+        assert!(d["testing_until"].is_null());
         assert_eq!(d["flags"]["app_icons"], false);
+        // The testing floor lifts everyone, and says so (D-0330).
+        plans
+            .live
+            .store(Snapshot::from_rows(3, &[]).with_floor(Some((1, today() + 30))));
+        assert_eq!(plans.devices(&b, 16), 11);
+        let d = plans.describe(&b);
+        assert_eq!(d["level"], "plus");
+        assert_eq!(d["testing_until"], today() + 30);
+        assert_eq!(d["flags"]["app_icons"], true);
     }
 }

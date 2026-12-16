@@ -447,6 +447,7 @@ impl List {
                     .into_any_element(),
             );
         }
+        out.extend(crate::plans::testing_notice(l, cx));
         // The main phone's chats on their way here, or why they didn't come (D-0326).
         match self.history {
             HistoryState::Coming { messages } if messages > 0 => out.push(

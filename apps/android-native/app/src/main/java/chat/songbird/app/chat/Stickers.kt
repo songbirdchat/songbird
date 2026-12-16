@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -119,21 +120,27 @@ import kotlinx.coroutines.launch
  */
 @Composable
 internal fun StickerPicker(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Modifier) {
-    var gifs by remember { mutableStateOf(false) }
+    // 0 stickers, 1 GIFs, 2 emoticons (D-0331).
+    var page by remember { mutableStateOf(0) }
     val t = sb
+    val emoticons = AppModel.stickerShelf.packs.filter { it.kind == PackKind.EMOTICONS && it.items.isNotEmpty() }
     Column(modifier) {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            listOf(false to "Stickers", true to "GIFs").forEachIndexed { i, (value, title) ->
+            listOf(0 to "Stickers", 1 to "GIFs", 2 to "Emoticons").forEachIndexed { i, (value, title) ->
                 SegmentedButton(
-                    selected = gifs == value,
-                    onClick = { gifs = value },
-                    shape = SegmentedButtonDefaults.itemShape(i, 2),
+                    selected = page == value,
+                    onClick = { page = value },
+                    shape = SegmentedButtonDefaults.itemShape(i, 3),
                     colors = SegmentedButtonDefaults.colors(activeContainerColor = t.accent, activeContentColor = t.onAccent, inactiveContainerColor = t.bg, inactiveContentColor = t.fg),
                     icon = {},
                 ) { Text(title, style = sbStyle(SBText.Small, FontWeight.Medium)) }
             }
         }
-        if (gifs) GifGrid(chatId, done, Modifier.weight(1f)) else StickerGrid(chatId, done, Modifier.weight(1f))
+        when (page) {
+            1 -> GifGrid(chatId, done, Modifier.weight(1f))
+            2 -> EmoticonTray(emoticons, done, Modifier.weight(1f))
+            else -> StickerTray(chatId, done, Modifier.weight(1f))
+        }
     }
 }
 
@@ -152,78 +159,6 @@ private class PackArt {
             MediaCache.decode(data, 512)?.let { images[key] = it.asImageBitmap() }
         }
         return null
-    }
-}
-
-/** Items in rows of `columns`, each filling its share. */
-@Composable
-private fun <T> StickerRows(items: List<T>, columns: Int = 4, cell: @Composable (T) -> Unit) {
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items.chunked(columns).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { cell(it) } }
-                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
-}
-
-/** One sticker to press. */
-@Composable
-private fun StickerCell(label: String, height: Int, onClick: () -> Unit, content: @Composable () -> Unit) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(height.dp)
-            .clip(sb.smallShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) { content() }
-}
-
-@Composable
-private fun StickerGrid(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Modifier) {
-    var packs by remember { mutableStateOf<List<PackInfo>>(emptyList()) }
-    val art = remember { PackArt() }
-    val core = AppModel.core
-    LaunchedEffect(Unit) { packs = runCatching { AppModel.core?.packs() }.getOrNull() ?: emptyList() }
-
-    fun send(pack: ByteArray?, obj: UInt) {
-        done()
-        AppModel.launch { it.sendSticker(chatId, pack, obj) }
-    }
-
-    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        SectionTitle(core?.let { runCatching { it.builtinPackName() }.getOrNull() } ?: "Songbird friends", inset = 16.dp)
-        val builtin = core?.let { runCatching { it.builtinStickers() }.getOrNull() } ?: emptyList()
-        StickerRows(builtin.withIndex().toList()) { (i, emoji) ->
-            StickerCell("Sticker $emoji", 68, { send(null, i.toUInt()) }) { Text(emoji, fontSize = 44.sp) }
-        }
-        packs.filter { it.kind == PackKind.STICKERS && it.items.isNotEmpty() }.forEach { p ->
-            SectionTitle(p.title, inset = 16.dp)
-            StickerRows(p.items) { item ->
-                StickerCell("Sticker ${item.emoji} from ${p.title}", 72, { send(p.id, item.`object`) }) {
-                    val image = art.image(p.id, item.`object`)
-                    if (image != null) Image(image, null, Modifier.fillMaxSize().padding(4.dp), contentScale = ContentScale.Fit)
-                    else Text(item.emoji, fontSize = 36.sp)
-                }
-            }
-        }
-        packs.filter { it.kind == PackKind.SOUNDS && it.items.isNotEmpty() }.forEach { p ->
-            SectionTitle("${p.title} · sound stickers", inset = 16.dp)
-            StickerRows(p.items) { item ->
-                StickerCell("${item.emoji}, plays a sound", 64, { send(p.id, item.`object`) }) { Text(item.emoji, fontSize = 40.sp) }
-            }
-        }
-        SBButton(
-            "Stickers and packs",
-            { done(); Nav.settings(SettingsPage.Packs) },
-            Modifier.padding(16.dp),
-            kind = ButtonKind.Ghost,
-            size = ButtonSize.Small,
-            fill = false,
-        )
     }
 }
 
@@ -344,7 +279,7 @@ private fun GifGrid(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Mo
 
 // MARK: - Stickers and packs
 
-private val packKinds = listOf(PackKind.STICKERS to "Stickers", PackKind.SCENE to "Chat scenes", PackKind.SOUNDS to "Sound stickers", PackKind.EMOTICONS to "Emoticons")
+private val packKinds = listOf(PackKind.STICKERS to "Stickers", PackKind.SCENE to "Chat scenes", PackKind.EMOTICONS to "Emoticons")
 
 /**
  * Stickers and packs (You → Chats → Stickers and packs, MSG-94): installed packs of each kind,
@@ -563,47 +498,44 @@ private fun PackItemArt(p: PackInfo, i: PackItem?, size: Int, font: Int, art: Pa
 /**
  * A sticker in the chat (MSG-38): an installed pack's artwork as it was sent (its file 0, so
  * nothing needs installing), with the emoji while it loads or if it can't; a built-in sticker is
- * its emoji drawn large. A sound sticker has a speaker button, and plays by itself once per
- * session when "play sound stickers" is on.
+ * its emoji drawn large. A sound sticker shows a speaker and plays on a tap, never by itself
+ * (D-0329).
  */
 @Composable
 fun StickerBubble(m: MessageEntry, emoji: String, art: String, modifier: Modifier = Modifier, description: String = "") {
     val t = sb
     val context = LocalContext.current
     val isSound = art.lowercase().startsWith("audio/")
-    var image by remember(m.id.hex()) { mutableStateOf<ImageBitmap?>(null) }
+    val hasArt = art.lowercase().startsWith("image/") && m.files > 0u && !m.removed
+    // A made sticker's sound is the message's second file (D-0329).
+    val sound = if (hasArt && m.files > 1u) SoundKey.message(m) else null
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(m.id.hex()) {
-        if (art.isEmpty() || m.files == 0u || m.removed) return@LaunchedEffect
-        if (art.lowercase().startsWith("image/")) {
-            image = MediaCache.image(FileRef.of(m), 512)?.asImageBitmap()
-        } else if (isSound && AppModel.settings?.soundStickersAutoplay == true && StickerSound.firstShowing(m.id)) {
-            StickerSound.play(context, m, quietly = true)
-        }
-    }
-
-    val shown = image
-    if (shown != null) {
-        Image(
-            shown, null,
-            modifier.padding(4.dp).size(160.dp).semantics { contentDescription = if (description.isEmpty()) "Sticker $emoji" else "Sticker: $description" },
-            contentScale = ContentScale.Fit,
+    // Tapped: a sound sticker plays its sound (and its animation again). Otherwise a pack
+    // sticker from an older app opens its pack, one sent alone shows large, to keep, and a
+    // built-in one is an emoji and does nothing (D-0328). Sounds never play by themselves.
+    val open = if (sound == null) Modifier.clickable(role = Role.Button, onClickLabel = "Show sticker") { scope.launch { stickerTapped(m) } }
+    else Modifier.semantics { customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction("Play sound") { scope.launch { StickerSounds.play(context, sound) }; true }) }
+    if (hasArt) {
+        StickerArtView(
+            ArtKey.message(m), emoji,
+            modifier.padding(4.dp).size(160.dp).then(open).semantics { val label = stickerLabel(description, emoji); contentDescription = if (sound != null) label.replaceFirst("Sticker", "Sound sticker") else label },
+            side = 512, emojiSize = 96.sp, sound = sound, tapToPlay = true,
         )
     } else {
         Row(modifier, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 emoji, fontSize = 96.sp, lineHeight = 110.sp,
-                modifier = Modifier.padding(4.dp).semantics { contentDescription = if (isSound) "Sound sticker $emoji" else "Sticker $emoji" },
+                modifier = Modifier.padding(4.dp).semantics { contentDescription = if (isSound) "Sound sticker $emoji" else stickerLabel(description, emoji) },
             )
-            if (isSound) {
+            if (isSound && m.files > 0u && !m.removed) {
                 Box(
                     Modifier
                         .padding(bottom = 8.dp)
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(t.raised)
-                        .clickable(role = Role.Button) { scope.launch { StickerSound.play(context, m, quietly = false) } }
+                        .clickable(role = Role.Button) { scope.launch { StickerSounds.play(context, SoundKey.legacy(m)) } }
                         .semantics { contentDescription = "Play sound" },
                     contentAlignment = Alignment.Center,
                 ) { Glyph(Icon.Volume, 18.dp, t.fg) }
@@ -612,60 +544,14 @@ fun StickerBubble(m: MessageEntry, emoji: String, art: String, modifier: Modifie
     }
 }
 
-/**
- * Sound stickers' playback: one at a time, each heard by itself once per session. It mixes with
- * what's playing (no audio focus taken) as a short sound effect, and stays quiet while the phone
- * is on silent or vibrate, during a call, and while other audio (a voice message) plays.
- */
-private object StickerSound {
-    private var player: MediaPlayer? = null
-    private val heard = HashSet<String>()
-    private val sounds = HashMap<String, ByteArray>()
-
-    /** True the first time `message` shows this session. */
-    fun firstShowing(message: ByteArray): Boolean = heard.add(message.hex())
-
-    suspend fun play(c: Context, m: MessageEntry, quietly: Boolean) {
-        val key = m.id.hex()
-        val data = sounds[key] ?: MediaCache.bytes(FileRef.of(m))?.also { sounds[key] = it }
-        if (data == null) { if (!quietly) toast("Couldn't play the sound."); return }
-        val audio = c.getSystemService(AudioManager::class.java)
-        if (AppModel.call != null || audio?.isMusicActive == true) return
-        if (audio != null && audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
-            if (!quietly) toast("Your phone is on silent.")
-            return
-        }
-        player?.release()
-        player = null
-        val p = MediaPlayer()
-        try {
-            p.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build(),
-            )
-            p.setDataSource(Bytes(data))
-            p.setOnCompletionListener { it.release(); if (player === it) player = null }
-            p.setOnPreparedListener { it.start() }
-            p.prepareAsync()
-            player = p
-        } catch (_: Exception) {
-            p.release()
-            toast("Couldn't play the sound.")
-        }
-    }
-
-    /** The sound's bytes as the player reads them: never written to disk. */
-    private class Bytes(private val data: ByteArray) : MediaDataSource() {
-        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-            if (position >= data.size) return -1
-            val n = minOf(size.toLong(), data.size - position).toInt()
-            System.arraycopy(data, position.toInt(), buffer, offset, n)
-            return n
-        }
-
-        override fun getSize(): Long = data.size.toLong()
-        override fun close() {}
+/** What tapping a sticker in a chat opens. */
+internal suspend fun stickerTapped(m: MessageEntry) {
+    val core = AppModel.core ?: return
+    val info = runCatching { core.messageSticker(m.author, m.id) }.getOrNull() ?: return
+    when (info.origin) {
+        chat.songbird.core.StickerOrigin.PACK -> Nav.sheet = chat.songbird.app.core.Sheet.Pack(chat.songbird.app.core.PackSource.Message(chat.songbird.app.core.Id.of(m.author), chat.songbird.app.core.Id.of(m.id)))
+        chat.songbird.core.StickerOrigin.NO_PACK -> StickerUi.viewing = m
+        chat.songbird.core.StickerOrigin.BUILTIN -> {}
     }
 }
+

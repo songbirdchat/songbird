@@ -31,7 +31,13 @@ async fn device_settings(actor: &Actor) -> HashMap<String, String> {
 }
 
 /// Applies what a sync brought: settings, contacts, groups, chat state.
-pub(crate) async fn apply_synced(actor: &Actor, records: &Records, views: &Views, keys: &[String]) {
+pub(crate) async fn apply_synced(
+    actor: &Actor,
+    records: &Records,
+    net: &CoreNet,
+    views: &Views,
+    keys: &[String],
+) {
     if keys.iter().any(|k| k.starts_with("s/")) {
         let device = device_settings(actor).await;
         prefs::reload(records, &device, &views.settings);
@@ -44,6 +50,12 @@ pub(crate) async fn apply_synced(actor: &Actor, records: &Records, views: &Views
     }
     if keys.iter().any(|k| k.starts_with("a/")) {
         profile::adopt(actor, records, &views.profile).await;
+    }
+    if keys
+        .iter()
+        .any(|k| k.starts_with("p/") || k.starts_with("f/"))
+    {
+        crate::sticker_shelf::apply_synced(actor, records, net, &views.stickers, keys).await;
     }
     views.touch();
 }
@@ -66,6 +78,8 @@ pub(crate) async fn start(
     views.profile.set(me);
     contacts::reload(records, &views.contacts);
     crate::calls_log::load(actor, &views.calls).await;
+    crate::sticker_shelf::adopt(actor, records).await;
+    crate::sticker_shelf::reload(actor, &views.stickers).await;
     // The main phone records its profile key and profile when none is recorded yet (the account's
     // first start, or one from before they were synced); a linked device waits for the sync.
     if primary {
@@ -121,6 +135,7 @@ pub(crate) async fn start(
         let weak_records = Arc::downgrade(records);
         let synced_views = Arc::clone(&views);
         let problem_views = Arc::clone(&views);
+        let synced_net = net.clone();
         records.run(
             move || link.get() == Link::Connected,
             move |keys| {
@@ -129,8 +144,11 @@ pub(crate) async fn start(
                     return;
                 };
                 let views = Arc::clone(&synced_views);
+                let net = synced_net.clone();
                 views.sync_problem.set(None);
-                handle.spawn(async move { apply_synced(&actor, &records, &views, &keys).await });
+                handle.spawn(
+                    async move { apply_synced(&actor, &records, &net, &views, &keys).await },
+                );
             },
             move |e| {
                 problem_views

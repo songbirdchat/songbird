@@ -4,8 +4,8 @@
 //!
 //! Who acts on each: the conversation draws the wallpaper and reads "Enter is send", the
 //! core keeps archived chats archived, and asks the app to save received media, which the
-//! media area writes to the Pictures folder. Sound stickers and the sticker packs have no
-//! page or player on the desktop yet, so they have no row here.
+//! media area writes to the Pictures folder. My stickers (D-0328) has its own page: the packs
+//! added and the packs being made.
 
 use std::path::{Path, PathBuf};
 
@@ -68,6 +68,12 @@ fn body(l: Look, _window: &mut Window, cx: &mut App) -> Div {
         .child(section_title("Chat settings", l))
         .child(group(
             [
+                row("my-stickers", "My stickers")
+                    .subtitle("Packs you added and packs you make.")
+                    .tile(Icon::Sticker)
+                    .chevron()
+                    .on_click(|_, window, cx| crate::rich::my_stickers(window, cx))
+                    .into_any_element(),
                 row("chat-lists", "Chat lists")
                     .subtitle("Your own lists beside All at the top of Chats.")
                     .tile(Icon::Layers)
@@ -77,6 +83,23 @@ fn body(l: Look, _window: &mut Window, cx: &mut App) -> Div {
                 switch_row("enter-sends", "Enter is send", send_key, Some(Icon::Keyboard), s.enter_sends, |s, on| {
                     s.enter_sends = on;
                 }),
+                {
+                    // On this computer only: kept with the app's emoji preferences.
+                    let on = crate::rich::replaces_text_with_emoji(cx);
+                    row("replace-emoji", "Replace text with emoji")
+                        .subtitle("Typed :) and <3 become emoji as you write. Backspace right after brings the text back. On this computer.")
+                        .tile(Icon::Smile)
+                        .switch(on)
+                        .on_click(move |_, _, cx| {
+                            let next = if on {
+                                crate::rich::ReplaceText::Off
+                            } else {
+                                crate::rich::ReplaceText::On
+                            };
+                            crate::rich::set_replace_text_with_emoji(next, cx);
+                        })
+                        .into_any_element()
+                },
                 switch_row(
                     "keep-archived",
                     "Keep chats archived",

@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon as MaterialIcon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -144,7 +145,9 @@ fun SBButton(
             .background(bg)
             .then(if (kind == ButtonKind.Outline) Modifier.border(1.dp, t.border, CircleShape) else Modifier)
             .clickable(interactionSource = interaction, indication = ripple(color = fg), enabled = enabled && !busy, role = Role.Button, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.45f)
+            // A drawn layer, not Modifier.alpha: in a dialog or sheet window, a button that turned
+            // enabled lost its fill with the latter.
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .padding(horizontal = if (size == ButtonSize.Small) 14.dp else 20.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -200,7 +203,7 @@ fun IconButton(
             .background(if (filled) sb.secondary else Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label }
-            .alpha(if (enabled) 1f else 0.45f),
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f },
         contentAlignment = Alignment.Center,
     ) {
         Glyph(icon, size, tint ?: sb.fg)

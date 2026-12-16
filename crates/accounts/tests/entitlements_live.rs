@@ -142,3 +142,36 @@ async fn deleting_the_account_deletes_its_entitlement() {
     assert!(r.entitlement_of(&a).await.unwrap().is_none());
     assert_eq!(r.remnants(&a, &[]).await.unwrap().entitlements, 0);
 }
+
+#[tokio::test]
+async fn the_testing_floor_is_set_read_and_cleared_with_the_version() {
+    let Some(r) = registry().await else { return };
+    assert_eq!(r.entitlement_floor().await.unwrap(), None);
+    let v0 = r.entitlements_version().await.unwrap();
+    assert!(matches!(
+        r.set_entitlement_floor(0, 20_030).await,
+        Err(RegistryError::Shape)
+    ));
+    r.set_entitlement_floor(1, 20_030).await.unwrap();
+    let v1 = r.entitlements_version().await.unwrap();
+    assert!(v1 > v0, "every service reloads");
+    assert_eq!(
+        r.entitlement_floor().await.unwrap(),
+        Some(songbird_accounts::entitlements::FloorRow {
+            level: 1,
+            last_day: 20_030
+        })
+    );
+    // Setting it again replaces it; it names no account and lists none.
+    r.set_entitlement_floor(1, 20_060).await.unwrap();
+    assert_eq!(
+        r.entitlement_floor().await.unwrap().unwrap().last_day,
+        20_060
+    );
+    assert_eq!(r.entitlements(20_000).await.unwrap(), Vec::new());
+    r.clear_entitlement_floor().await.unwrap();
+    assert_eq!(r.entitlement_floor().await.unwrap(), None);
+    assert!(r.entitlements_version().await.unwrap() > v1);
+    // Clearing what isn't there is fine.
+    r.clear_entitlement_floor().await.unwrap();
+}

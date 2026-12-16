@@ -2,6 +2,9 @@
 
 package chat.songbird.app.chat
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -82,6 +85,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -524,21 +528,56 @@ private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageActio
         MenuRow("30 days", null) { onAction(MessageAction.Pin(30u * 86_400u)) }
         return
     }
-    val reactions = (AppModel.settings?.defaultReactions?.takeIf { it.isNotEmpty() } ?: listOf("👍", "❤️", "😂", "😮", "😢", "🙏")).take(6)
-    val mine = m.reactions.firstOrNull { it.mine }?.emoji
-    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        for (emoji in reactions) {
+    // The quick six, then yours when it's none of them, then up to three used lately, then +
+    // for every emoji (D-0331). Yours is marked, as WhatsApp does; tapping it takes it away.
+    val quick = quickReactions()
+    val myReaction = m.reactions.firstOrNull { it.mine }
+    LaunchedEffect(Unit) { EmojiCatalogue.load(); EmojiUse.refresh() }
+    // An emoji in the bar is yours only when your reaction has no picture.
+    val mine = myReaction?.takeIf { it.picture == null }?.emoji
+    val often = EmojiUse.beyond(quick).filter { it != mine }
+    val own = myReaction?.takeIf { it.picture != null || it.emoji !in quick }
+    val reduce = LocalReduceMotion.current
+    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        @Composable
+        fun slot(emoji: String, yours: chat.songbird.core.Reactions?) {
+            val name = yours?.let { reactionName(it) } ?: EmojiCatalogue.name(emoji).replaceFirstChar { it.uppercase() }
+            // Yours grows a little as the bar appears, on a quick spring.
+            val grow = remember { androidx.compose.animation.core.Animatable(1f) }
+            LaunchedEffect(yours != null) {
+                val to = if (yours != null) 1.1f else 1f
+                if (reduce) grow.snapTo(to) else grow.animateTo(to, androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 700f))
+            }
             Box(
-                Modifier.size(40.dp).clip(CircleShape)
-                    .background(if (mine == emoji) t.accent else Color.Transparent)
-                    .clickable(role = Role.Button) { onAction(MessageAction.React(if (mine == emoji) "" else emoji)) }
-                    .clearAndSetSemantics { contentDescription = if (mine == emoji) "Remove $emoji" else "React with $emoji" },
+                Modifier.size(44.dp).graphicsLayer { scaleX = grow.value; scaleY = grow.value }.clip(CircleShape)
+                    .background(if (yours != null) t.accent else Color.Transparent)
+                    .clickable(role = Role.Button) { onAction(MessageAction.React(if (yours != null) "" else emoji)) }
+                    .clearAndSetSemantics {
+                        contentDescription = if (yours != null) "Your reaction, ${name.lowercase()}" else "React with ${name.lowercase()}"
+                        onClick(label = if (yours != null) "remove" else "react") { onAction(MessageAction.React(if (yours != null) "" else emoji)); true }
+                    },
                 contentAlignment = Alignment.Center,
-            ) { Text(emoji, fontSize = 22.sp) }
+            ) {
+                if (yours != null) ReactionGlyph(yours, 22f) else Text(emoji, fontSize = 22.sp)
+            }
         }
+        for (emoji in quick) slot(emoji, myReaction?.takeIf { it.picture == null && it.emoji == emoji })
+        if (own != null) slot(own.emoji, own)
+        for (emoji in often) slot(emoji, null)
         IconButton(Icon.Plus, "More reactions", { onAction(MessageAction.ReactMore) }, size = 20.dp, tint = t.mutedFg)
     }
     HorizontalDivider(color = t.border, thickness = 0.5.dp)
+    if (m.body is chat.songbird.core.MessageBody.Sticker && !album) {
+        // The sticker's own actions (D-0328), once the core says where it comes from.
+        var info by remember { mutableStateOf<chat.songbird.core.MessageStickerInfo?>(null) }
+        LaunchedEffect(Unit) { info = runCatching { AppModel.core?.messageSticker(m.author, m.id) }.getOrNull() }
+        info?.let { i ->
+            MenuRow(if (i.favorite) "Remove from Favorites" else "Add to Favorites", Icon.Star) { onAction(MessageAction.FavoriteSticker(!i.favorite)) }
+            if (i.origin == chat.songbird.core.StickerOrigin.PACK) MenuRow("View pack", Icon.Grid) { onAction(MessageAction.ViewPack) }
+            if (i.origin != chat.songbird.core.StickerOrigin.BUILTIN) MenuRow("Add to my pack…", Icon.Plus) { onAction(MessageAction.AddToMyPack) }
+            HorizontalDivider(color = t.border, thickness = 0.5.dp)
+        }
+    }
     MenuRow("Reply", Icon.Reply) { onAction(MessageAction.Reply) }
     if (m.copyWords.isNotEmpty()) MenuRow("Copy", Icon.Copy) { onAction(MessageAction.Copy) }
     if (m.forwardable) MenuRow("Forward", Icon.Forward) { onAction(MessageAction.Forward) }
@@ -891,7 +930,7 @@ fun ChatSearchSteps(state: ConversationState, modifier: Modifier = Modifier) {
 // MARK: - The canvas
 
 /** A chat scene's artwork behind the messages: faint, so text over it stays readable. */
-private const val SCENE_OPACITY = 0.14f
+internal const val SCENE_OPACITY = 0.14f
 
 /**
  * The chat's background (MSG-13): the theme's canvas or the app's; the Settings → Chats
@@ -918,7 +957,8 @@ private suspend fun sceneArtwork(scene: ByteArray?): Bitmap? {
     val core = AppModel.core ?: return null
     scene ?: return null
     val pack = runCatching { core.packs() }.getOrNull()?.firstOrNull { it.id.contentEquals(scene) && it.kind == PackKind.SCENE } ?: return null
-    val first = pack.items.firstOrNull() ?: return null
+    // The pack's cover (D-0331), else its first picture.
+    val first = pack.items.firstOrNull { it.`object` == pack.cover } ?: pack.items.firstOrNull() ?: return null
     val data = runCatching { core.packItem(scene, first.`object`) }.getOrNull() ?: return null
     return withContext(Dispatchers.Default) { chat.songbird.app.media.MediaCache.decode(data, 1600) }
 }

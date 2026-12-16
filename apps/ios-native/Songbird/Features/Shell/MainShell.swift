@@ -65,6 +65,8 @@ final class Nav {
     var paths: [Tab: [Route]] = [:]
     /// A sheet over everything (new chat, scanner, a link's answer).
     var sheet: Sheet?
+    /// The sticker maker over everything, with a file shared to Songbird (D-0329).
+    var making: MakerStart?
     /// The Chats tab's view or list (MSG-69); the Lists page opens one (MSG-79).
     var chatsFilter: ChatFilter = .all
     /// A message the next opened chat scrolls to and highlights.
@@ -103,6 +105,10 @@ final class Nav {
 
     enum Sheet: Identifiable, Hashable {
         case newChat, newGroup, scan, share(String)
+        /// A sticker pack's sheet (D-0328): from a link, a pack card, a sticker.
+        case pack(PackSource)
+        /// "Add to my pack…" for a sticker in a chat.
+        case addToPack(StickerSource)
         var id: Self { self }
     }
 
@@ -150,6 +156,21 @@ final class Nav {
         guard !text.isEmpty else { return }
         Task {
             let model = AppModel.shared
+            // A file shared from another app opens the sticker maker with it (D-0329).
+            if SharedIn.matches(text) {
+                if let start = SharedIn.take(text) {
+                    sheet = nil
+                    making = start
+                } else {
+                    toast("That file couldn't be opened.")
+                }
+                return
+            }
+            // A sticker pack's link opens its sheet, which keeps nothing until Add (D-0328).
+            if PackLink.matches(text) {
+                sheet = .pack(.link(text))
+                return
+            }
             // A proxy link only fills the Proxy page: the person connects through it themselves.
             if ProxySetting.parse(text) != nil {
                 SettingsIndex.push(.proxy(text))
@@ -200,6 +221,12 @@ struct MainShell: View {
             CallBarSlot()
             tabs
         }
+    }
+
+    /// The chat showing on the current tab, if any (a pack sheet's Send to chat starts there).
+    private var currentChat: Data? {
+        if case .chat(let id)? = nav.paths[nav.tab]?.last { return id }
+        return nil
     }
 
     /// The tab bar's selection: choosing the tab that's already showing takes it back to its
@@ -257,7 +284,12 @@ struct MainShell: View {
                 }
                 .safeAreaInset(edge: .bottom) { YourLinkCard() }
             case .share(let text): ActivitySheet(items: [text])
+            case .pack(let source): PackSheet(source: source, chatId: currentChat)
+            case .addToPack(let source): AddToPackSheet(source: source)
             }
+        }
+        .fullScreenCover(item: $nav.making.sheeted) { s in
+            StickerMaker(target: MakerTarget(chat: currentChat, draft: nil), start: s.value) { _ in nav.making = nil }
         }
         .overlay { CallLayer() }
         .overlay { SecurityAlertLayer() }

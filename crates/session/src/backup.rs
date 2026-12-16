@@ -1171,7 +1171,14 @@ async fn apply(
     for gid in &groups {
         crate::groups::mark(&session.records, gid, true);
     }
-    crate::services::apply_synced(&session.actor, &session.records, &shared.views, &keys).await;
+    crate::services::apply_synced(
+        &session.actor,
+        &session.records,
+        &session.net,
+        &shared.views,
+        &keys,
+    )
+    .await;
     crate::groups::sync(&session.actor, &session.records).await;
     shared.views.touch();
     Ok(summary)

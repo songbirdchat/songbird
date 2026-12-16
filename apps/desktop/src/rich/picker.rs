@@ -1,11 +1,10 @@
-//! The sticker, GIF and emoji picker (MSG-57, GAP-26), a sheet over the conversation:
+//! The sticker and GIF picker (MSG-57, D-0328), a sheet over the conversation, as WhatsApp's:
+//! emoji come from the system (`emoji.rs`).
 //!
-//! - **Stickers**: the built-in "Songbird friends", then the installed sticker packs with their
-//!   artwork and the sound-sticker packs; a press sends.
+//! - **Stickers**: the tray (`stickers/tray.rs`): search, Recent, Favorites and the added
+//!   packs; a press sends.
 //! - **GIFs**: trending until something is typed, then a search after a 350 ms pause, through
 //!   Songbird's privacy proxy; a press fetches the GIF and sends it as an encrypted photo.
-//! - **Emoji**: every emoji, by group or searched by name, put into the composer where the
-//!   conversation gave [`super::on_insert`]. Without it the tab isn't there.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,39 +16,32 @@ use gpui_kit::{
     SharedString, Window, div, img, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{
-    BUILTIN_PACK_NAME, BUILTIN_STICKERS, Gif, MAX_GIF_QUERY, PackInfo, PackKind,
-};
+use songbird_session::{Gif, MAX_GIF_QUERY};
 
 use super::bubbles::{pressable, reduced};
-use super::store::store;
-use crate::core::model::{attempt, core, image_of, run};
+use super::stickers::tray::{self, Tray};
+use crate::core::model::{core, image_of, run};
 use crate::design::{
-    Icon, Look, button, c, empty_state, look, overlay, search_field, section_title, segmented,
-    spinner, text, toast,
+    Icon, Look, button, c, empty_state, look, overlay, search_field, segmented, spinner, toast,
 };
 
 /// The sheet's width.
 const SHEET_W: f32 = 480.;
 /// The height of what scrolls under the tabs.
-const BODY_H: f32 = 420.;
-/// A sticker's cell.
-const STICKER: f32 = 96.;
-/// An emoji's cell.
-const EMOJI: f32 = 40.;
+const BODY_H: f32 = tray::HEIGHT;
 /// A GIF tile's width: two to a row.
 const GIF_W: f32 = 214.;
 /// The pause after typing before a search.
 const PAUSE: Duration = Duration::from_millis(350);
-/// The most emoji a search shows.
-const MAX_FOUND: usize = 240;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
     Stickers,
     Gifs,
-    Emoji,
 }
+
+/// The tabs, in order.
+const TABS: [Tab; 2] = [Tab::Stickers, Tab::Gifs];
 
 /// GIF results as they stand.
 enum Gifs {
@@ -61,8 +53,7 @@ enum Gifs {
 struct Picker {
     chat: [u8; 16],
     tab: Tab,
-    /// The installed packs, once the core answered.
-    packs: Option<Vec<PackInfo>>,
+    tray: Entity<Tray>,
     query: Entity<InputState>,
     /// Counts searches, so only the latest one's answer is shown.
     asked: u64,
@@ -71,12 +62,10 @@ struct Picker {
     more: bool,
     /// Still frames by path: `None` while one is fetched or when it couldn't be.
     stills: HashMap<String, Option<Arc<Image>>>,
-    find: Entity<InputState>,
-    group: emojis::Group,
 }
 
-/// Opens the picker for `chat` on `first` (Emoji only where the conversation takes it). It
-/// is a sheet, so it doesn't hang from the button at `_at`.
+/// Opens the picker for `chat` on `first`. It is a sheet, so it doesn't hang from the button
+/// at `_at`.
 pub(super) fn open(
     chat: [u8; 16],
     first: Tab,
@@ -84,11 +73,6 @@ pub(super) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let first = if tabs(cx).contains(&first) {
-        first
-    } else {
-        Tab::Stickers
-    };
     let view = cx.new(|cx| {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search GIFs"));
         cx.subscribe_in(
@@ -101,30 +85,20 @@ pub(super) fn open(
             },
         )
         .detach();
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search emoji"));
-        cx.subscribe_in(
-            &find,
-            window,
-            |_: &mut Picker, _, event: &InputEvent, _, cx| {
-                if let InputEvent::Change = event {
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
+        let tray = tray::new(chat, window, cx);
         let mut this = Picker {
             chat,
             tab: first,
-            packs: None,
+            tray,
             query,
             asked: 0,
             gifs: Gifs::Loading,
             more: false,
             stills: HashMap::new(),
-            find,
-            group: emojis::Group::SmileysAndEmotion,
         };
-        this.load_packs(cx);
+        if first == Tab::Gifs {
+            this.search(cx);
+        }
         // A search's stills are many and seen once: they go with the picker.
         cx.on_release(|this: &mut Picker, cx| {
             for (_, still) in this.stills.drain() {
@@ -139,71 +113,14 @@ pub(super) fn open(
     overlay::sheet_wide(tab_label(first), view.into(), SHEET_W, window, cx);
 }
 
-/// The tabs there are: Emoji only where the conversation takes them.
-fn tabs(cx: &mut App) -> Vec<Tab> {
-    let mut tabs = vec![Tab::Stickers, Tab::Gifs];
-    if store(cx).read(cx).insert.is_some() {
-        tabs.push(Tab::Emoji);
-    }
-    tabs
-}
-
 fn tab_label(tab: Tab) -> SharedString {
     match tab {
         Tab::Stickers => "Stickers".into(),
         Tab::Gifs => "GIFs".into(),
-        Tab::Emoji => "Emoji".into(),
     }
-}
-
-/// A group's name, as the emoji tabs read it.
-fn group_name(group: emojis::Group) -> &'static str {
-    use emojis::Group as G;
-    match group {
-        G::SmileysAndEmotion => "Smileys and emotion",
-        G::PeopleAndBody => "People and body",
-        G::AnimalsAndNature => "Animals and nature",
-        G::FoodAndDrink => "Food and drink",
-        G::TravelAndPlaces => "Travel and places",
-        G::Activities => "Activities",
-        G::Objects => "Objects",
-        G::Symbols => "Symbols",
-        G::Flags => "Flags",
-    }
-}
-
-/// The emoji whose name or shortcodes hold every word of `query`, at most [`MAX_FOUND`].
-fn found(query: &str) -> Vec<&'static emojis::Emoji> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    if words.is_empty() {
-        return Vec::new();
-    }
-    emojis::iter()
-        .filter(|e| {
-            let name = e.name().to_lowercase();
-            words.iter().all(|w| {
-                name.contains(w.as_str()) || e.shortcodes().any(|s| s.contains(w.as_str()))
-            })
-        })
-        .take(MAX_FOUND)
-        .collect()
 }
 
 impl Picker {
-    fn load_packs(&mut self, cx: &mut Context<Self>) {
-        run(
-            cx,
-            |core| async move { core.packs().await },
-            |this: &mut Self, packs, cx| {
-                this.packs = Some(packs.unwrap_or_else(|e| {
-                    log::warn!("packs: {e}");
-                    Vec::new()
-                }));
-                cx.notify();
-            },
-        );
-    }
-
     fn choose(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         match tab {
@@ -213,7 +130,6 @@ impl Picker {
                 }
                 self.query.update(cx, |s, cx| s.focus(window, cx));
             }
-            Tab::Emoji => self.find.update(cx, |s, cx| s.focus(window, cx)),
             Tab::Stickers => {}
         }
         cx.notify();
@@ -328,20 +244,6 @@ impl Picker {
         None
     }
 
-    fn sticker(
-        &self,
-        pack: Option<[u8; 16]>,
-        object: u32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let chat = self.chat;
-        overlay::close_sheet(window, cx);
-        attempt(cx, "Couldn't send the sticker.", move |core| async move {
-            core.send_sticker(chat, pack, object).await
-        });
-    }
-
     fn gif(&self, gif: &Gif, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.chat;
         let path = gif.gif.clone();
@@ -370,138 +272,9 @@ impl Picker {
         })
         .detach();
     }
-
-    fn insert(&self, emoji: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let insert = store(cx).read(cx).insert.clone();
-        overlay::close_sheet(window, cx);
-        if let Some(insert) = insert {
-            insert(self.chat, emoji, window, cx);
-        }
-    }
-}
-
-/// A cell of a grid: pressable, its label read, the glyph or picture inside drawn only.
-fn cell(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    side: f32,
-    l: Look,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    pressable(id, Role::Button, label, l)
-        .size(px(side))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(px(l.r.small))
-        .hover(move |s| s.bg(c(l.p.accent)))
 }
 
 impl Picker {
-    fn stickers(&mut self, l: Look, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let mut body = div().flex().flex_col().gap_1();
-        let builtin = BUILTIN_STICKERS.iter().enumerate().map(|(i, emoji)| {
-            let object = u32::try_from(i).unwrap_or_default();
-            cell(
-                SharedString::from(format!("sticker-{i}")),
-                format!("Sticker {emoji}"),
-                STICKER,
-                l,
-            )
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.sticker(None, object, window, cx)),
-            )
-            .child(text(*emoji, 56., 64., l.p.foreground))
-            .into_any_element()
-        });
-        body = body
-            .child(section_title(BUILTIN_PACK_NAME, l))
-            .child(div().px_4().flex().flex_wrap().gap_1().children(builtin));
-        match &self.packs {
-            None => {
-                body = body.child(div().py_4().flex().justify_center().child(spinner(
-                    20.,
-                    l,
-                    reduced(cx),
-                )))
-            }
-            Some(packs) => {
-                let packs: Vec<PackInfo> = packs
-                    .iter()
-                    .filter(|p| {
-                        matches!(p.kind, PackKind::Stickers | PackKind::Sounds)
-                            && !p.items.is_empty()
-                    })
-                    .cloned()
-                    .collect();
-                for pack in packs {
-                    let sounds = pack.kind == PackKind::Sounds;
-                    let title = if sounds {
-                        format!("{} · sound stickers", pack.title)
-                    } else {
-                        pack.title.clone()
-                    };
-                    let id = pack.id;
-                    let items = pack.items.iter().map(|item| {
-                        let object = item.object;
-                        let label = if sounds {
-                            format!("{}, plays a sound", item.emoji)
-                        } else {
-                            format!("Sticker {} from {}", item.emoji, pack.title)
-                        };
-                        let art = if sounds {
-                            None
-                        } else {
-                            store(cx).update(cx, |s, cx| s.art(id, object, cx))
-                        };
-                        let inside = match art {
-                            Some(art) => img(ImageSource::Image(art))
-                                .size(px(STICKER - 16.))
-                                .object_fit(ObjectFit::Contain)
-                                .into_any_element(),
-                            None => text(item.emoji.clone(), 44., 52., l.p.foreground)
-                                .into_any_element(),
-                        };
-                        cell(
-                            SharedString::from(format!(
-                                "pack-{}-{object}",
-                                crate::shell::nav::hex(&id)
-                            )),
-                            label,
-                            STICKER,
-                            l,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.sticker(Some(id), object, window, cx)
-                        }))
-                        .child(inside)
-                        .into_any_element()
-                    });
-                    body = body.child(section_title(title, l)).child(
-                        div()
-                            .px_4()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .children(items.collect::<Vec<_>>()),
-                    );
-                }
-            }
-        }
-        body.child(
-            div().px_4().py_3().child(
-                button("picker-packs", "Stickers and packs")
-                    .ghost()
-                    .small()
-                    .on_click(|_, window, cx| {
-                        overlay::close_sheet(window, cx);
-                        super::packs::open(window, cx);
-                    }),
-            ),
-        )
-        .into_any_element()
-    }
-
     fn gifs_tab(&mut self, l: Look, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let results = match &self.gifs {
             Gifs::Loading => div()
@@ -595,99 +368,10 @@ impl Picker {
             .gap_2()
             .child(div().px_4().child(search_field(&self.query, "Search GIFs", l)))
             .child(results)
-            .child(div().px_4().pb_2().child(super::packs::privacy_note(
+            .child(div().px_4().pb_2().child(super::stickers::privacy_note(
                 "Searches go through Songbird's privacy proxy: the GIF provider never sees who you are. A GIF you send is encrypted like any photo.",
                 l,
             )))
-            .into_any_element()
-    }
-
-    fn emoji_tab(&mut self, l: Look, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let query = self.find.read(cx).value().to_string();
-        let searching = !query.trim().is_empty();
-        let shown: Vec<&'static emojis::Emoji> = if searching {
-            found(&query)
-        } else {
-            self.group.emojis().collect()
-        };
-        let count = shown.len();
-        let cells = shown.into_iter().enumerate().map(|(i, e)| {
-            let glyph = e.as_str();
-            cell(SharedString::from(format!("emoji-{i}")), e.name(), EMOJI, l)
-                .aria_position_in_set(i + 1)
-                .aria_size_of_set(count)
-                .on_click(cx.listener(move |this, _, window, cx| this.insert(glyph, window, cx)))
-                .child(text(glyph, 26., 32., l.p.foreground))
-                .into_any_element()
-        });
-        let groups: Vec<emojis::Group> = emojis::Group::iter().collect();
-        let size = groups.len();
-        let group_tabs = groups.into_iter().enumerate().map(|(i, group)| {
-            let on = !searching && group == self.group;
-            let first = group.emojis().next().map_or("", emojis::Emoji::as_str);
-            pressable(
-                SharedString::from(format!("emoji-group-{i}")),
-                Role::Tab,
-                group_name(group),
-                l,
-            )
-            .aria_selected(on)
-            .aria_position_in_set(i + 1)
-            .aria_size_of_set(size)
-            .size(px(36.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(l.r.small))
-            .when(on, |el| el.bg(c(l.p.accent)))
-            .hover(move |s| s.bg(c(l.p.accent)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.group = group;
-                this.find.update(cx, |s, cx| s.set_value("", window, cx));
-                cx.notify();
-            }))
-            .child(text(first, 20., 24., l.p.foreground))
-            .into_any_element()
-        });
-        let grid = if count == 0 {
-            empty_state(Icon::Search, "No emoji found", "Try another word.", None, l)
-                .into_any_element()
-        } else {
-            div()
-                .px_4()
-                .flex()
-                .flex_wrap()
-                .children(cells.collect::<Vec<_>>())
-                .into_any_element()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .px_4()
-                    .child(search_field(&self.find, "Search emoji", l)),
-            )
-            .child(
-                div()
-                    .id("emoji-groups")
-                    .role(Role::TabList)
-                    .aria_label("Emoji groups")
-                    .px_4()
-                    .flex()
-                    .gap_1()
-                    .children(group_tabs.collect::<Vec<_>>()),
-            )
-            .child(section_title(
-                if searching {
-                    "Found"
-                } else {
-                    group_name(self.group)
-                },
-                l,
-            ))
-            .child(grid)
             .into_any_element()
     }
 }
@@ -695,21 +379,22 @@ impl Picker {
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
-        let tabs = tabs(cx);
-        if !tabs.contains(&self.tab) {
-            self.tab = Tab::Stickers;
-        }
-        let chosen = tabs.iter().position(|t| *t == self.tab).unwrap_or_default();
-        let labels: Vec<SharedString> = tabs.iter().map(|t| tab_label(*t)).collect();
+        let chosen = TABS.iter().position(|t| *t == self.tab).unwrap_or_default();
+        let labels: Vec<SharedString> = TABS.iter().map(|t| tab_label(*t)).collect();
         let this = cx.entity().downgrade();
         let choose = move |i: usize, window: &mut Window, cx: &mut App| {
-            let tab = tabs.get(i).copied().unwrap_or(Tab::Stickers);
+            let tab = TABS.get(i).copied().unwrap_or(Tab::Stickers);
             let _gone = this.update(cx, |this, cx| this.choose(tab, window, cx));
         };
         let body = match self.tab {
-            Tab::Stickers => self.stickers(l, cx),
-            Tab::Gifs => self.gifs_tab(l, cx),
-            Tab::Emoji => self.emoji_tab(l, cx),
+            // The tray scrolls its own grid under its search and tabs.
+            Tab::Stickers => self.tray.clone().into_any_element(),
+            Tab::Gifs => div()
+                .id("picker-body")
+                .h(px(BODY_H))
+                .overflow_y_scroll()
+                .child(self.gifs_tab(l, cx))
+                .into_any_element(),
         };
         div()
             .flex()
@@ -718,36 +403,12 @@ impl Render for Picker {
             .text_size(px(dt::font::BODY_DESKTOP))
             .child(div().px_4().child(segmented(
                 "picker-tabs",
-                "Stickers, GIFs and emoji",
+                "Stickers and GIFs",
                 &labels,
                 chosen,
                 l,
                 choose,
             )))
-            .child(
-                div()
-                    .id("picker-body")
-                    .h(px(BODY_H))
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn emoji_are_found_by_every_word() {
-        let hearts = found("red heart");
-        assert!(
-            hearts.iter().any(|e| e.as_str() == "❤️"),
-            "{:?}",
-            hearts.iter().map(|e| e.name()).collect::<Vec<_>>()
-        );
-        assert!(found("owl").iter().any(|e| e.as_str() == "🦉"));
-        assert!(found("   ").is_empty());
-        assert!(found("zzqqxx").is_empty());
+            .child(body)
     }
 }

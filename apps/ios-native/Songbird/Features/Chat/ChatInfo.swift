@@ -262,7 +262,7 @@ struct ChatShelfCard: View {
                 .accessibilityLabel("Video, \(Times.duration(UInt64(secs)))")
         case .file(let name, _, _):
             doc(.file, name, label: "File: \(name)")
-        case .text(_, let url, let title, _, _):
+        case .text(_, let url, let title, _, _, _):
             let site = URL(string: url ?? "")?.host() ?? (url ?? "")
             doc(.link, title.isEmpty ? site : title, label: "Link: \(title.isEmpty ? site : title)")
         default:
@@ -393,15 +393,23 @@ struct ChatScenePage: View {
             }
             .padding(.top, 20)
             if scenes?.isEmpty == true {
-                Footnote("No scenes installed. Add a Scene pack from a link in Stickers and packs.")
-                NavigationLink { PacksPage() } label: {
-                    SBRow("Stickers and packs", icon: .sticker, end: .chevron)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 16)
+                Footnote("No scenes yet. Make one from your photos, or add a pack from a link.")
             } else {
                 Footnote("Only your devices show the scene you choose.")
             }
+            SBGroup {
+                NavigationLink { NewScenePage(chat: chat.id) } label: {
+                    SBRow("Make a chat scene", icon: .image, subtitle: "From 1 to 10 of your photos", end: .chevron)
+                }
+                .buttonStyle(.plain)
+                if scenes?.isEmpty == true {
+                    NavigationLink { PacksPage() } label: {
+                        SBRow("Add from a link", icon: .link, end: .chevron)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 12)
         }
         .navigationTitle("Chat scene")
         .task { await load() }
@@ -436,6 +444,25 @@ struct ChatScenePage: View {
         for p in all {
             if let item = p.items.first, let data = try? await core.packItem(pack: p.id, object: item.object), let image = UIImage(data: data) {
                 thumbs[p.id] = image
+            }
+        }
+    }
+}
+
+/// A new chat scene from a chat's Chat scene page: name it, then the scene maker, which
+/// offers "Use in this chat…" once it's shared.
+struct NewScenePage: View {
+    let chat: Data
+    @State private var made: Data?
+
+    var body: some View {
+        if let made {
+            SceneDraftPage(draftId: made, chatId: chat)
+        } else {
+            NewPackForm(kinds: [.scene]) { _, title, author in
+                guard let id = await AppModel.shared.ask({ try await $0.createDraftOf(kind: .scene, title: title, author: author) }) else { return false }
+                withAnimation { made = id }
+                return false
             }
         }
     }

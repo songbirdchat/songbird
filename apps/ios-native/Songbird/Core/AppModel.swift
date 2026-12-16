@@ -58,6 +58,8 @@ final class AppModel {
     private(set) var presence: PresenceChoice = .online
     /// The contacts' presence as their apps last said.
     private(set) var contactPresence: [Data: ContactPresence] = [:]
+    /// The sticker tray: favorites, recents, added packs and packs being made (D-0328).
+    private(set) var shelf = StickerShelf(favorites: [], recent: [], packs: [], drafts: [])
 
     /// Who is typing, by chat (the account, for direct chats; the group's id), with when it
     /// started.
@@ -212,6 +214,8 @@ final class AppModel {
             read(core.contactPresences()) { m, l in
                 m.contactPresence = Dictionary(l.contacts.map { ($0.account, $0) }, uniquingKeysWith: { $1 })
             }
+            shelf = core.stickerShelf()
+            read(core.stickerShelfStates()) { $0.shelf = $1 }
             read(core.events()) { $0.handle($1) }
             watchNetwork(core)
         }

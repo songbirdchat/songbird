@@ -953,6 +953,7 @@ pub struct SongbirdCore {
     backups: backup::Streams,
     /// The plan.
     plans: plans::Streams,
+    stickers: stickers::Streams,
 }
 
 impl std::fmt::Debug for SongbirdCore {
@@ -1121,11 +1122,13 @@ impl SongbirdCore {
             views: services::Streams::new(),
             backups: backup::Streams::new(),
             plans: plans::Streams::new(),
+            stickers: stickers::Streams::new(),
             core: Mutex::new(None),
         };
         this.views.feed(&core);
         this.backups.feed(&core);
         this.plans.feed(&core);
+        this.stickers.feed(&core);
         feed(
             &core,
             core.lifecycle().changes(),

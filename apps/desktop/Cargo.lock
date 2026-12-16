@@ -1390,6 +1390,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ec7c5eb7a16992b1904d76c517d170ab353b0e0b3d5a0c81a8a0cd1037893cf"
+
+[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6788,6 +6794,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-vision"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfc194758a2d5d7540b1ad283bfb9ca318ec608991892326e95b428230b2689b"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc_exception"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7238,6 +7255,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412"
 dependencies = [
  "base64ct",
+]
+
+[[package]]
+name = "peniko"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "839c8299360d2e998bdb106dc0a6cd71dcc5f4df51df1b620361bf50e283cca6"
+dependencies = [
+ "color",
+ "kurbo",
+ "linebender_resource_handle",
+ "smallvec",
 ]
 
 [[package]]
@@ -9312,6 +9341,8 @@ dependencies = [
  "aws-lc-rs",
  "bytes",
  "flate2",
+ "image",
+ "image-webp",
  "log",
  "openmls",
  "openmls_memory_storage",
@@ -9442,14 +9473,19 @@ dependencies = [
  "futures-util",
  "gpui-kit",
  "image",
+ "kurbo",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-location",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
+ "objc2-vision",
+ "peniko",
  "qrcode",
  "raw-window-handle",
+ "resvg",
  "songbird-calls-media",
  "songbird-design-tokens",
  "songbird-device",
@@ -9459,8 +9495,10 @@ dependencies = [
  "sys-locale",
  "tokio",
  "tray-icon",
+ "velato",
  "windows 0.62.2",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -9481,6 +9519,14 @@ dependencies = [
  "windows 0.62.2",
  "zbus 5.19.0",
  "zeroize",
+]
+
+[[package]]
+name = "songbird-emoji"
+version = "0.1.0"
+dependencies = [
+ "emojis",
+ "flate2",
 ]
 
 [[package]]
@@ -9577,6 +9623,7 @@ dependencies = [
  "songbird-backup-storage",
  "songbird-client",
  "songbird-content",
+ "songbird-emoji",
  "songbird-groups",
  "songbird-keys",
  "songbird-pow",
@@ -10761,6 +10808,19 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
+
+[[package]]
+name = "velato"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15a2cb2a1b8eddf320da985e9e4831176fe14752e6a1c20ffd33a5406749b2c9"
+dependencies = [
+ "kurbo",
+ "peniko",
+ "serde",
+ "serde_json",
+ "serde_repr",
+]
 
 [[package]]
 name = "version_check"

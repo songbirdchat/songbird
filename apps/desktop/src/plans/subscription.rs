@@ -118,7 +118,11 @@ impl SubscriptionPage {
     /// The card at the top: the plan the account is on.
     fn current_card(&self, current: Plan, plan: Entitlement, l: Look, cx: &App) -> AnyElement {
         let facts = self.facts.read(cx);
+        let testing = super::testing::until(cx);
         let line = match (current, facts.paying()) {
+            _ if testing.is_some() && facts.paying().is_none() && !facts.member => {
+                "Free for testers. Thank you for trying Songbird.".to_owned()
+            }
             (Plan::Free, _) => {
                 "Everything you need to talk privately. Plus adds a few extras.".to_owned()
             }
@@ -340,44 +344,52 @@ impl Render for SubscriptionPage {
                     ),
             );
         }
-        // A plan paid for on this computer is changed in Manage subscription, not bought twice.
-        let can_buy = !paying_here && buying.is_none();
-        body = body
-            .child(section_title("Choose how you pay", l))
-            .child(div().px_4().flex().child(segmented(
-                "plans-billing",
-                "Choose how you pay",
-                &labels,
-                chosen,
-                l,
-                move |i, _, cx| {
-                    let _gone = weak.update(cx, |this, cx| {
-                        this.billing = if i == 1 {
-                            Billing::Yearly
-                        } else {
-                            Billing::Monthly
-                        };
-                        cx.notify();
-                    });
-                },
-            )))
-            .child(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .flex()
-                    .flex_wrap()
-                    .items_stretch()
-                    .gap_3()
-                    .child(self.plan_card(Plan::Plus, current, can_buy, l))
-                    .child(self.plan_card(Plan::Family, current, can_buy, l)),
+        // A plan paid for on this computer is changed in Manage subscription, not bought twice;
+        // while Plus is free for testers (D-0330), nothing is sold.
+        let testing = super::testing::until(cx);
+        let can_buy = !paying_here && buying.is_none() && testing.is_none();
+        if let Some(day) = testing {
+            body = body.child(footnote(super::testing::line(day), l));
+        } else {
+            body = body.child(section_title("Choose how you pay", l)).child(
+                div().px_4().flex().child(segmented(
+                    "plans-billing",
+                    "Choose how you pay",
+                    &labels,
+                    chosen,
+                    l,
+                    move |i, _, cx| {
+                        let _gone = weak.update(cx, |this, cx| {
+                            this.billing = if i == 1 {
+                                Billing::Yearly
+                            } else {
+                                Billing::Monthly
+                            };
+                            cx.notify();
+                        });
+                    },
+                )),
             );
+        }
+        body = body.child(
+            div()
+                .px_4()
+                .pt_3()
+                .flex()
+                .flex_wrap()
+                .items_stretch()
+                .gap_3()
+                .child(self.plan_card(Plan::Plus, current, can_buy, l))
+                .child(self.plan_card(Plan::Family, current, can_buy, l)),
+        );
         if paying_here {
             body = body.child(footnote(
                 "This device already has a subscription. Manage it below.",
                 l,
             ));
-        } else if let Some(line) = price_line(Plan::Plus) {
+        } else if testing.is_none()
+            && let Some(line) = price_line(Plan::Plus)
+        {
             body = body.child(footnote(format!("Plus is {line}."), l));
         }
         let restore = row("plans-restore", "Restore purchases")
@@ -575,7 +587,7 @@ struct PaywallSheet {
 /// person is on; "Not now" leaves them there. Nothing shows when the account has Plus.
 /// Never for security or messaging, and never on a timer.
 pub fn paywall(feature: &str, window: &mut Window, cx: &mut App) {
-    if model(cx).read(cx).plan.level == PlanLevel::Plus {
+    if model(cx).read(cx).plan.level == PlanLevel::Plus || super::testing::until(cx).is_some() {
         return;
     }
     let feature: SharedString = feature.to_owned().into();

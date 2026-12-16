@@ -70,6 +70,13 @@ echo "63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179  $here/ap
   | sha256sum -c --quiet - || { echo "apple-root-ca-g3.cer is not Apple Root CA - G3" >&2; exit 1; }
 install -m 0640 -o root -g 65532 "$here/apple-root-ca-g3.cer" "$bill_sec/apple-root-ca-g3.cer"
 [ ! -e "$bill_sec/apple-iap.p8" ] || own "$bill_sec/apple-iap.p8"
+# GIF search, once deploy.sh was given the GIPHY key (D-0082); absent, the GIF endpoints 503.
+gifs=""
+if [ -s "$sec/giphy-key" ]; then
+  own "$sec/giphy-key"
+  gifs='[api.media.gifs]
+api_key = { file = "/run/songbird/giphy-key" }'
+fi
 
 # The stack's internal CA, once; leaves (at most 90 days) re-issued every run, so a redeploy renews them.
 if [ ! -s "$base/ca/int/intermediate.key" ]; then
@@ -161,6 +168,7 @@ secret = { file = "/run/songbird/storage.hex" }
 secret = { file = "/run/songbird/media.hex" }
 [api.media.places]
 base_url = "http://photon:2322"
+$gifs
 [api.requests]
 secret = { file = "/run/songbird/requests.hex" }
 [api.reports]

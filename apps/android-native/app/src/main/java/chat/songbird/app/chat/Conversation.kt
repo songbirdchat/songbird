@@ -2,6 +2,9 @@
 
 package chat.songbird.app.chat
 
+import chat.songbird.app.core.isPackLink
+import chat.songbird.app.core.Sheet
+import chat.songbird.app.core.PackSource
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -116,7 +119,11 @@ fun ConversationScreen(chatId: ByteArray) {
     val context = LocalContext.current
     val reduce = LocalReduceMotion.current
     val group = chat?.isGroup ?: false
-    val ink = BubbleInk.of(chat?.theme ?: 0u, t)
+    // A wallpaper's wash (on the default theme) or a scene changes what's behind the messages.
+    val themed = (chat?.theme ?: 0u).toInt() != 0
+    val ink = BubbleInk.of(chat?.theme ?: 0u, t).copy(
+        plain = chat?.scene == null && ((AppModel.settings?.chatWallpaper ?: 0u).toInt() == 0 || themed),
+    )
     val conv = AppModel.conversation
     val live = if (conv.chat?.contentEquals(chatId) == true) conv.messages else emptyList()
     val all = state.messages(live)
@@ -151,6 +158,7 @@ fun ConversationScreen(chatId: ByteArray) {
      */
     fun open(url: String) {
         val u = runCatching { Uri.parse(url) }.getOrNull()
+        if (isPackLink(url)) { Nav.follow(url); return }
         if (u?.scheme == "https" && u.host == "songbird.chat") {
             if (url.startsWith("https://songbird.chat/g#")) { joining = url; return }
             if (listOf("u#", "call#", "proxy#").any { url.startsWith("https://songbird.chat/$it") }) { Nav.follow(url); return }
@@ -158,6 +166,7 @@ fun ConversationScreen(chatId: ByteArray) {
         convOpenInSystem(context, url)
     }
 
+    val actView = androidx.compose.ui.platform.LocalView.current
     /**
      * Does `action` for a message, or for every message of an album held as one (MSG-16):
      * `messages` starts with the one the row stands for.
@@ -183,8 +192,23 @@ fun ConversationScreen(chatId: ByteArray) {
             MessageAction.Info -> info = m
             MessageAction.Select -> { state.selecting = true; state.selected = messages.map { MessageItem.keyOf(it) }.toSet() }
             MessageAction.Delete -> deleting = messages
-            is MessageAction.React -> AppModel.launch { it.react(m.chat, m.author, m.id, action.emoji) }
+            // One reaction each: another changes it, the same one again takes it away (D-0331).
+            is MessageAction.React -> {
+                if (action.emoji.isEmpty()) Feel.light(actView)
+                AppModel.launch { it.react(m.chat, m.author, m.id, action.emoji) }
+            }
+            is MessageAction.ReactEmoticon -> AppModel.launch { it.reactWithEmoticon(m.chat, m.author, m.id, action.pack, action.obj) }
             MessageAction.ReactMore -> reacting = m
+            is MessageAction.FavoriteSticker -> scope.launch {
+                val info = AppModel.ask { it.messageSticker(m.author, m.id) } ?: return@launch
+                if (action.on) {
+                    if (AppModel.run { it.favoriteMessageSticker(m.author, m.id) }) toast("Added to Favorites")
+                } else if (AppModel.run { it.unfavoriteSticker(info.sticker) }) {
+                    toast("Removed from Favorites", "Undo") { AppModel.launch { it.favoriteMessageSticker(m.author, m.id) } }
+                }
+            }
+            MessageAction.ViewPack -> Nav.sheet = Sheet.Pack(PackSource.Message(Id.of(m.author), Id.of(m.id)))
+            MessageAction.AddToMyPack -> StickerUi.addTo = AddToPack.Message(m.author, m.id)
         }
     }
 
@@ -253,7 +277,7 @@ fun ConversationScreen(chatId: ByteArray) {
         LocalMessageActions provides ::act,
     ) {
         Box(Modifier.fillMaxSize().graphicsLayer { translationX = 10.dp.toPx() * sin(shake.value * PI.toFloat() * 6) }) {
-            ChatWallpaper(ink, Modifier.fillMaxSize(), themed = (chat?.theme ?: 0u).toInt() != 0, scene = chat?.scene)
+            ChatWallpaper(ink, Modifier.fillMaxSize(), themed = themed, scene = chat?.scene)
             Column(Modifier.fillMaxSize().imePadding()) {
                 Header(chatId, chat, state, verified, callable, ::call, onSearch = { state.searching = true }, onNudge = {
                     if (AppModel.prefs.getBoolean("nudge.asked", false)) sendNudge() else askNudge = true
@@ -299,7 +323,16 @@ fun ConversationScreen(chatId: ByteArray) {
             ForwardPicker(forwarding) { forwarding = emptyList(); state.selecting = false; state.selected = emptySet() }
         }
         info?.let { m -> MessageInfoSheet(m, group) { info = null } }
-        reacting?.let { m -> EmojiSheet(pick = { e -> reacting = null; act(MessageAction.React(e), listOf(m)) }, onDismiss = { reacting = null }) }
+        reacting?.let { m ->
+            val own = m.reactions.firstOrNull { it.mine }
+            val mine = own?.emoji
+            FullEmojiSheet(
+                "React", chosen = mine, chosenPicture = own?.picture,
+                pick = { e -> reacting = null; act(MessageAction.React(if (own?.picture == null && e == mine) "" else e), listOf(m)) },
+                pickEmoticon = { e, isMine -> reacting = null; act(if (isMine) MessageAction.React("") else MessageAction.ReactEmoticon(e.pack, e.obj), listOf(m)) },
+                onDismiss = { reacting = null },
+            )
+        }
         if (checkingSafety) {
             SafetyNumberSheet(chatId, chat?.displayTitle ?: AppModel.name(chatId), changed = { verified = it.verified }, onDismiss = { checkingSafety = false })
         }

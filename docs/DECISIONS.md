@@ -200,6 +200,348 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0334 — Reacting with your own emoticons
+
+- Date: 2026-12-15
+- Status: accepted (owner, 2026-12-15: "we should be able to react with custom emoticons too")
+- Decided by: owner (the feature) and agent (the format)
+- Context: emoticons (D-0331) could go in text but not in reactions. The person reacted to may
+  not have the pack, and a pack is shared only by its link (D-0328).
+- Decision:
+  - **What travels:** as an emoticon in text does, the picture travels with the reaction.
+    - `Reaction.picture` is an `AttachmentPointer`: the emoticon encrypted and uploaded like any
+      file, for the chat's devices.
+    - `picture_sha256` is the plaintext's hash, so reactions with the same emoticon group
+      together.
+    - `emoji` carries the emoticon's first shortcode, which older apps and notifications show.
+    - No pack id or key goes with it, so it never opens the pack.
+  - **Checked on arrival (content validation):** a PNG or WebP, 1 byte to 64 KiB, at most
+    512 × 512; a 32-byte hash; a shortcode-shaped `emoji`; never with `remove`. A plain emoji
+    reaction carries no hash.
+  - **Fetched once:** a reader fetches the picture the first time it shows the reaction, and
+    checks its size, dimensions and SHA-256 before keeping it by its hash (`reaction_art`,
+    schema step 17), so one picture is fetched once however many react with it. The sender
+    keeps its own copy at once.
+  - **One reaction per person, as always:** an emoji replaces an emoticon and the other way
+    round, and `remove` clears either. You can react only with emoticons installed here.
+  - **In the panel:** your installed emoticons show after Frequently used, and a reaction chip
+    draws the picture, with the shortcode until it arrives.
+  - **Who reacted, newest first:** each device keeps the order reactions arrived in (`seq`,
+    schema step 18; a changed reaction counts as new), since reactors' counters aren't
+    comparable. Messages carry everyone who reacted newest first, for the Reactions sheet's
+    "All" tab.
+- Evidence:
+  - `songbird-content` `tests/reaction_pictures.rs`: the format and 11 ways it is refused.
+  - `crates/songbird-ffi/tests/sticker_packs.rs` on the compose stack: someone without the pack
+    is refused, the emoticon is sent and arrives with its shortcode, the picture is fetched and
+    matches (then read from here), a wrong hash is refused, and an emoji replaces it.
+- Consequences: an emoticon reaction is a small upload (at most 64 KiB) per reaction.
+
+## D-0333 — One emoji list in the core, searched in 44 languages, and our own reaction panel
+
+- Date: 2026-12-15
+- Status: accepted (owner, 2026-12-15: "we need the best experience for users"; for the
+  reaction +, "Our own panel")
+- Decided by: owner (one list; our own panel over the system keyboard) and agent (data,
+  ranking, storage)
+- Context:
+  - Each app had its own emoji list: Android a copied table, the desktop the `emojis` crate, iOS
+    the system keyboard. They could drift apart, and search knew only English names.
+  - Signal shows the trade-off. Its apps build from one pinned dataset but keep a copy each, and
+    they download search words per language from Signal's server, which tells it the phone's
+    language.
+- Decision:
+  - **The emoji:** the core's `songbird-emoji` crate holds the one list: every emoji of Unicode
+    Emoji 18, in Unicode's order and groups, with skin tones, from the `emojis` crate (D-0332).
+  - **Names and search words:** from Unicode CLDR 49, built in for 44 languages
+    (`crates/emoji/data/cldr-words.pack`, 2.0 MB, made by `scripts/emoji-words.py`; Unicode
+    License v3).
+    - Search looks in the phone's language and in English, with case and accents folded.
+    - Ranking: the whole name or word first, then a word starting with the query, then one
+      holding it; at most 60 results.
+    - Nothing is fetched, so no server learns the phone's language or a search.
+    - The file is read with every bound checked.
+  - **Frequently used and skin tone:** kept in the device's encrypted store (schema step 17),
+    never synced or sent.
+    - A reaction or a sent text counts its emoji by itself (at most 8 per text). A use halves in
+      weight every 14 days, and at most 200 emoji are remembered.
+    - Settings can forget them.
+  - **The reaction panel**, the same on every app:
+    - a search field with a skin-tone button;
+    - Frequently used, then the nine groups with a group bar;
+    - a long press (right-click on the desktop) offers a toned emoji's six tones;
+    - picking reacts at once, and picking your own reaction again takes it back.
+    
+    The quick bar is the six (👍 ❤️ 😂 😮 😢 🙏), then up to 3 of the most used, then +. On the
+    phones no keyboard appears until you search. Emoji the system's font can't draw are hidden.
+- Evidence:
+  - `songbird-emoji` `catalogue` tests: every language whole; the list once and in order;
+    search in English, Romanian with and without accents, and Russian; language tags resolved;
+    tones; a damaged file refused.
+  - `songbird-app-core` `store::emoji_use` tests.
+  - `crates/songbird-ffi/tests/sticker_packs.rs` on the compose stack: a sent text and two
+    reactions counted, a stray text refused, the tone kept, the list forgotten.
+- Consequences:
+  - The apps grow by 2 MB.
+  - Android's `emoji.tsv` and the apps' own recents go away.
+  - Updating CLDR or Unicode is one script run, recorded here.
+
+## D-0332 — Animated single emoji from Google's Animated Noto Emoji, bundled whole
+
+- Date: 2026-12-15
+- Status: accepted (owner, 2026-12-15: "Yes, add them")
+- Decided by: owner (to have them) and agent (the set, the format, the players)
+- Context: WhatsApp plays some emoji when a message is that emoji alone, and so does Telegram.
+  Songbird drew it still.
+- Decision:
+  - **Which emoji animate:** a message that is exactly one emoji (spaces aside), when Google's
+    Animated Noto Emoji has it. That's 879 of the 881 the set lists; Google serves none for ©
+    and ® and three flags. Emoji 17 and 18, and every other emoji, stay still and large.
+  - **How it plays:**
+    - once when it is sent or arrives, and again on a tap, as Telegram's spec says;
+    - it rests on its first frame;
+    - Reduce Motion, Low Power or the app's animation setting show the first frame only;
+    - it never loops on its own.
+  - **No fetching:** the set is in the core (`crates/emoji/data/noto-animated.pack`, 10.6 MB): the
+    Lottie JSON as Google made it, minified, each animation compressed with raw DEFLATE (flate2,
+    already in the tree), behind a sorted index. Nothing is ever fetched at run time, so no
+    server, Google's included, learns which emoji arrived. `scripts/emoji-motion.py` rebuilds the
+    file and prints its SHA-256. It is committed because the set's source repository has already
+    gone (404 since late 2026); only the files on fonts.gstatic.com remain.
+  - **Reading the file:** the core reads it with every bound checked: magic and version, a sorted
+    index, offsets inside the file, at most 2 MiB unpacked, and the exact length.
+  - **The emoji-only count:** `songbird_emoji::only_emoji` counts a message of only emoji the same
+    way for every app (1 largest; 2 and 3 a step smaller; 4 or more at text size), with the
+    `emojis` crate (MPL-2.0, unchanged, as a library; allowed per crate in `deny.toml`, as for
+    `hpke-rs`).
+  - **Players:**
+    - iOS: Airbnb's `lottie-ios` 4.6.1 (Apache-2.0), pinned exactly in `project.yml`.
+    - Android: `com.airbnb.android:lottie-compose` 6.7.1 (Apache-2.0), pinned in
+      `app/build.gradle.kts`, with its own dependencies' checksums in
+      `gradle/verification-metadata.xml`.
+    - Desktop: Linebender's `velato` 0.13 (Apache-2.0 OR MIT, pure Rust) with its vello renderer
+      off, and its `kurbo` and `peniko` types. Velato has no GPU-free renderer, so the app
+      draws its output with `tiny-skia` (BSD-3-Clause, already in the tree under `resvg`), in
+      `apps/desktop/src/rich/lottie.rs`. Frames are drawn off the UI thread (at most 30 per
+      second and 120 in all), the last 8 emoji are kept, and nothing needs wgpu or C++.
+  - **Licence:** CC BY 4.0. Each app's Licences page credits "Animated Noto Emoji © Google,
+    CC BY 4.0", links the licence, and says the files were repackaged, unchanged.
+  - **Designs:** the animations are Google's designs, not Apple's or Samsung's, as WhatsApp shows
+    Meta's. Nothing imitates a platform's own emoji art.
+- The desktop sticker maker, built at the same time (owner, 2026-12-15, after a third-party App
+  Store sticker app; only its flow is taken):
+  - **The flow:** choose how to cut, then review with text and outline.
+  - **Text:** text layers drawn by `resvg` 0.49 (already in the tree under GPUI), so the preview
+    and the sticker match.
+  - **Smart select on macOS:** Vision's foreground instance masks through `objc2-vision` 0.3
+    (Zlib OR Apache-2.0 OR MIT, the objc2 project already in the tree).
+  - **Windows and Linux:** they have no system subject lift, so they get a magic wand (a click
+    takes similar colours around it) with freehand, square and circle. A bundled model (U²-Net-p,
+    Apache-2.0, about 4.7 MB, through `tract`) is to be evaluated before it is added.
+- Evidence: `songbird-emoji` tests: the whole set unpacks, lookup with and without U+FE0F and
+  with skin tones, damaged files refused, emoji counted.
+- Consequences: the apps grow by about 10.6 MB. The set doesn't change unless someone reruns the
+  script and records it here.
+
+## D-0331 — Chat scenes and emoticons made on the device; emoji like WhatsApp's
+
+- Date: 2026-12-15
+- Status: accepted (owner, 2026-12-15: build the makers "for both"; "choose the best UI/UX
+  possible that would make users switch")
+- Decided by: owner (the features) and agent (formats and behaviour, from WhatsApp, Telegram,
+  Slack and Discord as they are documented)
+- Context: the tray had Chat scenes and Emoticons tabs, but nothing in Songbird could make either,
+  and emoticons, even installed, were used nowhere. The owner also asked for a full emoji picker
+  on the desktop, emoticons typed as text, a + in the reaction bar, and animated single emoji.
+- Decisions:
+  - **Packs being made have a kind** (stickers, scene, emoticons; sounds go with stickers,
+    D-0329). Each kind takes only its own art and words, and publishes as any pack does.
+  - **Scenes:** 1 to 10 photos per pack. Each photo is decoded within bounds and turned upright
+    (EXIF orientation applied, then dropped; stickers gain the same). It is scaled down to at most
+    2560 × 1440, laid over white and encoded as a lossy WebP of at most 1 MiB (lower quality,
+    then smaller, until it fits). A shorter side under 320 px is refused. The chat shows the
+    cover faintly, on this account's devices only (MSG-64).
+  - **Emoticons:** 1 to 150 per pack, each 128 × 128 lossless WebP of at most 64 KiB. Each has 1
+    to 8 shortcodes, kept as `:name:` (2 to 30 of a–z, 0–9, `_ - +`), unique in its pack. Found
+    by what follows a typed `:` (names starting with it first, at most 24). An emoticon goes
+    inside a text as a picture of its own (D-0323): the other person needs no pack and learns
+    nothing about it, as a sticker travels alone (D-0328).
+  - **Typed emoticons** (`:-)`, `:)`, `;)`, `:D`, `<3`, …) become emoji on the desktop. They are
+    converted when the next space or punctuation is typed, never inside a word, a code span or a
+    link, and Backspace right after brings the text back. "Replace text with emoji" is on by
+    default and can be turned off (WhatsApp for Windows and Slack have the same switch). Phones
+    leave it to the system keyboard.
+  - **Emoji picker on the desktop, on every system:**
+    - search by name and keywords;
+    - categories, and frequently used;
+    - skin tones;
+    - full keyboard navigation (Tab: search, grid, tones, tabs; arrows in the grid; Esc).
+    
+    macOS's Character Viewer stays one click away.
+  - **Reactions:** the quick six (👍 ❤️ 😂 😮 😢 🙏), then the ones recently used, then **+**, which
+    opens the full picker with search, recents and skin tones. One reaction per person. Tapping
+    another changes it; tapping the same one takes it away.
+  - **Big emoji:** a message of only emoji is drawn large: 1 largest, 2 and 3 a step smaller each,
+    4 or more at text size.
+- Evidence: `songbird-app-core` `pack_art` (scene bounds and shrinking, transparency over white,
+  emoticon trimming, shortcodes), `stickers::each_kind_checks_its_own_words`,
+  `store::stickers::a_draft_keeps_its_kind_and_its_items_names_and_sizes`; `songbird-session`
+  `pack_making`; `crates/songbird-ffi/tests/sticker_packs.rs`
+  `scenes_and_emoticons_are_made_shared_and_used` on the compose stack (refusals by kind, a
+  scene published, added and chosen; emoticons named, renamed, refused when taken, found by
+  prefix, sent in a text and read by someone without the pack).
+- Consequences: animated single emoji follow in D-0332.
+
+## D-0330 — Free Plus for everyone while testers can't buy
+
+- Date: 2026-12-15
+- Status: accepted (owner, 2026-12-15: "let everything be available for TestFlight builds …
+  or make it possible to switch to subscription-only by pressing a button and confirming";
+  "Yes, build it")
+- Decided by: owner (the feature) and agent (the mechanism)
+- Context: there is no company yet, so Apple's Paid Apps Agreement isn't signed and no tester
+  can buy a plan (D-0321); every Plus paywall is a dead end, and Plus features go untested.
+- Options considered:
+  - granting Plus to each tester (`songbird-admin plans grant`): works today, but by hand for
+    every account, and testers still see paywalls they can't pass;
+  - a build flag that unlocks Plus in TestFlight builds: refused. Limits are enforced by the
+    server, an app can't lift them, and a flag in the app is one more thing to get wrong at
+    launch;
+  - an in-app switch: refused. Anyone's app could reach it, or it would need an operator login
+    inside the app;
+  - **a deployment-wide floor in the registry (chosen).**
+- Decision:
+  - `entfloor:v` (level, last day): every account holds at least that level through that day.
+    Each service's snapshot reads it with the entitlements, at the higher of an account's own
+    plan and the floor. It lapses by date at every reader, like every entitlement (D-0127), and
+    setting or clearing it bumps `entver`, so every service reloads within its poll.
+  - `songbird-admin plans testing on --days N | off | show`: `--confirm <ns>/<db>` and the audit
+    log, like grants. On the test server, `deploy.sh … testing-on [days] | testing-off |
+    testing`; `testing-off` explains what changes and asks for OFF to be typed.
+  - `GET /v1/entitlements` adds `testing_until`. The apps then replace buying with "Plus is free
+    while Songbird is in testing, until <date>", and give notice a week before it ends.
+  - Turning it off deletes nothing (D-0126 finding 5): accounts over Free's limits keep what they
+    have and can't add more.
+- Evidence: `songbird-entitlements` `the_testing_floor_lifts_everyone_until_its_day`;
+  `songbird-accounts` `entitlements_live::the_testing_floor_is_set_read_and_cleared_with_the_version`
+  (real SurrealDB); `songbird-api` `plans::tests::limits_follow_the_level_and_expire_by_date`
+  (limits and the answer under the floor); `songbird-session` `plans` (parsing).
+- Consequences: never on in production by accident: `testing` / `show` reports it, and it ends
+  by itself on its day. When the company and agreement exist, run `testing-off` and test buying
+  in the sandbox (D-0321).
+
+## D-0329 — Animated and sound stickers, made on the device
+
+- Date: 2026-12-15
+- Status: accepted (owner, 2026-12-15: "ok go with your calls"; "sound stickers … should fall
+  under stickers")
+- Decided by: owner (the feature, the calls below) and agent (formats, encoder, bounds)
+- Context: the owner asked for animated stickers, sound stickers and both together, made in the
+  sticker maker from a video, a Live Photo or a GIF with the background cut out, with "any option
+  they have" in the popular WhatsApp makers (WhatsApp's own maker, Sticker.ly, Animated Sticker
+  Maker). D-0328 made still stickers only.
+- Options considered and decisions:
+  - **Format.** WhatsApp's: 512 × 512 animated WebP, at most 512 KiB, 10 s, 60 frames, 15 fps;
+    frame delays clamped to 20–5000 ms (0–10 ms read as 100 ms, as browsers do). Lottie/TGS
+    (Telegram) was rejected: a vector runtime on every platform for a format the makers can't
+    produce from video. APNG was rejected: larger, and Android has no player for it.
+  - **Encoder.** In pure Rust: `image-webp` 0.2.5's lossless and lossy VP8 frames, muxed by
+    `sticker_motion` into VP8X/ANIM/ANMF (whole frames, no blending, looping). A ladder tries
+    lossless, then lossy at falling quality and every 2nd, 3rd, 4th frame until it fits.
+    libwebp was rejected (C, CVE-2023-4863 was in exactly this decoder); leaving the platforms to
+    encode was rejected for the reason D-0328 gives. **Dependencies:** `image-webp = "=0.2.5"`
+    (already in the tree under `image`, now named for its encoder) and the `image` crate's `gif`
+    feature (`gif` and `weezl`, pure Rust) to import GIFs. APNG is read by `image`'s PNG decoder.
+    The desktop adds `zip = "9.9.0"` (stored and Deflate entries only, through flate2's Rust
+    backend; already in the tree under LiveKit's build) to import `.wastickers` and zip packs,
+    read in memory within bounds and never written to disk.
+  - **Received animations** are checked before any decoder sees them (`sticker_animation`: at most
+    1024 px a side, 240 frames, 20 s); anything else is drawn as its emoji. iOS plays them with
+    ImageIO, Android 9+ with `AnimatedImageDrawable`, Android 8 from frames the core decodes,
+    the desktop with gpui after the check.
+  - **Motion presets** for a still sticker (Bounce, Wiggle, Pulse, Spin, Shake, Float, Pop,
+    Jelly): rendered by the core, frame 0 at rest, the whole loop inside the canvas.
+  - **Sound** is a second file beside the artwork: AAC in MP4 (`audio/mp4`), at most 10 s and
+    256 KiB, recorded at most 5 s. The core walks the MP4 within bounds (one sound track, AAC,
+    no fragments, at most 1024 boxes, 10 deep) and blanks its metadata in place (`udta`, `meta`,
+    `uuid`, XMP and ID3 boxes become `free`, creation times zeroed). Opus was rejected: iOS
+    can't record it in MP4.
+  - **Sound stickers are stickers** (owner). Any sticker may carry a sound; they live in sticker
+    packs. The "Sound stickers" pack kind is no longer offered in the tray (packs of that kind
+    already installed still open).
+  - **Playback** (owner): sound never autoplays. It plays once on a tap, follows silent mode,
+    plays one sound at a time and never during a call. An animation plays about 3 loops and rests
+    on frame 1; a tap replays it; Reduce Motion or Low Power shows frame 1.
+  - **Imports** (owner): a share-sheet target, `.wastickers`/zip, pasting a cut-out, batches of
+    PNG and WebP, and Telegram `.tgs`/WebM files the user brings. Packs are never fetched from
+    Telegram or Signal links. LINE and Kakao aren't supported. Frame-by-frame drawing waits for v2.
+  - **Video cut-out** runs on the phone only (iOS Vision foreground masks; Android ML Kit Subject
+    Segmentation, an exception to D-0176 for this feature: on device, model through Play
+    services, nothing sent by it). The core receives RGBA frames with alpha.
+  - **Sending.** Every sticker, from a pack or made here, now goes through the media queue (kept
+    on this device, retried, the sender's copy kept). A pack sticker sent directly once arrived
+    with no artwork on the receiving phone.
+- Evidence: `crates/songbird-ffi/tests/sticker_packs.rs` on the compose stack
+  (`animated_and_sound_stickers_travel_whole`: made from a clip, a sound checked and blanked,
+  sent alone with its emoji and sound, favorited with both, published in a pack with the sound
+  as its own object, added and sent back from the pack, art and sound whole on the receiver;
+  the pack-sticker picture on both phones); unit tests in `app-core` (`sticker_motion`: frame
+  bounds, rates, playback, the lossy fallback, GIF and WebP import, every motion at rest and in
+  bounds, corrupted animations never panic; `sticker_sound`: a real recording checked and
+  blanked, every bound, 2000 corrupted files never panic; `store::stickers`), `content` (pack
+  sound items).
+- Consequences: protocol: `StickerRef.sound = 7`, `PackItem.sound = 11`, `PackItem.duration_ms`
+  (PROTOCOL §7.4). Store schema 16 gained sound columns. Owner step: a GIPHY production key and
+  attribution before launch (the dev key goes through `deploy/dev-vps`, never the repository).
+  Open: whether Chat scenes and Emoticon packs stay (nothing in the apps can make them).
+
+## D-0328 — Stickers as easy as WhatsApp's: favorites, recents, packs made on the phone
+
+- Date: 2026-12-15
+- Status: accepted
+- Decided by: owner (the feature, the two choices below) and agent (the rest)
+- Context: the owner asked for WhatsApp-level stickers on iOS, Android and desktop ("best UI/UX
+  across all things"), on par with the most popular sticker makers (Sticker.ly, WASticker), with
+  no security weakness. Packs could be installed from a link (D-0083) but not made, kept as
+  favorites, or synced. Design: `docs/reports/STICKERS-plan.md`.
+- Options considered and decisions:
+  - **A sticker travels alone** (owner, 2026-12-15). Signal's way, each sticker carrying its pack's
+    key, lets anyone who receives one sticker open the whole pack, including stickers its owner
+    would never send that person. WhatsApp's way: a sticker is kept on its own, and a pack is
+    shared by its link. Chosen: WhatsApp's. A pack sticker goes with the all-zero pack ID and
+    key, its emoji, description and artwork (PROTOCOL §7.4). The sender's own recents and
+    favorites still know it by its pack.
+  - **No emoji menu** (owner, 2026-12-15). The picker is Stickers | GIFs; emoji come from the
+    system keyboard (desktop: the system emoji panel). The built-in "Songbird friends" pack is no
+    longer a tray tab (it is emoji drawn large); built-in stickers still show when they arrive.
+  - **Making stickers on the device.** Pictures are made into stickers by the core
+    (`sticker_art::normalize`): bounded decoding, transparent margins trimmed, 512 × 512, lossless
+    WebP. This needs a decoder and encoder: the `image` crate (PNG, JPEG, WebP features only,
+    default features off) is added for it. Writing our own codecs was rejected. Leaving the
+    platforms to encode was rejected too: each would produce different bytes and keep different
+    metadata. Subject cut-out runs on the device only (iOS Vision; Android ML Kit Subject
+    Segmentation through Play services, with manual tools where it is missing).
+  - **Limits:** 1 to 60 stickers a pack made here, 1 to 3 emoji, 256-byte descriptions, 200
+    favorites, 30 recents, 50 packs being made, 2 MiB of artwork kept per saved sticker (a
+    hostile pack's objects may reach 16 MiB).
+  - **Sync:** `p/<pack>` and `f/<pack>.<object>` records (PROTOCOL §10.2). Recents stay on each
+    device; favorites of no pack too (the record store isn't for files). Packs installed before
+    this change are written to `p/` on start.
+  - **Pack cards** fetch the manifest and cover only (two objects), so a link someone sends can't
+    make a phone download a whole pack before it is opened.
+  - **Editing a shared pack** publishes a new version (new link, key and token); the old one
+    stays for stickers already sent and can be deleted from the server with its token.
+- Evidence: `crates/songbird-ffi/tests/sticker_packs.rs` on the compose stack (making,
+  refusals, publishing, the card, the sheet, adding, favorites of every kind, sending back,
+  stickers sent with no pack ID or key, a linked desktop syncing packs and favorites,
+  republishing, deleting from the server); `tests/e2e/tests/gate_a2.rs` (no pack ID or key in a
+  sent sticker); unit tests in `app-core` (`sticker_art`, `stickers`, `store::stickers`,
+  including a store rewound past schema 16) and `session` (`sticker_shelf` records against
+  hostile values).
+- Consequences: owner steps: `apple-app-site-association` and `assetlinks.json` on songbird.chat
+  for `https://songbird.chat/pack#…` links to open the apps (the `songbird://` scheme works
+  without them). Later: `.songbirdpack` import, animated stickers made on the device, a catalog.
+
 ## D-0326 — A linked device gets the phone's history; the desktop's other open items
 
 - Date: 2026-12-11

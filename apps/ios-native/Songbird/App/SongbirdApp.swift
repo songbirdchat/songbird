@@ -39,6 +39,7 @@ struct RootView: View {
                 }
             }
             .onOpenURL { model.pendingLink = $0.absoluteString }
+            .task { SharedIn.sweep() }
             .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in model.sendUtcOffset() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in model.sendUtcOffset() }
             // The synced app icon, applied once the app is in front (iOS changes it only then),

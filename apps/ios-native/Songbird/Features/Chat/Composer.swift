@@ -13,7 +13,10 @@ struct Composer: View {
     let chatId: Data
     @State private var text = ""
     @State private var attaching = false
-    @State private var choosingEmoji = false
+    /// The Stickers and GIFs panel (D-0328); emoji come from the keyboard.
+    @State private var choosingSticker = false
+    /// The sticker maker, full screen over the chat (D-0328).
+    @State private var makingSticker = false
     @State private var typingSent = false
     @State private var typingStop: Task<Void, Never>?
     @State private var draftSave: Task<Void, Never>?
@@ -33,6 +36,11 @@ struct Composer: View {
     /// The keyboard's pictures in the text (Genmoji, stickers; D-0323), in order: each stands
     /// where the text has U+FFFC.
     @State private var pictures: [KeyboardPicture] = []
+    /// An emoticon to put in the field (D-0331).
+    @State private var insertion: EmoticonInsertion?
+    /// Emoticons matching the `:name` being typed.
+    @State private var emoticonMatches: [Emoticon] = []
+    @State private var emoticonSearch: Task<Void, Never>?
     @Environment(\.sb) private var sb
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -74,11 +82,18 @@ struct Composer: View {
             }
             if !suggestions.isEmpty, !recorder.recording {
                 MentionList(people: suggestions, pick: mention)
+            } else if !emoticonMatches.isEmpty, !recorder.recording, state.editing == nil {
+                EmoticonSuggestions(found: emoticonMatches) { e in
+                    guard let token = EmoticonTyping.token(in: text, caret: caret) else { return }
+                    emoticonMatches = []
+                    insert(EmoticonPick(pack: e.pack, object: e.object, shortcode: e.shortcode), replacing: token.range)
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
             }
             if recorder.recording {
                 RecordingBar(recorder: recorder, send: sendVoice)
             } else {
-                // One floating capsule (NSH): attach, the field, emoji, then the microphone
+                // One floating capsule (NSH): attach, the field, stickers, then the microphone
                 // that becomes Send. The messages scroll on under it.
                 HStack(alignment: .bottom, spacing: 0) {
                     Button { attaching = true } label: {
@@ -89,6 +104,7 @@ struct Composer: View {
                     ComposerField(
                         text: $text,
                         pictures: $pictures,
+                        insertion: $insertion,
                         caret: $caret,
                         cursor: $cursor,
                         focused: $focused,
@@ -100,10 +116,11 @@ struct Composer: View {
                         submit: send,
                         pasteImages: pasteHandler
                     )
-                    Button { choosingEmoji = true } label: {
-                        Glyph(.smile, size: 22).foregroundStyle(sb.mutedFg).frame(width: 44, height: 44)
+                    Button { choosingSticker = true } label: {
+                        Glyph(.sticker, size: 22).foregroundStyle(sb.mutedFg).frame(width: 44, height: 44)
                     }
-                    .accessibilityLabel("Emoji")
+                    .accessibilityLabel("Stickers and GIFs")
+                    .disabled(state.editing != nil)
                     ZStack {
                         if sendable {
                             Button(action: send) {
@@ -136,7 +153,12 @@ struct Composer: View {
             if let e = state.editing { pictures = []; text = e.copyText; focused = true }
         }
         .onChange(of: state.replyTo?.id) { _, id in if id != nil { focused = true } }
-        .onChange(of: text) { _, new in changed(new) }
+        .onChange(of: text) { _, new in
+            changed(new)
+            // UIKit can report the caret before the text it follows, so both look again.
+            lookUpEmoticons()
+        }
+        .onChange(of: caret) { _, _ in lookUpEmoticons() }
         .onDisappear {
             stopTyping()
             let draft = state.editing == nil ? KeyboardPictures.words(text, pictures) : ""
@@ -153,9 +175,25 @@ struct Composer: View {
         .onChange(of: recorder.capped) { _, capped in
             if capped, let (url, ms) = recorder.stop(send: true) { sendVoice(url, ms) }
         }
-        .sheet(isPresented: $choosingEmoji) {
-            EmojiSheet { text += $0 }
-                .presentationDetents([.height(300)])
+        .sheet(isPresented: $choosingSticker) {
+            NavigationStack {
+                StickerPicker(chatId: chatId, done: { choosingSticker = false }, standalone: true, make: {
+                    choosingSticker = false
+                    Task {
+                        // Once the panel is down, so the maker's pickers can present.
+                        try? await Task.sleep(for: .milliseconds(400))
+                        makingSticker = true
+                    }
+                }, insertEmoticon: state.editing == nil ? { pick in
+                    choosingSticker = false
+                    insert(pick, replacing: nil)
+                } : nil)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .fullScreenCover(isPresented: $makingSticker) {
+            StickerMaker(target: MakerTarget(chat: chatId, draft: nil)) { _ in makingSticker = false }
         }
         .sheet(item: $pastedPhotos) { photos in
             PastedPhotosSheet(photos: photos, caption: text.trimmingCharacters(in: .whitespacesAndNewlines)) {
@@ -212,6 +250,33 @@ struct Composer: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
+    }
+
+    /// Puts an emoticon in the field, at the caret or over the `:name` typed.
+    private func insert(_ pick: EmoticonPick, replacing: NSRange?) {
+        Task {
+            guard let a = await EmoticonTyping.attachment(pick, font: ComposerField.font) else {
+                toast("That emoticon couldn't be read.")
+                return
+            }
+            insertion = EmoticonInsertion(attachment: a, replacing: replacing)
+            focused = true
+        }
+    }
+
+    /// Looks up emoticons for the `:name` before the caret, a moment after typing.
+    private func lookUpEmoticons() {
+        emoticonSearch?.cancel()
+        guard state.editing == nil, let token = EmoticonTyping.token(in: text, caret: caret) else {
+            if !emoticonMatches.isEmpty { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { emoticonMatches = [] } }
+            return
+        }
+        emoticonSearch = Task {
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled, let found = try? await model.core?.emoticons(query: token.query) else { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { emoticonMatches = Array(found.prefix(24)) }
+        }
     }
 
     private func changed(_ new: String) {
@@ -284,7 +349,7 @@ struct Composer: View {
                 // No pictures (or the field lost track of them): the words alone.
                 let words = KeyboardPictures.words(body, pics).replacingOccurrences(of: "\u{FFFC}", with: "")
                 sent = await model.ask { try await $0.sendText(chat: id, text: words, replyAuthor: reply?.author, replyId: reply?.id) }
-            } else if body == String(KeyboardPictures.placeholder), let p = pics.first {
+            } else if body == String(KeyboardPictures.placeholder), let p = pics.first, p.bytes == nil {
                 // One picture alone goes as a sticker, as Messages sends it (D-0323).
                 guard let png = KeyboardPictures.png(p.image, side: KeyboardPictures.stickerSide, limit: KeyboardPictures.stickerLimit) else {
                     toast("That sticker couldn't be read."); return
@@ -294,6 +359,8 @@ struct Composer: View {
             } else {
                 var out: [PictureToSend] = []
                 for p in pics {
+                    // An emoticon goes as its pack has it (D-0331).
+                    if let bytes = p.bytes { out.append(PictureToSend(bytes: bytes, description: p.description)); continue }
                     guard let png = KeyboardPictures.png(p.image, side: KeyboardPictures.inlineSide, limit: KeyboardPictures.inlineLimit) else {
                         toast("A picture in the message couldn't be read."); return
                     }
@@ -479,6 +546,8 @@ struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     /// The keyboard's pictures in the text, in order (D-0323).
     @Binding var pictures: [KeyboardPicture]
+    /// An emoticon to put in the text, taken once it's in.
+    @Binding var insertion: EmoticonInsertion?
     @Binding var caret: Int
     @Binding var cursor: Int?
     @Binding var focused: Bool
@@ -533,6 +602,25 @@ struct ComposerField: UIViewRepresentable {
         let c = context.coordinator
         c.parent = self
         (v as? PastingTextView)?.pasteImages = pasteImages
+        if let ins = insertion {
+            let attributes: [NSAttributedString.Key: Any] = [.font: v.font ?? Self.font, .foregroundColor: ink]
+            let piece = NSMutableAttributedString(attachment: ins.attachment)
+            piece.addAttributes(attributes, range: NSRange(location: 0, length: piece.length))
+            let all = NSMutableAttributedString(attributedString: v.attributedText)
+            let length = all.length
+            var range = ins.replacing ?? v.selectedRange
+            range.location = min(range.location, length)
+            range.length = min(range.length, length - range.location)
+            all.replaceCharacters(in: range, with: piece)
+            v.attributedText = all
+            v.typingAttributes = attributes
+            v.selectedRange = NSRange(location: range.location + piece.length, length: 0)
+            Task { @MainActor in
+                insertion = nil
+                c.textViewDidChange(v)
+            }
+            return
+        }
         v.textColor = ink
         v.tintColor = tint
         c.placeholder?.textColor = muted
@@ -1330,50 +1418,12 @@ struct ContactPicker: View {
     }
 }
 
-/// The 48 emoji the NSH app offers (MSG-45, MSG-20): into the draft, or as a reaction.
-struct EmojiSheet: View {
-    static let emoji = [
-        "😀", "😂", "🥲", "😊", "😍", "🥰", "😘", "😉", "😎", "🤔", "😴", "😅", "😭", "😡", "😮", "🙄",
-        "👍", "👎", "👏", "🙏", "🙌", "👋", "💪", "🤝", "❤️", "🧡", "💛", "💚", "💙", "💜", "🔥", "✨",
-        "🎉", "🎂", "☕", "🍷", "🍕", "🌻", "🏡", "🚴", "⚽", "📚", "📞", "📷", "✅", "❌", "⏰", "🐦",
-    ]
-    let pick: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.sb) private var sb
-
-    var body: some View {
-        ScrollView {
-            // Every emoji, with the system's search: the emoji keyboard, its first pick taken (GAP-26).
-            EmojiField { e in
-                pick(e)
-                dismiss()
-            }
-            .frame(height: 44)
-            .padding(.horizontal, 12)
-            .background(sb.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 4) {
-                ForEach(Self.emoji, id: \.self) { e in
-                    Button {
-                        pick(e)
-                        dismiss()
-                    } label: {
-                        Text(e).font(.system(size: 30)).frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(PressDim())
-                    .accessibilityLabel(e)
-                }
-            }
-            .padding(16)
-        }
-    }
-}
-
 /// A field that opens the system's emoji keyboard (all emoji, searchable) and hands over the
 /// first emoji chosen, keeping nothing typed. Without the emoji keyboard installed, the
 /// person's own keyboard opens, and an emoji from it is taken the same way.
 struct EmojiField: UIViewRepresentable {
+    /// Raises the keyboard as soon as it shows.
+    var focus = false
     let pick: (String) -> Void
 
     func makeUIView(context: Context) -> UITextField {
@@ -1386,6 +1436,7 @@ struct EmojiField: UIViewRepresentable {
         field.returnKeyType = .done
         field.accessibilityLabel = "All emoji"
         field.accessibilityHint = "Opens the emoji keyboard"
+        if focus { Task { @MainActor in field.becomeFirstResponder() } }
         return field
     }
 

@@ -79,6 +79,7 @@ import chat.songbird.design.SBText
 import chat.songbird.design.ToastLayer
 import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
+import chat.songbird.design.hiddenWhileCovered
 import chat.songbird.design.LocalReduceMotion
 import chat.songbird.design.SBMotion
 
@@ -127,8 +128,11 @@ fun MainShell() {
             ShareText(s.text)
             Nav.sheet = null
         }
+        is Sheet.Pack -> chat.songbird.app.chat.PackSheet(s.from, onDismiss = { Nav.sheet = null })
         null -> {}
     }
+    // Add to a pack, send a pack's link, a sticker shown large, and the sticker maker (D-0328).
+    chat.songbird.app.chat.StickerLayers()
     LaunchedEffect(Nav.tab) {
         if (Nav.tab == Tab.Calls) AppModel.prefs.edit().putLong("callsSeenMs", System.currentTimeMillis()).apply()
     }
@@ -137,6 +141,37 @@ fun MainShell() {
     }
     LaunchedEffect(AppModel.pendingLink) {
         AppModel.pendingLink?.let { Nav.follow(it); AppModel.pendingLink = null }
+    }
+    val shellContext = androidx.compose.ui.platform.LocalContext.current
+    // Shared to "Make a sticker": once the app lock is open, the maker for one picture or
+    // video; several (or a pack file) become a new pack being made.
+    LaunchedEffect(AppModel.sharedForStickers, chat.songbird.app.you.Shield.locked) {
+        val uris = AppModel.sharedForStickers ?: return@LaunchedEffect
+        if (chat.songbird.app.you.Shield.locked) return@LaunchedEffect
+        AppModel.sharedForStickers = null
+        chat.songbird.app.chat.takeShared(shellContext, uris)
+    }
+    // Free Plus for testers ending (D-0330): said once, in its last 7 days, for that date.
+    val testingEnds = chat.songbird.app.plans.Testing.until
+    val testingNotice = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(testingEnds, chat.songbird.app.plans.Testing.endingSoon) {
+        if (testingEnds == null || !chat.songbird.app.plans.Testing.endingSoon) return@LaunchedEffect
+        if (AppModel.prefs.getLong("testingNoticeFor", -1L) == testingEnds.toLong()) return@LaunchedEffect
+        AppModel.prefs.edit().putLong("testingNoticeFor", testingEnds.toLong()).apply()
+        testingNotice.value = true
+    }
+    if (testingNotice.value && testingEnds != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { testingNotice.value = false },
+            modifier = Modifier.hiddenWhileCovered(chat.songbird.design.LocalCovered.current),
+            title = { Text("Free Plus for testers ends on ${chat.songbird.app.plans.PlanCatalog.date(testingEnds)}", style = sbStyle(SBText.Title, FontWeight.SemiBold)) },
+            text = { Text("Thank you for testing Songbird. Everything that keeps you safe stays free.", style = sbStyle(SBText.Preview)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { testingNotice.value = false }) {
+                    Text("OK", color = t.primary, style = sbStyle(SBText.Body, FontWeight.SemiBold))
+                }
+            },
+        )
     }
     // "Pick up" from the notification: the call moves here only once the app lock is open, so
     // whoever holds a locked phone can't pull the call onto it (D-0319).

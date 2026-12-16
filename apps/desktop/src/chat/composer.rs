@@ -123,6 +123,7 @@ impl Conversation {
                 }
             });
         }
+        self.follow_words(window, cx);
         self.follow_mention(window, cx);
         cx.notify();
     }
@@ -138,7 +139,12 @@ impl Conversation {
         }
     }
 
-    /// Puts `text` where the caret is (an emoji from the picker).
+    /// The emoji picker (D-0331), on every system; on macOS it links to the Character Viewer.
+    fn emoji_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::rich::emoji_sheet(self.chat, window, cx);
+    }
+
+    /// Puts `text` where the caret is (an emoji from the emoji sheet).
     pub(super) fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_owned();
         self.composer.update(cx, |state, cx| {
@@ -158,6 +164,11 @@ impl Conversation {
             state.focus(window, cx);
         });
         self.mention = None;
+        self.suggest = None;
+        self.converted = None;
+        if self.written(cx).is_empty() {
+            self.emoticons.clear();
+        }
     }
 
     /// Sends what is written, or saves the edit.
@@ -187,8 +198,14 @@ impl Conversation {
             }
         } else {
             let reply = self.reply.take().map(|m| name(&m));
+            let emoticons = self.with_emoticons(&written);
             self.write("", window, cx);
             self.unread = None;
+            if let Some((text, put)) = emoticons {
+                self.send_with_emoticons(text, put, reply, cx);
+                self.jump_to_latest(cx);
+                return;
+            }
             self.act(
                 None,
                 "Couldn't send the message",
@@ -648,9 +665,15 @@ impl Conversation {
                             }),
                     ),
             )
-            .child(icon_btn("composer-emoji", Icon::Smile, "Emoji").on_click(
-                move |event, window, cx| crate::rich::picker(id, event.position(), window, cx),
-            ))
+            .child(
+                icon_btn("composer-stickers", Icon::Sticker, "Stickers and GIFs").on_click(
+                    move |event, window, cx| crate::rich::picker(id, event.position(), window, cx),
+                ),
+            )
+            .child(
+                icon_btn("composer-emoji", Icon::Smile, "Emoji")
+                    .on_click(cx.listener(|this, _, window, cx| this.emoji_panel(window, cx))),
+            )
             .child(trailing);
         div()
             .flex()
@@ -666,6 +689,7 @@ impl Conversation {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
+                    .children(self.suggest_strip(l, cx))
                     .children(self.mention_list(l, cx))
                     .children(self.reply_bar(l, cx))
                     .child(field),

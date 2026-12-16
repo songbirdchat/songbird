@@ -5,7 +5,8 @@
 //! - [`Catalog`]: the limits and flags of each [`Level`], from configuration, with a version the
 //!   apps see. Validated so that a higher level never allows less than a lower one.
 //! - [`Snapshot`]: the accounts that are **not** on the default plan, with the last day they hold
-//!   their level. Only exceptions, so it stays small; everyone else is Free.
+//!   their level. Only exceptions, so it stays small; everyone else is Free, unless a testing
+//!   floor (D-0330) lifts every account to a level until a day.
 //! - [`Live`]: the snapshot every request reads lock-free (`arc-swap`), replaced whole when the
 //!   registry's `entver` row changes ([`follow`]).
 //!
@@ -383,6 +384,7 @@ pub struct Snapshot {
     version: i64,
     entries: HashMap<AccountId, Entry>,
     standings: HashMap<AccountId, (Standing, Option<u32>)>,
+    floor: Option<Entry>,
 }
 
 impl Snapshot {
@@ -409,7 +411,26 @@ impl Snapshot {
             version,
             entries,
             standings: HashMap::new(),
+            floor: None,
         }
+    }
+
+    /// With the testing floor (D-0330): every account holds at least its level through its last
+    /// day. A level this build doesn't know is left out, never promoted.
+    #[must_use]
+    pub fn with_floor(mut self, floor: Option<(u8, u32)>) -> Self {
+        self.floor = floor.and_then(|(level, last_day)| {
+            Level::from_u8(level)
+                .filter(|l| *l != Level::Free)
+                .map(|level| Entry { level, last_day })
+        });
+        self
+    }
+
+    /// The testing floor while it holds on `today`.
+    #[must_use]
+    pub fn floor(&self, today: u32) -> Option<Entry> {
+        self.floor.filter(|f| f.last_day >= today)
     }
 
     /// With standings (`(account, kind, last day or none)`); unknown kinds are left out.
@@ -453,13 +474,23 @@ impl Snapshot {
         self.entries.is_empty()
     }
 
-    /// The account's entry while held on `today`.
+    /// The account's entry while held on `today`: its own, or the testing floor's when that is
+    /// higher (or as high and later).
     #[must_use]
     pub fn entry(&self, account: &AccountId, today: u32) -> Option<Entry> {
-        self.entries
+        let own = self
+            .entries
             .get(account)
             .copied()
-            .filter(|e| e.last_day >= today)
+            .filter(|e| e.last_day >= today);
+        match (own, self.floor(today)) {
+            (Some(o), Some(f)) => Some(if (f.level, f.last_day) > (o.level, o.last_day) {
+                f
+            } else {
+                o
+            }),
+            (o, f) => o.or(f),
+        }
     }
 
     /// The account's level on `today`.
@@ -511,6 +542,12 @@ impl Live {
     pub fn standing(&self, account: &AccountId) -> Standing {
         self.current.load().standing(account, today())
     }
+
+    /// The testing floor while it holds today.
+    #[must_use]
+    pub fn floor(&self) -> Option<Entry> {
+        self.current.load().floor(today())
+    }
 }
 
 /// Reads the snapshot from the registry (the version first).
@@ -521,11 +558,14 @@ pub async fn load(registry: &Registry) -> Result<Snapshot, songbird_accounts::Re
     let version = registry.entitlements_version().await?;
     let rows = registry.entitlements(today()).await?;
     let standings = registry.standings(today()).await?;
-    Ok(Snapshot::from_rows(version, &rows).with_standings(
-        standings
-            .into_iter()
-            .filter_map(|r| Standing::parse(&r.kind).map(|s| (r.account, s, r.until))),
-    ))
+    let floor = registry.entitlement_floor().await?;
+    Ok(Snapshot::from_rows(version, &rows)
+        .with_standings(
+            standings
+                .into_iter()
+                .filter_map(|r| Standing::parse(&r.kind).map(|s| (r.account, s, r.until))),
+        )
+        .with_floor(floor.map(|f| (f.level, f.last_day))))
 }
 
 /// Keeps `live` in step with the registry: polls the version every `every` and reloads on a

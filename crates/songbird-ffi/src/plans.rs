@@ -67,6 +67,9 @@ pub struct PlanInfo {
     /// How many devices the plan lets the account link besides the main phone; 0 until the
     /// server has said (DEV-1).
     pub linked_devices: u32,
+    /// While the server's testing floor holds (D-0330), its last UTC day: Plus is free for
+    /// everyone; say so instead of offering to buy it.
+    pub testing_until: Option<u32>,
 }
 
 impl From<core::Entitlement> for PlanInfo {
@@ -83,6 +86,7 @@ impl From<core::Entitlement> for PlanInfo {
                 core::Standing::Suspended => AccountStanding::Suspended,
             },
             linked_devices: e.linked_devices,
+            testing_until: e.testing_until,
         }
     }
 }

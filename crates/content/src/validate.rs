@@ -157,7 +157,8 @@ fn data(d: &DataMessage) -> R {
             opt_ref(r.target.as_ref(), "reaction.target")?;
             check(r.remove || !r.emoji.is_empty(), "reaction.emoji")?;
             len(&r.emoji, 32, "reaction.emoji")?;
-            check(r.counter >= 1, "reaction.counter")
+            check(r.counter >= 1, "reaction.counter")?;
+            reaction_picture(r)
         }
         DataKind::Edit(e) => {
             id(&e.target_message_id, "edit.target_message_id")?;
@@ -386,6 +387,38 @@ fn quote(q: &Quote) -> R {
 ///
 /// # Errors
 /// [`Error::Invalid`].
+/// The largest emoticon a reaction carries, in bytes (D-0334).
+pub const MAX_REACTION_PICTURE: u64 = 64 * 1024;
+
+/// A reaction's emoticon (D-0334): a small PNG or WebP with its hash, named by a shortcode, never
+/// with `remove`.
+fn reaction_picture(r: &super::schema::Reaction) -> R {
+    let Some(p) = &r.picture else {
+        return check(r.picture_sha256.is_empty(), "reaction.picture_sha256");
+    };
+    check(!r.remove, "reaction.picture")?;
+    attachment(p)?;
+    check(
+        matches!(p.content_type.as_str(), "image/png" | "image/webp"),
+        "reaction.picture.content_type",
+    )?;
+    check(
+        p.size >= 1 && p.size <= MAX_REACTION_PICTURE,
+        "reaction.picture.size",
+    )?;
+    check(p.width <= 512 && p.height <= 512, "reaction.picture.size")?;
+    check(r.picture_sha256.len() == 32, "reaction.picture_sha256")?;
+    let name = r.emoji.strip_prefix(':').and_then(|n| n.strip_suffix(':'));
+    check(
+        name.is_some_and(|n| {
+            (2..=30).contains(&n.len())
+                && n.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-+".contains(&b))
+        }),
+        "reaction.emoji",
+    )
+}
+
 pub fn attachment(a: &AttachmentPointer) -> R {
     check(a.object_id.len() == KEY_LEN, "attachment.object_id")?;
     check(a.key.len() == 2 * KEY_LEN, "attachment.key")?;
@@ -454,7 +487,15 @@ fn sticker(s: &StickerRef) -> R {
     check(s.pack_key.len() == KEY_LEN, "sticker.pack_key")?;
     len(&s.emoji, 32, "sticker.emoji")?;
     len(&s.description, 256, "sticker.description")?;
-    s.data.as_ref().map_or(Ok(()), attachment)
+    s.data.as_ref().map_or(Ok(()), attachment)?;
+    if let Some(sound) = &s.sound {
+        check(
+            s.data.is_some() && sound.content_type.starts_with("audio/"),
+            "sticker.sound",
+        )?;
+        attachment(sound)?;
+    }
+    Ok(())
 }
 
 fn preview(p: &LinkPreview) -> R {

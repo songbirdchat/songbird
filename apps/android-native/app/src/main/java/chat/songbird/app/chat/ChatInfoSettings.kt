@@ -181,7 +181,7 @@ fun ChatScenePage(chatId: ByteArray, onBack: () -> Unit) {
         val all = runCatching { core.packs() }.getOrNull().orEmpty().filter { it.kind == PackKind.SCENE }
         scenes = all
         for (p in all) {
-            val item = p.items.firstOrNull() ?: continue
+            val item = p.items.firstOrNull { it.`object` == p.cover } ?: p.items.firstOrNull() ?: continue
             val bytes = runCatching { core.packItem(p.id, item.`object`) }.getOrNull() ?: continue
             withContext(Dispatchers.Default) { MediaCache.decode(bytes, 144) }?.let { thumbs[Id.of(p.id)] = it }
         }
@@ -198,7 +198,7 @@ fun ChatScenePage(chatId: ByteArray, onBack: () -> Unit) {
                     item {
                         SBRow(
                             p.title,
-                            subtitle = if (p.author.isEmpty()) "${p.items.size} artworks" else "By ${p.author}",
+                            subtitle = if (p.author.isEmpty()) countOf(PackKind.SCENE, p.items.size) else "By ${p.author}",
                             end = RowEnd.Check(chat?.scene sameAs p.id),
                             onClick = { choose(p) },
                             leading = {
@@ -212,12 +212,17 @@ fun ChatScenePage(chatId: ByteArray, onBack: () -> Unit) {
                 }
             }
             if (scenes?.isEmpty() == true) {
-                Footnote("No scenes installed. Add a Scene pack from a link in Stickers and packs.")
+                Footnote("No scenes yet. Make one from your photos, or add one from a link someone shares.")
                 SBGroup(modifier = Modifier.padding(top = 12.dp)) {
+                    // The maker (D-0331): My stickers, its "New pack" open on Chat scene.
+                    item { SBRow("Make a chat scene", icon = Icon.Image, end = RowEnd.Chevron, onClick = { StickerUi.newPack = PackKind.SCENE; openMyStickers() }) }
                     item { SBRow("Stickers and packs", icon = Icon.Sticker, end = RowEnd.Chevron, onClick = { Nav.push(Route.Settings(SettingsPage.Packs)) }) }
                 }
             } else {
                 Footnote("Only your devices show the scene you choose.")
+                SBGroup(modifier = Modifier.padding(top = 12.dp)) {
+                    item { SBRow("Make a chat scene", icon = Icon.Image, end = RowEnd.Chevron, onClick = { StickerUi.newPack = PackKind.SCENE; openMyStickers() }) }
+                }
             }
         }
     }

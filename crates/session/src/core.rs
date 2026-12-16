@@ -223,6 +223,8 @@ pub(crate) struct Shared {
     pub(crate) transfer: Mutex<crate::backup::Transfer>,
     /// The sticker pack being installed, if any: its progress and its Cancel (MSG-94).
     pub(crate) pack_install: Mutex<Option<Arc<songbird_app_core::packs::InstallProgress>>>,
+    /// Packs fetched for their sheets (D-0328).
+    pub(crate) pack_previews: crate::sticker_shelf::Previews,
     /// Bytes this device moved and hasn't kept in the store yet (`usage.rs`).
     pub(crate) traffic: Arc<crate::usage::Traffic>,
 }
@@ -287,6 +289,7 @@ impl Core {
             previews: crate::preview::Cache::default(),
             transfer: Mutex::new(crate::backup::Transfer::default()),
             pack_install: Mutex::new(None),
+            pack_previews: crate::sticker_shelf::Previews::default(),
             traffic: Arc::default(),
             views: Views::new(),
         });
