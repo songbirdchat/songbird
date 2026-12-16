@@ -142,7 +142,15 @@ goes through clears the banner.
 ## Also fixed in passing
 
 - A first launch showed the toast "There's no account on this device." on the welcome screen
-  (the app-lock check asked the core before there was an account).
+  (the app-lock check asked the core before there was an account), on iOS and on Android.
+- **A crash this work brought in, found by hand:** the iOS app died at launch once a direct
+  chat existed. BoltFFI writes a record of plain numbers as its memory, padding included, while
+  the bindings read it field by field; the new `SceneFrame` (three `u16` and a `u8`) carried a
+  padding byte, so every field of `ChatEntry` after it was read one byte off. A channel happened
+  to decode. The frame's strength is now a `u16` (no padding), and
+  `a_scene_frame_is_written_as_the_bindings_read_it` pins its bytes. The other padded records in
+  the FFI (`RestoreResult`, `LockStatus`) are only ever read last or passed by value, so they
+  decode correctly today.
 
 ## Not done
 
