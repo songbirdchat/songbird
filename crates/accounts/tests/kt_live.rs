@@ -12,8 +12,8 @@
 use std::time::Duration;
 
 use songbird_accounts::devices::ListEntry;
-use songbird_accounts::kt::KtKind;
-use songbird_accounts::{Db, KeysUpdate, NewAccount, Registry};
+use songbird_accounts::kt::{KtKind, username_commitment};
+use songbird_accounts::{Db, KeysUpdate, NewAccount, Registry, UsernameClaim};
 use songbird_jobs::{Job, Work};
 use songbird_types::{AccountId, DeviceId};
 
@@ -41,6 +41,10 @@ async fn registry() -> Option<Registry> {
             .await
             .unwrap(),
     )
+}
+
+fn claim(hash: [u8; 32]) -> UsernameClaim {
+    UsernameClaim { stored: hash, hash }
 }
 
 fn sha(b: &[u8]) -> [u8; 32] {
@@ -80,9 +84,13 @@ async fn each_change_is_reported_once_under_a_stored_salt_and_deletion_unlinks()
     assert_eq!(again[0].salt, pending[0].salt);
     r.kt_logged(&pending[0]).await.unwrap();
     assert!(r.kt_pending(100).await.unwrap().is_empty(), "nothing new");
+    // A username is published as its commitment under the account's salt, never as the hash
+    // (D-0191).
+    let salt = pending[0].salt;
+    let c = |h: [u8; 32]| username_commitment(&salt, &h);
     // A username, then a device list and the username's release: only what changed.
-    r.set_username(&n.account, &[7; 32]).await.unwrap();
-    assert_eq!(publish_all(&r).await, vec![(KtKind::Username, [7; 32])]);
+    r.set_username(&n.account, &claim([7; 32])).await.unwrap();
+    assert_eq!(publish_all(&r).await, vec![(KtKind::Username, c([7; 32]))]);
     let mut ik = [1u8; 33];
     ik[0] = 5;
     r.put_keys(
@@ -118,11 +126,11 @@ async fn each_change_is_reported_once_under_a_stored_salt_and_deletion_unlinks()
         ]
     );
     // A change made while a pass is publishing is not lost: the generation moved on.
-    r.set_username(&n.account, &[8; 32]).await.unwrap();
+    r.set_username(&n.account, &claim([8; 32])).await.unwrap();
     let racing = r.kt_pending(100).await.unwrap();
-    r.set_username(&n.account, &[6; 32]).await.unwrap();
+    r.set_username(&n.account, &claim([6; 32])).await.unwrap();
     r.kt_logged(&racing[0]).await.unwrap();
-    assert_eq!(publish_all(&r).await, vec![(KtKind::Username, [6; 32])]);
+    assert_eq!(publish_all(&r).await, vec![(KtKind::Username, c([6; 32]))]);
     // Deleting the account deletes its salt: its directory entries name no one.
     let del = Job::new(Work::DeleteAccount { account: n.account }).unwrap();
     r.begin_account_deletion(&n.account, &del).await.unwrap();

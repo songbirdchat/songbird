@@ -184,7 +184,7 @@ async fn push_registrations_live_apart_and_old_rows_move_once() {
     for (i, sealed) in [(old, b"old-a".as_slice()), (newer, b"old-b")] {
         r.db()
             .query(
-                "UPSERT push_token:[$p] SET sealed = $s, at = time::now() RETURN NONE;",
+                "UPSERT push_token:[$p] SET sealed = $s RETURN NONE;",
                 vec![
                     (
                         "p".into(),
@@ -229,7 +229,7 @@ async fn push_registrations_live_apart_and_old_rows_move_once() {
     // A legacy row deleted with its device is gone and never moved back.
     r.db()
         .query(
-            "UPSERT push_token:[$p] SET sealed = $s, at = time::now() RETURN NONE;",
+            "UPSERT push_token:[$p] SET sealed = $s RETURN NONE;",
             vec![
                 (
                     "p".into(),
@@ -525,6 +525,12 @@ fn uname() -> [u8; 32] {
     code()
 }
 
+/// A claim whose stored value is the hash itself: the registry does not care how `api` keys it
+/// (that is `api`'s `usernames` and `songbird-keys`' tests).
+fn claim(hash: [u8; 32]) -> songbird_accounts::UsernameClaim {
+    songbird_accounts::UsernameClaim { stored: hash, hash }
+}
+
 async fn registered(r: &Registry) -> NewAccount {
     let n = new_account(0);
     r.register(&n, None).await.unwrap();
@@ -537,25 +543,25 @@ async fn usernames_are_unique_held_after_release_and_swept() {
     let (a, b) = (registered(&r).await, registered(&r).await);
     let (h1, h2) = (uname(), uname());
     assert_eq!(r.lookup_username(&h1).await.unwrap(), None);
-    r.set_username(&a.account, &h1).await.unwrap();
+    r.set_username(&a.account, &claim(h1)).await.unwrap();
     // Setting it again changes nothing; another account cannot take it.
-    r.set_username(&a.account, &h1).await.unwrap();
+    r.set_username(&a.account, &claim(h1)).await.unwrap();
     assert!(matches!(
-        r.set_username(&b.account, &h1).await,
+        r.set_username(&b.account, &claim(h1)).await,
         Err(RegistryError::Taken)
     ));
     let row = r.lookup_username(&h1).await.unwrap().unwrap();
     assert_eq!((row.account, row.key), (a.account, None));
     assert_eq!(r.username_of(&a.account).await.unwrap(), Some(h1));
     // A changes to h2: h1 is held, for everyone (A included) and found by nobody.
-    r.set_username(&a.account, &h2).await.unwrap();
+    r.set_username(&a.account, &claim(h2)).await.unwrap();
     assert_eq!(r.lookup_username(&h1).await.unwrap(), None);
     assert!(matches!(
-        r.set_username(&b.account, &h1).await,
+        r.set_username(&b.account, &claim(h1)).await,
         Err(RegistryError::Taken)
     ));
     assert!(matches!(
-        r.set_username(&a.account, &h1).await,
+        r.set_username(&a.account, &claim(h1)).await,
         Err(RegistryError::Taken)
     ));
     // The held row names nobody.
@@ -585,7 +591,7 @@ async fn usernames_are_unique_held_after_release_and_swept() {
         )
         .await
         .unwrap();
-    r.set_username(&b.account, &h1).await.unwrap();
+    r.set_username(&b.account, &claim(h1)).await.unwrap();
     assert_eq!(
         r.lookup_username(&h1).await.unwrap().unwrap().account,
         b.account
@@ -622,7 +628,7 @@ async fn racing_claims_for_one_username_give_it_to_one_account() {
         .iter()
         .map(|a| {
             let (r, a) = (std::sync::Arc::clone(&r), *a);
-            tokio::spawn(async move { r.set_username(&a, &h).await.map(|()| a) })
+            tokio::spawn(async move { r.set_username(&a, &claim(h)).await.map(|()| a) })
         })
         .collect();
     let mut winners = Vec::new();
@@ -651,7 +657,7 @@ async fn keys_links_and_deletion() {
         Err(RegistryError::NoUsername)
     ));
     let h = uname();
-    r.set_username(&a.account, &h).await.unwrap();
+    r.set_username(&a.account, &claim(h)).await.unwrap();
     r.set_username_key(&a.account, Some(b"salt-and-verifier"))
         .await
         .unwrap();
@@ -676,7 +682,7 @@ async fn keys_links_and_deletion() {
         Some(&b"second"[..])
     );
     // A username change drops the link (its ciphertext names the old username).
-    r.set_username(&a.account, &uname()).await.unwrap();
+    r.set_username(&a.account, &claim(uname())).await.unwrap();
     assert_eq!(r.username_link(&[2; 16]).await.unwrap(), None);
     r.put_username_link(&a.account, &[3; 16], b"third")
         .await
@@ -1131,4 +1137,247 @@ async fn resumable_grants_record_one_upload_and_slide_to_a_deadline() {
     }
     assert!(!r.spend_part(&counted, 3).await.unwrap());
     assert!(!r.spend_part(&late, 3).await.unwrap(), "expired");
+}
+
+// ----- D-0191: times to the day, no push time, keyed usernames -----
+
+fn bytes_var(name: &str, b: &[u8]) -> (String, songbird_surreal::Value) {
+    (
+        name.into(),
+        songbird_surreal::Value::Bytes(b.to_vec().into()),
+    )
+}
+
+/// The registry's database as it was before D-0191: exact times, a push registration's time.
+/// Opening the registry over it floors the times once and drops the push time (D-0191).
+#[tokio::test]
+async fn times_are_kept_to_the_day_and_push_rows_have_none() {
+    let Some(cfg) = db_config("accounts") else {
+        return;
+    };
+    let db = Db::connect(cfg.clone()).await.unwrap();
+    db.exec(
+        "DEFINE TABLE account SCHEMAFULL;
+         DEFINE FIELD at ON account TYPE datetime;
+         DEFINE FIELD deleting ON account TYPE bool;
+         DEFINE FIELD last_seen ON account TYPE option<datetime>;
+         DEFINE TABLE device SCHEMAFULL;
+         DEFINE FIELD account ON device TYPE bytes;
+         DEFINE FIELD key ON device TYPE bytes;
+         DEFINE FIELD disabled ON device TYPE bool;
+         DEFINE FIELD at ON device TYPE datetime;
+         DEFINE TABLE push_token SCHEMAFULL;
+         DEFINE FIELD sealed ON push_token TYPE bytes;
+         DEFINE FIELD at ON push_token TYPE datetime;
+         CREATE account:[$a] SET at = d'2026-03-04T05:06:07.891Z', deleting = false,
+           last_seen = d'2026-03-05T22:23:24.5Z';
+         CREATE device:[$d] SET account = $a, key = $a, disabled = false,
+           at = d'2026-03-04T05:06:07.891Z';
+         CREATE push_token:[$p] SET sealed = $p, at = d'2026-03-06T07:08:09.1Z';",
+        vec![
+            bytes_var("a", &[1; 16]),
+            bytes_var("d", &[2; 16]),
+            bytes_var("p", &[3; 32]),
+        ],
+    )
+    .await
+    .unwrap();
+    let r = Registry::connect(db).await.unwrap();
+    let read = |sql: &'static str| {
+        let r = &r;
+        async move {
+            r.db()
+                .query1(
+                    sql,
+                    vec![
+                        bytes_var("a", &[1; 16]),
+                        bytes_var("d", &[2; 16]),
+                        bytes_var("p", &[3; 32]),
+                    ],
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let yes = songbird_surreal::Value::Bool(true);
+    assert_eq!(
+        read("RETURN account:[$a].at = d'2026-03-04T00:00:00Z';").await,
+        yes
+    );
+    assert_eq!(
+        read("RETURN account:[$a].last_seen = d'2026-03-05T00:00:00Z';").await,
+        yes
+    );
+    assert_eq!(
+        read("RETURN device:[$d].at = d'2026-03-04T00:00:00Z';").await,
+        yes
+    );
+    assert_eq!(
+        read("RETURN push_token:[$p].at = NONE AND push_token:[$p].sealed != NONE;").await,
+        yes,
+        "the push time is gone, the registration stays"
+    );
+    // Opening again changes nothing (the step is marked done) and fails nowhere.
+    let again = Registry::connect(Db::connect(cfg).await.unwrap())
+        .await
+        .unwrap();
+    let v = again
+        .db()
+        .query1(
+            "RETURN account:[$a].at = d'2026-03-04T00:00:00Z';",
+            vec![bytes_var("a", &[1; 16])],
+        )
+        .await
+        .unwrap();
+    assert_eq!(v, yes);
+}
+
+/// New rows: whatever a query sends, a day is what is kept (floored, and recent), and a push
+/// time can no longer be written at all (D-0191).
+#[tokio::test]
+async fn new_rows_keep_only_the_day() {
+    let Some(r) = registry().await else { return };
+    let yes = songbird_surreal::Value::Bool(true);
+    let n = registered(&r).await;
+    r.touch(&n.account).await.unwrap();
+    for (sql, what) in [
+        (
+            "LET $t = account:[$a].at; RETURN $t = time::floor($t, 1d) AND $t > time::now() - 2d;",
+            "account",
+        ),
+        (
+            "LET $t = account:[$a].last_seen; RETURN $t = time::floor($t, 1d) AND $t > time::now() - 2d;",
+            "last use",
+        ),
+        (
+            "LET $t = device:[$d].at; RETURN $t = time::floor($t, 1d) AND $t > time::now() - 2d;",
+            "device",
+        ),
+    ] {
+        let v = r
+            .db()
+            .query(
+                sql,
+                vec![
+                    bytes_var("a", n.account.as_bytes()),
+                    bytes_var("d", n.device.as_bytes()),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(v.last(), Some(&yes), "{what}");
+    }
+    // A push time can no longer be written at all.
+    assert!(
+        r.db()
+            .query(
+                "UPSERT push_token:[$p] SET sealed = $p, at = time::now();",
+                vec![bytes_var("p", &[4; 32])],
+            )
+            .await
+            .is_err()
+    );
+}
+
+/// The push store's database before D-0191: rows with a time lose it when the store opens.
+#[tokio::test]
+async fn push_store_rows_lose_their_time() {
+    let Some(cfg) = db_config("push") else { return };
+    let db = Db::connect(cfg).await.unwrap();
+    db.exec(
+        "DEFINE TABLE push_token SCHEMAFULL;
+         DEFINE FIELD sealed ON push_token TYPE bytes;
+         DEFINE FIELD at ON push_token TYPE datetime;
+         CREATE push_token:[$p] SET sealed = $p, at = time::now();",
+        vec![bytes_var("p", &[5; 32])],
+    )
+    .await
+    .unwrap();
+    let p = PushStore::connect(db).await.unwrap();
+    let row = p
+        .db()
+        .query1(
+            "SELECT * FROM ONLY push_token:[$p];",
+            vec![bytes_var("p", &[5; 32])],
+        )
+        .await
+        .unwrap();
+    let songbird_surreal::Value::Map(fields) = row else {
+        panic!("a row")
+    };
+    let names: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names.len(), 2, "id and sealed only: {names:?}");
+    assert!(names.contains(&"sealed") && !names.contains(&"at"));
+    p.put(&[6; 32], b"new").await.unwrap();
+    assert_eq!(
+        p.get(&[6; 32]).await.unwrap().as_deref(),
+        Some(b"new".as_slice())
+    );
+}
+
+/// Username rows from before D-0191 (the ID the client's hash) are keyed once: the row moves to
+/// its stored value, the account names it, and the directory gets the commitment.
+#[tokio::test]
+async fn rows_from_before_d0191_are_keyed_once() {
+    let Some(r) = registry().await else { return };
+    let a = registered(&r).await;
+    let (held, owned) = (uname(), uname());
+    // Written as before D-0191: no `kv`, the account naming the hash itself.
+    r.db()
+        .query(
+            "CREATE username:[$o] SET account = $a, held_until = NONE RETURN NONE;
+             UPDATE account:[$a] SET username = $o RETURN NONE;
+             CREATE username:[$h] SET account = NONE,
+               held_until = time::now() + 1d RETURN NONE;",
+            vec![
+                bytes_var("a", a.account.as_bytes()),
+                bytes_var("o", &owned),
+                bytes_var("h", &held),
+            ],
+        )
+        .await
+        .unwrap();
+    // Stand-in for `k·hash` (api's key; `songbird-keys` tests the real one).
+    let key = |h: &[u8; 32]| Some(h.map(|b| b ^ 0xA5));
+    let before = r.kt_pending(100).await.unwrap();
+    assert_eq!(r.key_usernames(key).await.unwrap(), 2);
+    let stored = key(&owned).unwrap();
+    assert_eq!(r.username_of(&a.account).await.unwrap(), Some(stored));
+    assert_eq!(
+        r.lookup_username(&stored).await.unwrap().unwrap().account,
+        a.account
+    );
+    assert_eq!(
+        r.lookup_username(&owned).await.unwrap(),
+        None,
+        "no row under the hash"
+    );
+    // The held one stays held, under its stored value: nobody can claim it.
+    let other = registered(&r).await;
+    assert!(matches!(
+        r.set_username(
+            &other.account,
+            &songbird_accounts::UsernameClaim {
+                stored: key(&held).unwrap(),
+                hash: held
+            }
+        )
+        .await,
+        Err(RegistryError::Taken)
+    ));
+    // The directory publishes the commitment, under the account's salt.
+    let pending = r.kt_pending(100).await.unwrap();
+    let mine = pending.iter().find(|p| p.account == a.account).unwrap();
+    assert!(mine.changes.contains(&(
+        songbird_accounts::kt::KtKind::Username,
+        songbird_accounts::kt::username_commitment(&mine.salt, &owned)
+    )));
+    assert!(
+        before
+            .iter()
+            .all(|p| p.account != a.account || p.generation < mine.generation)
+    );
+    // Again: nothing left to key, nothing keyed twice.
+    assert_eq!(r.key_usernames(key).await.unwrap(), 0);
+    assert_eq!(r.username_of(&a.account).await.unwrap(), Some(stored));
 }

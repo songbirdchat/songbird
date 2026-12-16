@@ -20,9 +20,10 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Open owner decisions
 
-- Less metadata than Signal (D-0191): **answered by the owner on 2026-12-16** ("approve M1, M2
-  after parity"). M1 and its threat-model changes are approved and come next; M2 waits until the
-  native apps reach parity (D-0190, M6); M3 waits for its own plan. The IP-hiding relay was
+- Less metadata than Signal (D-0191): M1 is **built and waits for the owner's gate**
+  (`MDH-M1.md`, branch `metadata-m1`): approve it with its §1 rows (the day a device was added,
+  creation and passkey days, the keyed username, the directory's commitments). M2 waits until
+  the native apps reach parity (D-0190, M6); M3 waits for its own plan. The IP-hiding relay was
   dropped.
 - Prompt 11 gate (`P11-gate.md`, D-0127 to D-0134): **approved by the owner on 2026-11-19**
   ("Approve all"), with the threat-model rows (§1, §3.27, §3.28, §4, §6). PR #70 waits for the
@@ -206,8 +207,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 ## D-0191 — Less metadata than Signal: what the Signal audit found, checked against Songbird
 
 - Date: 2026-12-16
-- Status: accepted. M1 approved by the owner on 2026-12-16 with its threat-model §1 changes; M2
-  after native-app parity; M3 to be planned; the relay dropped
+- Status: accepted. M1 approved by the owner on 2026-12-16 with its threat-model §1 changes, and
+  **built** (report `MDH-M1.md`, branch `metadata-m1`; its gate waits for the owner); M2 after
+  native-app parity; M3 to be planned; the relay dropped
 - Decided by: owner ("i think we can surpass signal too"; "Drop M3"; "approve M1, M2 after
   parity. we nned to have the best cha tproduct in the world"); design by agent
 - Context:
@@ -283,6 +285,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
        working on `sealed`;
      - store `last_seen` as the UTC day (`time::floor(time::now(), 1d)`);
      - store `account.at`, `device.at` and `passkey.at` as the UTC day; nothing needs more;
+     - **as built:** the schema enforces each day (`VALUE time::floor($value, 1d)`), and
+       `ent.at`, already floored by every query, is enforced the same way. `device.at` was never
+       in §1; the device-list row now names it, at day precision;
      - **a schema guard in CI:** a test reads every `DEFINE FIELD` in every SurrealDB schema
        and fails on any field missing from a checked-in list (`docs/server-fields.toml`). Each
        entry names its §1 row and, for times, its precision. A new field then needs a §1 row
@@ -295,6 +300,17 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
      multiplies. Rotation multiplies every row by `k'·k⁻¹`, with no client involved. A database
      or backup copy can no longer test guesses. The operator still can, one lookup at a time,
      and the threat model says so.
+     - **As built** (corrected while building M1): `k` is derived from `[api.usernames] secret`
+       (HKDF, info `username-store-key`), like the pepper, so there is no new secret. Rotation
+       is not built: rotating that secret already invalidates username keys.
+     - The plain hash had a second copy: `account.kt_v3`, the directory's last published value.
+       The directory now publishes a per-account commitment `HMAC(salt, hash)`, computed while
+       a claim is in hand, and the account keeps only that. Clients can still verify it.
+     - So the promise above holds for the username rows only. The directory's commitments are
+       salted per account, and the salt is in the database, so a copy can test a guess against
+       one account at a time, though not against all at once (Signal's table allows that).
+     - `curve25519-dalek`'s `zeroize` feature is enabled in `songbird-keys` to wipe `k` on drop.
+       It adds no crate (`zeroize` is already in the workspace).
   3. **M2: sealed by default, on its own connection** (`app-core` and the server; the native
      apps of D-0190 get it through the core):
      - 1:1 messages, receipts, typing, presence and nudges go sealed whenever the recipient's

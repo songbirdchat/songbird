@@ -183,7 +183,10 @@ async fn a_subscribed_connection_survives_its_keepalive() {
     let pings = songbird_router::valkey::PING_INTERVAL * 2 + Duration::from_secs(1);
     tokio::time::sleep(pings).await;
     assert_eq!(b.stats().reconnects.load(Ordering::Relaxed), 0);
-    assert!(!inbox.signals.take_lagged(), "a healthy connection marked sessions lagged");
+    assert!(
+        !inbox.signals.take_lagged(),
+        "a healthy connection marked sessions lagged"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
