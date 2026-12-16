@@ -29,6 +29,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   (D-0240) and group access-key hashes (D-0331), stored without a row, were **approved by the
   owner on 2026-12-16** ("Approve both rows"). Still open: whether to drop `gavatar.at`, which
   nothing reads.
+- M3's plan (D-0333, `MDH-M3-plan.md`): **approved by the owner on 2026-12-16** ("Approve the
+  plan"), all five decisions as recommended, including that the server stops validating MLS
+  commits (reversing D-0065 §1). Built after M2; M3a, the spike, starts when M2's gate passes.
 - Prompt 11 gate (`P11-gate.md`, D-0127 to D-0134): **approved by the owner on 2026-11-19**
   ("Approve all"), with the threat-model rows (§1, §3.27, §3.28, §4, §6). PR #70 waits for the
   owner to merge. Still the owner's: App Store Connect, Google Play and Mollie test accounts
@@ -215,7 +218,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Status: accepted. M1 approved by the owner on 2026-12-16 with its threat-model §1 changes, and
   **built** (report `MDH-M1.md`, branch `metadata-m1`), its gate **approved by the owner on
   2026-12-16** ("Approve the gate"); M2 after
-  native-app parity; M3 to be planned; the relay dropped
+  native-app parity; M3's plan **approved by the owner on 2026-12-16** ("Approve the plan"),
+  built after M2; the relay dropped
 - Decided by: owner ("i think we can surpass signal too"; "Drop M3"; "approve M1, M2 after
   parity. we nned to have the best cha tproduct in the world"); design by agent
 - Context:
@@ -338,6 +342,13 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
      devices. The plan weighs this against Signal-style anonymous credentials and against
      what the server must still check (commit authorization, roles, D-0065 to D-0067). Built
      only once the owner approves the plan.
+     - **Planned** (`docs/reports/MDH-M3-plan.md`, 2026-12-16): the pseudonyms alone would not
+       hide membership (KeyPackage fetches, fan-out and public external commits re-link them),
+       and zkgroup is AGPL. The plan instead encrypts handshakes, so the server keeps no
+       tree. Group logs are read by per-epoch capability, roles are checked by per-epoch role
+       keys, Welcomes go as sealed 1:1 sends, and members prune by leaf lifetime. It is built
+       after M2, whose anonymous connection it needs. **Approved by the owner on 2026-12-16**
+       ("Approve the plan"), with all five of its decisions as recommended.
   5. **M4: publish what can be handed over.** The site gets a page generated from `THREAT_MODEL.md`
      §1 (and `server-fields.toml`): every field, why it is kept, and for how long. We then
      invite an outside source review against that page.
@@ -8640,7 +8651,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 ## D-0065 — Prompt 5: the plan, and the owner's decisions it needed
 
 - Date: 2026-11-16
-- Status: accepted (owner, 2026-11-16: "Approve all")
+- Status: accepted (owner, 2026-11-16: "Approve all"); §1 (the server validates with
+  `PublicGroup`) and §2 (the roster) to be reversed by D-0333 M3, whose plan the owner approved
+  on 2026-12-16; they stand until M3d is built
 - Decided by: owner (every recommendation below), on the agent's plan `docs/reports/P05-plan.md`
 - Context:
   - Prompt 5 asks for "OpenMLS for validation", but D-0051 kept OpenMLS off the server
