@@ -20,9 +20,10 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Open owner decisions
 
-- Less metadata than Signal (D-0191): **waiting for the owner**. Two questions: approve M1's
-  threat-model changes; whether M2 comes before or after native-app parity. The IP-hiding
-  relay was dropped by the owner on 2026-12-16.
+- Less metadata than Signal (D-0191): **answered by the owner on 2026-12-16** ("approve M1, M2
+  after parity"). M1 and its threat-model changes are approved and come next; M2 waits until the
+  native apps reach parity (D-0190, M6); M3 waits for its own plan. The IP-hiding relay was
+  dropped.
 - Prompt 11 gate (`P11-gate.md`, D-0127 to D-0134): **approved by the owner on 2026-11-19**
   ("Approve all"), with the threat-model rows (§1, §3.27, §3.28, §4, §6). PR #70 waits for the
   owner to merge. Still the owner's: App Store Connect, Google Play and Mollie test accounts
@@ -205,8 +206,10 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 ## D-0191 — Less metadata than Signal: what the Signal audit found, checked against Songbird
 
 - Date: 2026-12-16
-- Status: proposed; waiting for the owner (questions below)
-- Decided by: owner ("i think we can surpass signal too"; "Write the decision"); design by agent
+- Status: accepted. M1 approved by the owner on 2026-12-16 with its threat-model §1 changes; M2
+  after native-app parity; M3 to be planned; the relay dropped
+- Decided by: owner ("i think we can surpass signal too"; "Drop M3"; "approve M1, M2 after
+  parity. we nned to have the best cha tproduct in the world"); design by agent
 - Context:
   - Nadim Kobeissi's source review of Signal's server, iOS app and libsignal ("Beyond Two
     Timestamps", IACR ePrint 2026/3262, reported by CyberInsider on 2026-12-15) found that
@@ -316,10 +319,11 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   5. **M4: publish what can be handed over.** The site gets a page generated from `THREAT_MODEL.md`
      §1 (and `server-fields.toml`): every field, why it is kept, and for how long. We then
      invite an outside source review against that page.
-- Questions for the owner:
-  1. Approve M1's changes to §1 (push rows unchanged; times to the day; the keyed username
-     hash)?
-  2. Should M2 come before the native apps reach parity (D-0190, M6), or after?
+- Owner's answers (2026-12-16):
+  1. M1's changes to §1 are approved: the push rows unchanged (and the code made to match them),
+     stored times to the day, the keyed username hash.
+  2. M2 comes after the native apps reach parity (D-0190, M6), so it is built once, in the core
+     the native apps share.
 - Consequences:
   - Each milestone has its own report and gate, as usual (`docs/reports/MDH-<gate>.md`).
   - M2 adds a second connection per device. Its battery and data cost is measured before the
