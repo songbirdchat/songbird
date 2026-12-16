@@ -20,6 +20,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Open owner decisions
 
+- Less metadata than Signal (D-0191): **waiting for the owner**. Three questions: approve M1's
+  threat-model changes; who runs the M3 relay; whether M2 comes before or after native-app
+  parity.
 - Prompt 11 gate (`P11-gate.md`, D-0127 to D-0134): **approved by the owner on 2026-11-19**
   ("Approve all"), with the threat-model rows (§1, §3.27, §3.28, §4, §6). PR #70 waits for the
   owner to merge. Still the owner's: App Store Connect, Google Play and Mollie test accounts
@@ -198,6 +201,124 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   (`docker buildx imagetools inspect rustfs/rustfs:1.0.5`).
 
 ## Decisions
+
+## D-0191 — Less metadata than Signal: what the Signal audit found, checked against Songbird
+
+- Date: 2026-12-16
+- Status: proposed; waiting for the owner (questions below)
+- Decided by: owner ("i think we can surpass signal too"; "Write the decision"); design by agent
+- Context:
+  - Nadim Kobeissi's source review of Signal's server, iOS app and libsignal ("Beyond Two
+    Timestamps", IACR ePrint 2026/3262, reported by CyberInsider on 2026-12-15) found that
+    Signal holds more metadata than its "two timestamps" claim. The findings:
+    1. account records hold far more than two timestamps;
+    2. unsalted, cheap username hashes (about 39 µs a guess on one M4 core);
+    3. registration times kept to the second by a rate limiter;
+    4. push-token update times that show iOS app launches to the millisecond;
+    5. a permanent phone-number-to-ID table;
+    6. deletion commands that default to dry runs;
+    7. sealed sends on the same iOS connection as a weekly key-transparency check that names
+       the account;
+    8. matching timestamps on linked-device sync messages, automatic delivery receipts, and
+       plaintext recipients in group and Story sends;
+    9. a WebSocket request logger, on by default, that can record IPs with account
+       identifiers.
+  - Checked against Songbird's code and `THREAT_MODEL.md` §1 on 2026-12-16 (source review, like
+    the audit; nothing measured):
+    - **Already ahead:** 5 does not apply (no phone numbers anywhere); 9 is ruled out by
+      invariant 6; paid levels (1) exist only for accounts not on Free and are deleted on their
+      last day.
+    - **Same weakness as Signal:**
+      - 2: D-0049's `hash = s·G` has no key. The threat model says so: "Anyone who guesses a
+        username can compute its hash", so a copy of the database or a backup is enough to
+        test guesses offline.
+      - 3: `account.at`, `device.at` and `passkey.at` hold creation times to the millisecond
+        for the life of the row.
+    - **Where the code and the threat model disagree** (the threat model must win):
+      - `push_token.at` (`crates/accounts/src/push_store.rs`) is set to `time::now()` at every
+        registration, and the app registers at every start. That is Signal's finding 4. §1's
+        push row lists no time, and nothing reads the field.
+      - `account.last_seen` (`Registry::touch`) is written at most once a day, at full
+        precision, so it records the first use of each day. §1 says "a day's precision".
+    - **Behind Signal:**
+      - 7 is worse here: sealed sends exist on the server (D-0054) but are off by default, and
+        `app-core` never calls `/v1/messages/sealed`. Every 1:1 send is signed by the device,
+        so the server sees sender and recipient (in memory only, never stored). Key-transparency
+        reads (`/v1/kt/*`, `crates/app-core/src/kt.rs`) go through `Net::api`, a signed request
+        that names the device.
+      - Part of 8 is worse too: the MLS roster in `grp` names every member device ("Anyone with
+        the registry can tell which devices share a group"). Signal's server sees group
+        membership only as encrypted entries (zkgroup).
+    - **Not yet checked:** that every sweep runs by default with no dry-run switch (6).
+- Options considered:
+  - Fix only what disagrees with the threat model: cheap, but leaves Songbird behind Signal on
+    7 and 8.
+  - Match Signal (sealed sender on, nothing else): we'd still have the bug the audit found, the
+    shared connection.
+  - Go past Signal: unlinkable sealed traffic on its own connection, behind a relay that hides
+    the IP address, with group rosters of pseudonyms. Chosen, in milestones, so the cheap fixes
+    land first.
+- Decision:
+  1. **M1: make the stored data match the threat model** (server only, small):
+     - drop `push_token.at` (writes and schema) in both databases; the deletion check keeps
+       working on `sealed`;
+     - store `last_seen` as the UTC day (`time::floor(time::now(), 1d)`);
+     - store `account.at`, `device.at` and `passkey.at` as the UTC day; nothing needs more;
+     - **a schema guard in CI:** a test reads every `DEFINE FIELD` in every SurrealDB schema
+       and fails on any field missing from a checked-in list (`docs/server-fields.toml`). Each
+       entry names its §1 row and, for times, its precision. A new field then needs a §1 row
+       and the owner, and the code and the threat model can't drift apart again;
+     - a test that every sweep, deletion and expiry job runs by default and has no dry-run
+       setting (finding 6).
+  2. **M1: keyed username hashes.** Store and look up `k·hash`, where `k` is a Ristretto
+     scalar from the secrets store (like the PIN pepper; never in the database or backups).
+     Clients and poksho proofs are unchanged: the server checks the proof of `hash = s·G`, then
+     multiplies. Rotation multiplies every row by `k'·k⁻¹`, with no client involved. A database
+     or backup copy can no longer test guesses. The operator still can, one lookup at a time,
+     and the threat model says so.
+  3. **M2: sealed by default, on its own connection** (`app-core` and the server; the native
+     apps of D-0190 get it through the core):
+     - 1:1 messages, receipts, typing, presence and nudges go sealed whenever the recipient's
+       access key is known. Signed sends are kept for MLS commits, message requests and the
+       first message to someone who hasn't shared a profile key;
+     - **an anonymous transport:** a separate TLS connection that never carries a signed
+       request, never resumes a session from the signed connection, shares no HTTP/2 pool,
+       and sends no cookies or device headers. It reconnects on a random schedule, not at app
+       start or at the same moments as the signed connection;
+     - key-transparency reads (`/v1/kt/keys`, `/roots`, `/audit` and lookups) move to it and run
+       at random times, never right after the app starts;
+     - receipts and linked-device sync messages are batched and sent with random delays (finding
+       8), so their times don't line up;
+     - Prompt 12's check of sealed sender, then `[api.profiles] sealed_sender = true` in every
+       environment.
+  4. **M3: hide the IP address from Songbird.** The anonymous transport goes through an
+     Oblivious HTTP relay (RFC 9458) run by an independent operator in the EU. Songbird's
+     gateway sees requests but not addresses, and the relay sees addresses but not requests.
+     Signal still sees IP addresses, so this goes further than Signal.
+  5. **M4: group rosters of pseudonyms, plan only.** Each device gets a different pseudonym
+     and mailbox capability per group. MLS leaf credentials carry the pseudonym, not the device
+     ID, and fan-out goes through capabilities, so the registry no longer links groups to
+     devices. The plan weighs this against Signal-style anonymous credentials and against
+     what the server must still check (commit authorization, roles, D-0065 to D-0067). Built
+     only once the owner approves the plan.
+  6. **M5: publish what can be handed over.** The site gets a page generated from `THREAT_MODEL.md`
+     §1 (and `server-fields.toml`): every field, why it is kept, and for how long. We then
+     invite an outside source review against that page.
+- Questions for the owner:
+  1. Approve M1's changes to §1 (push rows unchanged; times to the day; the keyed username
+     hash)?
+  2. The relay operator for M3 (it must be in the EU and independent of Songbird), or should
+     Songbird run a relay itself at another host until we find one? (That weakens the
+     separation, and the page would say so.)
+  3. Should M2 come before the native apps reach parity (D-0190, M6), or after?
+- Consequences:
+  - Each milestone has its own report and gate, as usual (`docs/reports/MDH-<gate>.md`).
+  - M2 adds a second connection per device. Its battery and data cost is measured before the
+    gate.
+  - M3 adds an outside party to the request path. If it's down, the anonymous transport falls
+    back to a direct connection only when the user's setting allows it (off by default), and
+    that fallback is a degraded mode with a runbook (invariant 8).
+  - M4 may change the group protocol (PROTOCOL §5), so it waits for its own plan.
 
 ## D-0190 — Leaving NSH: native phone apps and a GPUI desktop on one Rust core
 
