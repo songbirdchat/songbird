@@ -1,4 +1,4 @@
-//! A pack card (D-0328): a message whose text is only a pack link draws as its pack's cover,
+//! A pack card (D-0333): a message whose text is only a pack link draws as its pack's cover,
 //! title and count, with View. Only the manifest and the cover are fetched, once a session
 //! ([`songbird_session::Core::pack_card`]); the whole pack waits for its sheet. While they
 //! come, a quiet skeleton; when they can't, the message shows as the link it is.

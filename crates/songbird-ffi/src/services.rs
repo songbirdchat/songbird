@@ -268,7 +268,7 @@ pub enum MessageBody {
         link_description: String,
         /// The pictures inside it (D-0323), in order: each over its description in `text`.
         pictures: Vec<InlinePicture>,
-        /// The text is only a sticker pack's link (D-0328): draw a pack card that opens the
+        /// The text is only a sticker pack's link (D-0333): draw a pack card that opens the
         /// pack's sheet ([`SongbirdCore::preview_pack`]).
         pack_link: Option<String>,
     },
@@ -618,7 +618,7 @@ impl From<core::MessageBody> for MessageBody {
 pub struct Reactions {
     /// The emoji, or an emoticon's shortcode.
     pub emoji: String,
-    /// An emoticon's picture (32 bytes; D-0334): draw `reaction_picture` of it, the shortcode
+    /// An emoticon's picture (32 bytes; D-0339): draw `reaction_picture` of it, the shortcode
     /// until it arrives.
     pub picture: Option<Vec<u8>>,
     /// Who reacted (16 bytes each).
@@ -757,6 +757,9 @@ pub enum SecurityLineKind {
     /// The disappearing-messages timer was set (`secs` 0: off), by this account (`mine`) or by
     /// the line's `who` (MSG-7).
     TimerChanged { secs: u32, mine: bool },
+    /// The server kept refusing this account's messages here sealed, with no reason this
+    /// device could find (D-0332): they went identified. "Only send sealed" stops that.
+    SealedRefused,
 }
 
 /// A line in a chat this device keeps (its own, never sent): a security notice, a nudge or a
@@ -786,8 +789,51 @@ impl From<core::ChatNotice> for SecurityLine {
                 core::ChatNoticeKind::TimerChanged { secs, mine } => {
                     SecurityLineKind::TimerChanged { secs, mine }
                 }
+                core::ChatNoticeKind::SealedRefused => SecurityLineKind::SealedRefused,
             },
             who: n.who,
+        }
+    }
+}
+
+/// How one of this account's messages reached the server (D-0332), for Message info.
+/// Everything but `Sealed` went identified: the server saw who sent it.
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAs {
+    /// Not known: sent before this was kept, by another device, or not sent yet.
+    Unknown,
+    /// Sealed: the server wasn't told who sent it.
+    Sealed,
+    /// A message request, or to someone who hasn't shared their profile key.
+    Request,
+    /// A channel post: the server checks who posts.
+    Channel,
+    /// The server takes no sealed sends.
+    ServerOff,
+    /// The server refused it sealed.
+    Refused,
+    /// This device's own group change was in flight.
+    GroupChanging,
+    /// To this account's own devices.
+    Own,
+    /// A nudge (the server knows who nudges whom).
+    Nudge,
+}
+
+impl From<songbird_session::SentAs> for SentAs {
+    fn from(v: songbird_session::SentAs) -> Self {
+        use songbird_session::SentAs as S;
+        match v {
+            S::Unknown => Self::Unknown,
+            S::Sealed => Self::Sealed,
+            S::Request => Self::Request,
+            S::Channel => Self::Channel,
+            S::ServerOff => Self::ServerOff,
+            S::Refused => Self::Refused,
+            S::GroupChanging => Self::GroupChanging,
+            S::Own => Self::Own,
+            S::Nudge => Self::Nudge,
         }
     }
 }
@@ -1394,6 +1440,8 @@ pub struct AppSettings {
     pub status: Audience,
     pub groups_add: Audience,
     pub read_receipts: bool,
+    /// "Only send sealed" (D-0332): what can't go sealed to another account fails, saying why.
+    pub sealed_only: bool,
     pub typing_indicators: bool,
     /// The default disappearing timer for new chats (s; 0 off).
     pub default_timer_secs: u32,
@@ -1456,6 +1504,7 @@ impl From<core::Settings> for AppSettings {
             status: s.status.into(),
             groups_add: s.groups_add.into(),
             read_receipts: s.read_receipts,
+            sealed_only: s.sealed_only,
             typing_indicators: s.typing_indicators,
             default_timer_secs: s.default_timer.map_or(0, core::Disappear::secs),
             link_previews: s.link_previews,
@@ -1534,6 +1583,7 @@ impl TryFrom<AppSettings> for core::Settings {
             status: s.status.into(),
             groups_add: s.groups_add.into(),
             read_receipts: s.read_receipts,
+            sealed_only: s.sealed_only,
             typing_indicators: s.typing_indicators,
             default_timer,
             link_previews: s.link_previews,
@@ -2724,7 +2774,7 @@ impl SongbirdCore {
             .await
     }
 
-    /// Reacts with an installed emoticon (D-0334): its picture goes with the reaction, so the
+    /// Reacts with an installed emoticon (D-0339): its picture goes with the reaction, so the
     /// other side needs no pack.
     pub async fn react_with_emoticon(
         &self,
@@ -2981,6 +3031,14 @@ impl SongbirdCore {
                 played_ms: r.played_ms,
             })
             .collect())
+    }
+
+    /// How one of this account's messages reached the server (D-0332).
+    pub async fn sent_as(&self, author: Vec<u8>, id: Vec<u8>) -> Result<SentAs, CoreFailure> {
+        let (author, id) = (id16(&author, "the author")?, id16(&id, "the message")?);
+        self.on_core(move |core| async move { core.sent_as(author, id).await })
+            .await
+            .map(SentAs::from)
     }
 
     // ---------------------------------------------------------------- media

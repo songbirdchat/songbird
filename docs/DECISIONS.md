@@ -200,13 +200,13 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
-## D-0334 — Reacting with your own emoticons
+## D-0339 — Reacting with your own emoticons
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "we should be able to react with custom emoticons too")
 - Decided by: owner (the feature) and agent (the format)
-- Context: emoticons (D-0331) could go in text but not in reactions. The person reacted to may
-  not have the pack, and a pack is shared only by its link (D-0328).
+- Context: emoticons (D-0336) could go in text but not in reactions. The person reacted to may
+  not have the pack, and a pack is shared only by its link (D-0333).
 - Decision:
   - **What travels:** as an emoticon in text does, the picture travels with the reaction.
     - `Reaction.picture` is an `AttachmentPointer`: the emoticon encrypted and uploaded like any
@@ -220,14 +220,14 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     reaction carries no hash.
   - **Fetched once:** a reader fetches the picture the first time it shows the reaction, and
     checks its size, dimensions and SHA-256 before keeping it by its hash (`reaction_art`,
-    schema step 17), so one picture is fetched once however many react with it. The sender
+    schema step 19), so one picture is fetched once however many react with it. The sender
     keeps its own copy at once.
   - **One reaction per person, as always:** an emoji replaces an emoticon and the other way
     round, and `remove` clears either. You can react only with emoticons installed here.
   - **In the panel:** your installed emoticons show after Frequently used, and a reaction chip
     draws the picture, with the shortcode until it arrives.
   - **Who reacted, newest first:** each device keeps the order reactions arrived in (`seq`,
-    schema step 18; a changed reaction counts as new), since reactors' counters aren't
+    schema step 19; a changed reaction counts as new), since reactors' counters aren't
     comparable. Messages carry everyone who reacted newest first, for the Reactions sheet's
     "All" tab.
 - Evidence:
@@ -237,7 +237,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     matches (then read from here), a wrong hash is refused, and an emoji replaces it.
 - Consequences: an emoticon reaction is a small upload (at most 64 KiB) per reaction.
 
-## D-0333 — One emoji list in the core, searched in 44 languages, and our own reaction panel
+## D-0338 — One emoji list in the core, searched in 44 languages, and our own reaction panel
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "we need the best experience for users"; for the
@@ -252,7 +252,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     language.
 - Decision:
   - **The emoji:** the core's `songbird-emoji` crate holds the one list: every emoji of Unicode
-    Emoji 18, in Unicode's order and groups, with skin tones, from the `emojis` crate (D-0332).
+    Emoji 18, in Unicode's order and groups, with skin tones, from the `emojis` crate (D-0337).
   - **Names and search words:** from Unicode CLDR 49, built in for 44 languages
     (`crates/emoji/data/cldr-words.pack`, 2.0 MB, made by `scripts/emoji-words.py`; Unicode
     License v3).
@@ -261,7 +261,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
       holding it; at most 60 results.
     - Nothing is fetched, so no server learns the phone's language or a search.
     - The file is read with every bound checked.
-  - **Frequently used and skin tone:** kept in the device's encrypted store (schema step 17),
+  - **Frequently used and skin tone:** kept in the device's encrypted store (schema step 19),
     never synced or sent.
     - A reaction or a sent text counts its emoji by itself (at most 8 per text). A use halves in
       weight every 14 days, and at most 200 emoji are remembered.
@@ -286,7 +286,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   - Android's `emoji.tsv` and the apps' own recents go away.
   - Updating CLDR or Unicode is one script run, recorded here.
 
-## D-0332 — Animated single emoji from Google's Animated Noto Emoji, bundled whole
+## D-0337 — Animated single emoji from Google's Animated Noto Emoji, bundled whole
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "Yes, add them")
@@ -343,7 +343,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Consequences: the apps grow by about 10.6 MB. The set doesn't change unless someone reruns the
   script and records it here.
 
-## D-0331 — Chat scenes and emoticons made on the device; emoji like WhatsApp's
+## D-0336 — Chat scenes and emoticons made on the device; emoji like WhatsApp's
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: build the makers "for both"; "choose the best UI/UX
@@ -355,7 +355,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   on the desktop, emoticons typed as text, a + in the reaction bar, and animated single emoji.
 - Decisions:
   - **Packs being made have a kind** (stickers, scene, emoticons; sounds go with stickers,
-    D-0329). Each kind takes only its own art and words, and publishes as any pack does.
+    D-0334). Each kind takes only its own art and words, and publishes as any pack does.
   - **Scenes:** 1 to 10 photos per pack. Each photo is decoded within bounds and turned upright
     (EXIF orientation applied, then dropped; stickers gain the same). It is scaled down to at most
     2560 × 1440, laid over white and encoded as a lossy WebP of at most 1 MiB (lower quality,
@@ -365,7 +365,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     to 8 shortcodes, kept as `:name:` (2 to 30 of a–z, 0–9, `_ - +`), unique in its pack. Found
     by what follows a typed `:` (names starting with it first, at most 24). An emoticon goes
     inside a text as a picture of its own (D-0323): the other person needs no pack and learns
-    nothing about it, as a sticker travels alone (D-0328).
+    nothing about it, as a sticker travels alone (D-0333).
   - **Typed emoticons** (`:-)`, `:)`, `;)`, `:D`, `<3`, …) become emoji on the desktop. They are
     converted when the next space or punctuation is typed, never inside a word, a code span or a
     link, and Backspace right after brings the text back. "Replace text with emoji" is on by
@@ -390,9 +390,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   `scenes_and_emoticons_are_made_shared_and_used` on the compose stack (refusals by kind, a
   scene published, added and chosen; emoticons named, renamed, refused when taken, found by
   prefix, sent in a text and read by someone without the pack).
-- Consequences: animated single emoji follow in D-0332.
+- Consequences: animated single emoji follow in D-0337.
 
-## D-0330 — Free Plus for everyone while testers can't buy
+## D-0335 — Free Plus for everyone while testers can't buy
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "let everything be available for TestFlight builds …
@@ -430,7 +430,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   by itself on its day. When the company and agreement exist, run `testing-off` and test buying
   in the sandbox (D-0321).
 
-## D-0329 — Animated and sound stickers, made on the device
+## D-0334 — Animated and sound stickers, made on the device
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "ok go with your calls"; "sound stickers … should fall
@@ -439,7 +439,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Context: the owner asked for animated stickers, sound stickers and both together, made in the
   sticker maker from a video, a Live Photo or a GIF with the background cut out, with "any option
   they have" in the popular WhatsApp makers (WhatsApp's own maker, Sticker.ly, Animated Sticker
-  Maker). D-0328 made still stickers only.
+  Maker). D-0333 made still stickers only.
 - Options considered and decisions:
   - **Format.** WhatsApp's: 512 × 512 animated WebP, at most 512 KiB, 10 s, 60 frames, 15 fps;
     frame delays clamped to 20–5000 ms (0–10 ms read as 100 ms, as browsers do). Lottie/TGS
@@ -449,7 +449,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     `sticker_motion` into VP8X/ANIM/ANMF (whole frames, no blending, looping). A ladder tries
     lossless, then lossy at falling quality and every 2nd, 3rd, 4th frame until it fits.
     libwebp was rejected (C, CVE-2023-4863 was in exactly this decoder); leaving the platforms to
-    encode was rejected for the reason D-0328 gives. **Dependencies:** `image-webp = "=0.2.5"`
+    encode was rejected for the reason D-0333 gives. **Dependencies:** `image-webp = "=0.2.5"`
     (already in the tree under `image`, now named for its encoder) and the `image` crate's `gif`
     feature (`gif` and `weezl`, pure Rust) to import GIFs. APNG is read by `image`'s PNG decoder.
     The desktop adds `zip = "9.9.0"` (stored and Deflate entries only, through flate2's Rust
@@ -495,7 +495,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   attribution before launch (the dev key goes through `deploy/dev-vps`, never the repository).
   Open: whether Chat scenes and Emoticon packs stay (nothing in the apps can make them).
 
-## D-0328 — Stickers as easy as WhatsApp's: favorites, recents, packs made on the phone
+## D-0333 — Stickers as easy as WhatsApp's: favorites, recents, packs made on the phone
 
 - Date: 2026-12-15
 - Status: accepted
@@ -541,6 +541,353 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Consequences: owner steps: `apple-app-site-association` and `assetlinks.json` on songbird.chat
   for `https://songbird.chat/pack#…` links to open the apps (the `songbird://` scheme works
   without them). Later: `.songbirdpack` import, animated stickers made on the device, a catalog.
+## D-0332 — Sealed sends: a short-lived connection, sealed typing, and a sender who can see and insist
+
+- Date: 2026-12-14
+- Status: built by the agent at the owner's request ("do it as if you were a top Proton
+  engineer", 2026-12-14), after comparing Signal, WhatsApp and Threema. Nudges stay identified
+  pending the owner (see 5). The per-group typing budget is a third new "server may see" record,
+  awaiting the owner with the two of D-0331.
+- Decided by: agent
+- Context:
+  - D-0330 put every sealed send on a new connection: two extra round trips (TCP, TLS) per
+    message, before the sent tick.
+  - The app falls back to an identified send on any refusal and never says so (accepted residual,
+    D-0330): a server that refuses on purpose turns sealed sender off unseen.
+  - Typing indicators (1:1 and group) and nudges still go over the device's signed WebSocket.
+    Typing tells the server who is writing to whom, and in a group it names the sender of the
+    sealed message that follows a second later.
+  - Signal: sealed sends on one unauthenticated WebSocket for the whole session; silent fallback;
+    typing sent sealed. WhatsApp and Threema don't hide senders at all.
+- Decision:
+  1. **A burst connection** (`crates/session/src/http.rs`, `Request::burst`): sealed message
+     sends reuse one unlinked connection while they keep coming. It is closed after 8 s without a
+     send (below the api's 10 s header timeout), at 60 s of age, on a network change, and when
+     the app goes to the background; TLS resumption stays off; only one is kept; nothing else
+     ever uses it, not even presence (periodic batches would keep it alive and tie presence to
+     messages). Through the proxy every send still gets its own connection.
+     Sends of one burst are tied to each other on that connection; they already were, by address
+     and time, except behind the proxy or Tor, where nothing is reused. Signal ties a whole
+     session's sealed sends together.
+  2. **Typing goes sealed.** 1:1: in the presence batch (`PUT /v1/ephemeral/sealed`) under the
+     contact's access key. Groups: the same endpoint, body version 2, naming the group and its
+     epoch under the group access key (D-0331); the server checks them as for a sealed group
+     message, keeps only roster devices and answers 204 whatever happened (D-0108). A chat with
+     no key, a channel, or a group with a change in flight types identified, unless sealed-only.
+  3. **Every message records how it went**: sealed, or identified and why (a message request, a
+     channel, sealed sender off on the server, refused by the server, a group change in flight).
+     Message info shows it.
+  4. **Refusals the server can't explain are counted.** 1:1: a refused sealed send is followed by
+     a profile fetch only when the message goes identified anyway (it reveals nothing more then);
+     if the contact's current profile opens with the key the access key came from, the server
+     contradicted itself. Groups: if `/v1/groups/access` shows the group at this device's epoch
+     with this device's hash, likewise. Three such refusals in a chat within a day put a notice in
+     that chat, at most once a week: the server refused sealed delivery, so it could see the
+     messages came from this account.
+  5. **"Only send sealed"**, a synced setting, off by default. On: nothing that would name this
+     account to a recipient is sent identified. A refused message fails with its reason (tap to
+     retry); a message request, a channel post or a nudge can't be sent and the app says why;
+     typing without a key isn't sent; 1:1 refusals are not followed by a profile fetch. Sends to
+     this account's own devices are unaffected (the server knows them). Signal has no such mode.
+     Nudges stay identified otherwise: sealing them replaces the per-pair abuse budget (D-0108)
+     with a per-recipient one, the owner's decision.
+  6. **A server error is not a refusal**: a 5xx or an unreadable answer leaves the message in the
+     outbox to go sealed again; only 401 (refused) and 404 or another 4xx (off) send it
+     identified. In strict mode neither refusal check runs (each is a signed request whose
+     timing names the sender), so a group's wrong hash heals only at the next commit of any
+     member, and a group message waits while this device's own commit is in flight.
+- Found while building it: a send the server refused never showed as failed. The store only
+  let a status move forward and Failed sorts below Sending, so `advance(Failed)` did nothing and
+  such messages stayed "Sending" for good. Sending may now become Failed; the store test checks
+  it for real.
+- Consequences:
+  - PROTOCOL §4.8 and §10.5 (the version 2 batch), THREAT_MODEL §3.14 and §6.
+  - Store schema 17: `messages.sent_as`, `sealed_refusals`.
+  - The P12 ProVerif model covers typing.
+
+## D-0331 — Group members write sealed: a group access key per MLS epoch
+
+- Date: 2026-12-14
+- Status: built and tested by the agent at the owner's request ("ok do that for groups too",
+  2026-12-14; "I don't want to fall behind Signal in security and speed"). Switching it on in
+  the test environment rides on `[api.profiles] sealed_sender` (D-0330). Prompt 12's ProVerif
+  model of sender anonymity is still owed and now covers groups too.
+- Decided by: agent, under the owner's bar (no worse than Signal)
+- Context:
+  - After D-0330 every group message, call signal and title still went over the device's signed
+    connection: the server saw which member wrote to which group, and when.
+  - The send path authorized a group message by its device's place in the roster (D-0067), the
+    one thing a sealed send hides.
+  - The server already knows each group's roster (it orders commits, D-0066); it cannot read
+    any MLS secret.
+- Options considered:
+  - **Signal's group send endorsements** (zkgroup): the server issues each member a credential
+    per recipient, renewed about daily; a send proves possession of a combined endorsement for
+    its recipients in zero knowledge. Built for a server that does not know group membership.
+    Rejected for ours: it costs a zero-knowledge verification per send (hundreds of
+    microseconds of curve arithmetic) and new cryptography, and a removed member keeps sending
+    until the credential expires (up to a day).
+  - **Anonymous tokens** (`crates/tokens`, RFC 9497 POPRF): a batch per member per group,
+    one spent per send, nullifiers stored. Keeps a per-member rate limit, but adds issuance,
+    a nullifier write per send and the same removal window as tokens left unspent.
+  - **A key per MLS epoch.** Chosen.
+- Decision:
+  1. **The key.** Every member derives the group access key, 16 bytes, from MLS's exporter
+     (`songbird group access v1`, the group ID as context) at the group's epoch. Only that
+     epoch's members can; a removed member never gets the next one.
+  2. **The server keeps its SHA-256, per epoch** (`grp.access`). The member that makes an
+     epoch sends it: `POST /v1/groups`, `/commit` and `/join` take body version 2, ending with
+     the hash, written in the commit's own transaction. A commit without one (version 1, older
+     apps) leaves the new epoch without a key; the previous epoch's never carries over.
+  3. **A sealed group send** is `PUT /v1/messages/sealed` with the group's flag, the shared MLS
+     body, and the key in `unidentified-access-key`, on an unlinked connection (D-0330). The api
+     refuses it with one answer (401) unless the message's epoch is the group's and the key's
+     hash matches in constant time; then a budget per group, besides the per-range one. The send
+     path requires the epoch again (it may have moved since) and refuses channels (their rate
+     class needs the poster), then fans out to every member device.
+  4. **Roles stay with the recipients.** A key proves membership, not a role. In a group where
+     only admins send, recipients already drop a member's message (D-0070), as Signal's apps do,
+     so those sends go sealed too. Channels stay identified.
+  5. **The sender's own device gets the message too**: the server cannot tell which device sent
+     it, and leaving it out would name it. OpenMLS hands it back as its own message, dropped.
+     One extra envelope per send.
+  6. **Fallback**: no key at that epoch, a stale epoch, a channel, sealed sender off, or any
+     refusal sends it identified with the same idempotency key (nothing was stored).
+  7. **Self-healing.** A member whose sealed send was refused asks `POST /v1/groups/access`
+     (members only) for the epoch and stored hash, once per epoch. At its own epoch, a missing
+     or different hash is replaced by an empty commit carrying the right one. This also gives
+     groups made before this decision their first key.
+- Against Signal:
+  - Ahead: a removed member is cut off at the removal's epoch, not after a day; the check is
+    one SHA-256 and a comparison; one ciphertext per group send, not one per recipient.
+  - Even: the server learns "a member of this group wrote", not which; no per-sender limit on
+    sealed sends; admin-only groups seal, recipients enforce the role.
+  - Different: a member can store a wrong hash, which Signal's server-issued credentials rule
+    out. Its effect is one epoch of identified sends until the next refused member commits the
+    right one; the committer is named to every member by MLS and can be removed.
+  - Channels stay identified (Signal has none).
+- Evidence (macOS, `rustc 1.99.1`, compose stack):
+  - `crates/send`: `sealed_group_messages_need_the_current_epoch_and_reach_every_member`
+    (every member, the sender's device too; the previous epoch refused; admin-only accepted;
+    a channel refused; nothing refused stored).
+  - `services/api`: the report verdict for a sealed group stamp (unattested, group).
+  - `tests/e2e` A2: `group_members_write_sealed_and_a_wrong_key_hash_heals` (sealed both ways
+    with the right authors; no copy of one's own message; a poisoned hash refused, the message
+    sent identified, an empty commit with the right hash, sealed again); the whole gate (33),
+    `gate_p05` (14) and `send_api` (9) pass, three runs in a row.
+- Consequences:
+  - THREAT_MODEL §3.14 and §6, PROTOCOL §4.8, §6.2, §6.3, §6.5 and §6.8.
+  - The P12 ProVerif model covers both sealed lanes.
+
+## D-0330 — Contacts write sealed: chat messages, receipts and call signals, on unlinked connections
+
+- Date: 2026-12-14
+- Status: built and tested by the agent at the owner's request ("Yes, start it", 2026-12-14).
+  Switching it on in the test environment and in production waits for the owner. Prompt 12's
+  ProVerif model of sender anonymity (P12-plan M2) is still owed.
+- Decided by: agent
+- Context:
+  - D-0054 built sealed sends on the server and kept them off until verified. Nothing in the
+    apps used them for messages: every 1:1 message, receipt and call signal went over the
+    device's signed delivery connection, so the server saw who wrote to whom.
+  - Presence, the one thing sent sealed (D-0104), went on the core's kept HTTP connections,
+    the same ones as the device's signed requests. rustls also resumes TLS sessions by default,
+    so even a new connection carried a ticket from an old one. Either one ties a "sealed" batch
+    to its device. `unlinked_requests_share_no_connection_and_resume_no_session` shows the
+    resumption happening on an ordinary connection.
+  - The apps never used the sender certificate. Envelopes already carry the sender inside the
+    sealed layer, and the recipient checks that claim against the sender's signed device list
+    (key transparency, D-0168) and the session, which refuses any other identity.
+- Options considered:
+  - Signal's design: a certificate from the server inside each envelope. Not needed: the signed
+    device list already proves the sender without any key held by the server.
+  - A sealed lane on the delivery WebSocket. Rejected: that connection is authenticated by the
+    device, which is exactly what must not be seen.
+  - **HTTP sends on unlinked connections.** Chosen.
+- Decision:
+  1. **Unlinked requests** (`crates/session/src/http.rs`, `Request::unlinked`): each one uses a
+     new connection that is never kept or reused, with TLS resumption off. Through the proxy,
+     both the outer and the inner TLS session have it off. Sealed sends and presence use them.
+  2. **app-core sends sealed** when writing to another account whose profile key it holds:
+     messages, receipts and other silent notes, and 1:1 call signals (`Messenger::submit`).
+     They go identified to this account's own devices, as message requests (identified by
+     design, D-0062) and in groups (MLS, §6.5).
+  3. **Falling back.** A 401 (stale access key), a 404 (sealed sender off), any other refusal
+     or an unreadable answer sends the message identified, with the same idempotency key. A 429
+     keeps it in the outbox and never falls back. A network failure keeps it in the outbox, and
+     the retry tries sealed again (a stored send is answered from its idempotency record).
+  4. **The certificate key is optional** with `sealed_sender` on. Without it,
+     `GET /v1/certificate` answers 404.
+  5. **Sealed sender needs the api's franking key.** Sealed sends are stored by the api's send
+     path, and every visible message is franked, so without `[api.send] franking_key` (the
+     delivery nodes' key) each one was refused as unavailable. `two_cores` found this. The api
+     now refuses to start with `sealed_sender` on and no franking key, in every environment.
+     Staging and production already required it.
+- Evidence:
+  - `contacts_write_sealed_and_a_stale_key_falls_back` (A2 gate, against the real api,
+    delivery, SurrealDB and Valkey): a request goes identified. A reply and the next message go
+    sealed, with the server's `sealed` counter showing it, and arrive attributed to their real
+    senders. A stale key gets a 401 and the message arrives identified, once.
+  - The other 31 A2 tests now run with sealed sender on and pass.
+  - `a_sealed_answer_falls_back_only_when_the_server_takes_none`;
+    `unlinked_requests_share_no_connection_and_resume_no_session`.
+  - `send_api` (the D-0054 server tests) and the app-core, session and api suites pass.
+    Clippy is clean with `-D warnings`.
+  - `songbird-ffi`'s `two_cores` runs the real api, delivery and billing binaries with sealed
+    sender on and asserts the api's `api_sealed_sends` counter (libwebrtc fetched with
+    `scripts/fetch-libwebrtc.sh`). Its first run found item 5.
+- Consequences:
+  - The server no longer learns who writes to a contact. Each sealed send costs a TCP and TLS
+    handshake.
+  - **Three residual risks, accepted by the owner on 2026-12-14** ("lets keep them if even
+    they didnt solve this", after comparing with Signal and Threema, which leave them open):
+    1. The server still sees the IP address and time of every send, so timing next to the
+       device's own connection can link the two (THREAT_MODEL §6). Possible later: an
+       Oblivious HTTP relay run by someone else; delayed or batched receipts.
+    2. The server can force identified sends by refusing sealed ones (a downgrade), as
+       Signal's can. Possible later: never fall back once a contact has received sealed sends.
+    3. The per-range limit (3,600 an hour, a burst of 200, per /24 or /48) can hold back
+       messages from many people behind one carrier NAT. Possible later: blind tokens
+       (`crates/tokens`) to limit per account without naming it. Watch the throttle counts
+       once it's on.
+  - Deploying needs `[api.profiles] sealed_sender = true` (with `secret`). `deploy/dev-vps`
+    writes no `[api.profiles]` today.
+
+## D-0329 — Maps load the way MapLibre does, and stay on the device, encrypted
+
+- Date: 2026-12-12
+- Status: accepted by the agent (the owner asked for the open map optimizations, and for what
+  Signal and WhatsApp do)
+- Decided by: agent
+- Context: after D-0318 and D-0325, maps had five gaps. An area stayed blank until its tile
+  came. Past 512 tiles everything not on its way was dropped at once. Every launch fetched again.
+  iOS and Android asked the core for line widths on every frame. Tiles were asked for in row
+  order. For comparison:
+  - Signal sends a picture of the map, made on the sender's phone with Google Maps (Android) or
+    MapKit (iOS), plus a Google Maps link. Google or Apple sees the sender's picking session,
+    and there is no live location.
+  - WhatsApp shares live location end to end. Its map and places come from providers it
+    doesn't name ("Location Data Providers").
+  - Threema hosts its own MapLibre tiles and places. Telegram renders previews on its server.
+  - MapLibre (Native and GL JS) is the reference for loading tiles: it draws a tile's loaded
+    children or ancestors while the tile comes, keeps an LRU cache sized to the view across five
+    zooms, keeps a 50 MB SQLite disk cache evicted by last use, and loads the centre first.
+- Options considered:
+  - **Keeping tiles on disk:** none (every launch asks the server again, which tells it again
+    where the person looks); plain files in the cache directory (which tiles are there says
+    where the person looked, readable from a device backup or by anyone who opens the files);
+    a table in the account's `SQLCipher` store (chosen: encrypted with everything else, gone
+    with the account).
+  - **What shows while a tile comes:** nothing (the blank square); a lower-zoom tile scaled up,
+    or the tile's four children when zooming out (chosen, as MapLibre).
+- Decision:
+  1. **On the device** (`app-core` store schema 16, `map_tiles`): each fetched tile as the server
+     sent it (gzip, or nothing for open sea), with when it was fetched and last used. At most
+     48 MiB; past that, the least recently used go first, down to 36 MiB. A tile fetched more
+     than 30 days ago is fetched again, so a rebuilt archive reaches the device. The core reads a
+     2×2 block from the store first and asks the server only for what's missing. A damaged
+     answer is not kept. The server is asked less often, so it learns less (D-0318's blocks).
+  2. **In the apps** (iOS, Android, desktop alike): up to 256 decoded tiles (384 on the
+     desktop), least recently drawn dropped first. A tile still on its way is drawn from its four
+     children when all are here, else from the nearest ancestor up to five zooms up, scaled and
+     clipped to the missing square. Stand-ins have no place names, so names never double. The
+     centre's tiles are asked for first. Line widths are asked once per zoom, not per frame.
+  3. On the desktop an ended live location keeps the person's avatar, faded, as the phones do.
+- Not done: cancelling a tile that leaves the view before it comes (MapLibre does). Tiles are
+  small and come as blocks, so it waits until it shows up in use.
+
+## D-0328 — Android testers through Firebase App Distribution; FCM wakes Android by default
+
+- Date: 2026-12-12
+- Status: accepted by the owner (2026-12-12: the channel, the key's place, and "FCM default +
+  UnifiedPush")
+- Decided by: owner, on the agent's recommendation
+- Context: the iOS app reaches friends through TestFlight against `songbird.chat` (D-0321); the
+  native Android app had no way to testers. Its only wake-up was UnifiedPush (D-0176), so every
+  person would have had to install a distributor app such as ntfy before being told of a
+  message: the owner judged that poor for testers and for everyone after them.
+- Options considered:
+  - **Channel:** Firebase App Distribution in the existing `songbird-6fab1` (email invite or
+    link, no review, no new account) versus Google Play internal or closed testing (needs the
+    owner's Play Console account; a new personal one must also run a 12-tester, 14-day closed
+    test before production). App Distribution now; Play when the account exists.
+  - **Push:** UnifiedPush only (D-0176; a distributor per person); FCM only (nothing for phones
+    without Google services); FCM by default with UnifiedPush taking over when a distributor is
+    installed, as Signal does the other way round with its own socket. The last.
+  - **Firebase configuration:** the `google-services` Gradle plugin versus the four public values
+    in `res/values/firebase.xml`, read by Firebase's own init provider. The resources: one less
+    build plugin, and the values are in plain view.
+- Decision:
+  - The release key is a PKCS#12 keystore (RSA 4096, alias `songbird`, valid to 2054) at
+    `~/.songbird-secrets/songbird-android-release.jks`, its random password in the macOS
+    Keychain; Gradle signs only when `SONGBIRD_ANDROID_KEYSTORE` and its password are in the
+    environment (APK signature v2 and v3), so CI and a bare checkout build unsigned. Certificate
+    SHA-256 `60:82:F3:47:…:21:6C` (in full in the runbook).
+  - `versionCode` 2 is the first tester build; each later one raises it.
+  - The app registers FCM's token (`set_fcm_token`, `PUT /v1/push` `fcm`) unless a UnifiedPush
+    distributor is saved or is the only one installed; the server keeps one registration per
+    device, so whichever was sent last wins, and a distributor's unregistering falls back to
+    FCM. FCM's auto-init, Analytics and BigQuery delivery export are off; the token is asked for
+    only when FCM is the wake-up. The server sends FCM a high-priority message with no data and
+    no notification (`push-providers/src/fcm.rs`, unchanged), so Google learns only that this
+    install was woken and when: what Apple learns on iOS.
+  - Settings › Notifications and the Privacy Centre now name Google's push service as the
+    default and UnifiedPush as the choice.
+  - New dependency: `com.google.firebase:firebase-messaging` through `firebase-bom` 35.3.0
+    (Apache-2.0 SDK; it brings Google Play services' base and cloud-messaging libraries under the
+    Android SDK licence, as Play Billing already does), pinned by SHA-256 in
+    `gradle/verification-metadata.xml`; `licences.json` regenerated.
+  - Runbook: `docs/RUNBOOKS/android-testers.md` (setup, each build, what a tester does).
+- Consequences: D-0176's "no Google services" holds now only for phones with a distributor.
+  Lose the keystore and testers must uninstall before the next build installs: the owner keeps a
+  copy in the password manager. Play testing later can enrol the same key as its upload key.
+  Billing stays out (the Play Console account and Play Billing's sandbox need the owner first).
+
+## D-0327 — An iPhone put away goes offline, so its messages wake it; notices show who wrote
+
+- Date: 2026-12-12
+- Status: accepted by the agent (the owner reported the bug from two iPhones, and asked for the
+  sender's photo on notices "as WhatsApp does, groups too")
+- Decided by: agent
+- Context: with Songbird put away but the iPhone unlocked, a message raised nothing. iOS freezes
+  the app with its WebSocket still open. Delivery pushes only to a device with no session
+  (D-0036), and the server held the frozen one as live until the heartbeat closed it (60 s).
+  Meanwhile it wrote messages into a socket no one read, and woke nobody. When the heartbeat
+  closed it, nothing pushed either: those messages showed only once the app was next opened.
+  The sender saw no Delivered for the same reason. A locked phone was usually past those 60 s,
+  so pushes came, saying "Songbird / New message": the notification extension still can't
+  decrypt (D-0238, GAP-4).
+- Options considered:
+  - Push from delivery when a session ends with unacknowledged envelopes. Rejected: the mailbox
+    doesn't know which of them were `SILENT` (receipts, syncs, D-0095), so a dropped connection
+    would put a false "New message" on the phone, and it would still wait for the heartbeat.
+  - A shorter heartbeat. Rejected: it costs every phone radio wake-ups and still leaves a gap.
+  - **The app closes its connection as it's put away.** Chosen. The server sees it gone at once,
+    and the next message pushes.
+- Decision:
+  - `Core::go_offline()` (songbird-ffi `go_offline`) closes the delivery connection cleanly,
+    sending the last coalesced ACK first, so nothing is redelivered. It keeps the device, and
+    `reconnect()` (already called on coming to the front, and on a VoIP wake) opens it again.
+    Sends meanwhile fail as network failures and stay in the outbox, as offline.
+  - iOS: on going to the background, the app asks for a background task, waits 2 s for what's
+    in flight, and goes offline if still away. A call, or a live location being shared, keeps
+    the app running and so keeps its connection. Android is unchanged: its process isn't frozen
+    on leaving, and FCM covers Doze.
+  - **Who wrote, on the notice.** `Notice` gains `from`, `from_name` and `group`, filled only
+    when the notice shows its content. Hidden content, the app lock or a locked chat leave them
+    empty (THREAT_MODEL's notification row holds). A group's call names no member. iOS makes each
+    notice a communication notification: it donates an incoming `INSendMessageIntent` with the
+    sender as an `INPerson` and their photo. A group's notice also carries the group's name,
+    the group's photo, and this account among the recipients, so iOS draws the group's photo
+    with the sender's on its corner. The app adds the `usernotifications.communication`
+    entitlement and declares `INSendMessageIntent` in `NSUserActivityTypes`. A notice iOS
+    won't take this way shows as before.
+- Consequences: a message to a put-away iPhone now raises a push within the 2 s grace. The
+  push still says "Songbird / New message", and the sender still sees Delivered only once the
+  phone opens Songbird. Both need GAP-4: the notification extension fetching and decrypting the
+  message from a store shared with the app, under a lock across the two processes. With that,
+  pushed notices get the same photos. `the_app_lock_hides_who_and_what` and
+  `a_shown_notice_names_its_sender_for_the_photo_and_a_hidden_one_never_does` cover the rules.
 
 ## D-0326 — A linked device gets the phone's history; the desktop's other open items
 

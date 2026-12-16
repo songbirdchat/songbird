@@ -1,4 +1,4 @@
-//! The sticker tray (D-0328): the picker's Stickers tab.
+//! The sticker tray (D-0333): the picker's Stickers tab.
 //!
 //! A search over emoji and words, then a row of tabs: Recent and Favorites (each once it has
 //! something) and every added pack by its cover; **+** opens My stickers. The grid has five
@@ -73,7 +73,7 @@ struct Pick {
     saved: Option<SavedSticker>,
     /// A sound sticker wears the speaker.
     voice: Voice,
-    /// An emoticon's shortcode: it goes into the composer instead of being sent (D-0331).
+    /// An emoticon's shortcode: it goes into the composer instead of being sent (D-0336).
     shortcode: Option<String>,
 }
 

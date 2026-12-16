@@ -139,24 +139,29 @@ fun NotificationsPage() {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Note(Icon.BellOff, "Muting a chat", "Mute any chat for 8 hours, 1 week or always from its info. Muted chats still count messages, quietly, and mentions of you still notify.")
             Note(Icon.Sliders, "Per-chat settings", "A chat's own sound or notification setting, set in its info, comes before these.")
-            Note(Icon.Lock, "What your push distributor sees", "Only that something arrived for your phone. The message is fetched and opened on your phone.")
+            Note(Icon.Lock, "What the push service sees", "Only that something arrived for your phone. The message is fetched and opened on your phone.")
         }
     }
 }
 
 /**
- * How Songbird is woken while closed: UnifiedPush, through a distributor app the person
- * installs (D-0176), never Google's push service. With none, Songbird only receives while open.
+ * How Songbird is woken while closed (D-0328): Google's push service by default, or a
+ * UnifiedPush distributor the person installs (D-0176). With neither, Songbird only receives
+ * while open.
  */
 @Composable
 private fun DeliveryGroup(distributors: List<String>, chosen: String?, choose: (String) -> Unit) {
     val context = LocalContext.current
     if (distributors.isEmpty()) {
-        Banner(
-            Tone.Info,
-            "No push distributor is installed, so Songbird gets messages only while it's open. Install a UnifiedPush distributor, such as ntfy, to be told when it's closed.",
-            Modifier.padding(horizontal = 16.dp), icon = Icon.BellOff,
-        )
+        if (Push.viaFcm(context)) {
+            Footnote("Google's push service wakes Songbird when it's closed. The wake-up carries no name, no text and no chat. To use your own instead, install a UnifiedPush distributor, such as ntfy.")
+        } else {
+            Banner(
+                Tone.Info,
+                "This phone has no push service Songbird can use, so Songbird gets messages only while it's open. Install a UnifiedPush distributor, such as ntfy, to be told when it's closed.",
+                Modifier.padding(horizontal = 16.dp), icon = Icon.BellOff,
+            )
+        }
         return
     }
     SBGroup(inset = 16.dp) {

@@ -9,7 +9,7 @@ Android app links:
   each crate's source;
 - libwebrtc (calls), with the LICENSE.md LiveKit's Android build carries;
 - Lucide's icons (NSH's icons, drawn as vector drawables), with its ISC notice and Feather's MIT;
-- Google's Animated Noto Emoji (CC BY 4.0, D-0332), repackaged unchanged in the core;
+- Google's Animated Noto Emoji (CC BY 4.0, D-0337), repackaged unchanged in the core;
 - every Maven artifact in the app's release runtime classpath (Compose and AndroidX, CameraX,
   ZXing, the UnifiedPush connector, Play Billing and the Play services pieces it brings,
   kotlinx-coroutines, Kotlin's standard library…), resolved by Gradle, with the licence its POM
@@ -267,7 +267,7 @@ def main():
 
     entries.append({"name": "WebRTC", "version": "libwebrtc, LiveKit's build", "licence": "BSD-3-Clause, and its third-party notices", "texts": [keep(WEBRTC.read_text().strip())]})
     entries.append({"name": "Lucide icons", "version": "", "licence": "ISC, and MIT (Feather)", "texts": [keep(lucide())]})
-    # Animated single emoji (D-0332): Google's files, inside the core, repackaged unchanged.
+    # Animated single emoji (D-0337): Google's files, inside the core, repackaged unchanged.
     entries.append({"name": "Animated Noto Emoji", "version": "", "licence": "CC BY 4.0", "texts": [keep(NOTO)]})
     entries.sort(key=lambda e: e["name"].lower())
     OUT.parent.mkdir(parents=True, exist_ok=True)

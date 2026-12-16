@@ -1,4 +1,4 @@
-//! Emoji the apps draw alike (D-0332).
+//! Emoji the apps draw alike (D-0337).
 //!
 //! - [`animation`]: a message that is one emoji plays it once, from Google's Animated Noto Emoji
 //!   (CC BY 4.0). The whole set is inside this crate, so showing one asks no server anything and

@@ -1,4 +1,4 @@
-//! Every emoji, its name and its search words in the phone's language (D-0333): one list for
+//! Every emoji, its name and its search words in the phone's language (D-0338): one list for
 //! every app, so the pickers show the same emoji in the same order and find the same ones.
 //!
 //! - The emoji, their order, groups and skin tones come from the `emojis` crate (Unicode's own

@@ -19,7 +19,7 @@ struct KeyboardPicture: Equatable {
     /// The `NSAdaptiveImageGlyph` itself (or an emoticon's attachment), to put back into the
     /// field after the text changes.
     let glyph: NSObject
-    /// An emoticon's picture as its pack has it, sent as it is (D-0331); nil for the keyboard's.
+    /// An emoticon's picture as its pack has it, sent as it is (D-0336); nil for the keyboard's.
     var bytes: Data?
 
     static func == (a: Self, b: Self) -> Bool { a.glyph === b.glyph }

@@ -88,6 +88,9 @@ pub enum Error {
     /// The network failed (retry later).
     #[error("network")]
     Network,
+    /// Only sealed sends are allowed (D-0332), and this one couldn't go sealed: why.
+    #[error("not sent: it couldn't go sealed")]
+    NotSealed(store::SentAs),
 }
 
 /// Result alias.

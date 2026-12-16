@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use songbird_app_core::maps::{self, Spot, SpotKind};
 pub use songbird_app_core::maps::{Class as MapClass, MAX_ZOOM as MAP_MAX_ZOOM, Shape as MapShape};
+use songbird_app_core::store::MapTileRow;
 
 use crate::core::{Core, CoreError};
 
@@ -24,6 +25,11 @@ const CACHED_TILES: usize = 32;
 /// once (D-0318): the server learns the block (about 3 km across at zoom 14 in Europe), not the
 /// street a map shows. Shallower tiles each cover more than that already.
 pub(crate) const BLOCK_FROM_ZOOM: u8 = 12;
+/// Map tiles kept in the account's store at most (D-0329): about two cities' worth at street
+/// zoom, so a map opened again draws at once, offline too, and the server isn't asked again.
+const KEPT_BYTES: u64 = 48 << 20;
+/// A kept tile is fetched again after this, so a rebuilt archive (about yearly) reaches it.
+const KEPT_FOR_MS: u64 = 30 * 24 * 3_600_000;
 /// Most nearby places answered.
 pub const MAX_NEARBY: usize = 40;
 /// How far a nearby place may be, metres.
@@ -255,18 +261,7 @@ impl Core {
         let answer = if let Recent::Kept(t) = cached(key) {
             Ok(t)
         } else {
-            let all =
-                futures_util::future::join_all(block.iter().map(|&k| self.fetch_tile(k))).await;
-            let mut mine = Ok(None);
-            for (k, got) in block.iter().zip(all) {
-                if let Ok(t) = &got {
-                    keep(*k, t.clone());
-                }
-                if *k == key {
-                    mine = got;
-                }
-            }
-            mine
+            self.block_bytes(key, &block).await
         };
         drop(turn);
         drop(gate);
@@ -277,8 +272,85 @@ impl Core {
         answer
     }
 
-    /// One tile from the server, not kept.
-    async fn fetch_tile(&self, key: TileKey) -> Result<Option<Arc<Vec<u8>>>, CoreError> {
+    /// `block`'s tiles from the store, the rest from the server (then kept there too), all
+    /// kept in memory; `key`'s answered.
+    async fn block_bytes(
+        &self,
+        key: TileKey,
+        block: &[TileKey],
+    ) -> Result<Option<Arc<Vec<u8>>>, CoreError> {
+        let actor = self.session()?.actor.clone();
+        let now = crate::chats::now_ms();
+        let wanted = block.to_vec();
+        let kept = actor
+            .with(move |m| {
+                m.store
+                    .map_tiles(&wanted, now.saturating_sub(KEPT_FOR_MS), now)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let missing: Vec<TileKey> = block
+            .iter()
+            .zip(kept.iter().chain(std::iter::repeat(&None)))
+            .filter(|(_, k)| k.is_none())
+            .map(|(k, _)| *k)
+            .collect();
+        let fetched =
+            futures_util::future::join_all(missing.iter().map(|&k| self.fetch_tile(k))).await;
+        let mut rows: Vec<(TileKey, Result<MapTileRow, CoreError>, bool)> = block
+            .iter()
+            .zip(kept)
+            .filter_map(|(k, r)| r.map(|r| (*k, Ok(r), false)))
+            .collect();
+        rows.extend(
+            missing
+                .into_iter()
+                .zip(fetched)
+                .map(|(k, got)| (k, got, true)),
+        );
+        let (mut mine, mut fresh) = (Ok(None), Vec::new());
+        for (k, got, new) in rows {
+            let tile = match got {
+                Ok(r) => {
+                    let t = Self::opened(r.clone()).await?;
+                    // Only what opens is kept: a damaged answer is asked for again.
+                    if new && (t.is_some() || !r.known) {
+                        fresh.push((k, r));
+                    }
+                    Ok(t)
+                }
+                Err(e) => Err(e),
+            };
+            if let Ok(t) = &tile {
+                keep(k, t.clone());
+            }
+            if k == key {
+                mine = tile;
+            }
+        }
+        if !fresh.is_empty() {
+            // Best effort: a store that can't keep them only costs a fetch next time.
+            let _ = actor
+                .with(move |m| m.store.put_map_tiles(&fresh, now, KEPT_BYTES))
+                .await;
+        }
+        mine
+    }
+
+    /// A tile's bytes from its row: `None` when the server has none or it doesn't inflate.
+    async fn opened(row: MapTileRow) -> Result<Tile, CoreError> {
+        if !row.known {
+            return Ok(None);
+        }
+        tokio::task::spawn_blocking(move || maps::inflate(&row.body).map(Arc::new))
+            .await
+            .map_err(|_| CoreError::Stopped(crate::actor::Stopped))
+    }
+
+    /// One tile from the server, as it sent it.
+    async fn fetch_tile(&self, key: TileKey) -> Result<MapTileRow, CoreError> {
         let (zoom, column, row) = key;
         let session = self.session()?;
         let answer = session
@@ -293,15 +365,13 @@ impl Core {
             )
             .await
             .map_err(|_| CoreError::Messenger(songbird_app_core::Error::Network))?;
-        let bytes = match answer.status {
-            200 => tokio::task::spawn_blocking(move || maps::inflate(&answer.body))
-                .await
-                .map_err(|_| CoreError::Stopped(crate::actor::Stopped))?,
-            204 => Some(Vec::new()),
-            404 => None,
+        let (known, body) = match answer.status {
+            200 if answer.body.len() <= maps::MAX_TILE => (true, answer.body),
+            204 => (true, Vec::new()),
+            404 => (false, Vec::new()),
             _ => return Err(CoreError::Messenger(songbird_app_core::Error::Network)),
         };
-        Ok(bytes.map(Arc::new))
+        Ok(MapTileRow { known, body })
     }
 
     /// The shapes of one map tile, in tile coordinates (0 to 1 across), fills and lines in

@@ -3,7 +3,7 @@
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <public-ipv4>     # build, configure, start
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> invite       # mint one invite code
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> status       # containers and readiness
-# Free Plus for testers who can't buy yet (D-0330); takes effect within a minute, no restart:
+# Free Plus for testers who can't buy yet (D-0335); takes effect within a minute, no restart:
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> testing-on [days, default 90]
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> testing-off  # asks you to type OFF
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> testing      # on or off, until when

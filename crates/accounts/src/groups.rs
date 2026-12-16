@@ -39,6 +39,10 @@ pub struct GroupCommit<'a> {
     /// back into a mark after its deletion stripped it (D-0078); the prune pass finds those
     /// through the directory.
     pub prune: &'a [[u8; 16]],
+    /// SHA-256 of the new epoch's group access key (D-0331), if the committer sent it: a sealed
+    /// group send at that epoch must present the key. `None` leaves the new epoch without one
+    /// (its sends go identified); the previous epoch's never carries over.
+    pub access: Option<&'a [u8; 32]>,
 }
 
 /// A group marked for server-proposed removals (D-0075): its ID, the mark's counter (to forget
@@ -112,8 +116,22 @@ impl Registry {
         state: &[u8],
         roster: &[u8],
     ) -> Result<(), RegistryError> {
+        self.create_group_with(group, state, roster, None).await
+    }
+
+    /// [`Self::create_group`] with epoch 0's group access key hash (D-0331).
+    ///
+    /// # Errors
+    /// [`RegistryError::Exists`] if the group ID is taken; [`RegistryError`] otherwise.
+    pub async fn create_group_with(
+        &self,
+        group: &[u8; 16],
+        state: &[u8],
+        roster: &[u8],
+        access: Option<&[u8; 32]>,
+    ) -> Result<(), RegistryError> {
         let sql = "CREATE grp:[$g] SET epoch = 0, rev = 0, state = $s, roster = $r, devs = $d,
-                   last = $z, meta = $z, meta_v = 0 RETURN NONE;";
+                   last = $z, meta = $z, meta_v = 0, access = $a RETURN NONE;";
         self.retry(
             sql,
             || {
@@ -123,6 +141,7 @@ impl Registry {
                     var("r", bytes(roster)),
                     var("d", roster_devices(roster)),
                     var("z", bytes(&[])),
+                    var("a", bytes(access.map_or(&[][..], |a| &a[..]))),
                 ]
             },
             |k| k.contains("AlreadyExists").then_some(RegistryError::Exists),
@@ -195,6 +214,30 @@ impl Registry {
         Ok(v.get("epoch").and_then(u64_of).zip(bytes_of(&v, "roster")))
     }
 
+    /// The epoch, roster and group access key hash (D-0331): what a sealed group send is
+    /// checked against. The hash is `None` when the epoch has none (an older client committed,
+    /// or a group made before D-0331).
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn group_access(
+        &self,
+        group: &[u8; 16],
+    ) -> Result<Option<(u64, bytes::Bytes, Option<[u8; 32]>)>, RegistryError> {
+        let v = self
+            .db
+            .query1(
+                "SELECT epoch, roster, access FROM ONLY grp:[$g];",
+                vec![var("g", bytes(group))],
+            )
+            .await?;
+        let access = bytes_of(&v, "access").and_then(|a| <[u8; 32]>::try_from(&a[..]).ok());
+        Ok(v.get("epoch")
+            .and_then(u64_of)
+            .zip(bytes_of(&v, "roster"))
+            .map(|(e, r)| (e, r, access)))
+    }
+
     /// Advances a group from `from_epoch` with a validated commit, and records its fan-out, in
     /// one transaction.
     ///
@@ -212,7 +255,7 @@ impl Registry {
         let sql = "BEGIN TRANSACTION;
              IF ((SELECT VALUE epoch FROM ONLY grp:[$g]) ?? -1) != $e { THROW 'songbird:stale' };
              UPDATE grp:[$g] SET epoch = $e + 1, rev += 1, state = $s, roster = $r, devs = $d,
-               last = $l
+               last = $l, access = $a
                RETURN NONE;
              UPSERT grp_fanout:[$g, $e] SET body = $f, at = time::now() RETURN NONE;
              IF $has_log {
@@ -248,6 +291,7 @@ impl Registry {
                     var("r", bytes(commit.roster)),
                     var("d", roster_devices(commit.roster)),
                     var("l", bytes(commit.last)),
+                    var("a", bytes(commit.access.map_or(&[][..], |a| &a[..]))),
                     var("f", bytes(commit.fanout)),
                     var("has_log", Value::Bool(commit.log.is_some())),
                     var("log", bytes(commit.log.unwrap_or_default())),
@@ -725,7 +769,19 @@ impl Registry {
 /// u8)`, written by `songbird_groups`), as an indexed array: an account's groups are found by
 /// its devices (GDPR export, D-0073). An unreadable roster names nobody.
 fn roster_devices(roster: &[u8]) -> Value {
-    let devices = roster
+    Value::Array(
+        roster_device_ids(roster)
+            .iter()
+            .map(|d| bytes(&d[..]))
+            .collect(),
+    )
+}
+
+/// The device IDs of a registry roster (format 2, as the commit checks read it): who a
+/// group's sealed batch may reach (D-0332). An unreadable roster names nobody.
+#[must_use]
+pub fn roster_device_ids(roster: &[u8]) -> Vec<[u8; 16]> {
+    roster
         .split_first()
         .filter(|(v, _)| **v == 2)
         .and_then(|(_, rest)| rest.get(7..))
@@ -733,11 +789,10 @@ fn roster_devices(roster: &[u8]) -> Value {
             rest.as_chunks::<17>()
                 .0
                 .iter()
-                .map(|c| bytes(&c[..16]))
+                .filter_map(|c| c.first_chunk::<16>().copied())
                 .collect()
         })
-        .unwrap_or_default();
-    Value::Array(devices)
+        .unwrap_or_default()
 }
 
 impl Registry {

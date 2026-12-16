@@ -1,7 +1,7 @@
 import AVFoundation
 import SwiftUI
 
-/// Trimming a clip to a sticker (D-0329): the part chosen plays on a loop above a strip of its
+/// Trimming a clip to a sticker (D-0334): the part chosen plays on a loop above a strip of its
 /// frames; the window (3 s at first, 5 s at most) is dragged by its middle or stretched by its
 /// ends. Next takes that part's frames.
 struct MakerTrim: View {

@@ -139,7 +139,7 @@ impl Conversation {
         }
     }
 
-    /// The emoji picker (D-0331), on every system; on macOS it links to the Character Viewer.
+    /// The emoji picker (D-0336), on every system; on macOS it links to the Character Viewer.
     fn emoji_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::rich::emoji_sheet(self.chat, window, cx);
     }

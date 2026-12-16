@@ -92,7 +92,7 @@ pub enum MessageBody {
         link: Option<LinkCard>,
         /// The pictures inside it (D-0323): each over its description in `text`, in order.
         pictures: Vec<InlinePicture>,
-        /// The text is only a sticker pack's link (D-0328): the screens draw a pack card,
+        /// The text is only a sticker pack's link (D-0333): the screens draw a pack card,
         /// opening the pack's sheet from it ([`crate::Core::preview_pack`]).
         pack: Option<String>,
     },
@@ -270,7 +270,7 @@ pub struct QuoteItem {
 pub struct ReactionItem {
     /// The emoji, or an emoticon's shortcode.
     pub emoji: String,
-    /// An emoticon's picture (D-0334): draw [`Core::reaction_picture`] of it, the shortcode
+    /// An emoticon's picture (D-0339): draw [`Core::reaction_picture`] of it, the shortcode
     /// until it arrives.
     pub picture: Option<[u8; 32]>,
     /// Who reacted with it.
@@ -569,7 +569,7 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
     }
 }
 
-/// A text that is only a sticker pack's link, as the link (D-0328).
+/// A text that is only a sticker pack's link, as the link (D-0333).
 fn pack_card(text: &str) -> Option<String> {
     let link = text.trim();
     songbird_app_core::packs::parse_link(link).map(|_| link.to_owned())
@@ -1400,7 +1400,9 @@ impl Core {
         let id = s
             .actor
             .run(move |m| {
-                Box::pin(async move { m.send_poll(&chat, &question, &options, multiple).await })
+                Box::pin(async move {
+                    Box::pin(m.send_poll(&chat, &question, &options, multiple)).await
+                })
             })
             .await??;
         self.shared().views.touch();
@@ -1871,6 +1873,19 @@ impl Core {
         let s = self.session()?;
         Ok(s.actor
             .with(move |m| m.store.receipt_times(&author, &id))
+            .await??)
+    }
+
+    /// How one of this account's messages reached the server: sealed, or identified and why
+    /// (D-0332).
+    pub async fn sent_as(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+    ) -> Result<songbird_app_core::store::SentAs, CoreError> {
+        let s = self.session()?;
+        Ok(s.actor
+            .with(move |m| m.store.sent_as(&author, &id))
             .await??)
     }
 }

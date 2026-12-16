@@ -1,4 +1,4 @@
-//! Chat scenes and emoticon packs made on the device (D-0331).
+//! Chat scenes and emoticon packs made on the device (D-0336).
 //!
 //! A pack being made has a kind ([`crate::stickers::PackKind`]); stickers are made in
 //! [`crate::sticker_shelf`] and [`crate::sticker_making`], and this module makes the other
@@ -39,7 +39,7 @@ pub struct Emoticon {
 }
 
 /// The id an emoticon reaction with `art` carries ([`crate::ReactionItem::picture`]): tells
-/// whether a reaction is a given installed emoticon (D-0334).
+/// whether a reaction is a given installed emoticon (D-0339).
 #[must_use]
 pub fn reaction_picture_id(art: &[u8]) -> [u8; 32] {
     songbird_app_core::crypto::sha256(&[art])
@@ -249,7 +249,7 @@ impl Core {
         Ok(starts)
     }
 
-    /// Reacts to a message with an installed emoticon (D-0334): its picture goes with the
+    /// Reacts to a message with an installed emoticon (D-0339): its picture goes with the
     /// reaction, so the other side needs no pack; its first shortcode stands in where the
     /// picture can't show. It replaces this account's reaction, as an emoji does.
     ///

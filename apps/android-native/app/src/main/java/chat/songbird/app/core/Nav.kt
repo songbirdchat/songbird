@@ -76,7 +76,7 @@ sealed interface SettingsPage {
     data object Chats : SettingsPage
     data object Appearance : SettingsPage
     data object Packs : SettingsPage
-    /** My stickers (D-0328): packs being made and packs added, from the tray or Settings. */
+    /** My stickers (D-0333): packs being made and packs added, from the tray or Settings. */
     data object MyStickers : SettingsPage
     /** One pack being made. */
     data class StickerDraft(val id: Id) : SettingsPage
@@ -131,7 +131,7 @@ sealed interface Sheet {
     data object NewGroup : Sheet
     data object Scan : Sheet
     data class Share(val text: String) : Sheet
-    /** A sticker pack's sheet (D-0328): from a link, a sticker in a chat, or an added pack. */
+    /** A sticker pack's sheet (D-0333): from a link, a sticker in a chat, or an added pack. */
     data class Pack(val from: PackSource) : Sheet
 }
 
@@ -247,7 +247,7 @@ object Nav {
     fun follow(link: String, camera: Boolean = false) {
         val text = link.trim()
         if (text.isEmpty()) return
-        // A sticker pack's link opens its sheet (D-0328), whichever app it was tapped in.
+        // A sticker pack's link opens its sheet (D-0333), whichever app it was tapped in.
         if (isPackLink(text)) {
             sheet = Sheet.Pack(PackSource.Link(text))
             return

@@ -1,4 +1,4 @@
-//! What the pack maker takes from this computer (D-0329): pictures and animations (PNG,
+//! What the pack maker takes from this computer (D-0334): pictures and animations (PNG,
 //! WebP, JPEG, GIF, APNG), a sticker pack archive (`.wastickers` or `.zip`), and a sound
 //! (`.m4a`). Everything is read bounded, off the main thread, and goes to the core whole: the
 //! core decides what is a sticker (and makes it again, keeping nothing of the file but its

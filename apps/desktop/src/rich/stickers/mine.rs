@@ -1,4 +1,4 @@
-//! My stickers (D-0328), from Settings → Chats and the tray's **+**:
+//! My stickers (D-0333), from Settings → Chats and the tray's **+**:
 //!
 //! - **Add a pack**: a pasted link opens its sheet;
 //! - **Packs you're making**: Create a pack, and each pack being made (a deleted one waits out
@@ -259,7 +259,7 @@ fn cover(pack: &PackInfo, l: Look, cx: &mut App) -> AnyElement {
 fn kind_words(kind: PackKind) -> Option<&'static str> {
     match kind {
         PackKind::Stickers => None,
-        // Sound stickers live under Stickers (D-0329).
+        // Sound stickers live under Stickers (D-0334).
         PackKind::Sounds => None,
         PackKind::Scene => Some("Chat scene"),
         PackKind::Emoticons => Some("Emoticons"),

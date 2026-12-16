@@ -27,7 +27,7 @@ use crate::attachment;
 pub const MAX_ITEMS: usize = 200;
 /// Largest encoded manifest (it is object 0 and is padded like any attachment).
 pub const MAX_MANIFEST: usize = 64 * 1024;
-/// Longest item description, in bytes (D-0328; a sticker's own is as long, D-0323).
+/// Longest item description, in bytes (D-0333; a sticker's own is as long, D-0323).
 pub const MAX_DESCRIPTION: usize = 256;
 /// The pack key.
 pub const PACK_KEY_LEN: usize = 32;
@@ -81,10 +81,10 @@ pub struct Item {
     /// Sounds and animations.
     #[prost(uint32, tag = "9")]
     pub duration_ms: u32,
-    /// What it shows, for screen readers (D-0328): at most [`MAX_DESCRIPTION`] bytes.
+    /// What it shows, for screen readers (D-0333): at most [`MAX_DESCRIPTION`] bytes.
     #[prost(string, tag = "10")]
     pub description: String,
-    /// A sound sticker's sound (D-0329): another item's `object`, whose type is `audio/*`, or
+    /// A sound sticker's sound (D-0334): another item's `object`, whose type is `audio/*`, or
     /// 0 for none. Screens list only the items no other item names as its sound.
     #[prost(uint32, tag = "11")]
     pub sound: u32,

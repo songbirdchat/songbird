@@ -6,7 +6,7 @@
 //! revocations need `--confirm <namespace>/<database>` and are audit-logged with the account,
 //! the level and the last day: an operator's change to one account must be attributable.
 //!
-//! `testing on | off | show` is the deployment's testing floor (D-0330): while on, every account
+//! `testing on | off | show` is the deployment's testing floor (D-0335): while on, every account
 //! holds at least Plus through a last day, for testers who can't buy yet. Turning it on or off
 //! needs the same `--confirm` and is audit-logged; it takes effect at the services' next poll.
 
@@ -57,7 +57,7 @@ pub(crate) enum PlansCmd {
         #[arg(long)]
         account: String,
     },
-    /// The testing floor: every account on a paid level while testers can't buy (D-0330).
+    /// The testing floor: every account on a paid level while testers can't buy (D-0335).
     #[command(subcommand)]
     Testing(TestingCmd),
 }

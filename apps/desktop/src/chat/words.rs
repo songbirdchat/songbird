@@ -76,7 +76,7 @@ pub(super) fn plain(text: &str) -> String {
 }
 
 /// The web addresses in `text`, as byte ranges: `http://`, `https://`, `www.` and the app's
-/// own pack links (`songbird://pack#`, D-0328) up to the next space, without the sentence's
+/// own pack links (`songbird://pack#`, D-0333) up to the next space, without the sentence's
 /// own punctuation at the end.
 pub(super) fn links(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
@@ -124,7 +124,7 @@ pub(super) fn mentions(text: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// How large a message of only emoji is drawn (D-0332, the core's count, the same in every
+/// How large a message of only emoji is drawn (D-0337, the core's count, the same in every
 /// app): one at about three times text size, two at 2.4 times, three at 1.9 times, each with
 /// no bubble round it; four or more, or anything else, at text size (`None`). As (size, line).
 pub(super) fn big_emoji(text: &str) -> Option<(f32, f32)> {

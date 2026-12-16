@@ -119,7 +119,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.text.BreakIterator
 
-// My stickers (D-0328): the packs being made and the packs added, and one pack being made with
+// My stickers (D-0333): the packs being made and the packs added, and one pack being made with
 // its stickers, cover and Share.
 
 // MARK: - Emoji
@@ -498,7 +498,7 @@ private fun NewPackSheet(initial: PackKind, onDismiss: () -> Unit, created: (Byt
     SBSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("New pack", style = sbStyle(SBText.Title, FontWeight.SemiBold), color = sb.fg, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-            // What it holds (D-0331): each kind takes only its own pictures and words.
+            // What it holds (D-0336): each kind takes only its own pictures and words.
             chat.songbird.app.plans.Segmented(
                 listOf(PackKind.STICKERS to "Stickers", PackKind.SCENE to "Chat scene", PackKind.EMOTICONS to "Emoticons"),
                 kind, { if (it != kind) { kind = it; Feel.tick(view) } },

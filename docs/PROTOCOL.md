@@ -767,13 +767,16 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
 - `GET /v1/profile/avatar/<id>` serves only an account's current avatar. Replaced ones are
   deleted by the worker after an hour; all of them go when the account is deleted.
 
-**Sealed sender** (behind `[api.profiles] sealed_sender`, off by default; Prompt 12 verifies it):
+**Sealed sender** (behind `[api.profiles] sealed_sender`, off by default; the apps use it
+whenever it is on, D-0330):
 
 - **Access key.** `access_key = HKDF-SHA256(salt = "songbird.v1", ikm = profile_key,
   info = "unidentified-access")[..16]` (`songbird_keys::sealed::access_key`). Contacts derive it
   from the profile key. The server stores only it, plus the "anyone may send" flag.
-- **Sender certificate.** `GET /v1/certificate`, from a listed device that has uploaded its
-  identity key:
+- **Sender certificate** (optional, for other clients; Songbird's apps use none: the sealed
+  layer names the sender, and the recipient checks it against the sender's signed device list,
+  §4.4, D-0330). `GET /v1/certificate`, from a listed device that has uploaded its identity key,
+  when a certificate key is configured (else 404):
   `version u8 (1) | key_id [8] | account [16] | device [16] | identity_key [33] | expires_ms u64 | signature [64]`.
   - The signature is Ed25519 by the certificate key over `"songbird.v1/sender-certificate\0"`
     followed by every byte before it.
@@ -791,6 +794,48 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
   - The device-list check applies as for any send.
   - Throttles: per IP range and per recipient account.
   - The server learns who receives, never who sent.
+- **Sealed group send** (D-0331): the same endpoint with a `Send` carrying `GROUP` and a shared
+  MLS application message; the header holds the **group access key** of the message's epoch,
+  not a combination of recipients' keys (MLS exporter, label `songbird group access v1`, the
+  group ID as context, 16 bytes).
+  - The server compares its SHA-256 in constant time with the hash stored for the group's epoch
+  (§6.3); a different epoch, an epoch without a hash, an unknown group or another key all get
+  401.
+  - Then the per-range throttle and one per group. The send path requires the epoch to still be
+  the group's and refuses channels (`NotAllowed`); it fans out to every member device, the
+  sender's own included (its app drops it). Roles are the recipients' to enforce (§6.6).
+- **What the apps send sealed** (D-0330, D-0331): every 1:1 send to another account whose
+  profile key they hold (messages, receipts and other silent notes, call signals), and every
+  group message, title and call signal except a channel's. Sends to their own devices and
+  message requests go identified.
+  - Each sealed send goes on an **unlinked** connection: never shared with the device's own
+    requests, TLS resumption off (through the proxy, in both sessions). Sealed message sends and
+    typing reuse one such **burst** connection while they keep coming (D-0332): it closes after
+    8 s without one, at 60 s of age, when the app goes to the background and when the delivery
+    connection reconnects (a network change); only one is kept; through the proxy every send
+    gets its own. Presence batches never use it: each gets a new connection.
+  - 401 (a refused access key: stale, or the server lying), 404 (sealed sender off) or any
+    other 4xx: the same send goes identified, with the same idempotency key. A 5xx or an
+    unreadable answer: it stays in the outbox and goes sealed again (D-0332), never identified
+    for a moment's trouble. 429: it stays in the outbox. No answer: likewise, and the retry
+    tries sealed first again.
+  - **Each sent message records how it went** (D-0332), on this device only: sealed, or
+    identified because it was a message request, a channel post, sealed sender was off, the
+    server refused it, or this device's group commit was in flight. Message info shows it.
+  - **Refusals the server can't explain** (D-0332). After a 401 on a 1:1 send that then goes
+    identified anyway, the app fetches the contact's profile: if it still opens with the
+    profile key the access key came from, the server refused a key it holds. After a 401 or
+    `NotAllowed` on a group send, `POST /v1/groups/access`: the group at this device's epoch
+    with this device's hash is the same contradiction (a missing or wrong hash is replaced by a
+    commit, once per epoch). Three in one chat within a day leave a notice in that chat, at most
+    once a week. A sealed send that goes through starts the count again.
+  - **"Only send sealed"** (`s/sealed_only`, synced, off by default; D-0332): nothing to another
+    account goes identified. What can't go sealed fails with its reason (`NotSealed`): a
+    message request, a channel post, a refused or off server, a nudge; a group message waits
+    while this device's commit is in flight. Typing with no key isn't sent. Neither refusal
+    check runs (each is a signed request whose timing would tell the server whose sealed send it
+    refused), so a group's wrong hash is replaced only by the next commit of any member. Sends
+    to this account's own devices are unaffected.
 
 ### 4.9 Key transparency and security notifications
 
@@ -943,7 +988,7 @@ of the `Send` frame (§1.2), never inside the ciphertext.
 ```
 Send frame (§1.2): per-device envelopes or one shared body, plus the server's fields (M3, M4)
   └─ envelope: the session layer's ciphertext (pairwise PQXDH and Double Ratchet, §4.4;
-     MLS for groups, Prompt 5; sealed sender wraps it with the sender certificate, §4.8)
+     MLS for groups, Prompt 5; the sealed layer names the sender inside it, §4.4, §4.8)
        └─ padded plaintext: encode(Plaintext) || 0x80 || 0x00*, to a multiple of 160 bytes
             └─ Plaintext { content: encode(Content), franking_key, profile_key }
                  └─ Content { version, required_version, message_id, sent_at_ms,
@@ -997,7 +1042,7 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 | Kind | Rules |
 | --- | --- |
 | `Message` | Text with spans; up to 32 attachments (voice notes and video notes are attachments with a flag; voice notes carry a waveform); a quote (`MessageRef`, a 2 KiB preview, a thumbnail); a forward counter; up to 8 contact cards; a location pin (degrees × 10⁷); a sticker reference (pack ID, pack key, sticker ID, a description); a poll; an event; `view_once`; up to 4 link previews; an album (`Album`); up to 64 pictures inside the text (`InlineImage`) with up to 16 files (`inline_files`). At least one visible part. |
-| `Reaction` | One per reactor and message; add, replace (a new emoji) or remove. The reactor's highest `counter` wins (§5.5). An emoticon (D-0334) carries its `picture` (PNG or WebP, at most 64 KiB and 512 × 512, encrypted as any file) and `picture_sha256`, with its `:shortcode:` as `emoji`; never with `remove`. |
+| `Reaction` | One per reactor and message; add, replace (a new emoji) or remove. The reactor's highest `counter` wins (§5.5). An emoticon (D-0339) carries its `picture` (PNG or WebP, at most 64 KiB and 512 × 512, encrypted as any file) and `picture_sha256`, with its `:shortcode:` as `emoji`; never with `remove`. |
 | `Edit` | The sender's own message, within **24 hours** (D-0058); the highest `revision` is shown and every revision is kept as history. |
 | `Delete` | Delete for everyone, the sender's own message, within **24 hours** (D-0058); group admins delete others' (Prompt 5). |
 | `PollVote`, `PollClose`, `Rsvp` | §5.5 |
@@ -1286,8 +1331,8 @@ What is not gated, stated plainly:
   contact still holding the access key is cut off by a client rule: **blocking rotates the
   profile key**, sharing the new one with every remaining contact (as Signal does), so the old
   access key fails (reason 10) and only the request lane, where the block applies, is left.
-- **Sealed senders** are blocked by the client: it drops sealed messages whose certificate names
-  a blocked account. Rotating the profile key also ends their sealed access.
+- **Sealed senders** are blocked by the client: it drops sealed messages whose sealed layer
+  names a blocked account. Rotating the profile key also ends their sealed access.
 - **The full block list** (accounts and groups) syncs between the user's own devices as an
   encrypted `blocked` sync message (§5.8).
 - **Deletion:** an account's block rows are deleted with it (found by its owner tag) and
@@ -1425,6 +1470,9 @@ channels follow in M2–M4.
 `version u8 (1) | group [16] | info_len u32 | GroupInfo | tree_len u32 | ratchet tree`, both parts
 `MLSMessage`/TLS as OpenMLS exports them, at most 4 MiB in all.
 
+- **Version 2** (D-0331) is the same body followed by `access_hash [32]`: SHA-256 of the group
+  access key at epoch 0 (§4.8), which sealed group sends present. Version 1 leaves the epoch
+  without one.
 - The group is at epoch 0, uses `0x004F`, and its only leaf is the requesting device, which
   signed the `GroupInfo`. Its context carries the extensions of §6.6 and `external_senders`
   naming the delivery service, exactly (§6.11).
@@ -1456,6 +1504,16 @@ The server validates the commit fully (RFC 9420, OpenMLS `PublicGroup`), then ch
 6. the group stays within 1,024 leaves;
 7. the Welcome holds exactly one secret per added KeyPackage, and nothing else;
 8. the `GroupInfo` is the new epoch's, signed by the committer's leaf.
+
+**Version 2** (D-0331): `version u8 (2) | group [16] | bundle | access_hash [32]`, the hash of
+the new epoch's group access key (§4.8), stored with the new state. `/v1/groups/join` (§6.8)
+takes version 2 the same way. A commit in version 1 leaves the new epoch without a hash, so
+sealed group sends at it are refused (401) and go identified.
+
+**`POST /v1/groups/access`** (D-0331): `version u8 (1) | group [16]` →
+`epoch u64 | n u8 | access_hash [32 × n]`, to a device that may read the group (else 404). A
+member whose sealed send was refused checks the hash at its own epoch, and replaces a missing or
+wrong one with an empty commit. Budget: the group reads'.
 
 The new state is written only if the group is still at the commit's epoch, in the same
 transaction as its fan-out. So of several concurrent commits from one epoch exactly one wins.
@@ -1528,9 +1586,13 @@ Delivery nodes cache rosters for at most a second, or less when a message names 
 A removed device can therefore still post at its last epoch for up to a second on a node that
 has not refreshed. Members who processed the removal know it was removed.
 
-The flag `0x01` (the MLS commit in a `Send`, D-0026) is retired: the decoder refuses it, and
-the sealed endpoint refuses `GROUP` (a sealed send hides the device membership is checked
-against). The mailboxes still hold their unused epoch table; it goes with their next storage
+A sealed group message (§4.8, D-0331) has no sending device: the group access key of its
+epoch is the authorization instead. It must be at the roster's epoch (not the one before: a
+member removed since holds that key), the group must not be a channel (`NotAllowed`), and every
+member device receives it, the sender's own included.
+
+The flag `0x01` (the MLS commit in a `Send`, D-0026) is retired: the decoder refuses it. The
+mailboxes still hold their unused epoch table; it goes with their next storage
 format change.
 
 ### 6.6 Roles and permissions (M2, D-0070)
@@ -1939,19 +2001,19 @@ emoticon packs. The kind exists only inside the encrypted manifest (`PackManifes
 - **The link:** `https://<web domain>/pack#<pack ID, 32 hex>.<pack key, base64url>`. The key is in
   the fragment, which browsers and apps never send to a server. The app's own scheme
   `songbird://pack#<same>` is the same link.
-- **A sticker travels alone (D-0328).** A sticker sent from a pack is a `StickerRef` with the
+- **A sticker travels alone (D-0333).** A sticker sent from a pack is a `StickerRef` with the
   all-zero pack ID and key (`OWN_PACK_ID`), object 0, its emoji and description, and its artwork
   attached (§7.1). Neither the pack's ID nor its key travels: one sticker never opens the rest
   of its pack. A pack reaches people only through its link. A reader still opens the pack of a
   `StickerRef` from an older sender that names one.
 - **Items** carry up to 3 emoji and a description (`PackItem.description`, at most 256 bytes)
   read aloud by screen readers.
-- **Packs made on a device (D-0328).** Each sticker is decoded within bounds (20 MiB, 8192 px a
+- **Packs made on a device (D-0333).** Each sticker is decoded within bounds (20 MiB, 8192 px a
   side, 512 MiB decoded), trimmed of transparent margins, fitted in 512 × 512 less an 8 px
   margin, and re-encoded as lossless WebP of at most 1 MiB, so no byte or metadata of the
   original picture travels. A published pack never changes: an edit publishes a new pack with a
   new key and token; the old one stays for the stickers already sent until deleted or idle.
-- **Animated and sound stickers (D-0329).**
+- **Animated and sound stickers (D-0334).**
   - An animated sticker is a 512 × 512 animated WebP (VP8X with ANIM/ANMF) of at most 512 KiB,
     10 s, 60 frames and 15 fps; its pack item gives its loop in `duration_ms`. A reader checks
     it (at most 1024 px a side, 240 frames, 20 s) before decoding, and shows the emoji otherwise.
@@ -2384,8 +2446,8 @@ Inside the ciphertext only:
 | `l/<id>` | A custom chat list |
 | `b/<id>` | A broadcast list |
 | `x/<id>` | A starred message |
-| `p/<id>` | An installed pack (D-0328): JSON `{"k": <pack key, 64 hex>, "o": <place in the tray>, "t": <delete token, 64 hex, only for a pack the account made>}`. Another device fetches and installs it; a removed record removes it |
-| `f/<pack>.<object>` | A favorite pack sticker (D-0328): JSON `{"k": <pack key>, "e": <emoji>, "d": <description>, "c": <media type>, "a": <when, ms>}`. Another device fetches that one object. At most 200; a sticker of no pack stays on the device that saved it |
+| `p/<id>` | An installed pack (D-0333): JSON `{"k": <pack key, 64 hex>, "o": <place in the tray>, "t": <delete token, 64 hex, only for a pack the account made>}`. Another device fetches and installs it; a removed record removes it |
+| `f/<pack>.<object>` | A favorite pack sticker (D-0333): JSON `{"k": <pack key>, "e": <emoji>, "d": <description>, "c": <media type>, "a": <when, ms>}`. Another device fetches that one object. At most 200; a sticker of no pack stays on the device that saved it |
 
 The values of each setting are defined with the app's settings (M5).
 
@@ -2449,7 +2511,17 @@ contact's devices:
 PUT /v1/ephemeral/sealed   (no device signature)
 Unidentified-Access-Key: hex(16)   the XOR of the access keys of every addressed account that is not open
 body: version u8 (1) | n u16 (1..=1024) | (device [16] | len u16 (1..=4096) | payload) * n   (at most 512 KiB)
+      version u8 (2) | group [16] | epoch u64 | n u16 | (device [16] | len u16 | payload) * n   (a group's batch)
 ```
+
+The same batch carries **typing** (D-0332): to a contact under their access key, version 1; to a
+group, version 2, under the group access key of `epoch` (§4.8). For a version 2 batch the server
+loads the group's epoch, roster and access key hash from the registry; the epoch must be the
+group's and the key's SHA-256 must equal the hash (constant time), else the batch is dropped
+with the same 204 and counted refused. Then a budget per group (counted per device addressed,
+the presence rate, under a keyed name), and only devices in the roster and the directory get
+it. A chat with no key, a channel, or a group with this device's commit in flight types
+identified over the WebSocket, unless "Only send sealed" (then not at all).
 
 - The server maps devices to accounts from its directory snapshot, recomputes the combined key
   and compares it in constant time: "contacts only" is enforced cryptographically, and a stranger
@@ -3069,7 +3141,7 @@ through a last day; `revoke` puts it back on Free; `show` prints the row. Both w
 | `POST /v1/entitlements/redeem` | signed, a listed device; a token (§14.4) | 200 `{"level", "last_day"}`; 400 `token`, `level`, `kind`; 409 `period` (not this month or the next), `invalid` (not the PRF of its nonce), `spent`; 429 past 30 an hour (burst 10) per account |
 | `GET /v1/tokens/keys` | none | `{"current": id, "keys": [{"id", "public": <64 hex>}]}`, the keys apps pin |
 
-While a deployment's testing floor holds (D-0330), every account's level is at least the floor's
+While a deployment's testing floor holds (D-0335), every account's level is at least the floor's
 (the higher of its own and the floor's, with the later last day) and `testing_until` is the
 floor's last day; the apps then show the plan as free while testing instead of selling it.
 

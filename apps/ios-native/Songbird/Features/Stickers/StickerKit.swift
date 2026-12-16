@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// What every sticker screen shares (D-0328): the core's limits, sticker identities, the
+// What every sticker screen shares (D-0333): the core's limits, sticker identities, the
 // artwork cache, pack links, haptics and the small views drawn everywhere a sticker shows.
 
 /// The core's limits, checked before it is asked (it checks them again).
@@ -72,7 +72,7 @@ enum PackSource: Hashable {
     case added(Data)
 }
 
-/// Sticker pack links (D-0328).
+/// Sticker pack links (D-0333).
 enum PackLink {
     static let prefixes = ["https://songbird.chat/pack#", "songbird://pack#"]
 
@@ -92,7 +92,7 @@ enum StickerSource: Hashable {
     case packItem(pack: Data, object: UInt32, emoji: [String], description: String)
     /// A picture made in the maker, with what it stands for.
     case picture(Data, emoji: [String], description: String)
-    /// A sticker the maker made (D-0329): its WebP, still or animated, and its checked sound.
+    /// A sticker the maker made (D-0334): its WebP, still or animated, and its checked sound.
     case made(Data, sound: Data?, emoji: [String], description: String)
 }
 
@@ -131,7 +131,7 @@ enum ArtKey: Hashable, Sendable {
     }
 }
 
-/// A sticker's artwork as it's shown: its first frame, and for an animated one (D-0329) the
+/// A sticker's artwork as it's shown: its first frame, and for an animated one (D-0334) the
 /// checked file it plays from. Kept in memory only.
 final class Artwork: @unchecked Sendable {
     let still: UIImage
@@ -145,7 +145,7 @@ final class Artwork: @unchecked Sendable {
         self.durationMs = durationMs
     }
 
-    /// Reads artwork bytes: the core checks it first (D-0329: a file it refuses is never handed
+    /// Reads artwork bytes: the core checks it first (D-0334: a file it refuses is never handed
     /// to a decoder, its emoji shows instead), then its first frame is decoded on the device.
     nonisolated static func read(_ data: Data, core: SongbirdCore) -> Artwork? {
         let animation: StickerAnimation?
@@ -218,7 +218,7 @@ final class StickerArt {
     func forget(_ key: ArtKey) { cache.removeObject(forKey: key.cacheKey as NSString) }
 }
 
-/// A sticker as it's drawn everywhere (D-0328, D-0329): tray, bubbles, pack sheet, peek, cards,
+/// A sticker as it's drawn everywhere (D-0333, D-0334): tray, bubbles, pack sheet, peek, cards,
 /// drafts and the maker. Aspect-fit with no bubble: a quiet shimmer while it comes, its emoji if
 /// it can't. An animated one plays about three loops, then rests on its first frame; `replay`
 /// changing plays it again. Reduce Motion and Low Power Mode keep it on its first frame, and it
@@ -285,7 +285,7 @@ struct StickerArtView: View {
     }
 }
 
-/// The small speaker on a sticker that has a sound (D-0329).
+/// The small speaker on a sticker that has a sound (D-0334).
 struct SoundBadge: View {
     let side: CGFloat
     @Environment(\.sb) private var sb

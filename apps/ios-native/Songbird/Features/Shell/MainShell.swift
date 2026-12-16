@@ -65,7 +65,7 @@ final class Nav {
     var paths: [Tab: [Route]] = [:]
     /// A sheet over everything (new chat, scanner, a link's answer).
     var sheet: Sheet?
-    /// The sticker maker over everything, with a file shared to Songbird (D-0329).
+    /// The sticker maker over everything, with a file shared to Songbird (D-0334).
     var making: MakerStart?
     /// The Chats tab's view or list (MSG-69); the Lists page opens one (MSG-79).
     var chatsFilter: ChatFilter = .all
@@ -105,7 +105,7 @@ final class Nav {
 
     enum Sheet: Identifiable, Hashable {
         case newChat, newGroup, scan, share(String)
-        /// A sticker pack's sheet (D-0328): from a link, a pack card, a sticker.
+        /// A sticker pack's sheet (D-0333): from a link, a pack card, a sticker.
         case pack(PackSource)
         /// "Add to my pack…" for a sticker in a chat.
         case addToPack(StickerSource)
@@ -156,7 +156,7 @@ final class Nav {
         guard !text.isEmpty else { return }
         Task {
             let model = AppModel.shared
-            // A file shared from another app opens the sticker maker with it (D-0329).
+            // A file shared from another app opens the sticker maker with it (D-0334).
             if SharedIn.matches(text) {
                 if let start = SharedIn.take(text) {
                     sheet = nil
@@ -166,7 +166,7 @@ final class Nav {
                 }
                 return
             }
-            // A sticker pack's link opens its sheet, which keeps nothing until Add (D-0328).
+            // A sticker pack's link opens its sheet, which keeps nothing until Add (D-0333).
             if PackLink.matches(text) {
                 sheet = .pack(.link(text))
                 return

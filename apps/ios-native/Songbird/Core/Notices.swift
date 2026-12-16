@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Intents
 import SongbirdCore
 import struct SongbirdCore.Notification
 import UIKit
@@ -54,8 +55,64 @@ enum Notices {
             }
         }
         if notice.kind == .call { content.interruptionLevel = .timeSensitive }
-        let request = UNNotificationRequest(identifier: "chat-\(notice.chat.hex)", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        Task {
+            let shown = await withSender(content, notice) ?? content
+            let request = UNNotificationRequest(identifier: "chat-\(notice.chat.hex)", content: shown, trigger: nil)
+            try? await UNUserNotificationCenter.current().add(request)
+        }
+    }
+
+    /// The notice as a communication notification: the sender's photo leads it, and in a group
+    /// the group's photo with the sender's on its corner, the group named above who wrote. Only
+    /// when the core named the sender (never with the content hidden); nil when iOS won't have
+    /// it, and the plain notice shows.
+    @MainActor private static func withSender(_ content: UNMutableNotificationContent, _ notice: Notification) async -> UNNotificationContent? {
+        guard let from = notice.from else { return nil }
+        let model = AppModel.shared
+        let sender = INPerson(
+            personHandle: INPersonHandle(value: from.hex, type: .unknown),
+            nameComponents: nil,
+            displayName: notice.fromName,
+            image: await photo(of: from).map { INImage(imageData: $0) },
+            contactIdentifier: nil,
+            customIdentifier: from.hex
+        )
+        // A group's message is "to" more than one person; iOS shows it as a group from that.
+        var recipients: [INPerson]?
+        if notice.group, let me = model.me {
+            let self_ = INPerson(personHandle: INPersonHandle(value: me.hex, type: .unknown), nameComponents: nil,
+                                 displayName: nil, image: nil, contactIdentifier: nil, customIdentifier: me.hex, isMe: true, suggestionType: .none)
+            recipients = [self_, sender]
+        }
+        let intent = INSendMessageIntent(
+            recipients: recipients,
+            outgoingMessageType: .outgoingMessageText,
+            content: notice.body,
+            speakableGroupName: notice.group ? INSpeakableString(spokenPhrase: notice.title) : nil,
+            conversationIdentifier: notice.chat.hex,
+            serviceName: nil,
+            sender: sender,
+            attachments: nil
+        )
+        if notice.group, let group = await groupPhoto(notice.chat) {
+            intent.setImage(INImage(imageData: group), forParameterNamed: \.speakableGroupName)
+        }
+        let interaction = INInteraction(intent: intent, response: nil)
+        interaction.direction = .incoming
+        try? await interaction.donate()
+        // iOS puts the group's name in the title; the body says who wrote, as it does already.
+        return try? content.updating(from: intent)
+    }
+
+    /// The account's photo as the app keeps it, else asked of the core; nil when there's none.
+    @MainActor private static func photo(of account: Data) async -> Data? {
+        if let kept = AppModel.shared.photo(of: account) { return kept.pngData() }
+        return try? await AppModel.shared.core?.avatar(account: account)
+    }
+
+    @MainActor private static func groupPhoto(_ group: Data) async -> Data? {
+        if let kept = GroupPhotos.shared.image(for: group) { return kept.pngData() }
+        return (try? await AppModel.shared.core?.groupPhoto(group: group)) ?? nil
     }
 
     /// Asks once (ON-10); answers whether notifications may show.

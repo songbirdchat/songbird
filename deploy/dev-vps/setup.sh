@@ -162,6 +162,8 @@ secret = { file = "/run/songbird/keys.hex" }
 system_key = { file = "/run/songbird/system-key.hex" }
 [api.profiles]
 secret = { file = "/run/songbird/profiles.hex" }
+# Contacts write sealed (D-0330); the api franks them with [api.send] franking_key below.
+sealed_sender = true
 [api.storage]
 secret = { file = "/run/songbird/storage.hex" }
 [api.media]

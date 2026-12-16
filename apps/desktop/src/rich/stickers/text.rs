@@ -1,4 +1,4 @@
-//! Text on a sticker (the maker's text layers, owner's request after D-0331): words in one of
+//! Text on a sticker (the maker's text layers, owner's request after D-0336): words in one of
 //! five fonts, a fill colour, and a style — Simple, Outline (its own colour and thickness),
 //! Shadow or Label (a rounded background, the ink flipped for contrast).
 //!

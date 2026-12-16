@@ -24,8 +24,7 @@ use super::store::store;
 use crate::core::model::{attempt, model, run};
 use crate::design::time::{day_of, now_ms, time_label};
 use crate::design::{
-    INSET_AVATAR, Icon, Look, avatar, button, c, footnote, group, icon, look, overlay, row, text,
-    wash,
+    INSET_AVATAR, Icon, Look, avatar, button, c, footnote, group, look, overlay, row, text, wash,
 };
 use crate::shell::nav::hex;
 
@@ -157,17 +156,18 @@ pub(super) fn avatar_pin(
     } else {
         l.p.primary
     };
+    // Still the person once ended, faded, as on the phones (they grey it; GPUI has no
+    // saturation filter, so a muted veil does).
     let face = if ended {
-        div()
-            .size(px(PIN))
-            .rounded_full()
-            .bg(c(l.p.muted))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon(Icon::MapPin, 18., l.p.muted_foreground))
+        div().relative().child(avatar(id, name, PIN, l, cx)).child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .bg(c(l.p.muted.opacity(0.6))),
+        )
     } else {
-        avatar(id, name, PIN, l, cx)
+        div().child(avatar(id, name, PIN, l, cx))
     };
     let pin = div()
         .absolute()

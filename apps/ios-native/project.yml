@@ -18,7 +18,7 @@ settings:
     # arm64 only: every supported iPhone, and the simulator on Apple silicon (the core is built
     # for these two; scripts/build-core.sh).
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-# The one package (D-0332): Airbnb's Lottie player for animated single emoji (Apache-2.0),
+# The one package (D-0337): Airbnb's Lottie player for animated single emoji (Apache-2.0),
 # from its SPM mirror (prebuilt XCFramework), pinned to an exact release.
 packages:
   Lottie:
@@ -65,9 +65,12 @@ targets:
       properties:
         com.apple.security.application-groups: [group.chat.songbird.app]
         aps-environment: development
-        # Pack links (https://songbird.chat/pack#…) open the app (D-0328); the domain's
+        # Pack links (https://songbird.chat/pack#…) open the app (D-0333); the domain's
         # apple-app-site-association names this app (an owner step on songbird.chat).
         com.apple.developer.associated-domains: ["applinks:songbird.chat"]
+        # Communication notifications: a message's notice leads with the sender's photo (and a
+        # group's with the group's photo), from the INSendMessageIntent the app donates.
+        com.apple.developer.usernotifications.communication: true
     # Keys the generated Info.plist can't carry (arrays), merged with the INFOPLIST_KEY_ ones
     # below. xcodegen writes the file; it is not committed.
     info:
@@ -85,7 +88,7 @@ targets:
         # Backups written to a folder land in Files under On My iPhone › Songbird (D-0229).
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        # songbird:// links (a proxy's, PROTOCOL §1.1; a sticker pack's, D-0328) open the app;
+        # songbird:// links (a proxy's, PROTOCOL §1.1; a sticker pack's, D-0333) open the app;
         # what they lead to is always confirmed in it first.
         CFBundleURLTypes:
           - CFBundleURLName: chat.songbird.app
@@ -93,6 +96,8 @@ targets:
         # "Open in Maps" lists the maps apps that are installed (MapApp): iOS answers
         # canOpenURL only for schemes named here.
         LSApplicationQueriesSchemes: [comgooglemaps, waze, om]
+        # The intent a communication notification is made from (Notices.withSender).
+        NSUserActivityTypes: [INSendMessageIntent]
     settings:
       base:
         # The app's real id, the NSH app's (D-0202): installing it replaces the NSH app.
@@ -194,7 +199,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Songbird Notifications
         SWIFT_VERSION: "5.0"
         SWIFT_STRICT_CONCURRENCY: minimal
-  # "Make a sticker" in the share sheet (D-0329): a picture, GIF or video from another app is
+  # "Make a sticker" in the share sheet (D-0334): a picture, GIF or video from another app is
   # copied into the app group and opens the sticker maker in Songbird.
   SongbirdShare:
     type: app-extension

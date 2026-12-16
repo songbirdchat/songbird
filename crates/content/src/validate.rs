@@ -387,10 +387,10 @@ fn quote(q: &Quote) -> R {
 ///
 /// # Errors
 /// [`Error::Invalid`].
-/// The largest emoticon a reaction carries, in bytes (D-0334).
+/// The largest emoticon a reaction carries, in bytes (D-0339).
 pub const MAX_REACTION_PICTURE: u64 = 64 * 1024;
 
-/// A reaction's emoticon (D-0334): a small PNG or WebP with its hash, named by a shortcode, never
+/// A reaction's emoticon (D-0339): a small PNG or WebP with its hash, named by a shortcode, never
 /// with `remove`.
 fn reaction_picture(r: &super::schema::Reaction) -> R {
     let Some(p) = &r.picture else {

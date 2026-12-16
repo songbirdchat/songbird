@@ -3,7 +3,7 @@ import SongbirdCore
 import SwiftUI
 import UIKit
 
-/// The sticker panel (MSG-57, D-0328): Stickers and GIFs, as WhatsApp's. Emoji come from the
+/// The sticker panel (MSG-57, D-0333): Stickers and GIFs, as WhatsApp's. Emoji come from the
 /// system keyboard. Stickers are the tray (search, Recent, Favorites, added packs, making);
 /// GIFs are found through Songbird's privacy proxy and sent as an end-to-end encrypted photo.
 struct StickerPicker: View {
@@ -13,7 +13,7 @@ struct StickerPicker: View {
     var standalone = false
     /// Opens the sticker maker outside this panel (see `StickerTray.make`).
     var make: (() -> Void)?
-    /// Puts a tapped emoticon in the message being written (D-0331); without it, there's no
+    /// Puts a tapped emoticon in the message being written (D-0336); without it, there's no
     /// Emoticons tab.
     var insertEmoticon: ((EmoticonPick) -> Void)?
     @State private var page = Page.stickers
@@ -212,7 +212,7 @@ struct PacksPage: View {
     private static let kinds: [(PackKind, String)] = [(.stickers, "Stickers"), (.scene, "Chat scenes"), (.emoticons, "Emoticons")]
     private var label: String { Self.kinds.first { $0.0 == kind }?.1 ?? "Stickers" }
     /// Packs of the chosen kind. Sound packs added before sound stickers moved into the maker
-    /// (D-0329) still work, and are listed with the sticker packs.
+    /// (D-0334) still work, and are listed with the sticker packs.
     private var ofKind: [PackInfo] { packs.filter { $0.kind == kind || (kind == .stickers && $0.kind == .sounds) } }
 
     var body: some View {
@@ -427,7 +427,7 @@ struct PacksPage: View {
 
 // MARK: - In the chat
 
-/// Where a sticker's sound comes from (D-0329).
+/// Where a sticker's sound comes from (D-0334).
 enum StickerSoundSource: Hashable {
     case message(author: Data, id: Data)
     case saved(StickerRef)
@@ -437,7 +437,7 @@ enum StickerSoundSource: Hashable {
     case checked(Data)
 }
 
-/// Stickers' sounds (D-0329): never on their own, only on a tap; once; one at a time; in the
+/// Stickers' sounds (D-0334): never on their own, only on a tap; once; one at a time; in the
 /// ambient session, so the silent switch mutes them and other audio carries on; and never
 /// during a call or over a voice message.
 @MainActor

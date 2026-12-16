@@ -1,4 +1,4 @@
-//! The Plus testing floor (D-0330): while the server lifts every account to Plus until a day,
+//! The Plus testing floor (D-0335): while the server lifts every account to Plus until a day,
 //! nothing offers to sell it. Subscription says so in one quiet line, and from a week before
 //! the day a notice over Chats says when it ends, once (until it is dismissed). When the
 //! server clears the floor, everything is as it was, by itself.

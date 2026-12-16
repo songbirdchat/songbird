@@ -1,6 +1,6 @@
 import Foundation
 
-/// A file shared to Songbird from another app's share sheet (D-0329): the share extension
+/// A file shared to Songbird from another app's share sheet (D-0334): the share extension
 /// copies it into the app group and opens `songbird://make-sticker?file=<name>`. The app takes
 /// it out of the group (so no copy is left there) into the maker's private folder.
 enum SharedIn {

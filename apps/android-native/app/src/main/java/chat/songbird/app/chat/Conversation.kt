@@ -192,7 +192,7 @@ fun ConversationScreen(chatId: ByteArray) {
             MessageAction.Info -> info = m
             MessageAction.Select -> { state.selecting = true; state.selected = messages.map { MessageItem.keyOf(it) }.toSet() }
             MessageAction.Delete -> deleting = messages
-            // One reaction each: another changes it, the same one again takes it away (D-0331).
+            // One reaction each: another changes it, the same one again takes it away (D-0336).
             is MessageAction.React -> {
                 if (action.emoji.isEmpty()) Feel.light(actView)
                 AppModel.launch { it.react(m.chat, m.author, m.id, action.emoji) }
@@ -443,7 +443,7 @@ private fun Header(
 }
 
 private fun subtitle(chatId: ByteArray, chat: ChatEntry?, state: ConversationState): String {
-    if (AppModel.isTyping(chatId)) return if (chat?.isGroup == true) "Someone is typing…" else "typing…"
+    if (AppModel.isTyping(chatId)) return if (chat?.isGroup == true) AppModel.typingLine(chatId) else "typing…"
     chat ?: return ""
     if (chat.blocked) return "Blocked"
     return when (chat.kind) {

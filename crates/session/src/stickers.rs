@@ -89,11 +89,11 @@ pub struct PackItem {
     pub content_type: String,
     /// What it shows, for screen readers (empty when the pack gives none).
     pub description: String,
-    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0329).
+    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0334).
     pub duration_ms: u32,
     /// A sound sticker's sound: another object of the pack (fetch it as any item), or 0.
     pub sound: u32,
-    /// An emoticon's shortcodes, as `:name:` (D-0331).
+    /// An emoticon's shortcodes, as `:name:` (D-0336).
     pub shortcodes: Vec<String>,
 }
 
@@ -337,7 +337,7 @@ impl Core {
                 .ok_or(CoreError::Invalid("that sticker isn't installed"))?,
         };
         if let Some(p) = pack {
-            // It goes alone (D-0328), through the media queue like any sticker made here: kept
+            // It goes alone (D-0333), through the media queue like any sticker made here: kept
             // on this device, sent again after a failure.
             let (entry, art, sound) = self.pack_sticker_entry(p, object).await?;
             let id = self
@@ -355,7 +355,7 @@ impl Core {
         let id = s
             .actor
             .run(move |m| {
-                Box::pin(async move { m.send_sticker(&chat, None, object, &emoji).await })
+                Box::pin(async move { Box::pin(m.send_sticker(&chat, None, object, &emoji)).await })
             })
             .await??;
         self.shared().views.touch();

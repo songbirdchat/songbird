@@ -1,4 +1,4 @@
-//! A sticker's pictures, made safe to draw and played as the owner decided (D-0329).
+//! A sticker's pictures, made safe to draw and played as the owner decided (D-0334).
 //!
 //! - **Checked first.** Every sticker's bytes pass [`sticker_animation`] before anything decodes
 //!   them; one it refuses is drawn as its emoji. GPUI sets no bounds of its own, so it never
@@ -238,7 +238,7 @@ impl Sticker {
         }))
     }
 
-    /// A single emoji's animation (D-0332): it plays once when `plays` (a message sent or just
+    /// A single emoji's animation (D-0337): it plays once when `plays` (a message sent or just
     /// arrived), else it starts at rest; a click plays it again. It never loops on its own.
     pub fn once(decoded: Decoded, plays: bool) -> Self {
         let sticker = Self::new(decoded);

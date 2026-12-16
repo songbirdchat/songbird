@@ -1,4 +1,4 @@
-//! Making one sticker from a picture, in two steps (the owner's request after D-0331):
+//! Making one sticker from a picture, in two steps (the owner's request after D-0336):
 //!
 //! 1. **Cut**: the picture, large, with the ways to cut under it. **Smart select** lifts the
 //!    subjects (Vision on macOS); a click keeps or drops one, and the kept ones glow. Where

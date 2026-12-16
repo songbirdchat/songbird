@@ -73,7 +73,7 @@ pub fn dimensions(bytes: &[u8]) -> (u32, u32) {
     }
 }
 
-/// A sticker's emoji as it goes into a message (D-0329): trimmed, one line, at most 32 bytes
+/// A sticker's emoji as it goes into a message (D-0334): trimmed, one line, at most 32 bytes
 /// cut on a character.
 #[must_use]
 pub fn first_emoji(raw: &str) -> String {

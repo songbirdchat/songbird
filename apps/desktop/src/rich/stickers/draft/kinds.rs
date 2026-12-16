@@ -1,4 +1,4 @@
-//! The chat scene maker and the emoticon maker (D-0331), beside the sticker maker on the same
+//! The chat scene maker and the emoticon maker (D-0336), beside the sticker maker on the same
 //! page: the pack's kind decides what is added and how one item is edited.
 //!
 //! - **A chat scene**: 1 to 10 photos (file dialog, drop, paste), each made upright and

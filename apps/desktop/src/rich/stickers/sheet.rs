@@ -1,4 +1,4 @@
-//! The pack sheet (D-0328): a pack opened from its link, a card, the tray or an older
+//! The pack sheet (D-0333): a pack opened from its link, a card, the tray or an older
 //! sticker that still names its pack. It is fetched with no account and nothing is kept
 //! until **Add** (which then reads Added, with a check). Copy link and Send to chat share it;
 //! an added pack can be removed. A sticker pressed in the grid shows large.

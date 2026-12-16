@@ -10,7 +10,7 @@ authors ship:
   crate's source;
 - libwebrtc (calls), with the LICENSE.md LiveKit's build carries (its third-party notices too);
 - Lucide's icons, with its ISC notice and the Feather MIT notice it carries;
-- Google's Animated Noto Emoji (D-0332), CC BY 4.0, with the licence's link.
+- Google's Animated Noto Emoji (D-0337), CC BY 4.0, with the licence's link.
 
 Identical texts are kept once. The file is plain text the app reads without a parser of its
 own: one component a line (name, version, licence, text keys; tab separated), a line holding
@@ -132,7 +132,7 @@ def main():
         entries.append((c["name"], c["version"], c["licence"], [keep(t) for t in c["texts"]]))
     entries.append(("WebRTC", "libwebrtc, LiveKit's build", "BSD-3-Clause, and its third-party notices", [keep(webrtc_text())]))
     entries.append(("Lucide icons", "", "ISC, and MIT (Feather)", [keep(ios_generator().LUCIDE.strip())]))
-    # The animated single emoji (D-0332), inside songbird-emoji.
+    # The animated single emoji (D-0337), inside songbird-emoji.
     entries.append(("Animated Noto Emoji", "Google", "CC BY 4.0, repackaged unchanged", [keep(NOTO)]))
     entries.sort(key=lambda e: (e[0].lower(), e[1]))
 

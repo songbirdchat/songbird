@@ -35,7 +35,7 @@ it also asks Apple's sandbox API for renewals and refunds; the key goes to
 `/opt/songbird/billing-secrets`, mounted into billing alone (D-0321).
 
 Until testers can buy (it needs a company and Apple's Paid Apps Agreement), give everyone Plus
-for a while (D-0330). The apps then say "Plus is free while Songbird is in testing" instead of
+for a while (D-0335). The apps then say "Plus is free while Songbird is in testing" instead of
 offering to buy it. It applies within a minute, with no restart and no new app build; when the
 days run out, everyone is back on their own plan by itself:
 

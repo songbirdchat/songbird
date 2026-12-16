@@ -13,9 +13,9 @@ struct Composer: View {
     let chatId: Data
     @State private var text = ""
     @State private var attaching = false
-    /// The Stickers and GIFs panel (D-0328); emoji come from the keyboard.
+    /// The Stickers and GIFs panel (D-0333); emoji come from the keyboard.
     @State private var choosingSticker = false
-    /// The sticker maker, full screen over the chat (D-0328).
+    /// The sticker maker, full screen over the chat (D-0333).
     @State private var makingSticker = false
     @State private var typingSent = false
     @State private var typingStop: Task<Void, Never>?
@@ -36,7 +36,7 @@ struct Composer: View {
     /// The keyboard's pictures in the text (Genmoji, stickers; D-0323), in order: each stands
     /// where the text has U+FFFC.
     @State private var pictures: [KeyboardPicture] = []
-    /// An emoticon to put in the field (D-0331).
+    /// An emoticon to put in the field (D-0336).
     @State private var insertion: EmoticonInsertion?
     /// Emoticons matching the `:name` being typed.
     @State private var emoticonMatches: [Emoticon] = []
@@ -359,7 +359,7 @@ struct Composer: View {
             } else {
                 var out: [PictureToSend] = []
                 for p in pics {
-                    // An emoticon goes as its pack has it (D-0331).
+                    // An emoticon goes as its pack has it (D-0336).
                     if let bytes = p.bytes { out.append(PictureToSend(bytes: bytes, description: p.description)); continue }
                     guard let png = KeyboardPictures.png(p.image, side: KeyboardPictures.inlineSide, limit: KeyboardPictures.inlineLimit) else {
                         toast("A picture in the message couldn't be read."); return

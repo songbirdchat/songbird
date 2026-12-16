@@ -104,7 +104,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
-// The sticker tray (D-0328): search, Recent, Favorites and each added pack as tabs over a pager,
+// The sticker tray (D-0333): search, Recent, Favorites and each added pack as tabs over a pager,
 // then + (make a sticker) and My stickers. The built-in pack has no tab (it's emoji drawn large,
 // which the keyboard already gives); built-in stickers still show in Recent and Favorites.
 
@@ -236,7 +236,7 @@ internal fun StickerTray(chatId: ByteArray, done: () -> Unit, modifier: Modifier
                     s.origin == StickerOrigin.PACK && added(s.sticker.pack) -> add(PeekAction("Add to Favorites", Icon.Star) {
                         peek = null; Feel.confirm(view); AppModel.launch { it.favoritePackSticker(s.sticker.pack, s.sticker.`object`) }
                     })
-                    // A sticker sent alone, kept from a chat: favorited from Recent (D-0329).
+                    // A sticker sent alone, kept from a chat: favorited from Recent (D-0334).
                     s.origin == StickerOrigin.NO_PACK -> add(PeekAction("Add to Favorites", Icon.Star) {
                         peek = null
                         if (shelf.favorites.size >= StickerLimits.FAVORITES) { Feel.reject(view); chat.songbird.design.toast("Favorites are full. Remove one first.") }

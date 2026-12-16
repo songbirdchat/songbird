@@ -68,12 +68,12 @@ repository = "https://github.com/songbirdchat/songbird"
 
 # Every dependency here has a recorded reason in docs/DECISIONS.md (D-0004).
 [workspace.dependencies]
-# Stickers made on the device (D-0328): decoding with limits, resizing and lossless WebP, in pure
+# Stickers made on the device (D-0333): decoding with limits, resizing and lossless WebP, in pure
 # Rust (no libwebp or libpng in the core). The desktop app already used this version. `gif` reads
-# GIFs people turn into animated stickers (D-0329): the image-rs `gif` and `weezl` crates, pure
+# GIFs people turn into animated stickers (D-0334): the image-rs `gif` and `weezl` crates, pure
 # Rust like the rest.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-# Animated stickers (D-0329): `image` encodes one lossless frame; its own WebP crate also encodes
+# Animated stickers (D-0334): `image` encodes one lossless frame; its own WebP crate also encodes
 # lossy VP8 frames, muxed into an animation here. Already in the tree through `image`.
 image-webp = "=0.2.5"
 songbird-types = { path = "crates/types" }
@@ -186,8 +186,8 @@ rusqlite = { version = "=0.37.0", default-features = false, features = ["bundled
 
 # Map tiles import (D-0142): MBTiles store tiles gzipped; the operator tool inflates them so
 # clients need no inflater. Pure Rust (miniz_oxide). MIT OR Apache-2.0. Tools only.
-# Emoji in text, whole: which emoji a message of only emoji holds (D-0332; MPL-2.0, the desktop's
-# since D-0328).
+# Emoji in text, whole: which emoji a message of only emoji holds (D-0337; MPL-2.0, the desktop's
+# since D-0333).
 emojis = "0.9.1"
 flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
 
@@ -242,7 +242,7 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.poly1305]
 opt-level = 3
-# Stickers (D-0328, D-0329): resizing and WebP encoding of 512-pixel frames, dozens per animation.
+# Stickers (D-0333, D-0334): resizing and WebP encoding of 512-pixel frames, dozens per animation.
 [profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.image-webp]

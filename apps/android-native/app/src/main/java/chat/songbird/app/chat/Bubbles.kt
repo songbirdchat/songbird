@@ -273,7 +273,7 @@ fun MessageBubble(
 ) {
     val t = sb
     val m = item.m
-    // A sticker, or a message of one to three emoji alone (D-0331): drawn with no bubble.
+    // A sticker, or a message of one to three emoji alone (D-0336): drawn with no bubble.
     val emojiCount = remember(m.body) { (m.body as? MessageBody.Text)?.takeIf { it.pictures.isEmpty() && it.packLink.isNullOrEmpty() && it.linkUrl.isNullOrEmpty() }?.let { bigEmojiCount(it.text) } ?: 0 }
     val bare = m.body is MessageBody.Sticker || emojiCount > 0
     val fill = if (m.mine) ink.outFill else ink.inFill
@@ -414,7 +414,7 @@ fun MessageContent(item: MessageItem, ink: Color) {
     }
     when (val b = m.body) {
         is MessageBody.Text -> Column {
-            // A message that's only a pack link: the pack's card (D-0328).
+            // A message that's only a pack link: the pack's card (D-0333).
             val pack = b.packLink
             if (!pack.isNullOrEmpty()) {
                 PackCardBubble(pack, ink, Modifier.padding(top = 4.dp))
@@ -856,7 +856,7 @@ internal fun fileKind(mime: String, name: String): String {
 // MARK: - Reactions
 
 /**
- * The reactions under a bubble (MSG-19): each emoji or emoticon (D-0334) with how many, the
+ * The reactions under a bubble (MSG-19): each emoji or emoticon (D-0339) with how many, the
  * user's own marked. A tap opens who reacted on that reaction's tab; adding or changing one
  * stays on the message's long-press (as WhatsApp and Signal do).
  */

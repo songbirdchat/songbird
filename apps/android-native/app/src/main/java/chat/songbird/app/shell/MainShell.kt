@@ -131,7 +131,7 @@ fun MainShell() {
         is Sheet.Pack -> chat.songbird.app.chat.PackSheet(s.from, onDismiss = { Nav.sheet = null })
         null -> {}
     }
-    // Add to a pack, send a pack's link, a sticker shown large, and the sticker maker (D-0328).
+    // Add to a pack, send a pack's link, a sticker shown large, and the sticker maker (D-0333).
     chat.songbird.app.chat.StickerLayers()
     LaunchedEffect(Nav.tab) {
         if (Nav.tab == Tab.Calls) AppModel.prefs.edit().putLong("callsSeenMs", System.currentTimeMillis()).apply()
@@ -151,7 +151,7 @@ fun MainShell() {
         AppModel.sharedForStickers = null
         chat.songbird.app.chat.takeShared(shellContext, uris)
     }
-    // Free Plus for testers ending (D-0330): said once, in its last 7 days, for that date.
+    // Free Plus for testers ending (D-0335): said once, in its last 7 days, for that date.
     val testingEnds = chat.songbird.app.plans.Testing.until
     val testingNotice = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     LaunchedEffect(testingEnds, chat.songbird.app.plans.Testing.endingSoon) {

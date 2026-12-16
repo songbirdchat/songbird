@@ -1,4 +1,4 @@
-//! A pack being made (D-0328, D-0329): its name and author, its stickers, and Share.
+//! A pack being made (D-0333, D-0334): its name and author, its stickers, and Share.
 //!
 //! - **Add**: pictures and animations (PNG, WebP, JPEG, GIF, APNG), many at once, from the
 //!   file dialog, dropped on the page, or pasted; or a `.wastickers` or zip pack, whose name
@@ -71,7 +71,7 @@ pub fn title_of(title: &str) -> String {
     }
 }
 
-/// Create a pack: a menu of the kinds made here, stickers, a chat scene or emoticons (D-0331).
+/// Create a pack: a menu of the kinds made here, stickers, a chat scene or emoticons (D-0336).
 pub fn create_menu(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let kinds = [
         ("Stickers", Icon::Sticker, PackKind::Stickers),

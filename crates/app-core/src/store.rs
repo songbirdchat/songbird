@@ -67,7 +67,7 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
 /// One reaction: who, the emoji (an emoticon's shortcode), and an emoticon's picture hash.
 pub type ReactionRow = ([u8; 16], String, Option<[u8; 32]>);
 
-/// Where an emoticon reaction's picture is (D-0334).
+/// Where an emoticon reaction's picture is (D-0339).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReactionPicture {
     /// Kept here.
@@ -76,8 +76,22 @@ pub enum ReactionPicture {
     Fetch(Vec<u8>),
 }
 
-/// The schema version this code writes.
-pub const SCHEMA: i64 = 18;
+/// A map tile: zoom, column, row.
+pub type MapTileKey = (u8, u32, u32);
+
+/// A kept map tile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapTileRow {
+    /// Whether the server has the tile (`false`: outside its archive, nothing to draw).
+    pub known: bool,
+    /// The tile as the server sent it (gzip or not; empty for an empty tile).
+    pub body: Vec<u8>,
+}
+
+/// The schema version this code writes. Step 19 brings stickers, emoji and reactions
+/// (D-0333 to D-0339) and repeats steps 16 and 17, so a store from either line of work
+/// ends up whole.
+pub const SCHEMA: i64 = 19;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -124,9 +138,80 @@ impl Status {
     /// Whether `self` may become `next`.
     #[must_use]
     pub fn may_become(self, next: Self) -> bool {
-        next > self || (self == Self::Failed && next == Self::Sending)
+        next > self
+            || (self == Self::Failed && next == Self::Sending)
+            || (self == Self::Sending && next == Self::Failed)
     }
 }
+
+/// How a message this account sent reached the server (D-0332), kept per message for Message
+/// info. Everything but [`Self::Sealed`] went identified: the server saw it came from this
+/// account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAs {
+    /// Not known: sent before D-0332, by another device of this account, or not sent yet.
+    Unknown,
+    /// Sealed: the server wasn't told who sent it.
+    Sealed,
+    /// A message request, or to someone who hasn't shared their profile key: no access key to
+    /// seal it with.
+    Request,
+    /// A post in a channel: the server checks who posts.
+    Channel,
+    /// The server takes no sealed sends.
+    ServerOff,
+    /// The server refused it sealed.
+    Refused,
+    /// This device's own group change was in flight.
+    GroupChanging,
+    /// To this account's own devices: the server knows them.
+    Own,
+    /// A nudge: the server keeps a budget per pair, so it knows who nudges whom (D-0108).
+    Nudge,
+}
+
+impl SentAs {
+    /// As stored.
+    #[must_use]
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Unknown => 0,
+            Self::Sealed => 1,
+            Self::Request => 2,
+            Self::Channel => 3,
+            Self::ServerOff => 4,
+            Self::Refused => 5,
+            Self::GroupChanging => 6,
+            Self::Own => 7,
+            Self::Nudge => 8,
+        }
+    }
+
+    /// The stored code's meaning ([`Self::Unknown`] for one this version doesn't know).
+    #[must_use]
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            1 => Self::Sealed,
+            2 => Self::Request,
+            3 => Self::Channel,
+            4 => Self::ServerOff,
+            5 => Self::Refused,
+            6 => Self::GroupChanging,
+            7 => Self::Own,
+            8 => Self::Nudge,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// The chat notice code for "the server refused sealed delivery here" (D-0332).
+pub const NOTICE_SEALED_REFUSED: u8 = 6;
+/// Unexplained refusals in one chat before the user is told (D-0332).
+const REFUSALS_TO_TELL: i64 = 3;
+/// …within this long (a day).
+const REFUSAL_WINDOW_MS: i64 = 86_400_000;
+/// The user is told at most this often per chat (a week).
+const TELL_AGAIN_MS: i64 = 7 * 86_400_000;
 
 /// One recipient's receipts for a message this account sent (Message info).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -662,21 +747,57 @@ impl Store {
             self.migrate_15()?;
         }
         if v < 16 {
-            let tx = db(self.db.transaction())?;
-            db(stickers::migrate_16(&tx))?;
-            db(tx.commit())?;
+            self.migrate_16()?;
         }
         if v < 17 {
-            let tx = db(self.db.transaction())?;
-            db(stickers::migrate_17(&tx))?;
-            db(tx.commit())?;
+            self.migrate_17()?;
         }
-        if v < 18 {
+        if v < 19 {
+            // Every part of this is idempotent: a store that took the sticker steps as 16 to
+            // 18 before main's 16 and 17 gains those too.
+            self.migrate_16()?;
+            self.migrate_17()?;
             let tx = db(self.db.transaction())?;
-            db(stickers::migrate_18(&tx))?;
+            db(stickers::migrate_19(&tx))?;
             db(tx.commit())?;
         }
         Ok(())
+    }
+
+    /// How each message this account sent reached the server, and refusals of sealed sends the
+    /// server couldn't explain, per chat (D-0332).
+    fn migrate_17(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        let has_sent_as: bool = db(tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = 'sent_as')",
+            [],
+            |r| r.get(0),
+        ))?;
+        if !has_sent_as {
+            db(tx.execute_batch(
+                "ALTER TABLE messages ADD COLUMN sent_as INTEGER NOT NULL DEFAULT 0;",
+            ))?;
+        }
+        db(tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sealed_refusals (chat BLOB PRIMARY KEY, count INTEGER NOT NULL,
+                 first_ms INTEGER NOT NULL, told_ms INTEGER NOT NULL);
+             PRAGMA user_version = 17;",
+        ))?;
+        db(tx.commit())
+    }
+
+    /// Map tiles kept on this device (D-0329): public `OpenStreetMap` data, but which ones are
+    /// here says where the person looked, so they live in this encrypted store and go with it.
+    fn migrate_16(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS map_tiles (z INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL,
+                 known INTEGER NOT NULL, body BLOB NOT NULL, fetched_ms INTEGER NOT NULL,
+                 used_ms INTEGER NOT NULL, PRIMARY KEY (z, x, y));
+             CREATE INDEX IF NOT EXISTS map_tiles_used ON map_tiles (used_ms);
+             PRAGMA user_version = 16;",
+        ))?;
+        db(tx.commit())
     }
 
     /// Answers to location requests (D-0325): each person's last one, with the message that
@@ -1332,7 +1453,7 @@ impl Store {
         self.react_with(author, id, reactor, emoji, counter, None)
     }
 
-    /// [`Self::react`] with an emoticon (D-0334): `emoji` is its shortcode and `picture` its
+    /// [`Self::react`] with an emoticon (D-0339): `emoji` is its shortcode and `picture` its
     /// encoded pointer and plaintext SHA-256 (`None`: a plain emoji).
     pub fn react_with(
         &self,
@@ -1388,7 +1509,7 @@ impl Store {
         .collect()
     }
 
-    /// An emoticon reaction's picture as kept here (D-0334), or the pointer to fetch it from.
+    /// An emoticon reaction's picture as kept here (D-0339), or the pointer to fetch it from.
     pub fn reaction_picture(&self, sha: &[u8; 32]) -> Result<Option<ReactionPicture>> {
         if let Some(bytes) = db(self
             .db
@@ -1612,6 +1733,90 @@ impl Store {
             params![&author[..], &id[..], i64::from(idx), bytes],
         ))
         .map(|_| ())
+    }
+
+    /// The kept map tiles among `keys` fetched since `fresh_from_ms`, each marked used at
+    /// `now_ms`: `None` for one not kept (or too old), else whether the server has it and its
+    /// body as the server sent it.
+    pub fn map_tiles(
+        &self,
+        keys: &[MapTileKey],
+        fresh_from_ms: u64,
+        now_ms: u64,
+    ) -> Result<Vec<Option<MapTileRow>>> {
+        let mut read = db(self.db.prepare_cached(
+            "SELECT known, body FROM map_tiles WHERE z = ?1 AND x = ?2 AND y = ?3 AND fetched_ms >= ?4",
+        ))?;
+        let mut used = db(self.db.prepare_cached(
+            "UPDATE map_tiles SET used_ms = ?4 WHERE z = ?1 AND x = ?2 AND y = ?3",
+        ))?;
+        let fresh = sql_ms(fresh_from_ms);
+        let mut out = Vec::with_capacity(keys.len());
+        for &(z, x, y) in keys {
+            let row = db(read
+                .query_row(params![z, x, y, fresh], |r| {
+                    Ok(MapTileRow {
+                        known: r.get::<_, bool>(0)?,
+                        body: r.get(1)?,
+                    })
+                })
+                .optional())?;
+            if row.is_some() {
+                db(used.execute(params![z, x, y, sql_ms(now_ms)]))?;
+            }
+            out.push(row);
+        }
+        Ok(out)
+    }
+
+    /// Keeps fetched map tiles, then forgets the least recently used past `cap_bytes` (down to
+    /// three quarters of it, so it isn't trimmed at every fetch).
+    pub fn put_map_tiles(
+        &mut self,
+        tiles: &[(MapTileKey, MapTileRow)],
+        now_ms: u64,
+        cap_bytes: u64,
+    ) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        {
+            let mut put = db(tx.prepare_cached(
+                "INSERT OR REPLACE INTO map_tiles (z, x, y, known, body, fetched_ms, used_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            ))?;
+            for ((z, x, y), t) in tiles {
+                db(put.execute(params![z, x, y, t.known, &t.body, sql_ms(now_ms)]))?;
+            }
+            let total: i64 = db(tx.query_row(
+                // 64 bytes a row for its key and times, so empty tiles count too.
+                "SELECT COALESCE(SUM(LENGTH(body) + 64), 0) FROM map_tiles",
+                [],
+                |r| r.get(0),
+            ))?;
+            let total = u64::try_from(total).unwrap_or(0);
+            if total > cap_bytes {
+                let mut drop = total - cap_bytes / 4 * 3;
+                let old: Vec<(i64, i64, i64, i64)> = {
+                    let mut q = db(tx.prepare(
+                        "SELECT z, x, y, LENGTH(body) + 64 FROM map_tiles ORDER BY used_ms",
+                    ))?;
+                    let rows =
+                        db(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))?;
+                    rows.collect::<std::result::Result<_, _>>()
+                        .map_err(|_| Error::Storage)?
+                };
+                let mut gone = db(
+                    tx.prepare_cached("DELETE FROM map_tiles WHERE z = ?1 AND x = ?2 AND y = ?3")
+                )?;
+                for (z, x, y, size) in old {
+                    if drop == 0 {
+                        break;
+                    }
+                    db(gone.execute(params![z, x, y]))?;
+                    drop = drop.saturating_sub(u64::try_from(size).unwrap_or(0));
+                }
+            }
+        }
+        db(tx.commit())
     }
 
     /// An attachment's plaintext, if this device has it.
@@ -2182,6 +2387,68 @@ impl Store {
             params![&author[..], &id[..], next.as_i64()],
         ))?;
         Ok(true)
+    }
+
+    /// Keeps how one of this account's messages reached the server (D-0332).
+    pub fn set_sent_as(&self, author: &[u8; 16], id: &[u8; 16], how: SentAs) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE messages SET sent_as = ?3 WHERE author = ?1 AND id = ?2",
+            params![&author[..], &id[..], how.code()],
+        ))?;
+        Ok(())
+    }
+
+    /// How one of this account's messages reached the server ([`SentAs::Unknown`] for one sent
+    /// before D-0332, by another device, not sent yet, or not there).
+    pub fn sent_as(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<SentAs> {
+        let v: Option<i64> = db(self
+            .db
+            .query_row(
+                "SELECT sent_as FROM messages WHERE author = ?1 AND id = ?2",
+                params![&author[..], &id[..]],
+                |r| r.get(0),
+            )
+            .optional())?;
+        Ok(v.map_or(SentAs::Unknown, SentAs::from_i64))
+    }
+
+    /// Counts a refusal of a sealed send in `chat` that the server couldn't explain (D-0332):
+    /// whether the user is to be told now (three within a day, at most once a week); telling
+    /// starts the count again.
+    pub fn note_sealed_refusal(&self, chat: &[u8; 16], now_ms: u64) -> Result<bool> {
+        let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        let row: Option<(i64, i64, i64)> = db(self
+            .db
+            .query_row(
+                "SELECT count, first_ms, told_ms FROM sealed_refusals WHERE chat = ?1",
+                [&chat[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional())?;
+        let (count, first, told) = match row {
+            Some((c, f, t)) if now.saturating_sub(f) <= REFUSAL_WINDOW_MS => (c + 1, f, t),
+            Some((_, _, t)) => (1, now, t),
+            None => (1, now, 0),
+        };
+        let tell =
+            count >= REFUSALS_TO_TELL && (told == 0 || now.saturating_sub(told) >= TELL_AGAIN_MS);
+        let (count, told) = if tell { (0, now) } else { (count, told) };
+        db(self.db.execute(
+            "INSERT INTO sealed_refusals (chat, count, first_ms, told_ms) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (chat) DO UPDATE SET count = ?2, first_ms = ?3, told_ms = ?4",
+            params![&chat[..], count, first, told],
+        ))?;
+        Ok(tell)
+    }
+
+    /// A sealed send in `chat` went through: its count of refusals starts again (the last
+    /// time the user was told is kept).
+    pub fn clear_sealed_refusals(&self, chat: &[u8; 16]) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE sealed_refusals SET count = 0 WHERE chat = ?1",
+            [&chat[..]],
+        ))?;
+        Ok(())
     }
 
     /// The receipts for one of this account's messages, per recipient, with each level's time.
@@ -2797,6 +3064,33 @@ mod tests {
     fn security_lines_are_kept_per_chat_and_go_with_it() {
         let mut s = Store::memory(&[1; 32]).unwrap();
         let (chat, other) = ([3; 16], [4; 16]);
+        // D-0332: three unexplained refusals within a day tell the user, then not again for a
+        // week; a sealed send starts the count again.
+        assert!(!s.note_sealed_refusal(&chat, 1_000).unwrap());
+        assert!(!s.note_sealed_refusal(&chat, 2_000).unwrap());
+        s.clear_sealed_refusals(&chat).unwrap();
+        assert!(!s.note_sealed_refusal(&chat, 3_000).unwrap());
+        assert!(!s.note_sealed_refusal(&chat, 4_000).unwrap());
+        assert!(
+            s.note_sealed_refusal(&chat, 5_000).unwrap(),
+            "the third tells"
+        );
+        for at in [6_000, 7_000, 8_000] {
+            assert!(
+                !s.note_sealed_refusal(&chat, at).unwrap(),
+                "not again within a week"
+            );
+        }
+        let later = 5_000 + 7 * 86_400_000;
+        assert!(
+            !s.note_sealed_refusal(&chat, later).unwrap(),
+            "an old count starts again"
+        );
+        assert!(!s.note_sealed_refusal(&chat, later + 1).unwrap());
+        assert!(
+            s.note_sealed_refusal(&chat, later + 2).unwrap(),
+            "a week on, told again"
+        );
         s.add_chat_notice(&chat, 10, 1, 2).unwrap();
         s.add_chat_notice(&chat, 20, 2, 0).unwrap();
         s.add_chat_notice(&other, 15, 1, 1).unwrap();
@@ -2876,6 +3170,9 @@ mod tests {
              DROP TABLE chat_notices;
              DROP TABLE live_locations;
              DROP TABLE location_replies;
+             DROP TABLE map_tiles;
+             ALTER TABLE messages DROP COLUMN sent_as;
+             DROP TABLE sealed_refusals;
              PRAGMA user_version = 7;",
         )
         .unwrap();
@@ -2922,6 +3219,35 @@ mod tests {
     }
 
     #[test]
+    fn a_store_from_the_sticker_steps_gains_main_steps_16_and_17() {
+        // The sticker work numbered its steps 16 to 18 before main's 16 (map tiles) and 17
+        // (sealed sends) were merged; such a store reaches 19 with both.
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        s.db.execute_batch(
+            "DROP TABLE map_tiles;
+             DROP TABLE sealed_refusals;
+             ALTER TABLE messages DROP COLUMN sent_as;
+             PRAGMA user_version = 18;",
+        )
+        .unwrap();
+        s.migrate().unwrap();
+        let has = |sql: &str| -> bool { s.db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'map_tiles')"
+        ));
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sealed_refusals')"
+        ));
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = 'sent_as')"
+        ));
+        let version: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(version, SCHEMA);
+    }
+
+    #[test]
     fn reactions_come_in_the_order_they_arrived() {
         let s = Store::memory(&[1; 32]).unwrap();
         let (author, id) = ([2; 16], [3; 16]);
@@ -2942,6 +3268,46 @@ mod tests {
         s.react(&author, &id, &ana, "😂", 10).unwrap();
         s.react(&author, &id, &bo, "😮", 4).unwrap();
         assert_eq!(order(&s), vec![bo, cy, ana]);
+    }
+
+    #[test]
+    fn map_tiles_are_kept_fresh_and_trimmed_least_used_first() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let t = |n: usize| MapTileRow {
+            known: true,
+            body: vec![7; n],
+        };
+        let sea = MapTileRow {
+            known: false,
+            body: Vec::new(),
+        };
+        s.put_map_tiles(
+            &[((14, 1, 1), t(936)), ((14, 1, 2), sea.clone())],
+            1_000,
+            10_000,
+        )
+        .unwrap();
+        let got = s
+            .map_tiles(&[(14, 1, 1), (14, 1, 2), (14, 9, 9)], 0, 2_000)
+            .unwrap();
+        assert_eq!(got, vec![Some(t(936)), Some(sea), None]);
+        // Fetched before the freshness line: asked again.
+        assert_eq!(
+            s.map_tiles(&[(14, 1, 1)], 1_001, 2_000).unwrap(),
+            vec![None]
+        );
+        // (14, 1, 1) was used at 2,000, (14, 1, 2) too; a third tile used later passes the
+        // cap of 2,000 bytes (1,000 + 64 + 1,000): trimmed to 1,500, least used first.
+        s.map_tiles(&[(14, 1, 2)], 0, 3_000).unwrap();
+        s.put_map_tiles(&[((14, 5, 5), t(936))], 4_000, 2_000)
+            .unwrap();
+        let got = s
+            .map_tiles(&[(14, 1, 1), (14, 1, 2), (14, 5, 5)], 0, 5_000)
+            .unwrap();
+        assert_eq!(
+            got.iter().map(Option::is_some).collect::<Vec<_>>(),
+            [false, true, true]
+        );
     }
 
     #[test]
@@ -3019,7 +3385,16 @@ mod tests {
         );
         let f = msg(1, 2, 4, 11, "x");
         s.insert_message(&f, false).unwrap();
-        assert!(s.advance(&f.author, &f.id, Status::Failed).is_ok());
+        // A send that fails shows as failed (it stayed "Sending" for good before D-0332), may
+        // be retried, and a sent message never becomes failed.
+        assert!(s.advance(&f.author, &f.id, Status::Failed).unwrap());
+        assert_eq!(
+            s.message(&f.author, &f.id).unwrap().unwrap().status,
+            Status::Failed
+        );
+        assert!(!s.advance(&f.author, &f.id, Status::Failed).unwrap());
+        assert!(s.advance(&f.author, &f.id, Status::Sending).unwrap());
+        assert!(s.advance(&f.author, &f.id, Status::Sent).unwrap());
         assert!(!s.advance(&f.author, &f.id, Status::Failed).unwrap());
     }
 

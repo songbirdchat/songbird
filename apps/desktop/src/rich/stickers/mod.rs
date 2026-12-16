@@ -1,4 +1,4 @@
-//! Stickers as easy to keep, find, make and share as WhatsApp's (D-0328):
+//! Stickers as easy to keep, find, make and share as WhatsApp's (D-0333):
 //!
 //! - **the tray** (`tray.rs`): the picker's Stickers tab: search, Recent, Favorites and each
 //!   added pack; a press sends, a right click offers favorites and the pack;
@@ -9,7 +9,7 @@
 //!   order, and packs made from pictures, shared with a link;
 //! - **the shelf** (`shelf.rs`): the core's [`songbird_session::StickerShelf`] followed on the
 //!   main thread, with the artwork it draws;
-//! - **animated and sound stickers** (D-0329): every sticker's file checked by the core before
+//! - **animated and sound stickers** (D-0334): every sticker's file checked by the core before
 //!   it is decoded and played (`motion.rs`), drawn by one element (`art.rs`); a sound plays on
 //!   a click only (`hear.rs`); the maker imports animations, gives stills motion, and attaches
 //!   sounds (`draft.rs`, `import.rs`).

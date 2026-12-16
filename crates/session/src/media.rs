@@ -275,7 +275,7 @@ impl Core {
     }
 
     /// Sends a sticker made on this device (still or animated), standing for `emoji`, with a
-    /// sound beside it if it has one (D-0329): `sound` an `audio/mp4` of at most 10 s, checked
+    /// sound beside it if it has one (D-0334): `sound` an `audio/mp4` of at most 10 s, checked
     /// and its metadata blanked first.
     ///
     /// # Errors

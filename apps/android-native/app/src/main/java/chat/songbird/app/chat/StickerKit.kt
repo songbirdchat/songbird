@@ -109,7 +109,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// The pieces the sticker screens share (D-0328): artwork loading and its cache, the shimmer,
+// The pieces the sticker screens share (D-0333): artwork loading and its cache, the shimmer,
 // haptics, limits, and the sheets every entry point opens (Add to a pack, send a link).
 
 // MARK: - Limits (the core's; checked here first so a screen says why before asking)
@@ -126,7 +126,7 @@ internal object StickerLimits {
     const val PICTURE_SIDE = 8192
     /** A sticker of no pack, sent as it is: up to 1 MiB. */
     const val OWN_STICKER_BYTES = 1024 * 1024
-    /** A chat scene: 1 to 10 photos (D-0331). */
+    /** A chat scene: 1 to 10 photos (D-0336). */
     const val SCENES = 10
     /** An emoticon pack: 1 to 150, each with 1 to 8 names of 2 to 30 of a–z, 0–9, `_ - +`. */
     const val EMOTICONS = 150
@@ -276,7 +276,7 @@ internal object StickerUi {
     var viewing by mutableStateOf<chat.songbird.core.MessageEntry?>(null)
     /** A pack link to send to a chat the person picks. */
     var sendLink by mutableStateOf<String?>(null)
-    /** My stickers opens "New pack" on this kind (the scene chooser's way in, D-0331). */
+    /** My stickers opens "New pack" on this kind (the scene chooser's way in, D-0336). */
     var newPack by mutableStateOf<PackKind?>(null)
     /** An emoticon chosen in the tray, for the composer to put in its text. */
     var insertEmoticon by mutableStateOf<chat.songbird.core.Emoticon?>(null)
@@ -310,7 +310,7 @@ private suspend fun addTo(core: SongbirdCore, draft: ByteArray, req: AddToPack) 
         is AddToPack.Saved -> core.addSavedToDraft(draft, req.sticker)
         is AddToPack.Message -> core.addMessageStickerToDraft(draft, req.author, req.id)
         is AddToPack.PackItem -> {
-            // The pack's own WebP (still or animated, D-0329) and its sound go in as they are.
+            // The pack's own WebP (still or animated, D-0334) and its sound go in as they are.
             val art = core.packItem(req.pack, req.obj)
             val sound = if (req.hasSound) core.packStickerSound(req.pack, req.obj) else null
             core.addMadeToDraft(draft, art, sound, req.emoji.ifEmpty { listOf("🙂") }.take(StickerLimits.EMOJI), req.description)
@@ -592,7 +592,7 @@ internal fun openMyStickers() = Nav.push(Route.Settings(SettingsPage.MyStickers)
 internal fun draftOf(id: ByteArray): DraftPack? = AppModel.stickerShelf.drafts.firstOrNull { it.id.contentEquals(id) }
 
 /**
- * A sticker sent alone, shown large (D-0328): Add to Favorites (or Remove) and Add to my pack.
+ * A sticker sent alone, shown large (D-0333): Add to Favorites (or Remove) and Add to my pack.
  * The pack it may come from stays closed: one sticker doesn't hand over the rest.
  */
 @Composable

@@ -239,7 +239,7 @@ impl Conversation {
                         false,
                     )
                 });
-                // Only a sticker from an older app still names its pack (D-0328).
+                // Only a sticker from an older app still names its pack (D-0333).
                 if held.origin == StickerOrigin::Pack {
                     rows.push((
                         Action::ViewPack,

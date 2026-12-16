@@ -23,7 +23,7 @@ use crate::design::{
 use crate::shell::nav;
 use crate::shell::page::{header, page, scroll};
 
-/// Opens `link`: a sticker pack's in its sheet (D-0328), a web address in the system's
+/// Opens `link`: a sticker pack's in its sheet (D-0333), a web address in the system's
 /// browser.
 fn open_link(link: &str, window: &mut Window, cx: &mut App) {
     if crate::rich::is_pack_link(link) {

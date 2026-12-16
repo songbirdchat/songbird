@@ -51,7 +51,7 @@ struct ChatsTab: View {
     @State private var results: [SearchResult] = []
     /// The announcement dismissed on this device (SH-10): its id.
     @AppStorage(AnnouncementCard.key) private var dismissedAnnouncement = ""
-    /// The testing floor's end date whose notice was dismissed here (D-0330).
+    /// The testing floor's end date whose notice was dismissed here (D-0335).
     @AppStorage("testing.endNoticeSeen") private var testingNoticeSeen = ""
     @Environment(\.sb) private var sb
 
@@ -437,7 +437,7 @@ struct AnnouncementCard: View {
     }
 }
 
-/// The one-time notice that free Plus for testers ends within a week (D-0330). Dismissed, it
+/// The one-time notice that free Plus for testers ends within a week (D-0335). Dismissed, it
 /// doesn't return for that date.
 struct TestingEndsCard: View {
     let day: UInt32

@@ -13,7 +13,7 @@
 //! A row past its last day is ignored by every reader (they compare with the clock) and deleted
 //! by the worker's sweep, so a stopped worker can never extend an entitlement.
 //!
-//! **The testing floor (D-0330):** one row `entfloor:v` that lifts every account to at least its
+//! **The testing floor (D-0335):** one row `entfloor:v` that lifts every account to at least its
 //! level through its last day, for a test server whose testers can't buy yet. It names no
 //! account; it too lapses by date at every reader, and setting or clearing it bumps `entver`.
 
@@ -77,7 +77,7 @@ fn ent_row(v: &Value) -> Option<EntRow> {
     })
 }
 
-/// The testing floor (D-0330): every account holds at least `level` through `last_day`.
+/// The testing floor (D-0335): every account holds at least `level` through `last_day`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FloorRow {
     /// The level (never 0: no floor is no row).

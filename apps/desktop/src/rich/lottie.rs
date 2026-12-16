@@ -1,4 +1,4 @@
-//! Lottie drawn on the CPU (D-0332): velato reads the animation and walks its shapes; this
+//! Lottie drawn on the CPU (D-0337): velato reads the animation and walks its shapes; this
 //! sink paints them with tiny-skia into RGBA frames. No GPU device, no shader compiler: the
 //! same on every system.
 

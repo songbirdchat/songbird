@@ -129,7 +129,7 @@ pub fn insert_text(chat: [u8; 16], text: &str, window: &mut Window, cx: &mut App
     }
 }
 
-/// Puts emoticon `e` in `chat`'s composer (the tray's Emoticons, D-0331).
+/// Puts emoticon `e` in `chat`'s composer (the tray's Emoticons, D-0336).
 pub fn insert_emoticon(
     chat: [u8; 16],
     e: songbird_session::Emoticon,
@@ -151,7 +151,7 @@ pub(super) struct MessageMenu {
     /// The menu offers how long to pin for.
     pub(super) pinning: bool,
     pub(super) focus: FocusHandle,
-    /// A sticker message's sticker, once the core said which it is (D-0328): its favorite and
+    /// A sticker message's sticker, once the core said which it is (D-0333): its favorite and
     /// pack rows wait for it.
     pub(super) sticker: Option<songbird_session::MessageSticker>,
 }
@@ -242,7 +242,7 @@ pub struct Conversation {
     pub(super) typing_said: Option<std::time::Instant>,
     /// The mention being written: where its `@` is, and the choice lit.
     pub(super) mention: Option<(usize, usize)>,
-    /// The emoji and emoticons offered for the `:name` being written (D-0331).
+    /// The emoji and emoticons offered for the `:name` being written (D-0336).
     pub(super) suggest: Option<super::suggest::Suggest>,
     /// The message under the pointer, which shows the reaction bar.
     pub(super) hovered: Option<[u8; 16]>,
@@ -1045,6 +1045,12 @@ impl Conversation {
     /// Someone started or stopped typing. A sign that isn't followed by another, or by their
     /// message, ends by itself.
     fn typing_sign(&mut self, who: [u8; 16], started: bool, cx: &mut Context<Self>) {
+        if self.model.read(cx).me() == Some(who) {
+            return;
+        }
+        if started {
+            self.learn_name(who, cx);
+        }
         let was = !self.typing.is_empty();
         self.typing.retain(|(account, _)| *account != who);
         if started {

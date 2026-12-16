@@ -6,7 +6,7 @@
 //!   apps see. Validated so that a higher level never allows less than a lower one.
 //! - [`Snapshot`]: the accounts that are **not** on the default plan, with the last day they hold
 //!   their level. Only exceptions, so it stays small; everyone else is Free, unless a testing
-//!   floor (D-0330) lifts every account to a level until a day.
+//!   floor (D-0335) lifts every account to a level until a day.
 //! - [`Live`]: the snapshot every request reads lock-free (`arc-swap`), replaced whole when the
 //!   registry's `entver` row changes ([`follow`]).
 //!
@@ -415,7 +415,7 @@ impl Snapshot {
         }
     }
 
-    /// With the testing floor (D-0330): every account holds at least its level through its last
+    /// With the testing floor (D-0335): every account holds at least its level through its last
     /// day. A level this build doesn't know is left out, never promoted.
     #[must_use]
     pub fn with_floor(mut self, floor: Option<(u8, u32)>) -> Self {

@@ -57,14 +57,14 @@ pub fn picker(
     picker::open(chat, picker::Tab::Stickers, at, window, cx);
 }
 
-/// The emoji picker for `chat`'s composer (D-0331), on every system; on macOS it links to
+/// The emoji picker for `chat`'s composer (D-0336), on every system; on macOS it links to
 /// the Character Viewer.
 pub fn emoji_sheet(chat: [u8; 16], window: &mut Window, cx: &mut App) {
     emoji::open(emoji::Purpose::Insert { chat }, window, cx);
 }
 
 /// The emoji picker in reaction mode, a popover by the pointer, for message (`author`, `id`)
-/// of `chat`, with this device's emoticons after Frequently used (D-0334); `mine` is this
+/// of `chat`, with this device's emoticons after Frequently used (D-0339); `mine` is this
 /// account's reaction, which picking again takes back.
 pub fn reaction_picker(
     chat: [u8; 16],
@@ -87,7 +87,7 @@ pub fn reaction_picker(
 }
 
 /// Reacts to message `target` of `chat` with `emoji`, or takes this account's reaction back
-/// when it is `mine` (one reaction per person, D-0331); remembered for the reaction bar.
+/// when it is `mine` (one reaction per person, D-0336); remembered for the reaction bar.
 pub fn react(
     chat: [u8; 16],
     target: ([u8; 16], [u8; 16]),
@@ -148,7 +148,7 @@ pub fn emoji_name(emoji: &str) -> Option<String> {
     Some(first.to_uppercase().chain(chars).collect())
 }
 
-/// An emoticon reaction's picture (D-0334), `side` points square, by its hash; `None` while it
+/// An emoticon reaction's picture (D-0339), `side` points square, by its hash; `None` while it
 /// comes or when it couldn't (the chip shows the shortcode then).
 pub fn reaction_picture(sha: [u8; 32], side: f32, cx: &mut App) -> Option<AnyElement> {
     let art = stickers::shelf::shelf(cx).update(cx, |s, cx| s.reaction_art(sha, cx))?;
@@ -188,7 +188,7 @@ pub fn chat_scene(pack: [u8; 16], cx: &mut App) -> Option<gpui_kit::AnyElement> 
     stickers::scene_backdrop(pack, cx)
 }
 
-/// A message that is exactly one emoji Google animates (D-0332), drawn animated: it plays
+/// A message that is exactly one emoji Google animates (D-0337), drawn animated: it plays
 /// once when new (sent at `sent_ms`) and on a click. `None` for any other text.
 pub fn animated_emoji(
     text: &str,
@@ -208,7 +208,7 @@ pub fn emoji_in(text: &str) -> Vec<String> {
     stickers::emoji_in(text)
 }
 
-/// Whether `url` is a sticker pack's link, which opens its sheet (D-0328).
+/// Whether `url` is a sticker pack's link, which opens its sheet (D-0333).
 #[must_use]
 pub fn is_pack_link(url: &str) -> bool {
     stickers::is_pack_link(url)
@@ -292,7 +292,7 @@ pub fn on_reply(reply: impl Fn(&MessageItem, &mut Window, &mut App) + 'static, c
 }
 
 /// What picking an emoticon in the tray does: the conversation with the tray's chat puts it in
-/// its composer. (D-0331.)
+/// its composer. (D-0336.)
 pub fn on_insert_emoticon(
     insert: impl Fn([u8; 16], songbird_session::Emoticon, &mut Window, &mut App) + 'static,
     cx: &mut App,

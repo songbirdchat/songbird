@@ -35,7 +35,7 @@ import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.rememberLottieAnimatable
 import com.airbnb.lottie.compose.rememberLottieComposition
 
-// A message of only emoji, drawn large with no bubble (D-0331, D-0332): one at 3× the body size,
+// A message of only emoji, drawn large with no bubble (D-0336, D-0337): one at 3× the body size,
 // two at 2.4×, three at 1.9×; four or more stay text. One emoji that Google's Animated Noto Emoji
 // has plays its animation from the core's copy (nothing is fetched): once when it's sent or
 // arrives, again on a tap, resting on its first frame. Messages scrolled back into view don't

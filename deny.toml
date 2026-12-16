@@ -55,7 +55,7 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "hpke-rs" },
     { allow = ["MPL-2.0"], crate = "hpke-rs-crypto" },
     { allow = ["MPL-2.0"], crate = "hpke-rs-rust-crypto" },
-    # Emoji data for counting a message of only emoji (D-0332), unchanged, as a library.
+    # Emoji data for counting a message of only emoji (D-0337), unchanged, as a library.
     { allow = ["MPL-2.0"], crate = "emojis" },
     # D-0117: the camera's pure-Rust JPEG encoder for desktop stills; its acknowledgement is on
     # the app's licences page.

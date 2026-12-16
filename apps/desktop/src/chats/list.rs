@@ -112,8 +112,11 @@ pub struct List {
     search_failed: bool,
     /// Counts the searches, so an old answer never replaces a newer one.
     search_round: u64,
-    /// Who is typing in which chat, and since when.
-    typing: HashMap<[u8; 16], ([u8; 16], Instant)>,
+    /// Who is typing in which chat, in the order they started, each with when they last said
+    /// so. A group can have several at once; each ends on their own.
+    typing: HashMap<[u8; 16], Vec<([u8; 16], Instant)>>,
+    /// The names of people typing in groups, asked of the core once each.
+    typist_names: HashMap<[u8; 16], String>,
     /// The records' last sync problem, in the core's words.
     sync_problem: Option<String>,
     /// The main phone's history coming to this device, just linked (D-0326).
@@ -186,6 +189,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             search_failed: false,
             search_round: 0,
             typing: HashMap::new(),
+            typist_names: HashMap::new(),
             sync_problem: None,
             history: HistoryState::Idle,
             search_asks,
@@ -268,18 +272,11 @@ impl List {
                 started,
                 group,
             } => {
+                self.learn_typist(*account, cx);
                 self.set_typing(*group, *account, *started, cx);
             }
             // Their message ends their typing.
-            Received::Message(row)
-                if self
-                    .typing
-                    .get(&row.chat)
-                    .is_some_and(|(who, _)| *who == row.author) =>
-            {
-                self.typing.remove(&row.chat);
-                cx.notify();
-            }
+            Received::Message(row) if self.stop_typing(row.chat, row.author) => cx.notify(),
             _ => {}
         }
     }
@@ -287,25 +284,86 @@ impl List {
     fn set_typing(&mut self, chat: [u8; 16], who: [u8; 16], started: bool, cx: &mut Context<Self>) {
         if started {
             let at = Instant::now();
-            self.typing.insert(chat, (who, at));
+            let list = self.typing.entry(chat).or_default();
+            match list.iter_mut().find(|(account, _)| *account == who) {
+                Some(entry) => entry.1 = at,
+                None => list.push((who, at)),
+            }
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(TYPING_FOR).await;
                 let _gone = this.update(cx, |this, cx| {
-                    if this
+                    let stale = this
                         .typing
                         .get(&chat)
-                        .is_some_and(|(_, since)| *since == at)
-                    {
-                        this.typing.remove(&chat);
+                        .is_some_and(|list| list.contains(&(who, at)));
+                    if stale && this.stop_typing(chat, who) {
                         cx.notify();
                     }
                 });
             })
             .detach();
         } else {
-            self.typing.remove(&chat);
+            self.stop_typing(chat, who);
         }
         cx.notify();
+    }
+
+    /// `who` stopped typing in `chat`; whether anything changed.
+    fn stop_typing(&mut self, chat: [u8; 16], who: [u8; 16]) -> bool {
+        let Some(list) = self.typing.get_mut(&chat) else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|(account, _)| *account != who);
+        let changed = list.len() != before;
+        if list.is_empty() {
+            self.typing.remove(&chat);
+        }
+        changed
+    }
+
+    /// Asks the core, once, what someone typing in a group is called.
+    fn learn_typist(&mut self, who: [u8; 16], cx: &mut Context<Self>) {
+        if self.typist_names.contains_key(&who) {
+            return;
+        }
+        self.typist_names.insert(who, String::new());
+        run(
+            cx,
+            move |core| async move { core.known(who).await },
+            move |this: &mut List, known: Result<songbird_session::Known, CoreError>, cx| {
+                if let Ok(known) = known {
+                    let name = if known.name.is_empty() {
+                        known.username
+                    } else {
+                        known.name
+                    };
+                    this.typist_names.insert(who, name);
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// The names of who is typing in a group chat, in the order they started.
+    fn typists(&self, chat: &ChatItem) -> Vec<String> {
+        if chat.kind == songbird_session::ChatKind::Direct {
+            return Vec::new();
+        }
+        self.typing
+            .get(&chat.id)
+            .map(|list| {
+                list.iter()
+                    .map(|(who, _)| {
+                        self.typist_names
+                            .get(who)
+                            .filter(|n| !n.is_empty())
+                            .cloned()
+                            .unwrap_or_else(|| "Someone".to_owned())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The search's words changed: the chats and the contacts follow at once, the messages
@@ -635,6 +693,7 @@ impl List {
         Place {
             open: open == Some(chat.id),
             typing: self.typing.contains_key(&chat.id),
+            typists: self.typists(chat),
             index,
             count,
             query: None,

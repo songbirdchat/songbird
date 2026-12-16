@@ -1,4 +1,4 @@
-//! Emoticons and emoji by name in the composer (D-0331), and typed emoticons made emoji.
+//! Emoticons and emoji by name in the composer (D-0336), and typed emoticons made emoji.
 //!
 //! - **`:` and two or more characters** opens a strip over the composer: this account's
 //!   installed emoticons first (`Core::emoticons`, those starting with what was typed first),

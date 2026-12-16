@@ -83,7 +83,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// The chat scene and emoticon makers' pieces (D-0331): a picture of a pack being made, a scene's
+// The chat scene and emoticon makers' pieces (D-0336): a picture of a pack being made, a scene's
 // sheet (a full-height preview behind sample messages, as the chat shows it, its words, the
 // cover), and an emoticon's (its names as `:wave:` chips, its words, an optional cut-out on the
 // phone, and a preview inside a line of text).

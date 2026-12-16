@@ -98,7 +98,7 @@ import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-// A sticker's sound (D-0329): the video's own sound, a recording (hold, up to 5 s), or one of
+// A sticker's sound (D-0334): the video's own sound, a recording (hold, up to 5 s), or one of
 // the sounds Songbird makes on the phone; trimmed on its waveform. The core checks it (AAC in
 // MP4, at most 10 s and 256 KiB, its metadata blanked) before it goes anywhere. Recordings and
 // trims pass through the app's cache only for the platform's muxer, and are deleted at once.

@@ -1,4 +1,4 @@
-//! A message of one emoji, animated (D-0332): Google's Animated Noto Emoji from the core, drawn
+//! A message of one emoji, animated (D-0337): Google's Animated Noto Emoji from the core, drawn
 //! on the CPU (`lottie.rs`) off the main thread at the screen's scale, kept for the few emoji
 //! last shown. It plays once when the message is new (sent or just arrived) and again on a
 //! click, then rests on its first frame; Reduce Motion and Songbird's Animations setting show

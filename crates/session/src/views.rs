@@ -57,7 +57,7 @@ pub(crate) struct Views {
     pub(crate) plan: Observable<crate::plans::Entitlement>,
     /// The user's presence and their contacts' (`presence.rs`).
     pub(crate) presence: Arc<crate::presence::Presence>,
-    /// What the sticker tray shows (D-0328).
+    /// What the sticker tray shows (D-0333).
     pub(crate) stickers: Observable<crate::sticker_shelf::StickerShelf>,
     /// The app lock's guesses and when the app went away (`applock.rs`).
     pub(crate) app_lock: crate::applock::AppLock,

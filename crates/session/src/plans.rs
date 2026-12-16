@@ -87,7 +87,7 @@ pub struct Entitlement {
     /// the server has said.
     #[serde(default)]
     pub linked_devices: u32,
-    /// While the server's testing floor holds (D-0330), its last UTC day: the plan is free for
+    /// While the server's testing floor holds (D-0335), its last UTC day: the plan is free for
     /// everyone, so the apps say so instead of offering to buy it.
     #[serde(default)]
     pub testing_until: Option<u32>,

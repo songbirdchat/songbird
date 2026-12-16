@@ -355,7 +355,12 @@ async fn attentions_within(ev: &mut mpsc::Receiver<Event>, ms: u64) -> Vec<Bytes
 
 /// `PUT /v1/ephemeral/sealed`: no signature, the recipients' combined key in the header.
 async fn sealed(s: &Stack, key: [u8; 16], events: Vec<(DeviceId, Vec<u8>)>) -> (u16, Bytes) {
-    let body = SealedBatch { events }.encode().unwrap();
+    let body = SealedBatch {
+        group: None,
+        events,
+    }
+    .encode()
+    .unwrap();
     unsigned_body(
         s.api,
         API,

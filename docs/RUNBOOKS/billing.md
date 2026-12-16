@@ -32,7 +32,7 @@ uid of its own (`billing_uid`).
 | Mollie webhooks answer 503 | The database or Mollie | Mollie retries for hours; check the database |
 | Many 429 `cap` | A subscription asking for more tokens than its plan's month allows (2 Plus, 7 Family) | Expected for a reinstalled app that already spent its spare. Support can grant a month (`songbird-admin plans grant`) |
 
-## Free Plus while testing (D-0330)
+## Free Plus while testing (D-0335)
 
 A deployment whose testers can't buy turns on the testing floor: every account holds Plus through
 a last day. `songbird-admin plans testing on --days N | off | show` (with `--confirm` and the

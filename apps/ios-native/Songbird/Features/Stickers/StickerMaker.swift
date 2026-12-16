@@ -29,7 +29,7 @@ enum MakerInput {
     case video(URL)
 }
 
-/// The sticker maker (D-0328, D-0329), full screen, in steps: a source (a photo, a video, a
+/// The sticker maker (D-0333, D-0334), full screen, in steps: a source (a photo, a video, a
 /// Live Photo, a GIF, the camera, a file, the clipboard); a clip's trim; the edit (cut-out on
 /// every frame, erase and restore, crop, outline, text that can move, emoji, drawing, filters,
 /// and a still's motion or a clip's speed); its sound; then its emoji and description, and Send

@@ -1,4 +1,4 @@
-//! The emoji picker's own state on this device (D-0333): the emoji used most and the skin
+//! The emoji picker's own state on this device (D-0338): the emoji used most and the skin
 //! tone, never synced or sent. A reaction or a sent text counts its emoji here by itself, so
 //! every picker and the reaction bar agree without the apps keeping lists of their own.
 
