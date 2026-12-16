@@ -107,7 +107,9 @@ struct RestoreStep: View {
         Task {
             guard let core = AppModel.shared.core else { return }
             do {
-                let place = try await core.backupSettings()
+                // A reinstalled app has no account yet, so no settings to read: the backup is
+                // on Songbird's servers, as a new account's are (Android does the same).
+                let place = (try? await core.backupSettings()) ?? .fresh
                 result = try await core.restoreBackup(from: place, key: key, pin: pin)
                 stage = .done
             } catch {

@@ -1,7 +1,37 @@
 package chat.songbird.app.chat
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import chat.songbird.app.core.hex
+import chat.songbird.core.PackItem
+import chat.songbird.core.SceneFrame
+import chat.songbird.core.SceneImage
+import chat.songbird.design.Glyph
+import chat.songbird.design.LinkButton
+import chat.songbird.design.SBField
+import chat.songbird.design.Spinner
+import chat.songbird.design.Tag
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -30,7 +60,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +74,6 @@ import chat.songbird.app.core.Times
 import chat.songbird.app.core.displayTitle
 import chat.songbird.app.core.explain
 import chat.songbird.app.core.sameAs
-import chat.songbird.app.media.MediaCache
 import chat.songbird.core.ChatEntry
 import chat.songbird.core.ChatKind
 import chat.songbird.core.PackInfo
@@ -63,8 +91,6 @@ import chat.songbird.design.Tokens
 import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /** The disappearing-messages choices (MSG-59). */
 private val timerChoices: List<UInt> = listOf(0u, 3600u, 8u * 3600u, 86400u, 7u * 86400u, 28u * 86400u, 90u * 86400u)
@@ -83,7 +109,8 @@ fun ChatSettingsGroup(chat: ChatEntry) {
 
     LaunchedEffect(chat.scene?.let { Id.of(it).hex }) {
         val scene = chat.scene
-        sceneName = if (scene == null) null else runCatching { AppModel.core?.packs() }.getOrNull()?.firstOrNull { it.id sameAs scene }?.title
+        val pack = if (scene == null) null else runCatching { AppModel.core?.packs() }.getOrNull()?.firstOrNull { it.id sameAs scene }
+        sceneName = pack?.let { if (it.photo) "Photo" else it.title }
     }
     LaunchedEffect(Id.of(chat.id)) {
         if (chat.kind != ChatKind.DIRECT) return@LaunchedEffect
@@ -166,60 +193,385 @@ private fun MenuItem(title: String, chosen: Boolean = false, onClick: () -> Unit
     )
 }
 
+/** What the scene editor frames: a picture of an installed pack, or a photo or video just picked. */
+private sealed interface SceneEdit {
+    val art: SceneArt
+    val start: SceneFrame
+    val strength: Int
+
+    class Picture(val pack: PackInfo, val obj: UInt, override val art: SceneArt, override val start: SceneFrame, override val strength: Int) : SceneEdit
+    class Photo(val image: SceneImage, override val art: SceneArt, override val start: SceneFrame) : SceneEdit {
+        override val strength: Int get() = NEW_PHOTO_STRENGTH
+    }
+}
+
+/** How strongly a new photo or video shows at first, in percent: stronger than a pack's artwork. */
+private const val NEW_PHOTO_STRENGTH = 40
+
+/** The most pictures picked at once for a scene pack. */
+private const val MOST_PICKED = 20
+
 /**
- * A chat's scene (MSG-64): none, or one of the installed Scene packs, drawn faintly behind the
- * messages. Synced to this account's devices; the other person doesn't see it.
+ * A chat's scene (MSG-64, D-0340): a preview of it, a photo or short video of your own, none, or
+ * any picture of an installed Scene pack, framed in the scene editor. In a 1:1 chat a scene can
+ * be set for both people; the other person can go back to their own. Packs this account made
+ * take more pictures, and lose them.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ChatScenePage(chatId: ByteArray, onBack: () -> Unit) {
     val t = sb
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val chat = AppModel.chat(chatId)
-    var scenes by remember { mutableStateOf<List<PackInfo>?>(null) }
-    val thumbs = remember { mutableStateMapOf<Id, Bitmap>() }
-    LaunchedEffect(Unit) {
-        val core = AppModel.core ?: return@LaunchedEffect
-        val all = runCatching { core.packs() }.getOrNull().orEmpty().filter { it.kind == PackKind.SCENE }
-        scenes = all
-        for (p in all) {
-            val item = p.items.firstOrNull() ?: continue
-            val bytes = runCatching { core.packItem(p.id, item.`object`) }.getOrNull() ?: continue
-            withContext(Dispatchers.Default) { MediaCache.decode(bytes, 144) }?.let { thumbs[Id.of(p.id)] = it }
+    val direct = chat?.kind == ChatKind.DIRECT
+    var packs by remember { mutableStateOf<List<PackInfo>?>(null) }
+    val thumbs = remember { mutableStateMapOf<String, ImageBitmap>() }
+    /** What's under way ("Setting scene…"), or null. */
+    var busy by remember { mutableStateOf<String?>(null) }
+    var edit by remember { mutableStateOf<SceneEdit?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf<List<SceneImage>?>(null) }
+    var name by remember { mutableStateOf("My scenes") }
+    /** The pack of this account's that picked pictures go into; null: a new pack. */
+    var addingTo by remember { mutableStateOf<PackInfo?>(null) }
+
+    suspend fun load() {
+        packs = runCatching { AppModel.core?.packs() }.getOrNull().orEmpty().filter { it.kind == PackKind.SCENE && !it.photo }
+    }
+    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(packs) {
+        for (p in packs.orEmpty()) for (i in p.items) {
+            val key = "${p.id.hex()}/${i.`object`}"
+            if (thumbs.containsKey(key)) continue
+            SceneFiles.thumb(p.id, i.`object`, i.contentType.startsWith("video/"))?.let { thumbs[key] = it }
         }
     }
-    fun choose(pack: PackInfo?) = AppModel.launch { it.setChatScene(chatId, pack?.id) }
+
+    /** Whether `item` of `p` is the picture this chat shows (object 0: the pack's first). */
+    fun chosen(p: PackInfo, item: PackItem): Boolean {
+        val c = chat ?: return false
+        if (!(c.scene sameAs p.id)) return false
+        val obj = if (p.items.any { it.`object` == c.sceneObject }) c.sceneObject else p.items.firstOrNull()?.`object`
+        return obj == item.`object`
+    }
+
+    /** Closes the editor; a picked video's preview file goes with it. */
+    fun close() {
+        val e = edit
+        edit = null
+        val art = (e as? SceneEdit.Photo)?.art
+        if (art is SceneArt.Live) art.file.delete()
+    }
+
+    fun open(p: PackInfo, item: PackItem) {
+        if (busy != null) return
+        scope.launch {
+            busy = "Opening…"
+            val art = SceneFiles.art(p.id, item.`object`)
+            busy = null
+            if (art == null) {
+                toast("That picture couldn't be shown.")
+                return@launch
+            }
+            val current = chosen(p, item) && chat != null
+            val frame = if (current) chat!!.sceneFrame else defaultSceneFrame()
+            val strength = if (current && frame.strength.toInt() != 0) frame.strength.toInt() else defaultSceneStrength()
+            edit = SceneEdit.Picture(p, item.`object`, art, frame, strength)
+        }
+    }
+
+    fun set(e: SceneEdit, frame: SceneFrame, forBoth: Boolean) {
+        close()
+        scope.launch {
+            busy = "Setting scene…"
+            val done = when (e) {
+                is SceneEdit.Picture -> AppModel.run { it.setChatScene(chatId, e.pack.id, e.obj, frame, forBoth) }
+                is SceneEdit.Photo -> AppModel.run { it.sceneFromPhoto(chatId, e.image, frame, forBoth) }
+            }
+            busy = null
+            if (done) toast(if (forBoth) "Scene set for you both" else "Scene set")
+        }
+    }
+
+    fun removeScene(forBoth: Boolean) {
+        scope.launch {
+            busy = "Removing scene…"
+            AppModel.run { it.setChatScene(chatId, null, 0u, defaultSceneFrame(), forBoth) }
+            busy = null
+        }
+    }
+
+    fun removePicture(p: PackInfo, item: PackItem) {
+        if (p.items.size <= 1) {
+            toast("A pack needs at least one picture. Remove the pack in Stickers and packs.")
+            return
+        }
+        scope.launch {
+            busy = "Updating “${p.title}”…"
+            AppModel.run { it.editScenePack(p.id, null, uintArrayOf(item.`object`), emptyList()) }
+            load()
+            busy = null
+        }
+    }
+
+    val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = "Preparing…"
+            val video = SceneMedia.isVideo(context, uri)
+            val image = SceneMedia.prepare(context, uri)
+            val art = image?.let { SceneMedia.preview(it, video) }
+            busy = null
+            if (image == null) return@launch
+            if (art == null) toast("That couldn't be shown.") else edit = SceneEdit.Photo(image, art, defaultSceneFrame())
+        }
+    }
+    val pickMany = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MOST_PICKED)) { uris ->
+        val into = addingTo
+        addingTo = null
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = "Preparing ${uris.size} ${if (uris.size == 1) "picture" else "pictures"}…"
+            val images = uris.mapNotNull { SceneMedia.prepare(context, it) }
+            if (images.isEmpty()) {
+                busy = null
+                return@launch
+            }
+            if (into == null) {
+                busy = null
+                name = "My scenes"
+                naming = images
+                return@launch
+            }
+            busy = "Adding to “${into.title}”…"
+            if (AppModel.run { it.editScenePack(into.id, null, UIntArray(0), images) }) toast("Added to “${into.title}”")
+            load()
+            busy = null
+        }
+    }
+    fun pickPictures(into: PackInfo?) {
+        if (busy != null) return
+        addingTo = into
+        pickMany.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+    }
+
+    val e = edit
+    if (e != null && chat != null) {
+        SceneEditor(chat, e.art, e.start, e.strength, onCancel = { close() }, onSet = { f, both -> set(e, f, both) })
+        return
+    }
 
     InfoScaffold("Chat scene", onBack = onBack) {
         SBPage {
-            SBGroup(modifier = Modifier.padding(top = 20.dp)) {
-                item {
-                    SBRow("None", end = RowEnd.Check(chat?.scene == null), onClick = { choose(null) }, leading = { IconTile(Icon.Close) })
+            // The chat as it looks now, with two sample messages.
+            Box(Modifier.fillMaxWidth().padding(top = 20.dp), contentAlignment = Alignment.Center) {
+                val shape = RoundedCornerShape(20.dp)
+                val ink = BubbleInk.of(chat?.theme ?: 0u, t)
+                Box(
+                    Modifier
+                        .height(220.dp)
+                        .aspectRatio(9f / 16f)
+                        .clip(shape)
+                        .border(1.dp, t.border, shape)
+                        .semantics { contentDescription = if (chat?.scene == null) "Preview: no scene" else "Preview of this chat's scene" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ChatWallpaper(
+                        ink, Modifier.matchParentSize(), themed = (chat?.theme ?: 0u).toInt() != 0,
+                        scene = chat?.scene, sceneObject = chat?.sceneObject ?: 0u, frame = chat?.sceneFrame,
+                    )
+                    SampleBubbles(ink, compact = true)
                 }
-                scenes.orEmpty().forEach { p ->
+            }
+            busy?.let { what ->
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spinner(16.dp)
+                    Text(what, style = sbStyle(SBText.Small), color = t.mutedFg)
+                }
+            }
+            if (chat?.sceneByThem == true) {
+                SBGroup(modifier = Modifier.padding(top = 20.dp)) {
                     item {
                         SBRow(
-                            p.title,
-                            subtitle = if (p.author.isEmpty()) "${p.items.size} artworks" else "By ${p.author}",
-                            end = RowEnd.Check(chat?.scene sameAs p.id),
-                            onClick = { choose(p) },
-                            leading = {
-                                val thumb = thumbs[Id.of(p.id)]
-                                Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(t.muted)) {
-                                    if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                }
-                            },
+                            "${chat?.displayTitle ?: "They"} chose this scene for you both",
+                            icon = Icon.Users,
+                            trailing = { LinkButton("Use my own", { AppModel.launch { it.useOwnScene(chatId) } }) },
                         )
                     }
                 }
             }
-            if (scenes?.isEmpty() == true) {
-                Footnote("No scenes installed. Add a Scene pack from a link in Stickers and packs.")
+            SBGroup(modifier = Modifier.padding(top = 20.dp)) {
+                item {
+                    SBRow("Choose a photo or video", icon = Icon.Image, enabled = busy == null, onClick = {
+                        pickOne.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    })
+                }
+                item { SBRow("New scene pack", icon = Icon.Plus, enabled = busy == null, onClick = { pickPictures(null) }) }
+                item {
+                    SBRow("None", end = RowEnd.Check(chat?.scene == null), enabled = busy == null, leading = { IconTile(Icon.Close) }, onClick = {
+                        if (chat?.scene == null) return@SBRow
+                        if (chat?.sceneShared == true) removing = true else removeScene(false)
+                    })
+                }
+            }
+            packs.orEmpty().forEach { p ->
+                Row(
+                    Modifier.padding(start = 32.dp, end = 32.dp, top = 24.dp, bottom = 8.dp).semantics(mergeDescendants = true) { heading() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(p.title, style = sbStyle(SBText.Preview, FontWeight.Medium), color = t.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (p.mine) Tag("Yours")
+                }
+                val tiles: List<PackItem?> = if (p.mine) p.items + listOf(null) else p.items
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    tiles.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { item ->
+                                Box(Modifier.weight(1f).aspectRatio(9f / 16f)) {
+                                    if (item == null) {
+                                        AddPicturesTile(p.title, enabled = busy == null) { pickPictures(p) }
+                                    } else {
+                                        val n = p.items.indexOf(item) + 1
+                                        SceneTile(
+                                            label = "Picture $n of ${p.title}",
+                                            image = thumbs["${p.id.hex()}/${item.`object`}"],
+                                            video = item.contentType.startsWith("video/"),
+                                            chosen = chosen(p, item),
+                                            onClick = { open(p, item) },
+                                            onRemove = if (p.mine) ({ removePicture(p, item) }) else null,
+                                        )
+                                    }
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+            if (packs?.isEmpty() == true) {
+                Footnote("Scene packs people share with you appear here too.")
                 SBGroup(modifier = Modifier.padding(top = 12.dp)) {
                     item { SBRow("Stickers and packs", icon = Icon.Sticker, end = RowEnd.Chevron, onClick = { Nav.push(Route.Settings(SettingsPage.Packs)) }) }
                 }
-            } else {
-                Footnote("Only your devices show the scene you choose.")
+            }
+            Footnote(
+                if (direct) "When you set a scene you can show it to both of you. They can go back to their own."
+                else "Only you see the scene you choose.",
+                Modifier.padding(top = 12.dp),
+            )
+        }
+    }
+
+    if (removing) {
+        ConvChoiceDialog(
+            "Remove scene",
+            null,
+            listOf(
+                ConvChoice("Remove for you both") { removeScene(true) },
+                ConvChoice("Remove just for you") { removeScene(false) },
+            ),
+            onDismiss = { removing = false },
+        )
+    }
+
+    naming?.let { images ->
+        AlertDialog(
+            onDismissRequest = { naming = null },
+            containerColor = t.raised,
+            title = { Text("New scene pack") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${images.size} ${if (images.size == 1) "picture" else "pictures"}. Only you have it until you share its link.",
+                        style = sbStyle(SBText.Small),
+                        color = t.mutedFg,
+                    )
+                    SBField(name, { name = it }, "My scenes", limit = 64, label = "Pack name")
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    naming = null
+                    val title = name.trim().ifEmpty { "My scenes" }
+                    scope.launch {
+                        busy = "Making “$title”…"
+                        val made = AppModel.ask { it.createScenePack(title, images) }
+                        load()
+                        busy = null
+                        if (made != null) toast("Made “${made.title}”")
+                    }
+                }) { Text("Make pack", color = t.primary) }
+            },
+            dismissButton = { TextButton({ naming = null }) { Text("Cancel", color = t.primary) } },
+        )
+    }
+}
+
+/** One picture of a scene pack: its still, a play badge for a live one, ringed when chosen. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun SceneTile(label: String, image: ImageBitmap?, video: Boolean, chosen: Boolean, onClick: () -> Unit, onRemove: (() -> Unit)?) {
+    val t = sb
+    val shape = RoundedCornerShape(12.dp)
+    var menu by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .clip(shape)
+            .background(t.muted)
+            .border(if (chosen) 3.dp else 0.5.dp, if (chosen) t.primary else t.border, shape)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = if (onRemove != null) ({ menu = true }) else null,
+                onLongClickLabel = if (onRemove != null) "Picture options" else null,
+            )
+            .semantics {
+                contentDescription = label + (if (video) ", moving" else "") + (if (chosen) ", chosen" else "")
+                selected = chosen
+            },
+    ) {
+        if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (video) {
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(6.dp).size(22.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center,
+            ) { Glyph(Icon.Play, 12.dp, Color.White) }
+        }
+        if (onRemove != null) {
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = t.raised) {
+                DropdownMenuItem(
+                    text = { Text("Remove from pack", style = sbStyle(SBText.Body), color = t.destructive) },
+                    onClick = { menu = false; onRemove() },
+                )
             }
         }
+    }
+}
+
+/** The tile after a pack of this account's pictures: adds more. */
+@Composable
+private fun AddPicturesTile(pack: String, enabled: Boolean, onClick: () -> Unit) {
+    val t = sb
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .clip(shape)
+            .border(1.dp, t.border, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = "Add pictures to $pack" },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+    ) {
+        Glyph(Icon.Plus, 22.dp, t.primary)
+        Text("Add pictures", style = sbStyle(SBText.Caption, FontWeight.Medium), color = t.primary, textAlign = TextAlign.Center)
     }
 }
 

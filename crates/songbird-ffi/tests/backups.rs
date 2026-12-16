@@ -20,7 +20,9 @@ mod common;
 
 use common::phone::{Phone, text};
 use common::{random_key, servers, until};
-use songbird_session::{BackupConfig, BackupDestination, CoreError, S3Account, TransferState};
+use songbird_session::{
+    BackupConfig, BackupDestination, CoreError, NextcloudAccount, S3Account, TransferState,
+};
 
 /// The texts of the chat with `peer`, oldest first.
 async fn texts(phone: &Phone, peer: [u8; 16]) -> Vec<String> {
@@ -105,6 +107,46 @@ async fn a_backup_brings_the_account_back_on_a_new_phone() {
         again.uploaded <= first.uploaded,
         "{again:?} after {first:?}"
     );
+
+    // --- A backup frozen mid-way (as when iOS ends the app's background time) is stopped:
+    // "Backing up…" ends, Back up now works again and the last backup is still the last.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = silent.local_addr().unwrap();
+    let held = tokio::spawn(async move {
+        // Accepts and never answers: the backup waits on it.
+        let mut open = Vec::new();
+        while let Ok((c, _)) = silent.accept().await {
+            open.push(c);
+        }
+    });
+    let frozen = BackupConfig {
+        destination: BackupDestination::Nextcloud,
+        nextcloud: NextcloudAccount {
+            url: format!("https://{addr}/dav"),
+            user: "ana".into(),
+            password: "app-password".into(),
+        },
+        ..BackupConfig::default()
+    };
+    ana.core.set_backup_config(frozen).await.unwrap();
+    let before = ana.core.backup_status().get().last_ms;
+    let mut progress = ana.core.backup_status().changes();
+    let (stopped, ()) = tokio::join!(ana.core.back_up_now(), async {
+        until(&mut progress, 20, |s| s.running.map(|_| ())).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        ana.core.stop_backup();
+    });
+    assert!(matches!(stopped, Err(CoreError::Refused(_))), "{stopped:?}");
+    let status = ana.core.backup_status().get();
+    assert!(status.running.is_none(), "{status:?}");
+    assert_eq!(
+        status.last_ms, before,
+        "a stopped backup isn't the last one"
+    );
+    ana.core.stop_backup(); // none going on: nothing happens
+    held.abort();
+    ana.core.set_backup_config(server.clone()).await.unwrap();
+    ana.core.back_up_now().await.unwrap();
 
     // --- To a folder, and to an S3 bucket on the stack's RustFS.
     let folder = BackupConfig {

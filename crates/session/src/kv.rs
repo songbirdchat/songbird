@@ -76,6 +76,8 @@ pub(crate) mod key {
     pub(crate) const REMOVED_FILES: &str = "app.removed_files";
     /// The support key a development build pinned.
     pub(crate) const SUPPORT_PIN: &str = "app.support_pin";
+    /// The scene packs installed before D-0340 were put in the records (once).
+    pub(crate) const SCENES_RECORDED: &str = "app.scenes_recorded";
 }
 
 /// The value under `key`, or `None` when absent or not what `T` reads (a newer core's record).

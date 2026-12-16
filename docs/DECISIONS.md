@@ -200,6 +200,50 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0340 — Chat scenes for both or for one, live scenes, and backups that can be stopped
+
+- Date: 2026-12-16
+- Status: built by the agent at the owner's request ("see how others do it and user reception",
+  2026-12-16); the owner's phones still to try it. Report: `docs/reports/owner-bugs-2026-12-16.md`.
+- Decided by: agent
+- Context:
+  - The owner's bugs: scene packs couldn't take more pictures and only their first showed; no
+    scene from a photo, no choice of framing; delivered receipts and notifications with the app
+    closed; a linked tablet without names; blank chats; no long-press preview; backups that
+    couldn't be restored after deleting the app or run by hand; a spurious settings banner.
+  - The owner asked whether a scene changed in a chat should change for the other person too, and
+    for live scenes from videos.
+  - Others: iOS 26 Messages sets a conversation's background for everyone, with no way to keep
+    your own, and users complain (discussions.apple.com/thread/256138974, /256144414;
+    forums.macrumors.com/threads/add-custom-backgrounds-to-messages-in-ios-26.2461316).
+    Telegram asks "for me" or "for both" (core.telegram.org/method/messages.setChatWallPaper),
+    shows a line in the chat, and lets the other person go back to their own; its moving
+    backgrounds are gradients, not videos. WhatsApp's are per person only.
+- Options considered:
+  - Scenes: always personal (WhatsApp); always shared (iOS 26); the sender chooses, the receiver
+    can revert (Telegram).
+  - Live scenes: none; animated gradients only; short muted videos.
+  - A stuck backup: a watchdog on progress; a stop the platform calls when it takes the time away.
+- Decision:
+  1. **For both or just for you**, in direct chats only (groups stay personal): a `SceneChange`
+     (content field 25: pack id and key, picture, frame) tells the other phone, which installs
+     the pack, shows the scene, keeps its own aside and offers **Use my own**. Never from a
+     message request. "No scene" asks again only when the scene was shared.
+  2. **A scene is a pack, a picture in it and a frame** (focus point, zoom 100–500 %,
+     visibility). A photo becomes a one-picture pack of one's own. Editing one's pack makes a
+     new version and moves the chats over (packs stay immutable). Installed scene packs sync to
+     one's devices (`sp/` records).
+  3. **Live scenes are short muted videos**: MP4 or QuickTime, 12 MiB and 15 s at most, picture
+     only, looped, still under Reduce Motion or Low Power. The desktop shows the still.
+  4. **Backups can be stopped**: each run is its own task; `stop_backup` ends it (the last
+     backup stays whole), called by iOS's expiration handlers and Android's `onStopJob`. A
+     restore on a device with no account looks on Songbird's servers.
+- Consequences:
+  - A scene set for both reveals nothing new to the server: it is an ordinary sealed message.
+    The receiver's phone fetches a pack it didn't ask for, as it does for a sticker.
+  - Desktop live scenes wait for video playback in GPUI.
+  - Revisit the 12 MiB / 15 s limits if testers find them short.
+
 ## D-0332 — Sealed sends: a short-lived connection, sealed typing, and a sender who can see and insist
 
 - Date: 2026-12-14

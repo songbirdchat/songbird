@@ -277,18 +277,22 @@ impl Records {
     }
 
     /// Syncs after each edit (settled) and every [`PERIOD`] while `connected` says so, calling
-    /// `changed` with what another device changed. Ends when the records are dropped.
+    /// `changed` with what another device changed and `problem` with what the screens should
+    /// say: `None` after every sync that went through, `Some` once a failure is worth saying
+    /// (see [`Failures`]). Ends when the records are dropped.
     pub(crate) fn run(
         self: &Arc<Self>,
         connected: impl Fn() -> bool + Send + 'static,
         changed: impl Fn(Vec<String>) + Send + Sync + 'static,
-        failed: impl Fn(SyncError) + Send + Sync + 'static,
+        problem: impl Fn(Option<SyncError>) + Send + Sync + 'static,
     ) {
         let weak = Arc::downgrade(self);
         self.handle.spawn(async move {
+            let mut failures = Failures::default();
             loop {
                 let Some(this) = weak.upgrade() else { return };
-                let woken = tokio::time::timeout(PERIOD, this.wake.notified())
+                let wait = failures.retry_in().unwrap_or(PERIOD);
+                let woken = tokio::time::timeout(wait, this.wake.notified())
                     .await
                     .is_ok();
                 if woken {
@@ -298,15 +302,64 @@ impl Records {
                     continue;
                 }
                 match this.sync().await {
-                    Ok(keys) if !keys.is_empty() => changed(keys),
-                    Ok(_) => {}
+                    Ok(keys) => {
+                        if failures.succeeded() {
+                            problem(None);
+                        }
+                        if !keys.is_empty() {
+                            changed(keys);
+                        }
+                    }
                     Err(e) => {
                         log::info!("records didn't sync: {e}");
-                        failed(e);
+                        if let Some(e) = failures.failed(e) {
+                            problem(Some(e));
+                        }
                     }
                 }
             }
         });
+    }
+}
+
+/// Transient failures one after another before the screens hear of one: a blip (a request
+/// that met a dropped connection as the phone woke, a 503 while the server restarts) is tried
+/// again shortly and said nowhere.
+const QUIET_FAILURES: u32 = 3;
+
+/// The sync loop's failures since its last success: when to try again and when to say so.
+#[derive(Debug, Default)]
+pub(crate) struct Failures {
+    /// Failures one after another.
+    count: u32,
+    /// Whether the screens were told of one.
+    said: bool,
+}
+
+impl Failures {
+    /// Records a failure; answers it when the screens should hear of it now.
+    pub(crate) fn failed(&mut self, e: SyncError) -> Option<SyncError> {
+        self.count = self.count.saturating_add(1);
+        let transient = matches!(e, SyncError::Remote | SyncError::Stale | SyncError::Busy);
+        if transient && self.count < QUIET_FAILURES {
+            return None;
+        }
+        self.said = true;
+        Some(e)
+    }
+
+    /// Records a success; answers whether the screens were told of a failure to take back.
+    pub(crate) fn succeeded(&mut self) -> bool {
+        self.count = 0;
+        std::mem::take(&mut self.said)
+    }
+
+    /// After a failure, the next try comes sooner than [`PERIOD`]: 2 s, 4 s, 8 s, then 16 s.
+    pub(crate) fn retry_in(&self) -> Option<Duration> {
+        match self.count {
+            0 => None,
+            n => Some(Duration::from_secs(1 << n.min(4)).min(PERIOD)),
+        }
     }
 }
 
@@ -389,5 +442,46 @@ pub(crate) fn explain(e: SyncError) -> &'static str {
             "Settings sync stopped: the server's copy doesn't match. Your settings on this device are unchanged."
         }
         _ => "Settings couldn't sync. Try again later.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blip_is_tried_again_soon_and_said_nowhere() {
+        let mut f = Failures::default();
+        assert_eq!(f.retry_in(), None);
+        assert!(f.failed(SyncError::Remote).is_none());
+        assert_eq!(f.retry_in(), Some(Duration::from_secs(2)));
+        assert!(!f.succeeded(), "nothing was said, so nothing to take back");
+        assert_eq!(f.retry_in(), None);
+    }
+
+    #[test]
+    fn a_failure_that_lasts_is_said_and_taken_back_by_the_next_success() {
+        let mut f = Failures::default();
+        assert!(f.failed(SyncError::Remote).is_none());
+        assert!(f.failed(SyncError::Remote).is_none());
+        assert_eq!(f.failed(SyncError::Remote), Some(SyncError::Remote));
+        assert_eq!(f.retry_in(), Some(Duration::from_secs(8)));
+        assert!(f.failed(SyncError::Remote).is_some());
+        assert_eq!(f.retry_in(), Some(Duration::from_secs(16)));
+        for _ in 0..20 {
+            let _ = f.failed(SyncError::Remote);
+        }
+        assert_eq!(f.retry_in(), Some(Duration::from_secs(16)));
+        // A sync that went through with nothing new takes the words back.
+        assert!(f.succeeded());
+        assert!(!f.succeeded());
+    }
+
+    #[test]
+    fn a_lasting_problem_is_said_at_once() {
+        let mut f = Failures::default();
+        assert_eq!(f.failed(SyncError::Full), Some(SyncError::Full));
+        assert_eq!(f.failed(SyncError::Tampered), Some(SyncError::Tampered));
+        assert!(f.succeeded());
     }
 }

@@ -304,7 +304,7 @@ pub fn settings_rows(chat: &ChatItem, scene: Option<SharedString>) -> Vec<AnyEle
         row("info-scene", "Chat scene")
             .tile(Icon::Image)
             .value(scene.unwrap_or_else(|| "None".into()))
-            .on_click(move |_, window, cx| super::theme::open_scene(id, window, cx))
+            .on_click(move |_, window, cx| super::scene::open(id, window, cx))
             .into_any_element(),
         row("info-timer", "Disappearing messages")
             .tile(Icon::Timer)
