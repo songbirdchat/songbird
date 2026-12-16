@@ -411,6 +411,16 @@ http:
       service: songbird-livekit
       tls: { certResolver: letsencrypt }
       observability: { accessLogs: false }
+    # The bare domain answers only what pack links need (D-0333): Apple's and Google's
+    # association files and the page for a phone without Songbird, all from the api.
+    songbird-links:
+      rule: >-
+        Host(\`$domain\`) && (Path(\`/.well-known/apple-app-site-association\`)
+        || Path(\`/.well-known/assetlinks.json\`) || Path(\`/pack\`))
+      entryPoints: [https]
+      service: songbird-api
+      tls: { certResolver: letsencrypt }
+      observability: { accessLogs: false }
     # Only so Traefik obtains (and renews) certificates for ws., content. and turn. (its domains
     # list); certs.py exports them. It must not match ws. or content.: an HTTP router for either
     # answers it itself instead of the TCP passthrough below (measured: 418 from noop). turn. is
@@ -424,7 +434,7 @@ http:
         domains: [{ main: "ws.$domain" }, { main: "turn.$domain" }, { main: "content.$domain" }]
       observability: { accessLogs: false }
     songbird-http:
-      rule: Host(\`api.$domain\`) || Host(\`billing.$domain\`) || Host(\`livekit.$domain\`)
+      rule: Host(\`$domain\`) || Host(\`api.$domain\`) || Host(\`billing.$domain\`) || Host(\`livekit.$domain\`)
       entryPoints: [http]
       middlewares: [songbird-https]
       service: noop@internal
