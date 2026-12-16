@@ -1,66 +1,62 @@
-//! `songbird-maps-import`: `OpenStreetMap` vector tiles into `RustFS` (D-0142).
+//! `songbird-maps-import`: an `OpenStreetMap` `PMTiles` archive into `RustFS` (D-0142, D-0318).
 //!
 //! ```text
-//! planetiler --download --area=europe --output=europe.mbtiles   # OpenMapTiles schema, z0–14
+//! planetiler --osm-path=europe.osm.pbf --download --output=europe.pmtiles --maxzoom=14
 //! SONGBIRD_S3_ACCESS_KEY=… SONGBIRD_S3_SECRET_KEY=… \
-//!   songbird-maps-import --mbtiles europe.mbtiles --s3 127.0.0.1:47900 --bucket songbird-media
+//!   songbird-maps-import --pmtiles europe.pmtiles --s3 127.0.0.1:47900 --bucket songbird-media
 //! ```
 //!
-//! `MBTiles` rows are TMS (y from the south); objects are XYZ (`maps/v1/z/x/y.mvt`, y from the
-//! north), stored as raw Mapbox Vector Tiles (gzip removed here, so clients need no inflater).
-//! The data is © `OpenStreetMap` contributors under the `ODbL`: apps show that attribution on
-//! every map.
+//! The archive (`OpenMapTiles` schema, vector tiles, gzip or uncompressed) goes in whole, as one
+//! object (`maps/v2/tiles.pmtiles`), in a multipart upload; the api reads it by byte ranges and
+//! picks a new one up within ten minutes. One object, not one per tile: tens of millions of
+//! small objects would exhaust the store's file system. The data is © `OpenStreetMap`
+//! contributors under the `ODbL`: apps show that attribution on every map.
 #![forbid(unsafe_code)]
 
 use std::io::Read as _;
-use std::sync::Arc;
 
 use bytes::Bytes;
 use clap::Parser;
 use songbird_types::Secret;
 
+/// Where the api reads the archive (`songbird_api::maps::ARCHIVE`).
+const OBJECT: &str = "maps/v2/tiles.pmtiles";
+/// Bytes per uploaded part.
+const PART: u64 = 256 << 20;
+
 #[derive(Parser, Debug)]
 struct Args {
-    /// The `MBTiles` file.
+    /// The `PMTiles` v3 archive.
     #[arg(long)]
-    mbtiles: std::path::PathBuf,
+    pmtiles: std::path::PathBuf,
     /// `RustFS` (S3) `host:port`.
     #[arg(long)]
     s3: String,
     /// The bucket the api serves media from.
     #[arg(long)]
     bucket: String,
-    /// Skip tiles deeper than this.
-    #[arg(long, default_value_t = 14)]
-    max_zoom: u8,
-    /// Uploads in flight.
-    #[arg(long, default_value_t = 32)]
-    parallel: usize,
 }
 
-fn ungzip(data: Vec<u8>) -> Result<Vec<u8>, String> {
-    if data.starts_with(&[0x1f, 0x8b]) {
-        let mut out = Vec::with_capacity(data.len() * 3);
-        flate2::read::GzDecoder::new(data.as_slice())
-            .take(16 << 20)
-            .read_to_end(&mut out)
-            .map_err(|e| format!("a tile does not inflate: {e}"))?;
-        Ok(out)
-    } else {
-        Ok(data)
+/// Checks the archive is one the api serves: `PMTiles` v3, vector tiles, gzip or no
+/// compression, zooms within 0–14.
+fn check_header(h: &[u8]) -> Result<(), String> {
+    let at = |i: usize| h.get(i).copied().unwrap_or(0);
+    if h.len() < 127 || h.get(..7) != Some(b"PMTiles".as_slice()) || at(7) != 3 {
+        return Err("not a PMTiles v3 archive".into());
     }
-}
-
-/// TMS row to XYZ y.
-fn xyz_y(z: u8, row: u32) -> Option<u32> {
-    (1u32 << z).checked_sub(1)?.checked_sub(row)
+    if !matches!(at(97), 1 | 2) || !matches!(at(98), 1 | 2) {
+        return Err("only gzip or uncompressed archives are served".into());
+    }
+    if at(99) != 1 {
+        return Err("the archive doesn't hold vector tiles".into());
+    }
+    if at(100) > at(101) || at(101) > 14 {
+        return Err("zooms must lie within 0 to 14".into());
+    }
+    Ok(())
 }
 
 #[tokio::main]
-#[allow(
-    clippy::many_single_char_names,
-    reason = "the tile grid's z, x, y and the row"
-)]
 async fn main() -> Result<(), String> {
     let args = Args::parse();
     let env = |n: &str| std::env::var(n).map_err(|_| format!("{n} is not set"));
@@ -71,67 +67,61 @@ async fn main() -> Result<(), String> {
         Secret::new(env("SONGBIRD_S3_SECRET_KEY")?),
     ))
     .map_err(|e| format!("s3: {e}"))?;
-    let s3 = Arc::new(s3);
-    let db = rusqlite::Connection::open_with_flags(
-        &args.mbtiles,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("mbtiles: {e}"))?;
-    let mut st = db
-        .prepare(
-            "SELECT zoom_level, tile_column, tile_row, tile_data FROM tiles WHERE zoom_level <= ?1",
-        )
-        .map_err(|e| format!("mbtiles: {e}"))?;
-    let mut rows = st
-        .query([i64::from(args.max_zoom)])
-        .map_err(|e| format!("mbtiles: {e}"))?;
-    let gate = Arc::new(tokio::sync::Semaphore::new(args.parallel.max(1)));
-    let mut tasks = tokio::task::JoinSet::new();
-    let mut n = 0u64;
-    while let Some(row) = rows.next().map_err(|e| format!("mbtiles: {e}"))? {
-        let z: u8 = row
-            .get::<_, i64>(0)
-            .ok()
-            .and_then(|v| u8::try_from(v).ok())
-            .ok_or("bad zoom")?;
-        let x: u32 = row
-            .get::<_, i64>(1)
-            .ok()
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or("bad column")?;
-        let r: u32 = row
-            .get::<_, i64>(2)
-            .ok()
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or("bad row")?;
-        let data: Vec<u8> = row.get(3).map_err(|e| format!("mbtiles: {e}"))?;
-        let y = xyz_y(z, r).ok_or("row outside the grid")?;
-        let tile = ungzip(data)?;
-        if tile.is_empty() {
-            continue;
+    let mut file = std::fs::File::open(&args.pmtiles).map_err(|e| format!("pmtiles: {e}"))?;
+    let size = file.metadata().map_err(|e| format!("pmtiles: {e}"))?.len();
+    let mut header = [0u8; 127];
+    file.read_exact(&mut header)
+        .map_err(|e| format!("pmtiles: {e}"))?;
+    check_header(&header)?;
+    let file = std::fs::File::open(&args.pmtiles).map_err(|e| format!("pmtiles: {e}"))?;
+    let upload = s3
+        .create_multipart_upload(OBJECT)
+        .await
+        .map_err(|e| format!("s3: {e}"))?;
+    let result = async {
+        let mut reader = std::io::BufReader::with_capacity(8 << 20, file);
+        let mut sent = 0u64;
+        let mut number = 0u16;
+        let mut parts = Vec::new();
+        while sent < size {
+            let len = PART.min(size - sent);
+            let mut buf = vec![0u8; usize::try_from(len).map_err(|e| e.to_string())?];
+            reader
+                .read_exact(&mut buf)
+                .map_err(|e| format!("pmtiles: {e}"))?;
+            number = number.checked_add(1).ok_or("too many parts")?;
+            let body = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from(buf))]);
+            let etag = s3
+                .upload_part(OBJECT, &upload, number, len, body)
+                .await
+                .map_err(|e| format!("s3 part {number}: {e}"))?;
+            parts.push(songbird_s3::multipart::Part {
+                number,
+                size: len,
+                etag,
+            });
+            sent += len;
+            #[allow(clippy::print_stderr, reason = "an operator tool's progress")]
+            {
+                eprintln!("{} of {} MiB", sent >> 20, size >> 20);
+            }
         }
-        let permit = Arc::clone(&gate)
-            .acquire_owned()
+        s3.complete_multipart_upload(OBJECT, &upload, &parts)
             .await
-            .map_err(|e| e.to_string())?;
-        let s3 = Arc::clone(&s3);
-        tasks.spawn(async move {
-            let key = format!("maps/v1/{z}/{x}/{y}.mvt");
-            let r = s3.put_object_bytes(&key, Bytes::from(tile)).await;
-            drop(permit);
-            r.map_err(|e| format!("{key}: {e}"))
-        });
-        n += 1;
-        while let Some(done) = tasks.try_join_next() {
-            done.map_err(|e| e.to_string())??;
-        }
+            .map_err(|e| format!("s3: {e}"))
     }
-    while let Some(done) = tasks.join_next().await {
-        done.map_err(|e| e.to_string())??;
+    .await;
+    if result.is_err() {
+        let _ = s3.abort_multipart_upload(OBJECT, &upload).await;
     }
+    result?;
     #[allow(clippy::print_stdout, reason = "an operator tool's report")]
     {
-        println!("{n} tiles loaded into {}/maps/v1", args.bucket);
+        println!(
+            "{} MiB loaded into {}/{OBJECT}; the api serves it within ten minutes",
+            size >> 20,
+            args.bucket
+        );
     }
     Ok(())
 }
@@ -141,16 +131,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tms_rows_flip_and_gzip_inflates() {
-        assert_eq!(xyz_y(0, 0), Some(0));
-        assert_eq!(xyz_y(2, 0), Some(3));
-        assert_eq!(xyz_y(2, 4), None);
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        std::io::Write::write_all(&mut gz, b"tile").unwrap_or_default();
-        assert_eq!(
-            ungzip(gz.finish().unwrap_or_default()).unwrap_or_default(),
-            b"tile"
-        );
-        assert_eq!(ungzip(b"raw".to_vec()).unwrap_or_default(), b"raw");
+    fn only_servable_archives_are_loaded() {
+        let mut h = [0u8; 127];
+        h[..7].copy_from_slice(b"PMTiles");
+        h[7] = 3;
+        h[97] = 2;
+        h[98] = 2;
+        h[99] = 1;
+        h[101] = 14;
+        assert_eq!(check_header(&h), Ok(()));
+        let mut bad = h;
+        bad[98] = 3;
+        assert!(check_header(&bad).is_err());
+        let mut bad = h;
+        bad[99] = 2;
+        assert!(check_header(&bad).is_err());
+        let mut bad = h;
+        bad[101] = 15;
+        assert!(check_header(&bad).is_err());
+        assert!(check_header(b"MBTiles").is_err());
     }
 }

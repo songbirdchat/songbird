@@ -558,7 +558,7 @@ nodes = [{ addr = "127.0.0.1:47950", name = "delivery.dev.songbird.internal" }]
         )
     }
 
-    /// Signal's audit found deletion commands that default to dry runs (D-0191). Here every
+    /// Signal's audit found deletion commands that default to dry runs (D-0333). Here every
     /// sweep runs on a timer that cannot be turned off: no setting skips or simulates one, and
     /// the interval is at most an hour.
     #[test]

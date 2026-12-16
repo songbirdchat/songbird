@@ -104,7 +104,7 @@ pub struct DataMessage {
     pub expire_timer_s: u32,
     #[prost(
         oneof = "data_message::Kind",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24"
     )]
     pub kind: Option<data_message::Kind>,
 }
@@ -139,6 +139,10 @@ pub mod data_message {
         GroupUpdate(super::GroupUpdate),
         #[prost(message, tag = "22")]
         ChatPolicy(super::ChatPolicy),
+        #[prost(message, tag = "23")]
+        LiveLocation(super::LiveLocation),
+        #[prost(message, tag = "24")]
+        LocationDecline(super::LocationDecline),
     }
 }
 
@@ -169,6 +173,31 @@ pub struct Message {
     pub previews: Vec<LinkPreview>,
     #[prost(message, optional, tag = "12")]
     pub album: Option<Album>,
+    /// Pictures inside the text (D-0323), at most [`crate::validate::MAX_INLINE_IMAGES`].
+    #[prost(message, repeated, tag = "13")]
+    pub inline_images: Vec<InlineImage>,
+    /// Their pictures, at most [`crate::validate::MAX_INLINE_FILES`].
+    #[prost(message, repeated, tag = "14")]
+    pub inline_files: Vec<AttachmentPointer>,
+    /// Asks the chat where they are (D-0325); alone in its message.
+    #[prost(message, optional, tag = "15")]
+    pub location_request: Option<LocationRequest>,
+}
+
+/// A picture inside the text (D-0323): it stands for `length` UTF-8 bytes of the body from
+/// `start`, its description, which a reader that can't draw it shows instead.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct InlineImage {
+    /// UTF-8 byte offset into the text's body.
+    #[prost(uint32, tag = "1")]
+    pub start: u32,
+    /// UTF-8 bytes, at least 1.
+    #[prost(uint32, tag = "2")]
+    pub length: u32,
+    /// Its picture: an index into `Message::inline_files`.
+    #[prost(uint32, tag = "3")]
+    pub file: u32,
 }
 
 /// One of the photos and videos sent together, each its own message (D-0186).
@@ -316,6 +345,43 @@ pub struct LocationPin {
     pub name: String,
     #[prost(string, tag = "4")]
     pub address: String,
+    #[prost(uint32, tag = "5")]
+    pub live_s: u32,
+    #[prost(uint32, tag = "6")]
+    pub accuracy_m: u32,
+    /// The location request this answers (D-0325).
+    #[prost(message, optional, tag = "7")]
+    pub answers: Option<MessageRef>,
+}
+
+/// Asks the people in a chat where they are (D-0325): the whole message.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct LocationRequest {}
+
+/// Won't share where they are, in answer to a location request (D-0325).
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct LocationDecline {
+    #[prost(message, optional, tag = "1")]
+    pub request: Option<MessageRef>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct LiveLocation {
+    #[prost(bytes = "vec", tag = "1")]
+    pub target_message_id: Vec<u8>,
+    #[prost(sint32, tag = "2")]
+    pub latitude_e7: i32,
+    #[prost(sint32, tag = "3")]
+    pub longitude_e7: i32,
+    #[prost(uint32, tag = "4")]
+    pub accuracy_m: u32,
+    #[prost(uint32, tag = "5")]
+    pub counter: u32,
+    #[prost(bool, tag = "6")]
+    pub stop: bool,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -331,6 +397,9 @@ pub struct StickerRef {
     pub emoji: String,
     #[prost(message, optional, tag = "5")]
     pub data: Option<AttachmentPointer>,
+    /// What the artwork shows, for screen readers (D-0323): at most 256 bytes.
+    #[prost(string, tag = "6")]
+    pub description: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -619,7 +688,10 @@ pub mod request_response {
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct SyncMessage {
-    #[prost(oneof = "sync_message::Kind", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10")]
+    #[prost(
+        oneof = "sync_message::Kind",
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13"
+    )]
     pub kind: Option<sync_message::Kind>,
 }
 
@@ -647,7 +719,57 @@ pub mod sync_message {
         RequestResponse(super::RequestResponse),
         #[prost(message, tag = "10")]
         Storage(super::StorageSync),
+        #[prost(message, tag = "11")]
+        CallLive(super::CallLive),
+        #[prost(message, tag = "12")]
+        DeviceName(super::DeviceNameSync),
+        #[prost(message, tag = "13")]
+        History(super::HistoryTransfer),
     }
+}
+
+/// A call going on on another of this account's devices (D-0319).
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct CallLive {
+    #[prost(bytes = "vec", tag = "1")]
+    pub call_id: Vec<u8>,
+    #[prost(enumeration = "call_event::Kind", tag = "2")]
+    pub media: i32,
+    #[prost(bytes = "vec", tag = "3")]
+    pub peer: Vec<u8>,
+    #[prost(bytes = "vec", tag = "4")]
+    pub call_secret: Vec<u8>,
+    #[prost(bytes = "vec", tag = "5")]
+    pub group_id: Vec<u8>,
+    #[prost(message, optional, tag = "6")]
+    pub link: Option<CallLinkGrant>,
+    #[prost(string, tag = "7")]
+    pub device_name: String,
+    #[prost(bool, tag = "8")]
+    pub ended: bool,
+    #[prost(bytes = "vec", tag = "9")]
+    pub move_to: Vec<u8>,
+    #[prost(uint64, tag = "10")]
+    pub since_ms: u64,
+    #[prost(bool, tag = "11")]
+    pub outgoing: bool,
+}
+
+/// What another of this account's devices needs to carry on a call link's call.
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct CallLinkGrant {
+    #[prost(bytes = "vec", tag = "1")]
+    pub root: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub admin: Vec<u8>,
+    #[prost(string, tag = "3")]
+    pub name: String,
+    #[prost(bool, tag = "4")]
+    pub lobby: bool,
+    #[prost(uint64, tag = "5")]
+    pub expires_ms: u64,
 }
 
 /// The account record store (Prompt 9): a new storage key after a rotation, or "fetch now".
@@ -749,6 +871,34 @@ pub struct BlockListSync {
 pub struct CallHistorySync {
     #[prost(message, repeated, tag = "1")]
     pub calls: Vec<CallEvent>,
+    /// Call ids taken out of the history (D-0319).
+    #[prost(bytes = "vec", repeated, tag = "2")]
+    pub removed: Vec<Vec<u8>>,
+    /// The whole history up to then was cleared; 0 when not.
+    #[prost(uint64, tag = "3")]
+    pub cleared_before_ms: u64,
+}
+
+/// What a device calls itself, for this account's other devices (D-0319).
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct DeviceNameSync {
+    #[prost(string, tag = "1")]
+    pub name: String,
+}
+
+/// The chats and messages a device just linked starts with (D-0326).
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct HistoryTransfer {
+    #[prost(bytes = "vec", tag = "1")]
+    pub device: Vec<u8>,
+    #[prost(message, optional, tag = "2")]
+    pub archive: Option<AttachmentPointer>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub secret: Vec<u8>,
+    #[prost(uint32, tag = "4")]
+    pub messages: u32,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -794,7 +944,10 @@ pub struct CallOffer {
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
-pub struct CallAnswer {}
+pub struct CallAnswer {
+    #[prost(string, tag = "1")]
+    pub device_name: String,
+}
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
@@ -851,6 +1004,7 @@ pub struct CallLinkCard {
 redacted_debug!(
     Plaintext,
     Album,
+    InlineImage,
     Content,
     content::Body,
     MessageRef,
@@ -865,6 +1019,9 @@ redacted_debug!(
     AttachmentPointer,
     ContactCard,
     LocationPin,
+    LocationRequest,
+    LocationDecline,
+    LiveLocation,
     StickerRef,
     LinkPreview,
     Reaction,
@@ -887,6 +1044,10 @@ redacted_debug!(
     RequestResponse,
     SyncMessage,
     sync_message::Kind,
+    CallLive,
+    DeviceNameSync,
+    HistoryTransfer,
+    CallLinkGrant,
     SentTranscript,
     ReadSync,
     ReadMark,

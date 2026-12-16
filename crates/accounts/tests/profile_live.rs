@@ -141,3 +141,44 @@ async fn current_avatars_never_block_the_sweep() {
     stale.sort_unstable();
     assert_eq!(stale, vec![[0x10; 32], [0x12; 32]]);
 }
+
+#[tokio::test]
+async fn a_group_serves_only_its_current_photo_and_replaced_ones_are_swept() {
+    // GAP-20 (D-0240): one current photo per group; replaced or taken away ones go stale.
+    let Some(r) = registry().await else { return };
+    let (g, other) = ([7; 16], [8; 16]);
+    let roster = [2, 1, 1, 1, 3, 1, 1, 0];
+    r.create_group(&g, b"state", &roster).await.unwrap();
+    r.create_group(&other, b"state", &roster).await.unwrap();
+    r.reserve_group_avatar(&g, &[1; 32]).await.unwrap();
+    // Reserved but not yet current: never served.
+    assert!(!r.group_avatar_current(&g, &[1; 32]).await.unwrap());
+    r.make_group_avatar_current(&g, &[1; 32]).await.unwrap();
+    assert!(r.group_avatar_current(&g, &[1; 32]).await.unwrap());
+    // Another group's photo is never this one's.
+    assert!(!r.group_avatar_current(&other, &[1; 32]).await.unwrap());
+    assert!(r.make_group_avatar_current(&other, &[1; 32]).await.is_err());
+    r.reserve_group_avatar(&g, &[2; 32]).await.unwrap();
+    r.make_group_avatar_current(&g, &[2; 32]).await.unwrap();
+    assert!(!r.group_avatar_current(&g, &[1; 32]).await.unwrap());
+    assert!(r.group_avatar_current(&g, &[2; 32]).await.unwrap());
+    r.clear_group_avatar(&g).await.unwrap();
+    assert!(!r.group_avatar_current(&g, &[2; 32]).await.unwrap());
+    assert_eq!(
+        r.stale_group_avatars(10).await.unwrap(),
+        Vec::<[u8; 32]>::new()
+    );
+    r.db()
+        .exec(
+            "UPDATE gavatar SET replaced_at = time::now() - 2h WHERE replaced_at != NONE
+               RETURN NONE;",
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let mut stale = r.stale_group_avatars(10).await.unwrap();
+    stale.sort_unstable();
+    assert_eq!(stale, vec![[1; 32], [2; 32]]);
+    r.delete_group_avatar(&[1; 32]).await.unwrap();
+    assert_eq!(r.stale_group_avatars(10).await.unwrap(), vec![[2; 32]]);
+}

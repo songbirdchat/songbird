@@ -2,8 +2,10 @@
 
 "As easy as WhatsApp, as trustworthy as Proton." This folder holds the A1 design documentation:
 research, parity, brand, IA, per-flow specs, trust design and the usability test plan. The design
-system in code is `apps/ui/DESIGN.md` + `apps/ui/theme.json` + `apps/ui/src/ui/`; these documents
-explain, check and extend it.
+system in code is `design/` (the tokens, glyphs, icons and sounds, copied from the NSH app when it
+was removed, D-0306) and each native app's design layer: `apps/ios-native/Songbird/Design`,
+`apps/android-native/.../design`, `apps/desktop/src/design`. These documents explain, check and
+extend it.
 
 ## Index
 
@@ -14,7 +16,7 @@ explain, check and extend it.
 | [brand.md](brand.md) | Logo/icon brief, every colour token (light, dark, high contrast) with WCAG contrast results, typography, icons, motion, sound |
 | [ia.md](ia.md) | Navigation proposal: tabs, desktop layout, channels' home, where Status went, deep-link scheme |
 | [trust.md](trust.md) | How encryption, key changes, verification, server limits and "what Songbird can see" are presented; wording do/don't |
-| [component-library.md](component-library.md) | Every component with states and accessibility, mapped to `apps/ui/src/ui` |
+| [component-library.md](component-library.md) | Every component with states and accessibility, mapped to the NSH app's `src/ui` |
 | [usability-plan.md](usability-plan.md) | Test plan with 5–8 WhatsApp users, tasks, gate metrics, script, consent, results template |
 | [flows/](flows/) | One spec per flow (below) |
 | [tools/contrast.py](tools/contrast.py) | Contrast checker for `theme.json` + high-contrast overrides; exit 1 on failures |
@@ -31,7 +33,7 @@ Flows: [onboarding](flows/onboarding.md) · [first chat and invites](flows/first
 
 ## Status (2026-11-17)
 
-| Area | Designed (this folder) | Built (`apps/ui`) | Owner approval |
+| Area | Designed (this folder) | Built (`apps/ui`, the NSH app, since removed) | Owner approval |
 | --- | --- | --- | --- |
 | Tokens, type scale, motion tokens, radii | ✓ (brand.md) | ✓ `theme.json`, `src/ui/tokens.rs`, `src/theming.rs` | Pending; **26 contrast failures to fix first** (brand.md §2.2) |
 | `ui` component layer | ✓ (component-library.md) | ✓ buttons, rows, inputs, avatars, ticks, banners, sheets, dialogs, toasts, empty states, skeletons | Pending |
@@ -45,11 +47,10 @@ Flows: [onboarding](flows/onboarding.md) · [first chat and invites](flows/first
 
 ## How to review
 
-1. Screenshots: from `apps/ui`, run `nsh test Screens*.test.tsx --target macos`; images land in
-   `apps/ui/shots/` (today: `phone.png`, `desktop.png`, `onboarding.png`). Compare each against its
-   flow spec.
-2. Live: `cargo run` in `apps/ui` (desktop) or `nsh run --target ios|android`. Theme switch:
-   You › Chats › Appearance › Theme (once built).
+1. Screenshots: each native app's milestone report keeps its own (`docs/reports/PHX-M3/`,
+   `PHX-M4/`, `PHX-M5/`). Compare each against its flow spec.
+2. Live: the iOS app (`apps/ios-native`), the Android app (`apps/android-native`) or the desktop
+   (`apps/desktop`). Theme switch: You › Chats › Appearance › Theme.
 3. Contrast: `python3 docs/design/tools/contrast.py --fails` from the repository root.
 4. Decisions: each flow and `ia.md`/`brand.md`/`trust.md` ends with **Open questions (owner)**.
    Answer inline or in `docs/DECISIONS.md`; approved answers move into the specs.

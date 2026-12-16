@@ -248,6 +248,8 @@ pub struct Chat {
     pub muted_until_ms: u64,
     #[prost(uint32, tag = "9")]
     pub timer_s: u32,
+    #[prost(bool, tag = "10")]
+    pub accepted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]

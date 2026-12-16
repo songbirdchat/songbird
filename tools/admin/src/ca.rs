@@ -203,9 +203,115 @@ pub(crate) fn days_left(cert: &Path) -> Result<i64> {
     Ok((not_after - now) / 86_400)
 }
 
+/// Validity of the development LAN certificate, in days: short, as it is reissued on each start.
+const DEV_LAN_DAYS: u32 = 30;
+
+/// A development machine's own CA and its LAN certificate (D-0215, D-0221), under `out`
+/// (`target/dev-tls`, never committed):
+/// - `dev-ca.crt`, `dev-ca.key`: made once. Self-signed, it may issue only end certificates, and
+///   only for private and loopback addresses (name constraints), so a copy of it can't vouch for
+///   any public name;
+/// - `lan.crt`, `lan.key`: made again on every call, for `ips` (each a private or loopback
+///   address), for the api and delivery to serve.
+///
+/// Development builds pin `dev-ca.crt` to the backend's own addresses; nothing installs it in a
+/// trust store.
+pub(crate) fn dev_lan(out: &Path, ips: &[IpAddr]) -> Result<()> {
+    ensure!(!ips.is_empty(), "name at least one address");
+    for ip in ips {
+        ensure!(
+            is_internal_ip(*ip),
+            "{ip} is not a private or loopback address"
+        );
+    }
+    fs::create_dir_all(out)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(out, fs::Permissions::from_mode(0o700))?;
+    }
+    if !out.join("dev-ca.key").exists() {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+        let mut p = CertificateParams::default();
+        p.distinguished_name = dn("Songbird development CA (this machine only)");
+        p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let mut permitted = Vec::new();
+        for cidr in INTERNAL_CIDRS {
+            permitted.push(GeneralSubtree::IpAddress(
+                cidr.parse::<CidrSubnet>()
+                    .map_err(|()| anyhow::anyhow!("bad CIDR {cidr}"))?,
+            ));
+        }
+        p.name_constraints = Some(NameConstraints {
+            permitted_subtrees: permitted,
+            excluded_subtrees: vec![],
+        });
+        validity(&mut p, 3650);
+        let cert = p.self_signed(&key)?;
+        write_new(&out.join("dev-ca.key"), &key.serialize_pem(), true)?;
+        write_new(&out.join("dev-ca.crt"), &cert.pem(), false)?;
+    }
+    let issuer = load_issuer(out, "dev-ca")?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let mut p = CertificateParams::new(Vec::<String>::new())?;
+    p.subject_alt_names = ips
+        .iter()
+        .map(|ip| rcgen::SanType::IpAddress(*ip))
+        .collect();
+    p.distinguished_name = dn("Songbird development backend");
+    p.is_ca = IsCa::ExplicitNoCa;
+    p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    p.use_authority_key_identifier_extension = true;
+    validity(&mut p, DEV_LAN_DAYS);
+    let cert = p.signed_by(&key, &issuer)?;
+    let (tmp_cert, tmp_key) = (out.join(".lan.crt.new"), out.join(".lan.key.new"));
+    write_new(&tmp_key, &key.serialize_pem(), true)?;
+    write_new(&tmp_cert, &cert.pem(), false)?;
+    fs::rename(&tmp_key, out.join("lan.key"))?;
+    fs::rename(&tmp_cert, out.join("lan.crt"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_development_ca_vouches_only_for_private_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("dev-tls");
+        let lan: IpAddr = "192.168.1.20".parse().unwrap();
+        assert!(dev_lan(&out, &["8.8.8.8".parse().unwrap()]).is_err());
+        assert!(dev_lan(&out, &[]).is_err());
+        dev_lan(&out, &[lan, "127.0.0.1".parse().unwrap()]).unwrap();
+        let ca = fs::read(out.join("dev-ca.crt")).unwrap();
+        // Again: the CA stays, the certificate is new.
+        let first = fs::read(out.join("lan.crt")).unwrap();
+        dev_lan(&out, &[lan]).unwrap();
+        assert_eq!(fs::read(out.join("dev-ca.crt")).unwrap(), ca);
+        assert_ne!(fs::read(out.join("lan.crt")).unwrap(), first);
+        let d = days_left(&out.join("lan.crt")).unwrap();
+        assert!((29..=30).contains(&d), "{d}");
+        let pem = fs::read_to_string(out.join("dev-ca.crt")).unwrap();
+        let (_, pem) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).unwrap();
+        let x = pem.parse_x509().unwrap();
+        let nc = x.name_constraints().unwrap().unwrap().value;
+        assert_eq!(
+            nc.permitted_subtrees.as_ref().unwrap().len(),
+            INTERNAL_CIDRS.len()
+        );
+        assert!(x.basic_constraints().unwrap().unwrap().value.ca);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for k in ["dev-ca.key", "lan.key"] {
+                let mode = fs::metadata(out.join(k)).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "{k}");
+            }
+        }
+    }
 
     #[test]
     fn full_chain_issues_and_checks() {

@@ -1013,7 +1013,9 @@ async fn a_client_reaches_delivery_through_a_proxy_link() {
             sni: SERVER_NAME.into(),
             address: s.addr.to_string(),
         }],
+        mode: songbird_proxy::config::Mode::Relay,
         limits: songbird_proxy::config::Limits::default(),
+        content: songbird_proxy::config::ContentLimits::default(),
     };
     let acceptor = songbird_proxy::relay::tls_acceptor(&config.tls).unwrap();
     let listener = tokio::net::TcpListener::bind(config.listen).await.unwrap();
@@ -1142,7 +1144,9 @@ async fn https_requests_go_through_a_proxy_and_unknown_hosts_are_refused() {
             sni: "api.proxy.test".into(),
             address: api_addr.to_string(),
         }],
+        mode: songbird_proxy::config::Mode::Relay,
         limits: songbird_proxy::config::Limits::default(),
+        content: songbird_proxy::config::ContentLimits::default(),
     };
     let acceptor = songbird_proxy::relay::tls_acceptor(&config.tls).unwrap();
     let listener = tokio::net::TcpListener::bind(config.listen).await.unwrap();

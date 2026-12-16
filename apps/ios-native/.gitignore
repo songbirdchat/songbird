@@ -1,0 +1,9 @@
+# xcodegen writes these from project.yml.
+Songbird.xcodeproj/
+build/
+Songbird/Info.plist
+ScreenShare/Info.plist
+Songbird/Songbird.entitlements
+ScreenShare/ScreenShare.entitlements
+NotificationService/Info.plist
+NotificationService/NotificationService.entitlements

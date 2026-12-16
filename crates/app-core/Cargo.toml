@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# Map tiles arrive gzip-encoded (D-0318): inflated on the device, bounded. Pure Rust.
+flate2.workspace = true
 songbird-keys.workspace = true
 songbird-content.workspace = true
 songbird-proto.workspace = true

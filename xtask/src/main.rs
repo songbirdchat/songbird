@@ -37,7 +37,7 @@ cargo xtask <command>
   secret-scope          push provider credentials and the push key are named in deploy/ and
                           config/ only by the push task and secrets-init (D-0097)
   server-fields         every field the schemas define is in docs/server-fields.toml, tied to
-                          a THREAT_MODEL.md §1 row, with its time precision (D-0191)
+                          a THREAT_MODEL.md §1 row, with its time precision (D-0333)
   smoke                start every service, check /readyz and /metrics, SIGTERM, expect exit 0
   sanitize              workspace tests under ASan and TSan (nightly, -Zbuild-std)
   miri                  Miri on the pure crates (nightly)
@@ -189,7 +189,7 @@ fn ci(level: &str) -> Result {
     workflows::check(Path::new(".github/workflows"))?;
     step("push credentials only in the push service (D-0097)");
     secret_scope::check(Path::new("."))?;
-    step("every stored field listed and allowed by the threat model (D-0191)");
+    step("every stored field listed and allowed by the threat model (D-0333)");
     server_fields::check(Path::new("."))?;
     step("rustfmt");
     run(cargo().args(["fmt", "--all", "--", "--check"]))?;

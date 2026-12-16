@@ -1,0 +1,22 @@
+PHXBENCH {"appBytes":1083727,"binding":"BoltFFI 0.32.1","executableBytes":1066240,"machine":"iPhone19,7","system":"Version 27.2.1 (Build 24B156)"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":1.4248750000000001,"median":1.422292,"min":1.420792,"name":"noop","opsPerRun":1000000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":231.25542,"median":170.83583,"min":169.5275,"name":"echo_string_64B","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":124.75958000000001,"median":122.38333,"min":121.64375,"name":"chat_list_1000_records","opsPerRun":100,"runs":7,"unit":"µs\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":11.727829100000001,"median":10.8074125,"min":9.8365791,"name":"async_call_on_core_runtime","opsPerRun":10000,"runs":7,"unit":"µs\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":1261242.129013542,"median":1238478.9259435178,"min":958729.8807898009,"name":"state_stream_100k","opsPerRun":100000,"runs":7,"unit":"states\/s"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":7.459580000000001,"median":6.45,"min":6.44875,"name":"callback_platform_event","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":116.17417,"median":112.05375,"min":107.86,"name":"callback_vault_key_32B","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":12132.385307891145,"median":11719.883839707445,"min":11568.906346485355,"name":"frame_out_1280x720_rgba","opsPerRun":60,"runs":7,"unit":"MB\/s"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":30063.91763086804,"median":29754.695683091184,"min":29278.927773641102,"name":"frame_in_1280x720_rgba","opsPerRun":60,"runs":7,"unit":"MB\/s"}
+PHXBENCH_DONE BoltFFI 0.32.1
+# run 2
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":1.7530829999999997,"median":1.4671669999999999,"min":1.4440419999999998,"name":"noop","opsPerRun":1000000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":214.96041,"median":173.13083,"min":170.64125,"name":"echo_string_64B","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":125.57583,"median":123.29583000000001,"min":122.31958,"name":"chat_list_1000_records","opsPerRun":100,"runs":7,"unit":"µs\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":9.769220800000001,"median":9.529837500000001,"min":9.1186042,"name":"async_call_on_core_runtime","opsPerRun":10000,"runs":7,"unit":"µs\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":1290384.3359419615,"median":1278753.9821198224,"min":1263475.7586382257,"name":"state_stream_100k","opsPerRun":100000,"runs":7,"unit":"states\/s"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":8.36417,"median":7.1425,"min":6.4575,"name":"callback_platform_event","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":112.84833,"median":109.0175,"min":107.80082999999999,"name":"callback_vault_key_32B","opsPerRun":100000,"runs":7,"unit":"ns\/call"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":11787.076741658573,"median":11568.578993821713,"min":11288.353577625803,"name":"frame_out_1280x720_rgba","opsPerRun":60,"runs":7,"unit":"MB\/s"}
+PHXBENCH {"binding":"BoltFFI 0.32.1","max":29702.583385090562,"median":29365.254381640767,"min":29198.72609362882,"name":"frame_in_1280x720_rgba","opsPerRun":60,"runs":7,"unit":"MB\/s"}
+PHXBENCH_DONE BoltFFI 0.32.1

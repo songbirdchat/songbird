@@ -393,6 +393,15 @@ mod tests {
                 group: false
             })
         );
+        // A sealed group message (D-0331): neither named; any member may report it, unattested.
+        let r = report(&f, [0xA; 16], [0; 16], [0; 16]);
+        assert_eq!(
+            verify(&fs, &r, &[0xE; 16], NOW, 30 * DAY),
+            Ok(Verdict {
+                sender_attested: false,
+                group: true
+            })
+        );
         // A group's shared body: no recipient; any member may report it.
         let r = report(&f, [0xA; 16], [0xA; 16], [0; 16]);
         assert_eq!(

@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 aws-lc-rs.workspace = true
-# `zeroize`: the server's username store key (D-0191) is wiped when dropped. zeroize is already
+# `zeroize`: the server's username store key (D-0333) is wiped when dropped. zeroize is already
 # in the workspace; the feature adds no crate.
 curve25519-dalek = { workspace = true, features = ["zeroize"] }
 serde_json.workspace = true

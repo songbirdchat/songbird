@@ -1,4 +1,4 @@
-//! What the server's databases may hold, field by field (D-0191).
+//! What the server's databases may hold, field by field (D-0333).
 //!
 //! `docs/server-fields.toml` lists every table and field the schemas define, ties each table to
 //! the rows of `docs/THREAT_MODEL.md` §1 that allow it, and says how precisely each time is kept.
@@ -83,7 +83,7 @@ pub(crate) fn check(root: &Path) -> Result {
         Ok(())
     } else {
         Err(format!(
-            "the schemas and {FIELDS_FILE} disagree (D-0191):\n  {}",
+            "the schemas and {FIELDS_FILE} disagree (D-0333):\n  {}",
             problems.join("\n  ")
         ))
     }

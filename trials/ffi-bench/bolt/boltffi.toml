@@ -1,0 +1,22 @@
+# BoltFFI for the binding trial: Swift only (the iPhone measurement).
+experimental = []
+
+[package]
+name = "bolt"
+
+[targets.apple]
+enabled = true
+output = "dist/apple"
+deployment_target = "17.0"
+include_macos = false
+
+[targets.apple.swift]
+module_name = "Bolt"
+tools_version = "5.9"
+error_style = "throwing"
+
+[targets.android]
+enabled = false
+
+[targets.wasm]
+enabled = false

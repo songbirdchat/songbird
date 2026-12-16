@@ -1,11 +1,12 @@
 //! The platform's passkeys (D-0177, D-0181): WebAuthn credentials kept by the system (iCloud
-//! Keychain, the Android credential provider, Windows Hello or a security key or phone), for the account's second factor (PROTOCOL §4.7). Songbird
+//! Keychain, Windows Hello or a security key or phone), for the account's second factor
+//! (PROTOCOL §4.7). Songbird
 //! makes one on the main device and later asks any device holding it for an assertion when a
 //! new device links.
 //!
 //! The system binds a passkey to Songbird's domain (`songbird.chat`): the app must be associated
-//! with it (Apple's `webcredentials:` entitlement and `apple-app-site-association`, Android's
-//! `assetlinks.json`); until then the system refuses with [`Failure::NotAllowed`].
+//! with it (Apple's `webcredentials:` entitlement and `apple-app-site-association`); until then
+//! the system refuses with [`Failure::NotAllowed`].
 
 #![forbid(unsafe_code)]
 
@@ -52,12 +53,10 @@ pub type AssertDone = Box<dyn FnOnce(Result<Assertion, Failure>) + Send>;
 /// Whether this platform has passkeys the app can use.
 #[must_use]
 pub fn available() -> bool {
-    #[cfg(target_os = "android")]
-    let yes = crate::android::passkeys_available();
     #[cfg(target_os = "windows")]
     let yes = crate::windows::passkeys::available();
-    #[cfg(not(any(target_os = "android", target_os = "windows")))]
-    let yes = cfg!(any(target_os = "macos", target_os = "ios"));
+    #[cfg(not(target_os = "windows"))]
+    let yes = cfg!(target_os = "macos");
     yes
 }
 
@@ -65,10 +64,8 @@ pub fn available() -> bool {
 /// on the UI thread.
 #[allow(unused_variables, reason = "platforms without passkeys")]
 pub fn create(rp_id: &str, user_id: &[u8], name: &str, challenge: &[u8], done: CreateDone) {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     return crate::apple::passkeys::create(rp_id, user_id, name, challenge, done);
-    #[cfg(target_os = "android")]
-    return crate::android::passkey_create(rp_id, user_id, name, challenge, done);
     #[cfg(target_os = "windows")]
     return crate::windows::passkeys::create(rp_id, user_id, name, challenge, done);
     #[allow(unreachable_code, reason = "other platforms")]
@@ -79,10 +76,8 @@ pub fn create(rp_id: &str, user_id: &[u8], name: &str, challenge: &[u8], done: C
 /// when empty). Call it on the UI thread.
 #[allow(unused_variables, reason = "platforms without passkeys")]
 pub fn assert(rp_id: &str, challenge: &[u8], allow: &[Vec<u8>], done: AssertDone) {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "macos")]
     return crate::apple::passkeys::assert(rp_id, challenge, allow, done);
-    #[cfg(target_os = "android")]
-    return crate::android::passkey_assert(rp_id, challenge, allow, done);
     #[cfg(target_os = "windows")]
     return crate::windows::passkeys::assert(rp_id, challenge, allow, done);
     #[allow(unreachable_code, reason = "other platforms")]

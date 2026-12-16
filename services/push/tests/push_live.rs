@@ -424,8 +424,10 @@ async fn offline_devices_get_one_constant_wake_up() {
     let before = apns_mock.requests().len();
     let t = tokio::time::Instant::now();
     queue.enqueue(&[job(&apple, true)]).await.unwrap();
+    // At least the ring: a retry left from an earlier step may reach the mock too, and an
+    // exact count would then never match (D-0320).
     eventually("the ring behind the backlog", async || {
-        apns_mock.requests().len() == before + 1
+        apns_mock.requests().len() > before
     })
     .await;
     let took = t.elapsed();

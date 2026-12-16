@@ -42,7 +42,7 @@ fn not_attributable() -> serde_json::Value {
 
 impl Registry {
     /// Records that the account was used today (at most daily, by the caller) and clears any
-    /// inactivity warning. The schema keeps the UTC day only (D-0191).
+    /// inactivity warning. The schema keeps the UTC day only (D-0333).
     ///
     /// # Errors
     /// [`RegistryError`].
@@ -109,7 +109,7 @@ impl Registry {
     }
 
     /// Accounts to warn (a month and a week before) or delete for inactivity; the warnings are
-    /// marked sent. A month is 30 days. `last_seen` holds a UTC day (D-0191), counted as used
+    /// marked sent. A month is 30 days. `last_seen` holds a UTC day (D-0333), counted as used
     /// until that day's end, so nothing comes earlier than the period the user chose.
     ///
     /// # Errors

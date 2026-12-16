@@ -1,7 +1,7 @@
 # Information architecture
 
-Status: **proposal for the owner.** The four-tab layout is already in `apps/ui/src/nav.rs`
-(`Tab::Chats, Calls, Communities, You`) and `apps/ui/DESIGN.md`; this file justifies it and adds
+Status: **proposal for the owner.** The four-tab layout was built in the NSH app's `src/nav.rs`
+(`Tab::Chats, Calls, Communities, You`; `design/DESIGN.md`) and carried to the native apps; this file justifies it and adds
 what is not yet decided (channels' home, deep links). Decisions needed are marked **Owner**.
 
 ## 1. Top level

@@ -28,4 +28,8 @@ ignore = [
     # by 2027-02-16. Recorded in D-0084.
     "RUSTSEC-2026-0542",
     "RUSTSEC-2026-0543",
+    # curve25519-dalek 4.1.3 and 5.0.0, a miscomputation in the AVX-512 backend only, which no
+    # build enables (a nightly-only cfg in 4.x, the `avx512` cfg or target features in 5.x).
+    # 4.x has no fixed release. Also in deny.toml, with the full reasoning (D-0200, D-0311).
+    "RUSTSEC-2026-0620",
 ]

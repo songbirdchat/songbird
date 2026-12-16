@@ -22,7 +22,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// How often the outbox is relayed to the job queue (a deletion relays at once; this catches
 /// what a failure left).
 const RELAY_EVERY: Duration = Duration::from_secs(2);
-/// How often `api` keys username rows an older instance wrote during a rolling deploy (D-0191).
+/// How often `api` keys username rows an older instance wrote during a rolling deploy (D-0333).
 const KEY_USERNAMES_EVERY: Duration = Duration::from_secs(60);
 
 struct Api {
@@ -243,7 +243,10 @@ fn media(s: &ApiSettings) -> Result<Option<songbird_api::media::Media>, BoxError
         return Ok(None);
     };
     let secret = m.secret.resolve_key32()?;
-    let media = songbird_api::media::Media::new(m.budgets, m.downloads, &secret);
+    let mut media = songbird_api::media::Media::new(m.budgets, m.downloads, &secret);
+    if let Some(p) = &m.places {
+        media = media.with_places(songbird_api::places::Places::new(p.clone())?);
+    }
     let Some(g) = &m.gifs else {
         return Ok(Some(media));
     };
@@ -462,10 +465,10 @@ async fn build(
         None => None,
     };
     if let Some(u) = &usernames {
-        // Before serving: lookups and claims use keyed values only (D-0191).
+        // Before serving: lookups and claims use keyed values only (D-0333).
         let keyed = u.key_existing(&registry).await?;
         if keyed > 0 {
-            tracing::info!(rows = keyed, "username rows keyed (D-0191)");
+            tracing::info!(rows = keyed, "username rows keyed (D-0333)");
         }
     }
     let (keys, devices) = match &s.keys {
@@ -644,7 +647,7 @@ impl Service for Api {
             }
         });
         // A rolling deploy runs old and new instances side by side; rows an old one claims after
-        // this one started are keyed within a minute (D-0191). One indexed read when none are.
+        // this one started are keyed within a minute (D-0333). One indexed read when none are.
         let keying_app = Arc::clone(&app);
         let mut keying_stop = stop_rx.clone();
         let keying = tokio::spawn(async move {
@@ -660,7 +663,7 @@ impl Service for Api {
                 }
                 match u.key_existing(&keying_app.registry).await {
                     Ok(0) => {}
-                    Ok(n) => tracing::info!(rows = n, "username rows keyed (D-0191)"),
+                    Ok(n) => tracing::info!(rows = n, "username rows keyed (D-0333)"),
                     Err(e) => tracing::warn!(error = %e, "keying username rows failed"),
                 }
             }

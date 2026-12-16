@@ -62,16 +62,26 @@ fn default_keys() -> Vec<u8> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AppleApiSettings {
-    #[serde(default = "default_apple_api")]
-    base_url: String,
+    /// Apple's App Store Server API for `[billing] environment` when unset: the sandbox's for
+    /// `sandbox`, production's for `production` (each answers only its own transactions).
+    #[serde(default)]
+    base_url: Option<String>,
     issuer_id: String,
     key_id: String,
     /// The In-App Purchase key (`.p8`, PEM).
     key: SecretRef,
 }
 
-fn default_apple_api() -> String {
-    "https://api.storekit.itunes.apple.com".into()
+const APPLE_API_PRODUCTION: &str = "https://api.storekit.itunes.apple.com";
+const APPLE_API_SANDBOX: &str = "https://api.storekit-sandbox.itunes.apple.com";
+
+impl AppleApiSettings {
+    fn base(&self, env: Env) -> &str {
+        self.base_url.as_deref().unwrap_or(match env {
+            Env::Production => APPLE_API_PRODUCTION,
+            Env::Sandbox => APPLE_API_SANDBOX,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -225,10 +235,22 @@ impl Validate for BillingConfig {
             }
         }
         if let Some(a) = b.apple.as_ref().and_then(|a| a.api.as_ref()) {
+            let base = a.base(b.environment);
             v.check(
-                https_or_loopback(&a.base_url),
+                https_or_loopback(base),
                 "billing.apple.api.base_url",
                 "must be https://",
+            );
+            // Each of Apple's hosts answers only its own environment's transactions: the other
+            // one's 404 would refuse every real purchase.
+            let other = match b.environment {
+                Env::Production => APPLE_API_SANDBOX,
+                Env::Sandbox => APPLE_API_PRODUCTION,
+            };
+            v.check(
+                base.trim_end_matches('/') != other,
+                "billing.apple.api.base_url",
+                "is the other environment's App Store Server API",
             );
         }
     }
@@ -278,7 +300,7 @@ async fn build(s: &BillingSettings, deployed: bool) -> Result<Billing, BoxError>
             }
             let api = match &a.api {
                 Some(api) => Some(apple::ServerApi {
-                    base: api.base_url.clone(),
+                    base: api.base(s.environment).trim_end_matches('/').to_owned(),
                     issuer: api.issuer_id.clone(),
                     key_id: api.key_id.clone(),
                     key: jose::Es256::from_pkcs8(
@@ -417,6 +439,60 @@ mod credential_scope_tests {
             )
             .expect_err(name);
             assert!(e.to_string().contains(name), "{name}: {e}");
+        }
+    }
+
+    fn apple_api(environment: &str, base_url: Option<&str>) -> Result<BillingConfig, String> {
+        let base = base_url.map_or(String::new(), |u| format!("base_url = \"{u}\"\n"));
+        let text = format!(
+            "[common]\nenvironment = \"dev\"\nadmin_listen = \"127.0.0.1:9107\"\n\
+             [billing]\nlisten = \"127.0.0.1:8445\"\nenvironment = \"{environment}\"\n\
+             secret = {{ file = \"/x\" }}\n\
+             [billing.surrealdb]\naddr = \"127.0.0.1:8000\"\nhost = \"localhost\"\n\
+             user = \"billing\"\npass = {{ file = \"/x\" }}\n\
+             [billing.tokens]\nsecret = {{ file = \"/x\" }}\n\
+             [billing.apple]\nbundle_id = \"chat.songbird.app\"\nroot_ca = \"/x\"\n\
+             [billing.apple.api]\n{base}issuer_id = \"i\"\nkey_id = \"k\"\nkey = {{ file = \"/x\" }}\n"
+        );
+        songbird_types::config::load_from_parts::<BillingConfig, _>(
+            &text,
+            Vec::<(String, String)>::new(),
+            "SONGBIRD",
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn api_base(c: &BillingConfig) -> String {
+        let b = c.billing.as_ref().expect("billing");
+        let api = b.apple.as_ref().and_then(|a| a.api.as_ref()).expect("api");
+        api.base(b.environment).to_owned()
+    }
+
+    /// A sandbox billing asks Apple's sandbox API unless told otherwise (beta and
+    /// development builds buy there; production's API answers 404 for their transactions).
+    #[test]
+    fn apple_api_follows_the_environment() {
+        assert_eq!(
+            api_base(&apple_api("sandbox", None).expect("sandbox")),
+            APPLE_API_SANDBOX
+        );
+        assert_eq!(
+            api_base(&apple_api("production", None).expect("production")),
+            APPLE_API_PRODUCTION
+        );
+        let local = apple_api("sandbox", Some("http://127.0.0.1:9999")).expect("emulator");
+        assert_eq!(api_base(&local), "http://127.0.0.1:9999");
+    }
+
+    /// The other environment's API, set by hand, is refused at start.
+    #[test]
+    fn apple_api_of_the_other_environment_is_refused() {
+        for (env, url) in [
+            ("sandbox", APPLE_API_PRODUCTION),
+            ("production", APPLE_API_SANDBOX),
+        ] {
+            let e = apple_api(env, Some(&format!("{url}/"))).expect_err(env);
+            assert!(e.contains("other environment"), "{env}: {e}");
         }
     }
 }

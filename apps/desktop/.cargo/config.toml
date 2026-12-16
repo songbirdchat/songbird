@@ -1,0 +1,13 @@
+# libwebrtc (call media, D-0151) keeps its Objective-C code in categories inside a static
+# library; Apple's linker drops them unless told to load every Objective-C member, and the app
+# then aborts at start. The device crate's Swift (passkeys, D-0172) needs the Swift runtime,
+# which the system's libraries name by `@rpath`: `/usr/lib/swift` is where it lives, as Xcode
+# sets for any Swift app.
+[target.'cfg(target_vendor = "apple")']
+rustflags = ["-C", "link-arg=-ObjC", "-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
+
+# On Linux, libwebrtc's screen capture asks the desktop portal over D-Bus through GIO, but
+# webrtc-sys only reads GLib's headers and leaves linking to the app. Link arguments come after
+# the static libwebrtc, so these resolve what it needs.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "link-arg=-lgio-2.0", "-C", "link-arg=-lgobject-2.0", "-C", "link-arg=-lglib-2.0"]

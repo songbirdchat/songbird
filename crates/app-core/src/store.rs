@@ -61,8 +61,20 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
     key
 }
 
+/// A map tile: zoom, column, row.
+pub type MapTileKey = (u8, u32, u32);
+
+/// A kept map tile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapTileRow {
+    /// Whether the server has the tile (`false`: outside its archive, nothing to draw).
+    pub known: bool,
+    /// The tile as the server sent it (gzip or not; empty for an empty tile).
+    pub body: Vec<u8>,
+}
+
 /// The schema version this code writes.
-pub const SCHEMA: i64 = 10;
+pub const SCHEMA: i64 = 17;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,9 +121,80 @@ impl Status {
     /// Whether `self` may become `next`.
     #[must_use]
     pub fn may_become(self, next: Self) -> bool {
-        next > self || (self == Self::Failed && next == Self::Sending)
+        next > self
+            || (self == Self::Failed && next == Self::Sending)
+            || (self == Self::Sending && next == Self::Failed)
     }
 }
+
+/// How a message this account sent reached the server (D-0332), kept per message for Message
+/// info. Everything but [`Self::Sealed`] went identified: the server saw it came from this
+/// account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAs {
+    /// Not known: sent before D-0332, by another device of this account, or not sent yet.
+    Unknown,
+    /// Sealed: the server wasn't told who sent it.
+    Sealed,
+    /// A message request, or to someone who hasn't shared their profile key: no access key to
+    /// seal it with.
+    Request,
+    /// A post in a channel: the server checks who posts.
+    Channel,
+    /// The server takes no sealed sends.
+    ServerOff,
+    /// The server refused it sealed.
+    Refused,
+    /// This device's own group change was in flight.
+    GroupChanging,
+    /// To this account's own devices: the server knows them.
+    Own,
+    /// A nudge: the server keeps a budget per pair, so it knows who nudges whom (D-0108).
+    Nudge,
+}
+
+impl SentAs {
+    /// As stored.
+    #[must_use]
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Unknown => 0,
+            Self::Sealed => 1,
+            Self::Request => 2,
+            Self::Channel => 3,
+            Self::ServerOff => 4,
+            Self::Refused => 5,
+            Self::GroupChanging => 6,
+            Self::Own => 7,
+            Self::Nudge => 8,
+        }
+    }
+
+    /// The stored code's meaning ([`Self::Unknown`] for one this version doesn't know).
+    #[must_use]
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            1 => Self::Sealed,
+            2 => Self::Request,
+            3 => Self::Channel,
+            4 => Self::ServerOff,
+            5 => Self::Refused,
+            6 => Self::GroupChanging,
+            7 => Self::Own,
+            8 => Self::Nudge,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// The chat notice code for "the server refused sealed delivery here" (D-0332).
+pub const NOTICE_SEALED_REFUSED: u8 = 6;
+/// Unexplained refusals in one chat before the user is told (D-0332).
+const REFUSALS_TO_TELL: i64 = 3;
+/// …within this long (a day).
+const REFUSAL_WINDOW_MS: i64 = 86_400_000;
+/// The user is told at most this often per chat (a week).
+const TELL_AGAIN_MS: i64 = 7 * 86_400_000;
 
 /// One recipient's receipts for a message this account sent (Message info).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +247,172 @@ pub struct MessageRow {
     pub status: Status,
 }
 
+/// A live location as this device has it (D-0318).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveRow {
+    /// The sharer.
+    pub author: [u8; 16],
+    /// The message that started it.
+    pub id: [u8; 16],
+    /// Its chat.
+    pub chat: [u8; 16],
+    /// Where it is now, degrees × 10⁷.
+    pub lat_e7: i32,
+    /// Degrees × 10⁷.
+    pub lon_e7: i32,
+    /// Metres (0 unknown).
+    pub accuracy_m: u32,
+    /// The highest update applied (0: none yet).
+    pub counter: u32,
+    /// When it ends (or ended), this device's clock.
+    pub ends_ms: u64,
+    /// When it last moved.
+    pub updated_ms: u64,
+}
+
+const LIVE_COLUMNS: &str =
+    "author, id, chat, lat_e7, lon_e7, accuracy_m, counter, ends_ms, updated_ms";
+
+fn row_live(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<LiveRow>> {
+    let (author, id, chat): (Vec<u8>, Vec<u8>, Vec<u8>) = (r.get(0)?, r.get(1)?, r.get(2)?);
+    let (lat, lon, acc, counter, ends, updated): (i32, i32, i64, i64, i64, i64) = (
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+    );
+    Ok((|| {
+        Ok(LiveRow {
+            author: arr16(&author)?,
+            id: arr16(&id)?,
+            chat: arr16(&chat)?,
+            lat_e7: lat,
+            lon_e7: lon,
+            accuracy_m: u32::try_from(acc).unwrap_or(0),
+            counter: u32::try_from(counter).unwrap_or(0),
+            ends_ms: ms(ends),
+            updated_ms: ms(updated),
+        })
+    })())
+}
+
+/// A live location's start in a stored message: (lat × 10⁷, lon × 10⁷, accuracy, seconds).
+/// Keeps one answer to a location request: a later one (by when it was sent) replaces an
+/// earlier one of the same person. Answers whether it changed.
+#[allow(clippy::too_many_arguments, reason = "one answer's fields")]
+fn put_reply(
+    db_: &Connection,
+    author: &[u8; 16],
+    id: &[u8; 16],
+    responder: &[u8; 16],
+    chat: &[u8; 16],
+    answer: LocationAnswer,
+    reply: Option<&[u8; 16]>,
+    at_ms: u64,
+) -> Result<bool> {
+    let n = db(db_.execute(
+        "INSERT INTO location_replies (author, id, responder, chat, answer, reply, at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (author, id, responder) DO UPDATE SET chat = ?4, answer = ?5, reply = ?6,
+             at_ms = ?7 WHERE at_ms <= ?7",
+        params![
+            &author[..],
+            &id[..],
+            &responder[..],
+            &chat[..],
+            answer.code(),
+            reply.map_or(&[][..], |r| &r[..]),
+            sql_ms(at_ms)
+        ],
+    ))?;
+    Ok(n > 0)
+}
+
+fn live_start(content: &[u8]) -> Option<(i32, i32, u32, u32)> {
+    use songbird_content::schema::{content::Body, data_message::Kind};
+    let c = <songbird_content::schema::Content as prost::Message>::decode(content).ok()?;
+    let Some(Body::Data(d)) = c.body else {
+        return None;
+    };
+    let Some(Kind::Message(m)) = d.kind else {
+        return None;
+    };
+    let l = m.location?;
+    (l.live_s > 0).then_some((l.latitude_e7, l.longitude_e7, l.accuracy_m, l.live_s))
+}
+
+/// The location request a message answers (D-0325), if it does: (its author, its id, the
+/// answer: [`LocationAnswer::Place`] or [`LocationAnswer::Live`]).
+fn answer_in(content: &[u8]) -> Option<([u8; 16], [u8; 16], LocationAnswer)> {
+    use songbird_content::schema::{content::Body, data_message::Kind};
+    let decoded = <songbird_content::schema::Content as prost::Message>::decode(content).ok()?;
+    let Some(Body::Data(data)) = decoded.body else {
+        return None;
+    };
+    let Some(Kind::Message(message)) = data.kind else {
+        return None;
+    };
+    let pin = message.location?;
+    let asked = pin.answers?;
+    Some((
+        <[u8; 16]>::try_from(asked.author.as_slice()).ok()?,
+        <[u8; 16]>::try_from(asked.message_id.as_slice()).ok()?,
+        if pin.live_s > 0 {
+            LocationAnswer::Live
+        } else {
+            LocationAnswer::Place
+        },
+    ))
+}
+
+/// How someone answered a location request (D-0325).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationAnswer {
+    /// Sent where they are, once.
+    Place = 1,
+    /// Shared their live location.
+    Live = 2,
+    /// Won't share.
+    Declined = 3,
+}
+
+impl LocationAnswer {
+    /// Its number in the store.
+    const fn code(self) -> i64 {
+        match self {
+            Self::Place => 1,
+            Self::Live => 2,
+            Self::Declined => 3,
+        }
+    }
+
+    fn from_i64(v: i64) -> Option<Self> {
+        match v {
+            1 => Some(Self::Place),
+            2 => Some(Self::Live),
+            3 => Some(Self::Declined),
+            _ => None,
+        }
+    }
+}
+
+/// One person's answer to a location request, as kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocationReplyRow {
+    /// Who answered.
+    pub responder: [u8; 16],
+    /// The chat the answer came in.
+    pub chat: [u8; 16],
+    /// How.
+    pub answer: LocationAnswer,
+    /// The message that carried it (a place or a live location); `None` for a decline.
+    pub reply: Option<[u8; 16]>,
+    /// When it was sent.
+    pub at_ms: u64,
+}
+
 /// An address and its sessions, as read back.
 type Grouped = Option<(([u8; 16], [u8; 16]), Vec<Session>)>;
 /// A kept franking proof: the stamp, the franking key, the content as received.
@@ -193,6 +442,9 @@ pub type VoteHead = ([u8; 16], u64);
 pub type VoteRow = ([u8; 16], u64, Vec<u32>);
 /// An outbox entry: idempotency key, chat, message ID, content.
 pub type OutboxEntry = ([u8; 16], [u8; 16], [u8; 16], Vec<u8>);
+
+/// A security line as stored: (`at_ms`, kind, count, who).
+pub type ChatNoticeRow = (u64, u8, u32, Vec<u8>);
 
 /// A pending photo or file message (D-0186): its chat, whether that is a group, its content and
 /// its preview.
@@ -440,7 +692,118 @@ impl Store {
             ))?;
             db(tx.commit())?;
         }
+        if v < 11 {
+            // Answers to events (RSVPs, GAP-16): the last answer of each person, by their
+            // counter, as reactions keep theirs.
+            let tx = db(self.db.transaction())?;
+            db(tx.execute_batch(
+                "CREATE TABLE rsvps (author BLOB NOT NULL, id BLOB NOT NULL, responder BLOB NOT NULL,
+                   answer INTEGER NOT NULL, counter INTEGER NOT NULL,
+                   PRIMARY KEY (author, id, responder));
+                 PRAGMA user_version = 11;",
+            ))?;
+            db(tx.commit())?;
+        }
+        if v < 12 {
+            // Security lines in a chat (GAP-3, D-0218): this device's own, never sent or synced.
+            let tx = db(self.db.transaction())?;
+            db(tx.execute_batch(
+                "CREATE TABLE chat_notices (chat BLOB NOT NULL, at_ms INTEGER NOT NULL,
+                   kind INTEGER NOT NULL, count INTEGER NOT NULL);
+                 CREATE INDEX chat_notices_by_chat ON chat_notices (chat, at_ms);
+                 PRAGMA user_version = 12;",
+            ))?;
+            db(tx.commit())?;
+        }
+        self.migrate_newest(v)
+    }
+
+    /// Schema steps 13 and later, each its own function.
+    fn migrate_newest(&mut self, v: i64) -> Result<()> {
+        if v < 13 {
+            self.migrate_13()?;
+        }
+        if v < 14 {
+            self.migrate_14()?;
+        }
+        if v < 15 {
+            self.migrate_15()?;
+        }
+        if v < 16 {
+            self.migrate_16()?;
+        }
+        if v < 17 {
+            self.migrate_17()?;
+        }
         Ok(())
+    }
+
+    /// How each message this account sent reached the server, and refusals of sealed sends the
+    /// server couldn't explain, per chat (D-0332).
+    fn migrate_17(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "ALTER TABLE messages ADD COLUMN sent_as INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE sealed_refusals (chat BLOB PRIMARY KEY, count INTEGER NOT NULL,
+                 first_ms INTEGER NOT NULL, told_ms INTEGER NOT NULL);
+             PRAGMA user_version = 17;",
+        ))?;
+        db(tx.commit())
+    }
+
+    /// Map tiles kept on this device (D-0329): public `OpenStreetMap` data, but which ones are
+    /// here says where the person looked, so they live in this encrypted store and go with it.
+    fn migrate_16(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "CREATE TABLE map_tiles (z INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL,
+                 known INTEGER NOT NULL, body BLOB NOT NULL, fetched_ms INTEGER NOT NULL,
+                 used_ms INTEGER NOT NULL, PRIMARY KEY (z, x, y));
+             CREATE INDEX map_tiles_used ON map_tiles (used_ms);
+             PRAGMA user_version = 16;",
+        ))?;
+        db(tx.commit())
+    }
+
+    /// Answers to location requests (D-0325): each person's last one, with the message that
+    /// carried it (none for a decline).
+    fn migrate_15(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "CREATE TABLE location_replies (author BLOB NOT NULL, id BLOB NOT NULL,
+                 responder BLOB NOT NULL, chat BLOB NOT NULL, answer INTEGER NOT NULL,
+                 reply BLOB NOT NULL, at_ms INTEGER NOT NULL,
+                 PRIMARY KEY (author, id, responder));
+             CREATE INDEX location_replies_reply ON location_replies (responder, reply);
+             PRAGMA user_version = 15;",
+        ))?;
+        db(tx.commit())
+    }
+
+    /// Live locations (D-0318): where each share is now, how far its updates have got and when
+    /// it ends (this device's clock).
+    fn migrate_14(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "CREATE TABLE live_locations (author BLOB NOT NULL, id BLOB NOT NULL, chat BLOB NOT NULL,
+                 lat_e7 INTEGER NOT NULL, lon_e7 INTEGER NOT NULL, accuracy_m INTEGER NOT NULL,
+                 counter INTEGER NOT NULL, ends_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL,
+                 PRIMARY KEY (author, id));
+             CREATE INDEX live_locations_chat ON live_locations (chat, ends_ms);
+             PRAGMA user_version = 14;",
+        ))?;
+        db(tx.commit())
+    }
+
+    /// Who a security line is about (a timer change's setter, MSG-7); empty for the older
+    /// kinds.
+    fn migrate_13(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "ALTER TABLE chat_notices ADD COLUMN who BLOB NOT NULL DEFAULT X'';
+             PRAGMA user_version = 13;",
+        ))?;
+        db(tx.commit())
     }
 
     /// Keeps an installed pack (its key, its manifest's encoding and every asset); installing
@@ -586,12 +949,24 @@ impl Store {
         let tx = db(self.db.transaction())?;
         let mut out = Vec::with_capacity(gone.len());
         for (chat, author, id) in gone {
-            for table in ["files", "reactions", "poll_votes", "poll_closes", "franks"] {
+            for table in [
+                "files",
+                "reactions",
+                "poll_votes",
+                "poll_closes",
+                "franks",
+                "live_locations",
+                "location_replies",
+            ] {
                 db(tx.execute(
                     &format!("DELETE FROM {table} WHERE author = ?1 AND id = ?2"),
                     params![author, id],
                 ))?;
             }
+            db(tx.execute(
+                "DELETE FROM location_replies WHERE responder = ?1 AND reply = ?2",
+                params![author, id],
+            ))?;
             db(tx.execute(
                 "DELETE FROM pins WHERE author = ?1 AND id = ?2",
                 params![author, id],
@@ -865,6 +1240,9 @@ impl Store {
             "franks",
             "poll_votes",
             "poll_closes",
+            "rsvps",
+            "live_locations",
+            "location_replies",
         ] {
             db(tx.execute(
                 &format!(
@@ -873,7 +1251,8 @@ impl Store {
                 [&chat[..]],
             ))?;
         }
-        for table in ["messages", "pins", "outbox"] {
+        db(tx.execute("DELETE FROM location_replies WHERE chat = ?1", [&chat[..]]))?;
+        for table in ["messages", "pins", "outbox", "chat_notices"] {
             db(tx.execute(&format!("DELETE FROM {table} WHERE chat = ?1"), [&chat[..]]))?;
         }
         if keep {
@@ -907,7 +1286,10 @@ impl Store {
             "franks",
             "poll_votes",
             "poll_closes",
+            "rsvps",
             "pins",
+            "live_locations",
+            "location_replies",
             "messages",
         ] {
             db(tx.execute(
@@ -915,6 +1297,11 @@ impl Store {
                 params![&author[..], &id[..]],
             ))?;
         }
+        // An answer deleted for everyone answers nothing any more.
+        db(tx.execute(
+            "DELETE FROM location_replies WHERE responder = ?1 AND reply = ?2",
+            params![&author[..], &id[..]],
+        ))?;
         // Nothing deleted is sent later: not a 1:1 or group message waiting for the server, and
         // not a photo still to upload (it would have gone at the next flush).
         for table in ["outbox", "group_outbox", "pending_media"] {
@@ -1051,6 +1438,89 @@ impl Store {
         .collect()
     }
 
+    /// Keeps `responder`'s answer to event `id` (by `author`) when its counter is newer than
+    /// the one kept; whether it changed.
+    pub fn rsvp(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        responder: &[u8; 16],
+        answer: i32,
+        counter: u64,
+    ) -> Result<bool> {
+        let n = db(self.db.execute(
+            "INSERT INTO rsvps (author, id, responder, answer, counter) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (author, id, responder) DO UPDATE SET answer = ?4, counter = ?5 WHERE counter < ?5",
+            params![&author[..], &id[..], &responder[..], answer, sql_ms(counter)],
+        ))?;
+        Ok(n > 0)
+    }
+
+    /// An event's answers: (responder, answer).
+    pub fn rsvps(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<([u8; 16], i32)>> {
+        let mut st = db(self
+            .db
+            .prepare("SELECT responder, answer FROM rsvps WHERE author = ?1 AND id = ?2"))?;
+        let rows = db(st.query_map(params![&author[..], &id[..]], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i32>(1)?))
+        }))?;
+        rows.map(|r| {
+            let (a, x) = db(r)?;
+            Ok((arr16(&a)?, x))
+        })
+        .collect()
+    }
+
+    /// Keeps a security line for `chat` (GAP-3): `kind` and `count` as the session reads them.
+    /// The newest 100 of a chat are kept.
+    pub fn add_chat_notice(&self, chat: &[u8; 16], at_ms: u64, kind: u8, count: u32) -> Result<()> {
+        self.add_chat_notice_by(chat, at_ms, kind, count, &[])
+    }
+
+    /// [`Store::add_chat_notice`] naming who it is about (an account, 16 bytes).
+    pub fn add_chat_notice_by(
+        &self,
+        chat: &[u8; 16],
+        at_ms: u64,
+        kind: u8,
+        count: u32,
+        who: &[u8],
+    ) -> Result<()> {
+        let at = i64::try_from(at_ms).unwrap_or(i64::MAX);
+        db(self.db.execute(
+            "INSERT INTO chat_notices (chat, at_ms, kind, count, who) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&chat[..], at, kind, count, who],
+        ))?;
+        db(self.db.execute(
+            "DELETE FROM chat_notices WHERE chat = ?1 AND rowid NOT IN
+               (SELECT rowid FROM chat_notices WHERE chat = ?1 ORDER BY at_ms DESC LIMIT 100)",
+            [&chat[..]],
+        ))?;
+        Ok(())
+    }
+
+    /// `chat`'s security lines since `since_ms`, oldest first: (`at_ms`, kind, count, who).
+    pub fn chat_notices(&self, chat: &[u8; 16], since_ms: u64) -> Result<Vec<ChatNoticeRow>> {
+        let since = i64::try_from(since_ms).unwrap_or(i64::MAX);
+        let mut st = db(self.db.prepare(
+            "SELECT at_ms, kind, count, who FROM chat_notices WHERE chat = ?1 AND at_ms >= ?2
+             ORDER BY at_ms",
+        ))?;
+        let rows = db(st.query_map(params![&chat[..], since], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, u8>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        }))?;
+        rows.map(|r| {
+            let (at, kind, count, who) = db(r)?;
+            Ok((u64::try_from(at).unwrap_or(0), kind, count, who))
+        })
+        .collect()
+    }
+
     /// Deletes a message's content for everyone: the row stays as "deleted", with no text, no
     /// content, no files and no reactions.
     pub fn mark_deleted(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
@@ -1060,6 +1530,10 @@ impl Store {
         ))?;
         db(self.db.execute(
             "DELETE FROM reactions WHERE author = ?1 AND id = ?2",
+            params![&author[..], &id[..]],
+        ))?;
+        db(self.db.execute(
+            "DELETE FROM rsvps WHERE author = ?1 AND id = ?2",
             params![&author[..], &id[..]],
         ))?;
         db(self.db.execute(
@@ -1117,6 +1591,24 @@ impl Store {
         .map(|_| ())
     }
 
+    /// Deletes one kept file (Manage storage): the message stays, and the file can be
+    /// downloaded again while the server keeps it. Answers how many bytes it freed.
+    pub fn drop_file(&self, author: &[u8; 16], id: &[u8; 16], idx: u32) -> Result<u64> {
+        let len: Option<i64> = db(self
+            .db
+            .query_row(
+                "SELECT length(bytes) FROM files WHERE author = ?1 AND id = ?2 AND idx = ?3",
+                params![&author[..], &id[..], i64::from(idx)],
+                |r| r.get(0),
+            )
+            .optional())?;
+        db(self.db.execute(
+            "DELETE FROM files WHERE author = ?1 AND id = ?2 AND idx = ?3",
+            params![&author[..], &id[..], i64::from(idx)],
+        ))?;
+        Ok(len.and_then(|l| u64::try_from(l).ok()).unwrap_or(0))
+    }
+
     /// Records that a view-once message was opened (or is the sender's own).
     pub fn mark_viewed(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
         let key = viewed_key(author, id);
@@ -1138,6 +1630,90 @@ impl Store {
         .map(|_| ())
     }
 
+    /// The kept map tiles among `keys` fetched since `fresh_from_ms`, each marked used at
+    /// `now_ms`: `None` for one not kept (or too old), else whether the server has it and its
+    /// body as the server sent it.
+    pub fn map_tiles(
+        &self,
+        keys: &[MapTileKey],
+        fresh_from_ms: u64,
+        now_ms: u64,
+    ) -> Result<Vec<Option<MapTileRow>>> {
+        let mut read = db(self.db.prepare_cached(
+            "SELECT known, body FROM map_tiles WHERE z = ?1 AND x = ?2 AND y = ?3 AND fetched_ms >= ?4",
+        ))?;
+        let mut used = db(self.db.prepare_cached(
+            "UPDATE map_tiles SET used_ms = ?4 WHERE z = ?1 AND x = ?2 AND y = ?3",
+        ))?;
+        let fresh = sql_ms(fresh_from_ms);
+        let mut out = Vec::with_capacity(keys.len());
+        for &(z, x, y) in keys {
+            let row = db(read
+                .query_row(params![z, x, y, fresh], |r| {
+                    Ok(MapTileRow {
+                        known: r.get::<_, bool>(0)?,
+                        body: r.get(1)?,
+                    })
+                })
+                .optional())?;
+            if row.is_some() {
+                db(used.execute(params![z, x, y, sql_ms(now_ms)]))?;
+            }
+            out.push(row);
+        }
+        Ok(out)
+    }
+
+    /// Keeps fetched map tiles, then forgets the least recently used past `cap_bytes` (down to
+    /// three quarters of it, so it isn't trimmed at every fetch).
+    pub fn put_map_tiles(
+        &mut self,
+        tiles: &[(MapTileKey, MapTileRow)],
+        now_ms: u64,
+        cap_bytes: u64,
+    ) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        {
+            let mut put = db(tx.prepare_cached(
+                "INSERT OR REPLACE INTO map_tiles (z, x, y, known, body, fetched_ms, used_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            ))?;
+            for ((z, x, y), t) in tiles {
+                db(put.execute(params![z, x, y, t.known, &t.body, sql_ms(now_ms)]))?;
+            }
+            let total: i64 = db(tx.query_row(
+                // 64 bytes a row for its key and times, so empty tiles count too.
+                "SELECT COALESCE(SUM(LENGTH(body) + 64), 0) FROM map_tiles",
+                [],
+                |r| r.get(0),
+            ))?;
+            let total = u64::try_from(total).unwrap_or(0);
+            if total > cap_bytes {
+                let mut drop = total - cap_bytes / 4 * 3;
+                let old: Vec<(i64, i64, i64, i64)> = {
+                    let mut q = db(tx.prepare(
+                        "SELECT z, x, y, LENGTH(body) + 64 FROM map_tiles ORDER BY used_ms",
+                    ))?;
+                    let rows =
+                        db(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))?;
+                    rows.collect::<std::result::Result<_, _>>()
+                        .map_err(|_| Error::Storage)?
+                };
+                let mut gone = db(
+                    tx.prepare_cached("DELETE FROM map_tiles WHERE z = ?1 AND x = ?2 AND y = ?3")
+                )?;
+                for (z, x, y, size) in old {
+                    if drop == 0 {
+                        break;
+                    }
+                    db(gone.execute(params![z, x, y]))?;
+                    drop = drop.saturating_sub(u64::try_from(size).unwrap_or(0));
+                }
+            }
+        }
+        db(tx.commit())
+    }
+
     /// An attachment's plaintext, if this device has it.
     pub fn file(
         &self,
@@ -1154,6 +1730,15 @@ impl Store {
             )
             .optional())
         .map(|v| v.map(Zeroizing::new))
+    }
+
+    /// How many of a message's files this device has.
+    pub fn files_kept(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<u32> {
+        db(self.db.query_row(
+            "SELECT COUNT(*) FROM files WHERE author = ?1 AND id = ?2",
+            params![&author[..], &id[..]],
+            |r| r.get::<_, u32>(0),
+        ))
     }
 
     /// The connection (for `crate::backup`).
@@ -1481,6 +2066,8 @@ impl Store {
         } else {
             m.stored_ms.saturating_add(u64::from(timer) * 1000)
         };
+        let live = live_start(&m.content);
+        let answer = answer_in(&m.content);
         let n = db(tx.execute(
             "INSERT OR IGNORE INTO messages (chat, author, id, sent_ms, stored_ms, text, content, status, expires_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -1493,9 +2080,176 @@ impl Store {
                    preview = CASE WHEN ?2 >= last_ms THEN ?3 ELSE preview END, unread = unread + ?4",
                 params![&m.chat[..], sql_ms(m.sent_ms), m.text, i64::from(incoming)],
             ))?;
+            if let Some((lat, lon, accuracy, live_s)) = live {
+                // A share lasts its length from when it was sent, never past that from when it
+                // arrived here: a sender's clock far ahead can't stretch it.
+                let ends = m
+                    .sent_ms
+                    .min(m.stored_ms)
+                    .saturating_add(u64::from(live_s) * 1000);
+                db(tx.execute(
+                    "INSERT OR IGNORE INTO live_locations
+                     (author, id, chat, lat_e7, lon_e7, accuracy_m, counter, ends_ms, updated_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
+                    params![
+                        &m.author[..],
+                        &m.id[..],
+                        &m.chat[..],
+                        lat,
+                        lon,
+                        accuracy,
+                        sql_ms(ends),
+                        sql_ms(m.sent_ms.min(m.stored_ms))
+                    ],
+                ))?;
+            }
+            if let Some((author, id, answer)) = answer {
+                put_reply(
+                    &tx,
+                    &author,
+                    &id,
+                    &m.author,
+                    &m.chat,
+                    answer,
+                    Some(&m.id),
+                    m.sent_ms,
+                )?;
+            }
         }
         db(tx.commit())?;
         Ok(n == 1)
+    }
+
+    /// Keeps `responder`'s decline of location request `(author, id)` in `chat` (D-0325),
+    /// unless they answered later. Answers whether it changed.
+    pub fn decline_location(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        responder: &[u8; 16],
+        chat: &[u8; 16],
+        at_ms: u64,
+    ) -> Result<bool> {
+        put_reply(
+            &self.db,
+            author,
+            id,
+            responder,
+            chat,
+            LocationAnswer::Declined,
+            None,
+            at_ms,
+        )
+    }
+
+    /// The answers to location request `(author, id)`, first answered first. The caller keeps
+    /// only those in the request's own chat, from someone other than its author.
+    pub fn location_replies(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+    ) -> Result<Vec<LocationReplyRow>> {
+        let mut st = db(self.db.prepare(
+            "SELECT responder, chat, answer, reply, at_ms FROM location_replies
+             WHERE author = ?1 AND id = ?2 ORDER BY at_ms, rowid",
+        ))?;
+        let rows = db(st.query_map(params![&author[..], &id[..]], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        }))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (responder, chat, answer, reply, at) = db(r)?;
+            let Some(answer) = LocationAnswer::from_i64(answer) else {
+                continue;
+            };
+            out.push(LocationReplyRow {
+                responder: arr16(&responder)?,
+                chat: arr16(&chat)?,
+                answer,
+                reply: <[u8; 16]>::try_from(reply.as_slice()).ok(),
+                at_ms: u64::try_from(at).unwrap_or(0),
+            });
+        }
+        Ok(out)
+    }
+
+    /// A live location (D-0318), if `(author, id)` is one.
+    pub fn live_location(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Option<LiveRow>> {
+        let r = db(self
+            .db
+            .query_row(
+                &format!("SELECT {LIVE_COLUMNS} FROM live_locations WHERE author = ?1 AND id = ?2"),
+                params![&author[..], &id[..]],
+                row_live,
+            )
+            .optional())?;
+        r.transpose()
+    }
+
+    /// Moves a live location, or ends it (`stop`): only a later `counter` than any applied, and
+    /// only while it lasts. Answers whether it changed.
+    #[allow(clippy::too_many_arguments, reason = "one update's fields")]
+    pub fn update_live_location(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        lat_e7: i32,
+        lon_e7: i32,
+        accuracy_m: u32,
+        counter: u32,
+        stop: bool,
+        now_ms: u64,
+    ) -> Result<bool> {
+        let n = db(self.db.execute(
+            "UPDATE live_locations SET lat_e7 = ?3, lon_e7 = ?4, accuracy_m = ?5, counter = ?6,
+                 updated_ms = ?7, ends_ms = CASE WHEN ?8 THEN min(ends_ms, ?7) ELSE ends_ms END
+             WHERE author = ?1 AND id = ?2 AND counter < ?6 AND ends_ms > ?7",
+            params![
+                &author[..],
+                &id[..],
+                lat_e7,
+                lon_e7,
+                i64::from(accuracy_m),
+                i64::from(counter),
+                sql_ms(now_ms),
+                stop
+            ],
+        ))?;
+        Ok(n == 1)
+    }
+
+    /// The live locations still running in a chat at `now_ms`, most recently moved first.
+    pub fn live_locations_in(&self, chat: &[u8; 16], now_ms: u64) -> Result<Vec<LiveRow>> {
+        self.lives(
+            &format!(
+                "SELECT {LIVE_COLUMNS} FROM live_locations WHERE chat = ?1 AND ends_ms > ?2
+                 ORDER BY updated_ms DESC"
+            ),
+            params![&chat[..], sql_ms(now_ms)],
+        )
+    }
+
+    /// `author`'s live locations still running at `now_ms` (this device's own shares).
+    pub fn live_locations_by(&self, author: &[u8; 16], now_ms: u64) -> Result<Vec<LiveRow>> {
+        self.lives(
+            &format!(
+                "SELECT {LIVE_COLUMNS} FROM live_locations WHERE author = ?1 AND ends_ms > ?2
+                 ORDER BY ends_ms"
+            ),
+            params![&author[..], sql_ms(now_ms)],
+        )
+    }
+
+    fn lives(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<LiveRow>> {
+        let mut st = db(self.db.prepare(sql))?;
+        let rows = db(st.query_map(p, row_live))?;
+        rows.map(|r| db(r).and_then(|r| r)).collect()
     }
 
     /// Marks a chat a group (before its first message).
@@ -1528,6 +2282,68 @@ impl Store {
             params![&author[..], &id[..], next.as_i64()],
         ))?;
         Ok(true)
+    }
+
+    /// Keeps how one of this account's messages reached the server (D-0332).
+    pub fn set_sent_as(&self, author: &[u8; 16], id: &[u8; 16], how: SentAs) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE messages SET sent_as = ?3 WHERE author = ?1 AND id = ?2",
+            params![&author[..], &id[..], how.code()],
+        ))?;
+        Ok(())
+    }
+
+    /// How one of this account's messages reached the server ([`SentAs::Unknown`] for one sent
+    /// before D-0332, by another device, not sent yet, or not there).
+    pub fn sent_as(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<SentAs> {
+        let v: Option<i64> = db(self
+            .db
+            .query_row(
+                "SELECT sent_as FROM messages WHERE author = ?1 AND id = ?2",
+                params![&author[..], &id[..]],
+                |r| r.get(0),
+            )
+            .optional())?;
+        Ok(v.map_or(SentAs::Unknown, SentAs::from_i64))
+    }
+
+    /// Counts a refusal of a sealed send in `chat` that the server couldn't explain (D-0332):
+    /// whether the user is to be told now (three within a day, at most once a week); telling
+    /// starts the count again.
+    pub fn note_sealed_refusal(&self, chat: &[u8; 16], now_ms: u64) -> Result<bool> {
+        let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        let row: Option<(i64, i64, i64)> = db(self
+            .db
+            .query_row(
+                "SELECT count, first_ms, told_ms FROM sealed_refusals WHERE chat = ?1",
+                [&chat[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional())?;
+        let (count, first, told) = match row {
+            Some((c, f, t)) if now.saturating_sub(f) <= REFUSAL_WINDOW_MS => (c + 1, f, t),
+            Some((_, _, t)) => (1, now, t),
+            None => (1, now, 0),
+        };
+        let tell =
+            count >= REFUSALS_TO_TELL && (told == 0 || now.saturating_sub(told) >= TELL_AGAIN_MS);
+        let (count, told) = if tell { (0, now) } else { (count, told) };
+        db(self.db.execute(
+            "INSERT INTO sealed_refusals (chat, count, first_ms, told_ms) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (chat) DO UPDATE SET count = ?2, first_ms = ?3, told_ms = ?4",
+            params![&chat[..], count, first, told],
+        ))?;
+        Ok(tell)
+    }
+
+    /// A sealed send in `chat` went through: its count of refusals starts again (the last
+    /// time the user was told is kept).
+    pub fn clear_sealed_refusals(&self, chat: &[u8; 16]) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE sealed_refusals SET count = 0 WHERE chat = ?1",
+            [&chat[..]],
+        ))?;
+        Ok(())
     }
 
     /// The receipts for one of this account's messages, per recipient, with each level's time.
@@ -1653,6 +2469,18 @@ impl Store {
             "UPDATE messages SET status = 3 WHERE chat = ?1 AND author != ?2 AND status < 3",
             params![&chat[..], &me[..]],
         ))?;
+        Ok(out)
+    }
+
+    /// The ids of `author`'s messages in `chat` this account has read: the receipts a message
+    /// request held back until it was accepted.
+    pub fn read_of(&self, chat: &[u8; 16], author: &[u8; 16]) -> Result<Vec<[u8; 16]>> {
+        let mut st = db(self
+            .db
+            .prepare("SELECT id FROM messages WHERE chat = ?1 AND author = ?2 AND status = 3"))?;
+        let out = db(st.query_map(params![&chat[..], &author[..]], |r| r.get::<_, Vec<u8>>(0)))?
+            .filter_map(|r| r.ok().and_then(|i| arr16(&i).ok()))
+            .collect();
         Ok(out)
     }
 
@@ -1936,6 +2764,164 @@ mod tests {
         }
     }
 
+    fn live(chat: u8, author: u8, id: u8, sent: u64, stored: u64, live_s: u32) -> MessageRow {
+        use songbird_content::schema::{
+            Content, DataMessage, LocationPin, Message, content::Body, data_message::Kind,
+        };
+        let c = Content {
+            version: 1,
+            message_id: vec![id; 16],
+            sent_at_ms: sent,
+            body: Some(Body::Data(DataMessage {
+                kind: Some(Kind::Message(Message {
+                    location: Some(LocationPin {
+                        latitude_e7: 444_268_000,
+                        longitude_e7: 261_025_000,
+                        live_s,
+                        accuracy_m: 10,
+                        ..LocationPin::default()
+                    }),
+                    ..Message::default()
+                })),
+                ..DataMessage::default()
+            })),
+            ..Content::default()
+        };
+        MessageRow {
+            stored_ms: stored,
+            content: prost::Message::encode_to_vec(&c),
+            ..msg(chat, author, id, sent, "Live location")
+        }
+    }
+
+    fn answer(chat: u8, author: u8, id: u8, sent: u64, live_s: u32) -> MessageRow {
+        use songbird_content::schema::{
+            Content, DataMessage, LocationPin, Message, MessageRef, content::Body,
+            data_message::Kind,
+        };
+        let c = Content {
+            version: 1,
+            message_id: vec![id; 16],
+            sent_at_ms: sent,
+            body: Some(Body::Data(DataMessage {
+                kind: Some(Kind::Message(Message {
+                    location: Some(LocationPin {
+                        latitude_e7: 1,
+                        longitude_e7: 2,
+                        live_s,
+                        answers: Some(MessageRef {
+                            author: vec![1; 16],
+                            message_id: vec![9; 16],
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        MessageRow {
+            content: prost::Message::encode_to_vec(&c),
+            ..msg(chat, author, id, sent, "Location")
+        }
+    }
+
+    #[test]
+    fn location_requests_keep_each_persons_last_answer_until_its_message_goes() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let (asker, request) = ([1; 16], [9; 16]);
+        // Bob declines, then shares live after all: the later answer wins.
+        assert!(
+            s.decline_location(&asker, &request, &[2; 16], &[7; 16], 100)
+                .unwrap()
+        );
+        s.insert_message(&answer(7, 2, 20, 200, 900), true).unwrap();
+        // Cara sends where she is; an older decline arriving late changes nothing.
+        s.insert_message(&answer(7, 3, 30, 300, 0), true).unwrap();
+        assert!(
+            !s.decline_location(&asker, &request, &[3; 16], &[7; 16], 250)
+                .unwrap()
+        );
+        let r = s.location_replies(&asker, &request).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(
+            (r[0].responder, r[0].answer, r[0].reply),
+            ([2; 16], LocationAnswer::Live, Some([20; 16]))
+        );
+        assert_eq!(
+            (r[1].responder, r[1].answer, r[1].reply),
+            ([3; 16], LocationAnswer::Place, Some([30; 16]))
+        );
+        // Cara deletes her answer for everyone: it answers nothing.
+        s.delete_message(&[3; 16], &[30; 16]).unwrap();
+        assert_eq!(s.location_replies(&asker, &request).unwrap().len(), 1);
+        // Clearing the chat clears the answers in it.
+        s.clear_chat(&[7; 16]).unwrap();
+        assert_eq!(s.location_replies(&asker, &request).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn live_locations_move_forward_only_while_they_last_and_go_with_their_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("db"), &[7; 32]).unwrap();
+        let t0 = 1_800_000_000_000;
+        // An hour's share, and a plain place (no live row).
+        s.insert_message(&live(1, 2, 3, t0, t0 + 500, 3_600), true)
+            .unwrap();
+        s.insert_message(&live(1, 2, 4, t0, t0, 0), true).unwrap();
+        assert_eq!(s.live_location(&[2; 16], &[4; 16]).unwrap(), None);
+        let row = s.live_location(&[2; 16], &[3; 16]).unwrap().unwrap();
+        assert_eq!((row.counter, row.ends_ms), (0, t0 + 3_600_000));
+        assert_eq!(s.live_locations_in(&[1; 16], t0 + 1).unwrap().len(), 1);
+        assert_eq!(s.live_locations_by(&[2; 16], t0 + 1).unwrap().len(), 1);
+
+        let up = |s: &Store, counter, lat, stop, at| {
+            s.update_live_location(&[2; 16], &[3; 16], lat, 1, 5, counter, stop, at)
+                .unwrap()
+        };
+        assert!(up(&s, 2, 444_300_000, false, t0 + 60_000));
+        // An older or repeated update changes nothing.
+        assert!(!up(&s, 1, 0, false, t0 + 61_000));
+        assert!(!up(&s, 2, 0, false, t0 + 61_000));
+        let row = s.live_location(&[2; 16], &[3; 16]).unwrap().unwrap();
+        assert_eq!((row.lat_e7, row.counter), (444_300_000, 2));
+        // Past its end nothing moves it, and it no longer counts as running.
+        assert!(!up(&s, 9, 1, false, t0 + 3_600_000));
+        assert_eq!(
+            s.live_locations_in(&[1; 16], t0 + 3_600_000).unwrap(),
+            Vec::new()
+        );
+        // Stopping ends it at once.
+        s.insert_message(&live(1, 2, 5, t0, t0, 900), true).unwrap();
+        assert!(
+            s.update_live_location(&[2; 16], &[5; 16], 1, 1, 0, 1, true, t0 + 10)
+                .unwrap()
+        );
+        assert_eq!(
+            s.live_location(&[2; 16], &[5; 16])
+                .unwrap()
+                .unwrap()
+                .ends_ms,
+            t0 + 10
+        );
+        // A sender's clock far ahead can't stretch a share past its length from arrival.
+        s.insert_message(&live(1, 2, 6, t0 + 86_400_000, t0, 900), true)
+            .unwrap();
+        assert_eq!(
+            s.live_location(&[2; 16], &[6; 16])
+                .unwrap()
+                .unwrap()
+                .ends_ms,
+            t0 + 900_000
+        );
+        // Deleting the message deletes the share.
+        s.delete_message(&[2; 16], &[3; 16]).unwrap();
+        assert_eq!(s.live_location(&[2; 16], &[3; 16]).unwrap(), None);
+        s.clear_chat(&[1; 16]).unwrap();
+        assert_eq!(s.live_location(&[2; 16], &[6; 16]).unwrap(), None);
+    }
+
     #[test]
     fn the_file_is_encrypted_and_a_wrong_key_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -1952,6 +2938,104 @@ mod tests {
         let s = Store::open(&path, &[7; 32]).unwrap();
         assert_eq!(s.search("findable", 10).unwrap().len(), 1);
         drop(s);
+    }
+
+    #[test]
+    fn one_kept_file_goes_and_says_what_it_freed() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let m = msg(1, 2, 3, 10, "");
+        s.insert_message(&m, true).unwrap();
+        s.put_file(&m.author, &m.id, 0, &[5; 300]).unwrap();
+        s.put_file(&m.author, &m.id, 1, &[6; 40]).unwrap();
+        assert_eq!(s.file_index().unwrap().len(), 2);
+        assert_eq!(s.drop_file(&m.author, &m.id, 0).unwrap(), 300);
+        assert_eq!(s.drop_file(&m.author, &m.id, 0).unwrap(), 0);
+        let left = s.file_index().unwrap();
+        assert_eq!((left.len(), left[0].idx, left[0].bytes), (1, 1, 40));
+        assert!(s.message(&m.author, &m.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn security_lines_are_kept_per_chat_and_go_with_it() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let (chat, other) = ([3; 16], [4; 16]);
+        // D-0332: three unexplained refusals within a day tell the user, then not again for a
+        // week; a sealed send starts the count again.
+        assert!(!s.note_sealed_refusal(&chat, 1_000).unwrap());
+        assert!(!s.note_sealed_refusal(&chat, 2_000).unwrap());
+        s.clear_sealed_refusals(&chat).unwrap();
+        assert!(!s.note_sealed_refusal(&chat, 3_000).unwrap());
+        assert!(!s.note_sealed_refusal(&chat, 4_000).unwrap());
+        assert!(
+            s.note_sealed_refusal(&chat, 5_000).unwrap(),
+            "the third tells"
+        );
+        for at in [6_000, 7_000, 8_000] {
+            assert!(
+                !s.note_sealed_refusal(&chat, at).unwrap(),
+                "not again within a week"
+            );
+        }
+        let later = 5_000 + 7 * 86_400_000;
+        assert!(
+            !s.note_sealed_refusal(&chat, later).unwrap(),
+            "an old count starts again"
+        );
+        assert!(!s.note_sealed_refusal(&chat, later + 1).unwrap());
+        assert!(
+            s.note_sealed_refusal(&chat, later + 2).unwrap(),
+            "a week on, told again"
+        );
+        s.add_chat_notice(&chat, 10, 1, 2).unwrap();
+        s.add_chat_notice(&chat, 20, 2, 0).unwrap();
+        s.add_chat_notice(&other, 15, 1, 1).unwrap();
+        assert_eq!(
+            s.chat_notices(&chat, 0).unwrap(),
+            [(10, 1, 2, Vec::new()), (20, 2, 0, Vec::new())]
+        );
+        assert_eq!(s.chat_notices(&chat, 11).unwrap(), [(20, 2, 0, Vec::new())]);
+        s.add_chat_notice_by(&chat, 30, 5, 86_400, &[7; 16])
+            .unwrap();
+        assert_eq!(
+            s.chat_notices(&chat, 25).unwrap(),
+            [(30, 5, 86_400, vec![7; 16])]
+        );
+        // The newest 100 stay.
+        for at in 100..250 {
+            s.add_chat_notice(&chat, at, 1, 1).unwrap();
+        }
+        let kept = s.chat_notices(&chat, 0).unwrap();
+        assert_eq!(kept.len(), 100);
+        assert_eq!(kept.first().map(|k| k.0), Some(150));
+        s.clear_chat(&chat).unwrap();
+        assert_eq!(s.chat_notices(&chat, 0).unwrap(), []);
+        assert_eq!(s.chat_notices(&other, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn read_of_lists_what_was_read_from_one_author() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let me = [9; 16];
+        let mut row = msg(5, 5, 1, 10, "hi");
+        row.status = Status::Delivered;
+        s.insert_message(&row, true).unwrap();
+        let mut other = msg(5, 5, 2, 20, "there");
+        other.status = Status::Delivered;
+        s.insert_message(&other, true).unwrap();
+        // Nothing read yet: nothing held back.
+        assert_eq!(
+            s.read_of(&[5; 16], &[5; 16]).unwrap(),
+            Vec::<[u8; 16]>::new()
+        );
+        s.mark_read(&[5; 16], &me).unwrap();
+        let mut read = s.read_of(&[5; 16], &[5; 16]).unwrap();
+        read.sort_unstable();
+        assert_eq!(read, [[1; 16], [2; 16]]);
+        // Another author's chat isn't counted.
+        assert_eq!(
+            s.read_of(&[6; 16], &[6; 16]).unwrap(),
+            Vec::<[u8; 16]>::new()
+        );
     }
 
     #[test]
@@ -1977,6 +3061,13 @@ mod tests {
              INSERT INTO receipts (author, id, account, level, ms) VALUES (x'01', x'02', x'03', 3, 77);
              DROP TABLE pending_media;
              DROP TABLE group_outbox;
+             DROP TABLE rsvps;
+             DROP TABLE chat_notices;
+             DROP TABLE live_locations;
+             DROP TABLE location_replies;
+             DROP TABLE map_tiles;
+             ALTER TABLE messages DROP COLUMN sent_as;
+             DROP TABLE sealed_refusals;
              PRAGMA user_version = 7;",
         )
         .unwrap();
@@ -1988,6 +3079,46 @@ mod tests {
             })
             .unwrap();
         assert_eq!(n, 77);
+    }
+
+    #[test]
+    fn map_tiles_are_kept_fresh_and_trimmed_least_used_first() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let t = |n: usize| MapTileRow {
+            known: true,
+            body: vec![7; n],
+        };
+        let sea = MapTileRow {
+            known: false,
+            body: Vec::new(),
+        };
+        s.put_map_tiles(
+            &[((14, 1, 1), t(936)), ((14, 1, 2), sea.clone())],
+            1_000,
+            10_000,
+        )
+        .unwrap();
+        let got = s
+            .map_tiles(&[(14, 1, 1), (14, 1, 2), (14, 9, 9)], 0, 2_000)
+            .unwrap();
+        assert_eq!(got, vec![Some(t(936)), Some(sea), None]);
+        // Fetched before the freshness line: asked again.
+        assert_eq!(
+            s.map_tiles(&[(14, 1, 1)], 1_001, 2_000).unwrap(),
+            vec![None]
+        );
+        // (14, 1, 1) was used at 2,000, (14, 1, 2) too; a third tile used later passes the
+        // cap of 2,000 bytes (1,000 + 64 + 1,000): trimmed to 1,500, least used first.
+        s.map_tiles(&[(14, 1, 2)], 0, 3_000).unwrap();
+        s.put_map_tiles(&[((14, 5, 5), t(936))], 4_000, 2_000)
+            .unwrap();
+        let got = s
+            .map_tiles(&[(14, 1, 1), (14, 1, 2), (14, 5, 5)], 0, 5_000)
+            .unwrap();
+        assert_eq!(
+            got.iter().map(Option::is_some).collect::<Vec<_>>(),
+            [false, true, true]
+        );
     }
 
     #[test]
@@ -2065,7 +3196,16 @@ mod tests {
         );
         let f = msg(1, 2, 4, 11, "x");
         s.insert_message(&f, false).unwrap();
-        assert!(s.advance(&f.author, &f.id, Status::Failed).is_ok());
+        // A send that fails shows as failed (it stayed "Sending" for good before D-0332), may
+        // be retried, and a sent message never becomes failed.
+        assert!(s.advance(&f.author, &f.id, Status::Failed).unwrap());
+        assert_eq!(
+            s.message(&f.author, &f.id).unwrap().unwrap().status,
+            Status::Failed
+        );
+        assert!(!s.advance(&f.author, &f.id, Status::Failed).unwrap());
+        assert!(s.advance(&f.author, &f.id, Status::Sending).unwrap());
+        assert!(s.advance(&f.author, &f.id, Status::Sent).unwrap());
         assert!(!s.advance(&f.author, &f.id, Status::Failed).unwrap());
     }
 

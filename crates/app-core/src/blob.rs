@@ -32,6 +32,9 @@ pub fn open_blob(context: &[u8], key: &[u8; 32], blob: &[u8]) -> Result<Vec<u8>>
 /// The avatar context.
 pub const AVATAR: &[u8] = b"songbird.v1/avatar";
 
+/// The group photo context (GAP-20, D-0240): the key travels only inside the group.
+pub const GROUP_PHOTO: &[u8] = b"songbird.v1/group-photo";
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]

@@ -22,7 +22,7 @@
 //! - Rate-limited per account and per IP range; key guesses limited per username across every
 //!   requester (so more accounts do not mean more guesses).
 //!
-//! # What the registry stores (D-0191)
+//! # What the registry stores (D-0333)
 //!
 //! Claims and lookups carry the client's hash; the registry is given `k·hash` instead
 //! ([`songbird_keys::username::StoreKey`]), with `k` derived from `[api.usernames] secret` like
@@ -236,7 +236,7 @@ pub struct Usernames {
     /// Settings.
     pub settings: UsernameSettings,
     pepper: Zeroizing<[u8; 32]>,
-    /// What the registry stores is `k·hash` under this key (D-0191).
+    /// What the registry stores is `k·hash` under this key (D-0333).
     store_key: StoreKey,
     throttle_key: hmac::Key,
     reserved: HashSet<[u8; HASH_LEN]>,
@@ -319,7 +319,7 @@ impl Usernames {
         })
     }
 
-    /// Keys the registry's username rows written before D-0191, once, before `api` serves:
+    /// Keys the registry's username rows written before D-0333, once, before `api` serves:
     /// lookups and claims use keyed values only. Returns how many rows were keyed.
     ///
     /// # Errors

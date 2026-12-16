@@ -10,7 +10,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target="${1:?usage: build-aws-lc-libcrypto.sh <rust target>}"
-version=$(awk '/^name = "aws-lc-sys"$/ { getline; gsub(/"/, "", $3); print $3; exit }' apps/ui/Cargo.lock)
+# The lockfile naming the aws-lc-sys version: the phones' core's
+# (crates/songbird-ffi/Cargo.lock), which scripts/build-core.sh also passes.
+lock="${AWS_LC_LOCK:-crates/songbird-ffi/Cargo.lock}"
+version=$(awk '/^name = "aws-lc-sys"$/ { getline; gsub(/"/, "", $3); print $3; exit }' "$lock")
 src=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/aws-lc-sys-"$version"/aws-lc 2>/dev/null | head -1)
 [ -d "$src" ] || { echo "aws-lc-sys $version's source isn't in Cargo's registry: run a build first" >&2; exit 1; }
 out="$PWD/target/aws-lc-libcrypto/$target-$version"

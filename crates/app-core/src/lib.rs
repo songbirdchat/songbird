@@ -32,6 +32,7 @@ pub mod blurhash;
 pub mod call_links;
 pub mod calls;
 pub mod crypto;
+pub mod inline;
 pub mod kt;
 pub mod maps;
 pub mod messenger;
@@ -82,6 +83,9 @@ pub enum Error {
     /// The network failed (retry later).
     #[error("network")]
     Network,
+    /// Only sealed sends are allowed (D-0332), and this one couldn't go sealed: why.
+    #[error("not sent: it couldn't go sealed")]
+    NotSealed(store::SentAs),
 }
 
 /// Result alias.

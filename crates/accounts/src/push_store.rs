@@ -22,7 +22,7 @@ use crate::{Db, Registry, RegistryError, bytes, first_int, rows, var};
 const SCHEMA: &str = "
 DEFINE TABLE IF NOT EXISTS push_token SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS sealed ON push_token TYPE bytes;
--- No time (D-0191): a registration's time would show when the app last started.
+-- No time (D-0333): a registration's time would show when the app last started.
 REMOVE FIELD IF EXISTS at ON push_token;
 UPDATE push_token UNSET at WHERE at != NONE RETURN NONE;
 ";

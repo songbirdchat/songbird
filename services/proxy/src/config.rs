@@ -22,11 +22,51 @@ pub struct ProxyConfig {
     pub listen: SocketAddr,
     /// The proxy's own TLS certificate (the outer TLS session, for the proxy's public domain).
     pub tls: TlsConfig,
-    /// Allowed destinations, by inner SNI. Anything else is refused: this is not an open relay.
+    /// What this process relays: Songbird's own servers (the default), or sites' pages for link
+    /// previews (D-0222).
+    #[serde(default)]
+    pub mode: Mode,
+    /// Allowed destinations, by inner SNI (`relay` mode only). Anything else is refused: this is
+    /// not an open relay.
+    #[serde(default)]
     pub upstream: Vec<Upstream>,
     /// Resource limits.
     #[serde(default)]
     pub limits: Limits,
+    /// The content relay's limits (`content` mode only).
+    #[serde(default)]
+    pub content: ContentLimits,
+}
+
+/// What a `songbird-proxy` process relays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Songbird's servers, routed by the inner SNI to `upstream` (PROTOCOL §1.1).
+    #[default]
+    Relay,
+    /// Sites' pages for link previews: `CONNECT <host>:443` to public addresses only
+    /// (PROTOCOL §1.4, `crate::content`).
+    Content,
+}
+
+/// A content relay's limits. Defaults suit link previews: a page's head and a small image.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ContentLimits {
+    /// Seconds a tunnel may stay open.
+    pub max_tunnel_secs: u64,
+    /// Bytes a tunnel may carry, both ways together.
+    pub max_tunnel_bytes: u64,
+}
+
+impl Default for ContentLimits {
+    fn default() -> Self {
+        Self {
+            max_tunnel_secs: 30,
+            max_tunnel_bytes: 4 * 1024 * 1024,
+        }
+    }
 }
 
 fn default_listen() -> SocketAddr {
@@ -83,10 +123,27 @@ impl Default for Limits {
 
 impl Validate for ProxyConfig {
     fn validate(&self, v: &mut Validator) {
+        match self.mode {
+            Mode::Relay => v.check(
+                !self.upstream.is_empty(),
+                "upstream",
+                "at least one upstream is required",
+            ),
+            Mode::Content => v.check(
+                self.upstream.is_empty(),
+                "upstream",
+                "a content relay has no upstreams: it reaches public sites on port 443",
+            ),
+        }
         v.check(
-            !self.upstream.is_empty(),
-            "upstream",
-            "at least one upstream is required",
+            (5..=120).contains(&self.content.max_tunnel_secs),
+            "content.max_tunnel_secs",
+            "must be 5..=120",
+        );
+        v.check(
+            (64 * 1024..=64 * 1024 * 1024).contains(&self.content.max_tunnel_bytes),
+            "content.max_tunnel_bytes",
+            "must be 64 KiB..=64 MiB",
         );
         v.check(
             self.upstream.len() <= 64,

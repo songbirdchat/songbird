@@ -1,0 +1,101 @@
+[package]
+name = "songbird-ffi"
+description = "The core for SwiftUI and Compose: songbird-session through BoltFFI (D-0190, D-0191), with call media on LiveKit (D-0151)"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+license = "LicenseRef-Proprietary"
+
+# Its own workspace (D-0194), as apps/calls-media and apps/desktop are: call media links libwebrtc,
+# which stays out of the servers' workspace and its lockfile.
+[workspace]
+
+[lib]
+name = "songbird_ffi"
+# staticlib for the iOS app, cdylib for Android's jniLibs, lib for the tests.
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[features]
+# Development builds only (D-0221): the core may trust a development machine's CA, pinned to its
+# LAN backend, and carries that backend when built with `SONGBIRD_DEV_ENDPOINT`
+# (scripts/build-core.sh with SONGBIRD_DEV_BACKEND). Release builds leave it off.
+dev-tls = ["songbird-session/dev-tls"]
+
+[dependencies]
+boltffi = "=0.32.1"
+songbird-session = { path = "../session" }
+# Call media (D-0151): LiveKit's Rust SDK over libwebrtc, every frame end-to-end encrypted.
+songbird-calls-media = { path = "../../apps/calls-media" }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+log = "0.4"
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync", "time"] }
+zeroize = "1.9.1"
+
+# WebRTC's Android setup (D-0253): one JNI method the app calls with its context. The same
+# `jni` the livekit crates already link.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "=0.21.1", default-features = false }
+
+[dev-dependencies]
+# The two-core tests (tests/two_cores.rs) start the real api and delivery binaries.
+# Node-link identities (internal CA) for the delivery cluster and the API's send path.
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3.27.0"
+# The backup vault's bucket on the stack's RustFS, and the S3 destination's (tests/backups.rs).
+songbird-s3 = { path = "../s3" }
+songbird-types = { path = "../types" }
+# The support key's pair, and plan tokens issued as billing issues them, in tests/plans.rs.
+songbird-keys = { path = "../keys" }
+songbird-tokens = { path = "../tokens" }
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "sync", "io-util"] }
+
+# libwebrtc per target (D-0175): LiveKit's build helper, patched to read
+# `LK_CUSTOM_WEBRTC_<target>` first (apps/vendor/webrtc-sys-build/PATCH.md), so the iOS device
+# and simulator libraries each link their own.
+[patch.crates-io]
+webrtc-sys-build = { path = "../../apps/vendor/webrtc-sys-build" }
+
+# The servers' release profile: the phones get the same optimised, stripped core.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = "symbols"
+debug = false
+incremental = false
+
+# The workspace's lints, but for unsafe code: the workspace forbids it, which a crate can't
+# relax, and BoltFFI's generated ABI needs it.
+[lints.rust]
+# BoltFFI's macros expand to the C ABI, which is unsafe code; this crate holds nothing else
+# (lib.rs says so where it allows it). Every other crate keeps the workspace's `forbid`.
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+# Set by `cargo xtask sanitize`: binaries keep the system allocator under ASan and TSan.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(songbird_sanitizer)"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Selected restriction lints (constitution: pedantic plus selected restriction lints).
+allow_attributes_without_reason = "warn"
+as_conversions = "warn"
+dbg_macro = "warn"
+exit = "warn"
+expect_used = "warn"
+get_unwrap = "warn"
+indexing_slicing = "warn"
+mem_forget = "warn"
+panic = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+# Pedantic lints we do not want.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"

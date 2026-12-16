@@ -55,7 +55,8 @@ Two iPhones, plus the Android emulator or an Android phone.
 
 **Screens not seen on a phone**
 
-- [ ] The settings motion inventory (`apps/ui/MOTION_settings.md`), frame by frame (`P09-gate.md`).
+- [x] ~~The settings motion inventory (`apps/ui/MOTION_settings.md`), frame by frame~~: went with
+      the NSH app (D-0306); the native apps' screens are checked in `PHX-M3.md` to `PHX-M5.md`.
 - [ ] Prompt 10's screens (`P10-gate.md`).
 
 ## 2. Here, with tests or tooling
@@ -68,9 +69,11 @@ Two iPhones, plus the Android emulator or an Android phone.
       `call_records`, waiting for the owner's go-ahead (`P07-gate.md`).
 - [ ] Desktop notifications shown on screen on macOS, Windows and Linux (D-0098).
 - [ ] A full app build on Windows ARM64, which needs `clang-cl` for `aws-lc-sys` (`CAM-gate.md`).
-- [ ] The Linux camera portal and PipeWire, needed only for a Flatpak build (`CAM-gate.md`).
-- [ ] A CI job for the app workspaces (`apps/ui`, `apps/camera`): test, clippy, deny, audit
-      (`CAM-gate.md`). `apps/ui` has about 825 clippy warnings today, mostly redundant closures.
+- [ ] A camera on the Windows and Linux desktop (D-0299); NSH's `apps/camera` went with it
+      (D-0306), the portal and PipeWire question with it.
+- [ ] A CI job for the desktop's own path crates (`apps/device`, `apps/recorder`, each its own
+      workspace): test, clippy, deny, audit. The desktop job lints only `apps/desktop`; both had
+      zero warnings at `PHX-M6.md`. (`apps/ui` and `apps/camera` went with the NSH app, D-0306.)
 
 ## 3. Blocked on the owner's accounts and registrations
 
@@ -92,9 +95,38 @@ Two iPhones, plus the Android emulator or an Android phone.
 
 - [ ] An external audit of app-core's cryptography, and a Tamarin or ProVerif model of the
       post-quantum ratchet step and the envelope (`A2-plan.md` §4).
-- [ ] Prompt 12 (security hardening and verification). Sealed sender stays off until it is
-      verified there (D-0054, `P03-gate.md`). Its branch (`claude/p12-security-f5d816`)
-      predates D-0135 and D-0136 on `main` and needs renumbering.
+- [ ] Prompt 12 (security hardening and verification). Its branch
+      (`claude/p12-security-f5d816`) predates D-0135 and D-0136 on `main` and needs
+      renumbering.
+- [ ] Sealed sender on (D-0330): the apps send sealed, and the A2 gate and `two_cores` pass with
+      it on, and the test environment has it on (`deploy/dev-vps/setup.sh`). Still to do: two
+      phones showing `songbird_api_sealed_sends_total` rising, and Prompt 12's ProVerif model of
+      sender anonymity.
+- [ ] Sealed group sends (D-0331): the A2 gate passes with them, the healing included, and so
+      does the FFI suite with `two_cores`. On 2026-12-14 an iOS simulator and an Android emulator
+      wrote to each other in a group on the test server, both ways with the right authors
+      (`songbird_api_sealed_group_sends_total` 4, refused 0). Still to do: two phones.
+- [ ] D-0332 (the burst connection, sealed typing, Message info's sender row, the refusal notice,
+      "Only send sealed"): the A2 gate (`typing_goes_sealed_and_a_sender_can_see_and_insist`) and
+      the FFI suite pass, and the iOS, Android and desktop apps build. On 2026-12-14, with the
+      server deployed to the test VPS, an iOS simulator and an Android emulator:
+      - typing showed both ways in a group (`songbird_api_sealed_group_batches_total` 2,
+        refused 0) and 1:1 (a sealed batch counted);
+      - Message info said "Sender hidden" on both (group and 1:1);
+      - with "Only send sealed" on, a nudge was refused with its explanation and nothing sent,
+        and an ordinary message still went sealed;
+      - from this Mac to the test server, a sealed request on a new connection took about
+        215 ms; on the burst connection the first took the same and each next one about 45 ms
+        (three rounds of ten).
+      Still to do: two phones, the refusal notice against a misbehaving server (the A2 gate
+      covers it), and a message request failing under "Only send sealed" on a device.
+- [ ] Group typing says who (iOS, Android, desktop): the chat list and header say "Ana is
+      typing…", "Ana and Bo are typing…", "Ana, Bo and Cy are typing…" or "Ana, Bo and 2 others
+      are typing…", and the bubble shows the typist's avatar and coloured name where their
+      message will land; with several typing, up to three avatars overlap, then "+N". On
+      2026-12-14 the simulator and emulator showed one typist each way, and someone with no name
+      stays "Songbird user 1a2b3c" rather than "Songbird". Still to do: three or more people typing
+      at once (needs a third device), and the desktop bubble on screen.
 
 **Prompts 13 and 14**
 

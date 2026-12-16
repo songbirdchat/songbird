@@ -1,0 +1,38 @@
+# apps/desktop/examples/uia_check.rs against `cargo run --example a11y_gate`, from another process
+# (UI Automation, as NVDA and Narrator read it). Patched accesskit_windows (HeadingLevel, D-0192).
+# VMPal VM "songbird-windows": Windows 11 Pro 25H2, build 26200.9974, ARM64; rustc 1.100.0. 2026-12-06.
+== tree (13 elements)
+region name="Songbird accessibility gate"
+  title bar focusable
+    menu bar name="System" focusable
+      menu item name="System" focusable
+    button name="Minimize" invoke
+    button name="Maximize" invoke
+    button name="Close" invoke
+  group name="Songbird" focusable
+    list name="Chats"
+      list item name="Ana Popescu, 2 unread messages, See you at six, 18:02" focusable
+      list item name="Climbing group, Mihai: the wall opens at 10, 17:40" focusable
+      list item name="Elena, Thanks for the photos!, Yesterday" focusable
+    text
+== opened "Climbing group, Mihai: the wall opens at 10, 17:40" through UIA SelectionItem.Select: true
+== after opening the chat (18 elements)
+region name="Songbird accessibility gate"
+  title bar focusable
+    menu bar name="System" focusable
+      menu item name="System" focusable invoke
+    button name="Minimize" invoke
+    button name="Maximize" invoke
+    button name="Close" invoke
+  group name="Songbird" focusable
+    list name="Chats"
+      list item name="Ana Popescu, 2 unread messages, See you at six, 18:02" focusable
+      list item name="Climbing group, Mihai: the wall opens at 10, 17:40" selected focusable
+      list item name="Elena, Thanks for the photos!, Yesterday" focusable
+    heading name="Climbing group" headingLevel=1
+    list name="Messages"
+      list item name="Mihai, 17:35: Saturday morning?"
+      list item name="Mihai, 17:40: the wall opens at 10"
+    edit name="Message" focusable
+    button name="Send" focusable invoke
+== UIA CHECK PASSED

@@ -5,7 +5,7 @@
 // preferences, which the app keeps in the App Group (`group.chat.songbird.app`): the server never
 // learns them. Until app-core (A2) can fetch and decrypt here, the content stays generic; mute per
 // chat needs the decrypted message, and suppressing a notification needs Apple's filtering
-// entitlement (D-0094 question 2). These rules match `apps/ui/src/features/notify.rs`.
+// entitlement (D-0094 question 2). These rules match the core's `crates/session/src/notify.rs`.
 
 import Foundation
 

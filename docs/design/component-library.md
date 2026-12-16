@@ -1,7 +1,8 @@
 # Component library
 
-Every component the A1 prompt lists, with its states and accessibility notes, mapped to
-`apps/ui/src/ui` (the styled layer features must compose from). "**feature-level**" means it is
+Every component the A1 prompt lists, with its states and accessibility notes, mapped to the
+NSH app's `src/ui` (removed in D-0306; in git history at `a8fd6c6`; each native app rebuilt the
+set from the same tokens, `PHX-M3.md` to `PHX-M5.md`) (the styled layer features must compose from). "**feature-level**" means it is
 not in `src/ui` yet: it is built inside a feature module, and moves to `src/ui` once a second
 feature needs it (DESIGN.md rule 1). The gallery (`features/gallery.rs`, You › Help › Design
 system) shows every component in every state, light and dark.

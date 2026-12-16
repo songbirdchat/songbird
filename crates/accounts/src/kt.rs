@@ -16,7 +16,7 @@ use crate::{Registry, RegistryError, bytes, id16, id32, int, rows, var};
 /// Domain separation of [`username_commitment`].
 const USERNAME_COMMITMENT_CONTEXT: &[u8] = b"songbird.v1/kt-username\0";
 
-/// What the directory records for a username (D-0191):
+/// What the directory records for a username (D-0333):
 /// `HMAC-SHA256(salt, "songbird.v1/kt-username\0" || hash)` under the account's salt. The server
 /// computes it while a claim is in hand and stores only it, never the hash: a client that knows
 /// the username and gets the salt from a lookup recomputes it, and a copy of the database can

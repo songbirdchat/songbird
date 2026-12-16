@@ -1,0 +1,36 @@
+# BoltFFI for the two phone apps (D-0191). `scripts/build-core.sh` runs it; the bindings are
+# generated at build time and never committed, so they can't drift from the crate.
+experimental = []
+
+[package]
+name = "songbird_ffi"
+
+[targets.apple]
+enabled = true
+output = "../../target/boltffi/apple"
+deployment_target = "17.0"
+include_macos = false
+
+[targets.apple.swift]
+module_name = "SongbirdCore"
+tools_version = "5.9"
+error_style = "throwing"
+
+[targets.android]
+enabled = true
+output = "../../target/boltffi/android"
+min_sdk = 26
+# arm64 only, as the NSH app (D-0175): every supported phone, and the emulator on Apple silicon.
+architectures = ["arm64"]
+
+# What the static library can't carry into BoltFFI's link of the .so: the system libraries
+# webrtc-sys names for Android (call media, D-0194), with LLVM's C++ runtime linked in rather
+# than shipped as libc++_shared.so.
+[targets.android.link]
+extra_args = ["-lc++_static", "-lc++abi", "-lEGL", "-lOpenSLES"]
+
+[targets.android.kotlin]
+package = "chat.songbird.core"
+
+[targets.wasm]
+enabled = false

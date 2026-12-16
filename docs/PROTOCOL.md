@@ -122,6 +122,56 @@ Test vectors (from `services/proxy/src/link.rs`):
 | `songbird://proxy#user@p.example` | rejected (host) |
 | `https://evil.example/proxy#p.example` | rejected (domain not allowed) |
 
+### 1.4 Link previews through the content relay (D-0222)
+
+The sender's device builds a link's preview. The server never does (§7). The device fetches the page
+through Songbird's content relay, a `songbird-proxy` in `content` mode
+(`services/proxy/src/content.rs`), so the site never learns the device's address.
+
+**Which links.** The first `https` link in a text, with a DNS name containing a dot (no IP
+literal, no user info) on port 443, at most 2,048 bytes. Nothing is fetched when the "Link
+previews" setting is off, when the endpoint names no relay, or while a proxy (§1.1) is set.
+
+**Connection.** The device opens TCP to the relay (`content.<domain>`, port 443), then TLS with SNI
+set to the relay's host, validating its certificate as it validates Songbird's other hosts. Inside
+that session it sends one request and reads the answer up to its blank line:
+
+```
+CONNECT <host>:443 HTTP/1.1\r\nHost: <host>:443\r\n\r\n
+```
+
+- The request is at most 1 KiB. Headers are allowed and ignored.
+- The relay refuses, with `403 Forbidden`:
+  - a port other than 443;
+  - an IP literal;
+  - a name without a dot, or under `localhost`, `local`, `internal`, `lan`, `home` or `arpa`;
+  - a name that resolves to any address that isn't public unicast. Refused ranges: loopback,
+    private, link-local, shared (100.64.0.0/10), documentation, benchmarking, multicast, reserved,
+    unique-local IPv6, 6to4, Teredo, and IPv4-mapped or NAT64 forms of these.
+- It connects to one of the addresses it resolved, never resolving again, and answers
+  `200 Connection Established`.
+- A malformed request gets `400 Bad Request`, and an unreachable site `502 Bad Gateway`. The relay
+  closes after each refusal.
+- A tunnel lasts at most `content.max_tunnel_secs` (default 30 s) and carries at most
+  `content.max_tunnel_bytes` (default 4 MiB) both ways together.
+
+Inside the tunnel the device runs TLS 1.3 with the site, end to end, validated against Mozilla's
+roots, with SNI set to the site's host. It sends one HTTP/1.1 `GET` with no cookies, no referrer and
+a generic user agent. The relay sees the site's host name and nothing else. The site sees the
+relay's address.
+
+**Reading the page.** Redirects are followed up to 3 times, to `https` links that pass the same
+checks, each through a new tunnel. Only a `200` answer with `text/html` or `application/xhtml+xml`
+is read, and only its first 256 KiB. The whole fetch is bounded by 10 s.
+
+The title is the first non-empty of `og:title`, `twitter:title` and `<title>`. The description is
+the first of `og:description`, `twitter:description` and `description`. Both are read from the
+head, with character references decoded and whitespace folded. They are cut to 300 and 600 bytes.
+
+**In the message.** The preview goes in `Message.previews` (§5): the link as the text has it,
+the title and the description. Recipients show a preview only for a link that appears in the text,
+so a sender can't present one link as another. Recipients never fetch the page.
+
 ## 2. Device authentication and sessions (Prompts 2, 3)
 
 Decision D-0018.
@@ -418,11 +468,11 @@ Decision D-0049 (unique handles, the owner's choice). Every request is signed by
   `hash = s·G` on Ristretto255, with `s = SHA-512("songbird.v1/username\0" || lower-cased
   username)` reduced mod l and `G` the point `Sho("songbird.v1/username-generator")` squeezes
   (64 bytes, `from_uniform_bytes`). The SHO is libsignal's poksho `ShoHmacSha256`.
-- **What the registry keeps** (D-0191): not the hash but `k·hash`, with `k` a scalar `api`
+- **What the registry keeps** (D-0333): not the hash but `k·hash`, with `k` a scalar `api`
   derives from `[api.usernames] secret` (HKDF-SHA256, salt `songbird-usernames-v1`, info
   `username-store-key`, 64 bytes reduced mod l). Clients see no difference: claims and lookups
   still carry the hash. A lookup whose hash is not a Ristretto point finds nothing, with the same
-  work. Rows from before D-0191 are keyed once when `api` starts.
+  work. Rows from before D-0333 are keyed once when `api` starts.
 - **Claiming** needs a proof: a poksho proof (label `POKSHO_Ristretto_SHOHMACSHA256`, statement
   `hash = s·G`, encoded `01 01 01 00 02`, points base, hash, `G`, message the hash) that the
   client knows `s`: `challenge || response`, two canonical scalars, 64 bytes. libsignal's own
@@ -722,13 +772,16 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
 - `GET /v1/profile/avatar/<id>` serves only an account's current avatar. Replaced ones are
   deleted by the worker after an hour; all of them go when the account is deleted.
 
-**Sealed sender** (behind `[api.profiles] sealed_sender`, off by default; Prompt 12 verifies it):
+**Sealed sender** (behind `[api.profiles] sealed_sender`, off by default; the apps use it
+whenever it is on, D-0330):
 
 - **Access key.** `access_key = HKDF-SHA256(salt = "songbird.v1", ikm = profile_key,
   info = "unidentified-access")[..16]` (`songbird_keys::sealed::access_key`). Contacts derive it
   from the profile key. The server stores only it, plus the "anyone may send" flag.
-- **Sender certificate.** `GET /v1/certificate`, from a listed device that has uploaded its
-  identity key:
+- **Sender certificate** (optional, for other clients; Songbird's apps use none: the sealed
+  layer names the sender, and the recipient checks it against the sender's signed device list,
+  §4.4, D-0330). `GET /v1/certificate`, from a listed device that has uploaded its identity key,
+  when a certificate key is configured (else 404):
   `version u8 (1) | key_id [8] | account [16] | device [16] | identity_key [33] | expires_ms u64 | signature [64]`.
   - The signature is Ed25519 by the certificate key over `"songbird.v1/sender-certificate\0"`
     followed by every byte before it.
@@ -746,6 +799,48 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
   - The device-list check applies as for any send.
   - Throttles: per IP range and per recipient account.
   - The server learns who receives, never who sent.
+- **Sealed group send** (D-0331): the same endpoint with a `Send` carrying `GROUP` and a shared
+  MLS application message; the header holds the **group access key** of the message's epoch,
+  not a combination of recipients' keys (MLS exporter, label `songbird group access v1`, the
+  group ID as context, 16 bytes).
+  - The server compares its SHA-256 in constant time with the hash stored for the group's epoch
+  (§6.3); a different epoch, an epoch without a hash, an unknown group or another key all get
+  401.
+  - Then the per-range throttle and one per group. The send path requires the epoch to still be
+  the group's and refuses channels (`NotAllowed`); it fans out to every member device, the
+  sender's own included (its app drops it). Roles are the recipients' to enforce (§6.6).
+- **What the apps send sealed** (D-0330, D-0331): every 1:1 send to another account whose
+  profile key they hold (messages, receipts and other silent notes, call signals), and every
+  group message, title and call signal except a channel's. Sends to their own devices and
+  message requests go identified.
+  - Each sealed send goes on an **unlinked** connection: never shared with the device's own
+    requests, TLS resumption off (through the proxy, in both sessions). Sealed message sends and
+    typing reuse one such **burst** connection while they keep coming (D-0332): it closes after
+    8 s without one, at 60 s of age, when the app goes to the background and when the delivery
+    connection reconnects (a network change); only one is kept; through the proxy every send
+    gets its own. Presence batches never use it: each gets a new connection.
+  - 401 (a refused access key: stale, or the server lying), 404 (sealed sender off) or any
+    other 4xx: the same send goes identified, with the same idempotency key. A 5xx or an
+    unreadable answer: it stays in the outbox and goes sealed again (D-0332), never identified
+    for a moment's trouble. 429: it stays in the outbox. No answer: likewise, and the retry
+    tries sealed first again.
+  - **Each sent message records how it went** (D-0332), on this device only: sealed, or
+    identified because it was a message request, a channel post, sealed sender was off, the
+    server refused it, or this device's group commit was in flight. Message info shows it.
+  - **Refusals the server can't explain** (D-0332). After a 401 on a 1:1 send that then goes
+    identified anyway, the app fetches the contact's profile: if it still opens with the
+    profile key the access key came from, the server refused a key it holds. After a 401 or
+    `NotAllowed` on a group send, `POST /v1/groups/access`: the group at this device's epoch
+    with this device's hash is the same contradiction (a missing or wrong hash is replaced by a
+    commit, once per epoch). Three in one chat within a day leave a notice in that chat, at most
+    once a week. A sealed send that goes through starts the count again.
+  - **"Only send sealed"** (`s/sealed_only`, synced, off by default; D-0332): nothing to another
+    account goes identified. What can't go sealed fails with its reason (`NotSealed`): a
+    message request, a channel post, a refused or off server, a nudge; a group message waits
+    while this device's commit is in flight. Typing with no key isn't sent. Neither refusal
+    check runs (each is a signed request whose timing would tell the server whose sealed send it
+    refused), so a group's wrong hash is replaced only by the next commit of any member. Sends
+    to this account's own devices are unaffected.
 
 ### 4.9 Key transparency and security notifications
 
@@ -766,8 +861,8 @@ What the directory records about each account:
   - `raw` is SHA-256 of the identity key or of the signed device list, or for a username its
     commitment `HMAC-SHA256(salt, "songbird.v1/kt-username\0" || hash)` (32 zero bytes once
     released). The server computes the commitment while a claim is in hand and keeps only it
-    (D-0191); a client that knows the username recomputes it from the salt a lookup returns.
-    Values published before D-0191 committed to the hash itself; each account's username was
+    (D-0333); a client that knows the username recomputes it from the salt a lookup returns.
+    Values published before D-0333 committed to the hash itself; each account's username was
     published again with its commitment when its row was keyed.
   - `salt` is a random per-account salt that whoever asks receives. A server that hands someone
     another salt cannot make the published value match another key.
@@ -822,7 +917,7 @@ Decision D-0056 (M7).
 - **Export** (`GET /v1/account/export`, the primary, signed): JSON of everything the registry
   holds about the account:
   - the account row: creation (the day), invites left, identity key, the username's stored
-    value (`k·hash`, D-0191), whether a username key
+    value (`k·hash`, D-0333), whether a username key
     is set, the signed device list, the profile, the access key, the PIN's state, the
     transparency salt, last use and the inactivity period;
   - username links, passkeys and avatars;
@@ -903,7 +998,7 @@ of the `Send` frame (§1.2), never inside the ciphertext.
 ```
 Send frame (§1.2): per-device envelopes or one shared body, plus the server's fields (M3, M4)
   └─ envelope: the session layer's ciphertext (pairwise PQXDH and Double Ratchet, §4.4;
-     MLS for groups, Prompt 5; sealed sender wraps it with the sender certificate, §4.8)
+     MLS for groups, Prompt 5; the sealed layer names the sender inside it, §4.4, §4.8)
        └─ padded plaintext: encode(Plaintext) || 0x80 || 0x00*, to a multiple of 160 bytes
             └─ Plaintext { content: encode(Content), franking_key, profile_key }
                  └─ Content { version, required_version, message_id, sent_at_ms,
@@ -956,7 +1051,7 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 
 | Kind | Rules |
 | --- | --- |
-| `Message` | Text with spans; up to 32 attachments (voice notes and video notes are attachments with a flag; voice notes carry a waveform); a quote (`MessageRef`, a 2 KiB preview, a thumbnail); a forward counter; up to 8 contact cards; a location pin (degrees × 10⁷); a sticker reference (pack ID, pack key, sticker ID); a poll; an event; `view_once`; up to 4 link previews; an album (`Album`). At least one visible part. |
+| `Message` | Text with spans; up to 32 attachments (voice notes and video notes are attachments with a flag; voice notes carry a waveform); a quote (`MessageRef`, a 2 KiB preview, a thumbnail); a forward counter; up to 8 contact cards; a location pin (degrees × 10⁷); a sticker reference (pack ID, pack key, sticker ID, a description); a poll; an event; `view_once`; up to 4 link previews; an album (`Album`); up to 64 pictures inside the text (`InlineImage`) with up to 16 files (`inline_files`). At least one visible part. |
 | `Reaction` | One per reactor and message; add, replace (a new emoji) or remove. The reactor's highest `counter` wins (§5.5). |
 | `Edit` | The sender's own message, within **24 hours** (D-0058); the highest `revision` is shown and every revision is kept as history. |
 | `Delete` | Delete for everyone, the sender's own message, within **24 hours** (D-0058); group admins delete others' (Prompt 5). |
@@ -967,6 +1062,8 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 | `CallEvent` | A call's outcome in the chat (Prompt 7). |
 | `GroupUpdate` | A group or channel system message written by a client from what changed (Prompt 5 orders the changes themselves). |
 | `ChatPolicy` | Restricted chat (§5.9). |
+| `LiveLocation` | A live location's new point, or its stop (D-0318), below. |
+| `LocationDecline` | The answer "won't share" to a location request (D-0325), below. |
 
 **Albums** (D-0186). Photos and videos sent together go one message each, so each can be
 answered, reacted to, forwarded or deleted on its own, and each carries the same `Album`: a
@@ -975,6 +1072,42 @@ album from the first item that arrives, with a place for each one still to come,
 order whatever order they arrive in. An item may never arrive (its sender deleted it before it
 was sent): apps show the album with what they have. The `Album` of a view-once message, or of a
 message with no attachment, is invalid.
+
+**Live location** (D-0318). A `Message` whose `LocationPin` has `live_s` (900, 3,600 or 28,800;
+any other value is invalid) starts a live location at its point, with `accuracy_m` (0 to
+100,000; 0 unknown). Its author then sends `LiveLocation` events (kind tag 23) naming that
+message's ID, each with the new point, its accuracy, a `counter` from 1 and `stop`. A receiver
+applies one only if it comes from the pin's author, in the pin's chat, before the share's end
+(`min(sent, stored) + live_s` on the receiver's clock), with a `counter` above every one
+applied; a `stop` ends it at once. Authors send a move of 15 m or more at least 10 s after the
+last, and the same point again every 60 s while still. Only the device that started a share
+sends its updates. A device that doesn't know kind 23 drops the events and shows the pin as a
+place.
+
+**Pictures inside a text** (D-0323). A keyboard's Genmoji or sticker among the words travels
+as an `InlineImage`. It covers `length` UTF-8 bytes of the body from `start`, which hold the
+picture's description, and names its picture in `inline_files`. Places come in order and never
+overlap, and every file is used. Each file is a PNG or WebP of at most 256 KiB, encrypted like
+any attachment (§7.1). Pictures come only with text, never beside attachments, a sticker or
+`view_once`. A reader that can't draw a picture shows its description, so older apps,
+notifications and search read words. An edit replaces the words and drops the pictures. A
+sticker made on the sender's device (a keyboard's sticker from a photo, a Genmoji sent alone)
+is a `StickerRef` of no pack: pack ID and key all zeros, its artwork in `data`, and what it
+shows in `description`.
+
+**Location requests** (D-0325). A `Message` whose `location_request` is set asks the chat where
+its members are. It is the whole message: with text, attachments, a quote, a forward count,
+contacts, a location, a sticker, a poll, an event, `view_once`, previews, an album or inline
+pictures it is
+invalid, and it is never forwarded. Anyone in the chat but its author answers once or again:
+with a `Message` whose `LocationPin` names the request in `answers` (a place, `live_s` 0, or a
+live location), or with `LocationDecline` (kind tag 24) naming it. A receiver keeps each
+person's latest answer by `sent_at_ms` and shows only answers from the request's chat by
+someone other than its author; an answer naming a message it doesn't have is kept for when the
+request arrives. Apps offer answers for 24 hours from `min(sent, stored)`; receivers don't
+enforce the window, as nothing an answer carries is more than its own message. An event's
+location never has `answers`. A device that doesn't know `location_request` drops the message
+as empty; one that doesn't know `answers` shows the answer as a plain place or live location.
 
 **Forwarding.** Forwarding a message sets `forward_count` to the original's plus one (a message
 first forwarded has 1). From 5 the app shows "forwarded many times" and lets it be forwarded to
@@ -1064,6 +1197,12 @@ Decision D-0060 (M2).
 `TypingMessage` (started or stopped, optional group) travels only on the ephemeral lane (§3.7):
 never stored, dropped first under pressure. Apps stop showing "typing" 15 seconds after the last
 "started".
+
+For a group, `group_id` names it and the message goes pairwise to each member device in the
+group's MLS state that already has a session with the sender; it never starts one. Groups with
+more than 64 member devices get no typing, and channels get none at all. A receiver accepts a
+group's typing only from a device that is in that group's MLS state for that account, and drops
+it otherwise.
 
 ### 5.8 Sync messages
 
@@ -1198,8 +1337,8 @@ What is not gated, stated plainly:
   contact still holding the access key is cut off by a client rule: **blocking rotates the
   profile key**, sharing the new one with every remaining contact (as Signal does), so the old
   access key fails (reason 10) and only the request lane, where the block applies, is left.
-- **Sealed senders** are blocked by the client: it drops sealed messages whose certificate names
-  a blocked account. Rotating the profile key also ends their sealed access.
+- **Sealed senders** are blocked by the client: it drops sealed messages whose sealed layer
+  names a blocked account. Rotating the profile key also ends their sealed access.
 - **The full block list** (accounts and groups) syncs between the user's own devices as an
   encrypted `blocked` sync message (§5.8).
 - **Deletion:** an account's block rows are deleted with it (found by its owner tag) and
@@ -1337,6 +1476,9 @@ channels follow in M2–M4.
 `version u8 (1) | group [16] | info_len u32 | GroupInfo | tree_len u32 | ratchet tree`, both parts
 `MLSMessage`/TLS as OpenMLS exports them, at most 4 MiB in all.
 
+- **Version 2** (D-0331) is the same body followed by `access_hash [32]`: SHA-256 of the group
+  access key at epoch 0 (§4.8), which sealed group sends present. Version 1 leaves the epoch
+  without one.
 - The group is at epoch 0, uses `0x004F`, and its only leaf is the requesting device, which
   signed the `GroupInfo`. Its context carries the extensions of §6.6 and `external_senders`
   naming the delivery service, exactly (§6.11).
@@ -1368,6 +1510,16 @@ The server validates the commit fully (RFC 9420, OpenMLS `PublicGroup`), then ch
 6. the group stays within 1,024 leaves;
 7. the Welcome holds exactly one secret per added KeyPackage, and nothing else;
 8. the `GroupInfo` is the new epoch's, signed by the committer's leaf.
+
+**Version 2** (D-0331): `version u8 (2) | group [16] | bundle | access_hash [32]`, the hash of
+the new epoch's group access key (§4.8), stored with the new state. `/v1/groups/join` (§6.8)
+takes version 2 the same way. A commit in version 1 leaves the new epoch without a hash, so
+sealed group sends at it are refused (401) and go identified.
+
+**`POST /v1/groups/access`** (D-0331): `version u8 (1) | group [16]` →
+`epoch u64 | n u8 | access_hash [32 × n]`, to a device that may read the group (else 404). A
+member whose sealed send was refused checks the hash at its own epoch, and replaces a missing or
+wrong one with an empty commit. Budget: the group reads'.
 
 The new state is written only if the group is still at the commit's epoch, in the same
 transaction as its fan-out. So of several concurrent commits from one epoch exactly one wins.
@@ -1440,9 +1592,13 @@ Delivery nodes cache rosters for at most a second, or less when a message names 
 A removed device can therefore still post at its last epoch for up to a second on a node that
 has not refreshed. Members who processed the removal know it was removed.
 
-The flag `0x01` (the MLS commit in a `Send`, D-0026) is retired: the decoder refuses it, and
-the sealed endpoint refuses `GROUP` (a sealed send hides the device membership is checked
-against). The mailboxes still hold their unused epoch table; it goes with their next storage
+A sealed group message (§4.8, D-0331) has no sending device: the group access key of its
+epoch is the authorization instead. It must be at the roster's epoch (not the one before: a
+member removed since holds that key), the group must not be a channel (`NotAllowed`), and every
+member device receives it, the sender's own included.
+
+The flag `0x01` (the MLS commit in a `Send`, D-0026) is retired: the decoder refuses it. The
+mailboxes still hold their unused epoch table; it goes with their next storage
 format change.
 
 ### 6.6 Roles and permissions (M2, D-0070)
@@ -1509,6 +1665,16 @@ A commit the rule refuses gets 403 `role`, and clients drop it.
   - 403 `role` below `edit_info`.
 
   `POST /v1/groups/state` now ends with `meta_v u64 | meta_len u32 | meta`.
+- **The group's photo** (GAP-20, D-0240): sealed like an avatar, under a fresh 32-byte key with
+  the context `songbird.v1/group-photo` (at most 512 KiB sealed).
+  - `POST /v1/groups/avatar` with `version u8 (1) | group [16] | blob`, for role ≥ `edit_info`:
+    200 `{"avatar": hex}`. The previous photo is marked replaced and swept after an hour. An
+    empty blob takes the photo away (204).
+  - The object ID and key go to the members inside the group, as a `GroupUpdate` of kind
+    `AvatarChanged` whose value is `hex(id) || hex(key)` (empty: no photo). Members accept it
+    only from a member whose role reaches `edit_info`.
+  - `POST /v1/groups/avatar/fetch` with `version u8 (1) | group [16] | id [32]`, for the same
+    devices as the state: the sealed photo if it is the group's current one; 404 otherwise.
 - **The change log** ("View member changes", for devices that join later):
   - **Writing:** a commit bundle of version 2 adds `log_len u32 | entry`, where entry is
     `ciphertext_len u16 | ciphertext (≤ 2 KiB) | signature [64]`. The signature is the
@@ -1804,12 +1970,23 @@ travels only inside end-to-end encrypted content, is the capability.
 - **Forwarding** encrypts again under a fresh key and uploads a new object (§7.1). The server
   never copies an object, so two messages never share an ID.
 
-### 7.3a Map tiles (D-0142)
+### 7.3a Map tiles and place search (D-0142, D-0318)
 
 `GET /v1/maps/v1/<z>/<x>/<y>` (z 0–14, x and y within the grid): the OpenStreetMap vector tile
-(Mapbox Vector Tile 2.1, OpenMapTiles schema), 200 `application/vnd.mapbox-vector-tile`; 204 for
-an empty tile; 404 outside the grid; 429 past the IP range's serving budget. Unsigned: no account
-or device is named. Clients over-zoom beyond 14 and show "© OpenStreetMap contributors".
+(Mapbox Vector Tile 2.1, OpenMapTiles schema), 200 `application/vnd.mapbox-vector-tile`, gzip
+(`Content-Encoding: gzip`) when the request accepts it, else plain; 204 for an empty tile or
+while no tiles are loaded; 404 outside the grid; 429 past the IP range's serving budget; 503 if
+the archive is damaged. Unsigned: no account or device is named. Clients over-zoom beyond 14 and
+show "© OpenStreetMap contributors". From zoom 12 a client asks for a tile only with the rest of
+its aligned 2×2 block (x and y with their lowest bit cleared, then +1 each way), all four at once,
+so a request reveals the block, not the tile; through the device's proxy when one is set (§1.1).
+
+`GET /v1/places/search?q=<text>[&lat=<deg>&lon=<deg>][&lang=en|de|fr|it]`: places by name or
+address, at most ten, 200 `application/json` `{"places":[{"name","detail","kind","lat","lon"}]}`.
+`q` is 1 to 128 bytes, no control characters; `lat` and `lon` together or neither, rounded by
+the server to 0.1° before they leave it. 400 for a bad query, 429 past the IP range's search
+budget, 503 when search isn't set up or doesn't answer. Unsigned, `Cache-Control: no-store`.
+Naming a point and listing nearby places are done on the device from the z14 tile.
 
 ### 7.4 Packs (M4, D-0083)
 
@@ -1874,7 +2051,8 @@ emoticon packs. The kind exists only inside the encrypted manifest (`PackManifes
   5xx, 429) it leaves the provider alone for 30 s. File fetches never move it; they have their
   own budget and run at most 32 at a time (D-0084). Across the cluster, the provider gets at most `provider_per_sec` requests. The
   runbook is `docs/RUNBOOKS/media.md`.
-- No link previews on the server: apps build them (§5).
+- No link previews on the server: the sender's device builds them, fetching the page through the
+  content relay (§1.4).
 
 ## 8. Calls and the call key schedule (Prompt 7)
 
@@ -2316,7 +2494,17 @@ contact's devices:
 PUT /v1/ephemeral/sealed   (no device signature)
 Unidentified-Access-Key: hex(16)   the XOR of the access keys of every addressed account that is not open
 body: version u8 (1) | n u16 (1..=1024) | (device [16] | len u16 (1..=4096) | payload) * n   (at most 512 KiB)
+      version u8 (2) | group [16] | epoch u64 | n u16 | (device [16] | len u16 | payload) * n   (a group's batch)
 ```
+
+The same batch carries **typing** (D-0332): to a contact under their access key, version 1; to a
+group, version 2, under the group access key of `epoch` (§4.8). For a version 2 batch the server
+loads the group's epoch, roster and access key hash from the registry; the epoch must be the
+group's and the key's SHA-256 must equal the hash (constant time), else the batch is dropped
+with the same 204 and counted refused. Then a budget per group (counted per device addressed,
+the presence rate, under a keyed name), and only devices in the roster and the directory get
+it. A chat with no key, a channel, or a group with this device's commit in flight types
+identified over the WebSocket, unless "Only send sealed" (then not at all).
 
 - The server maps devices to accounts from its directory snapshot, recomputes the combined key
   and compares it in constant time: "contacts only" is enforced cryptographically, and a stranger
@@ -2693,6 +2881,26 @@ connects over TCP and streams a backup straight to it (`crates/backup-storage::t
 - Vector: `crates/backup-storage/vectors/transfer.json`, re-derived from the Noise
   specification by `vectors/transfer_check.py` (X25519, ChaCha20-Poly1305 and HMAC written from
   RFC 7748, RFC 8439 and RFC 2104 with the Python standard library).
+
+### 11.10 History for a device just linked (D-0326)
+
+Once the primary's signed device list names a new device (§4.6), the primary waits 5 s (longer
+than the server's device directory takes to reach every node) and then:
+
+1. writes its chats and messages as a backup (§11) under a fresh random recovery key: no
+   `Account` record, no settings, every `Chat` (with `accepted` for direct chats) and every
+   `Message` a backup keeps, with their files when the whole stays at most 128 MiB, else without;
+2. exports it in the single-file form (§11.8) and encrypts that as an attachment (§7.1, media
+   type `application/vnd.songbird.history`), uploaded for one fetch;
+3. sends its own devices a `SyncMessage.history` (`HistoryTransfer`): the new device's ID, the
+   attachment pointer, the recovery key's 32-byte secret and the message count.
+
+Every own device receives it (a send to the account must address them all); only the device it
+names acts on it, once. That device downloads and verifies the attachment, then the backup under
+the secret (every chunk and the manifest), and merges chats and messages into its store: a
+message it already has is kept as it is. Failures are retried after 30 s, 2 min and 10 min on
+both sides. Messages that reached the primary between the link and the list are in the history,
+so none sent at the linking moment is missing on the new device.
 
 ## 12. Versioning and compatibility rules
 

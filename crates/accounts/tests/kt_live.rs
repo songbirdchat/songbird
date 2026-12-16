@@ -85,7 +85,7 @@ async fn each_change_is_reported_once_under_a_stored_salt_and_deletion_unlinks()
     r.kt_logged(&pending[0]).await.unwrap();
     assert!(r.kt_pending(100).await.unwrap().is_empty(), "nothing new");
     // A username is published as its commitment under the account's salt, never as the hash
-    // (D-0191).
+    // (D-0333).
     let salt = pending[0].salt;
     let c = |h: [u8; 32]| username_commitment(&salt, &h);
     // A username, then a device list and the username's release: only what changed.

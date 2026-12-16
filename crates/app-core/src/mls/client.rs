@@ -32,9 +32,50 @@ use zeroize::Zeroizing;
 
 use super::crypto::GROUP_CIPHERSUITE;
 use crate::crypto::random;
-use crate::messenger::{Messenger, Net, Received, data_row, hex, now_ms};
-use crate::store::Status;
+use crate::messenger::{Messenger, Net, Received, Sealed, data_row, hex, now_ms};
+use crate::store::{SentAs, Status};
 use crate::{Error, Result};
+
+/// The MLS exporter label of a group's access key (D-0331).
+const GROUP_ACCESS_LABEL: &str = "songbird group access v1";
+
+/// A group's access key at the epoch it is moving to (a pending commit's) or else at its
+/// current one (D-0331): 16 bytes from MLS's exporter, with the group ID as context. Only that
+/// epoch's members can derive it; the server keeps its SHA-256 and a sealed group send
+/// presents the key.
+pub(crate) fn group_access_key<C: OpenMlsCrypto>(
+    group: &MlsGroup,
+    crypto: &C,
+) -> Result<Zeroizing<[u8; 16]>> {
+    let context = group.group_id().as_slice().to_vec();
+    let exported = Zeroizing::new(
+        match group.pending_commit() {
+            Some(staged) => staged.export_secret(crypto, GROUP_ACCESS_LABEL, &context, 16),
+            None => group.export_secret(crypto, GROUP_ACCESS_LABEL, &context, 16),
+        }
+        .map_err(|_| Error::Malformed)?,
+    );
+    let mut key = Zeroizing::new([0u8; 16]);
+    key.copy_from_slice(exported.get(..16).ok_or(Error::Malformed)?);
+    Ok(key)
+}
+
+/// Whether `group` is a channel (its policy's flag, §6.10).
+fn is_channel(group: &MlsGroup) -> bool {
+    songbird_groups::ds::roles_in(group.extensions())
+        .is_ok_and(|r| r.policy.flags & songbird_groups::roles::FLAG_CHANNEL != 0)
+}
+
+/// What a group request body ends with (version 2, D-0331): SHA-256 of the access key of the
+/// epoch the request makes.
+pub(crate) fn group_access_hash<C: OpenMlsCrypto>(
+    group: &MlsGroup,
+    crypto: &C,
+) -> Result<[u8; 32]> {
+    let key = group_access_key(group, crypto)?;
+    let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, key.as_ref());
+    d.as_ref().try_into().map_err(|_| Error::Malformed)
+}
 
 /// KeyPackages kept on the server (single use).
 pub const KEY_PACKAGES: usize = 20;
@@ -47,6 +88,32 @@ pub(crate) fn caps() -> Capabilities {
         Some(&[ProposalType::SelfRemove]),
         Some(&[CredentialType::Basic]),
     )
+}
+
+/// The roles once `left` leave and `staying` remain: the leavers' entries go (an account with a
+/// device still in the group keeps its own), and when no owner remains, the remaining account
+/// with the highest role becomes the owner (the lowest ID among equals, so every member that
+/// commits the leaving names the same one).
+fn roles_after_leaving(old: &Roles, left: &[[u8; 16]], staying: &BTreeSet<AccountId>) -> Roles {
+    use songbird_groups::roles::Role;
+    let mut new = old.clone();
+    for a in left {
+        let a = AccountId::from_bytes(*a);
+        if !staying.contains(&a) {
+            new.explicit.remove(&a);
+        }
+    }
+    let owners = staying
+        .iter()
+        .filter(|a| new.role(a) == Role::Owner)
+        .count();
+    if owners == 0
+        && let Some(rank) = staying.iter().map(|a| old.role(a)).max()
+        && let Some(heir) = staying.iter().find(|a| old.role(a) == rank)
+    {
+        new.explicit.insert(*heir, Role::Owner);
+    }
+    new
 }
 
 pub(crate) fn context_extensions(roles: &Roles, ds: &[u8; 32]) -> Result<Extensions<GroupContext>> {
@@ -318,10 +385,11 @@ impl<N: Net> Messenger<N> {
             .export_group_info(self.mls.crypto(), &self.mls_signer, false)
             .map_err(|_| Error::Malformed)?)?;
         let tree = tls(&group.export_ratchet_tree())?;
-        let mut body = vec![1];
+        let mut body = vec![2];
         body.extend_from_slice(&gid);
         crate::crypto::put_bytes32(&mut body, &info)?;
         crate::crypto::put_bytes32(&mut body, &tree)?;
+        body.extend_from_slice(&group_access_hash(&group, self.mls.crypto())?);
         self.save_mls()?;
         let (status, _) = self.net.api("POST", "/v1/groups", body).await?;
         if status != 204 && status != 200 {
@@ -398,6 +466,28 @@ impl<N: Net> Messenger<N> {
         self.commit(gid, Vec::new(), leaves, Some(line)).await
     }
 
+    /// Commits every group's queued proposals: a member's leave whose commit failed when it
+    /// arrived (the server's commit budget answered 429, or there was no connection) is kept in
+    /// the group's state, and goes now (D-0220). Stops at the first network failure.
+    pub async fn commit_pending_all(&mut self) -> Result<()> {
+        let groups: Vec<[u8; 16]> = self
+            .store
+            .chats()?
+            .into_iter()
+            .filter(|c| c.group)
+            .map(|c| c.id)
+            .collect();
+        for gid in groups {
+            if !self.is_group(&gid) {
+                continue;
+            }
+            if let Err(Error::Network) = self.commit_pending(&gid).await {
+                return Err(Error::Network);
+            }
+        }
+        Ok(())
+    }
+
     /// Commits proposals others queued (a member leaving): no role is needed (§6.7).
     pub async fn commit_pending(&mut self, gid: &[u8; 16]) -> Result<()> {
         let group = self.load_group(gid)?;
@@ -421,16 +511,40 @@ impl<N: Net> Messenger<N> {
                 _ => None,
             })
             .collect();
-        let accounts: Vec<[u8; 16]> = self
-            .member_accounts(gid, &leaving)
+        let devices: BTreeSet<[u8; 16]> = leaves.values().copied().collect();
+        let owner_of = self
+            .member_accounts(gid, &devices)
             .await
-            .unwrap_or_default()
-            .into_values()
+            .unwrap_or_default();
+        let accounts: Vec<[u8; 16]> = leaving
+            .iter()
+            .filter_map(|d| owner_of.get(d).copied())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let staying: BTreeSet<AccountId> = owner_of
+            .iter()
+            .filter(|(d, _)| !leaving.contains(*d))
+            .map(|(_, a)| AccountId::from_bytes(*a))
+            .collect();
         let line = LogLine::new(group_update::Kind::MemberLeft, &accounts);
-        self.commit(gid, Vec::new(), Vec::new(), Some(line)).await
+        let old =
+            songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)?;
+        let new = roles_after_leaving(&old, &accounts, &staying);
+        if new == old {
+            return self.commit(gid, Vec::new(), Vec::new(), Some(line)).await;
+        }
+        // The roles rule (§6.6) refuses a commit whose roles still name someone who left, and
+        // one that leaves the group without an owner: the committer drops the entry and, when
+        // the last owner left, names the heir.
+        let ds = self
+            .store
+            .secret("ds_key")?
+            .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok())
+            .ok_or(Error::NoSession)?;
+        let exts = context_extensions(&new, &ds)?;
+        self.commit_with(gid, Vec::new(), Vec::new(), Some(exts), Some(line))
+            .await
     }
 
     pub(crate) fn load_group(&self, gid: &[u8; 16]) -> Result<MlsGroup> {
@@ -497,9 +611,10 @@ impl<N: Net> Messenger<N> {
             log: log.as_deref(),
         }
         .encode();
-        let mut body = vec![1];
+        let mut body = vec![2];
         body.extend_from_slice(gid);
         body.extend_from_slice(&bundle);
+        body.extend_from_slice(&group_access_hash(&group, self.mls.crypto())?);
         self.save_mls()?;
         let (status, _) = self.net.api("POST", "/v1/groups/commit", body).await?;
         if status == 200 {
@@ -723,8 +838,13 @@ impl<N: Net> Messenger<N> {
         };
         self.store.group_outbox_put(&entry, now_ms())?;
         match self.deliver_group(&entry).await {
+            Ok(()) => Ok(id),
             // Offline: it waits in the group outbox (Sending) and goes on the next flush.
-            Ok(()) | Err(Error::Network) => Ok(id),
+            Err(Error::Network) => {
+                log::info!("a group message waits in the outbox: the network failed");
+                self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
+                Ok(id)
+            }
             Err(e) => Err(e),
         }
     }
@@ -761,12 +881,25 @@ impl<N: Net> Messenger<N> {
             commitment: entry.commitment.as_slice().try_into().ok(),
             ..SendHints::default()
         };
-        let status = self
-            .net
-            .send_group(entry.idem, hints, entry.body.clone())
-            .await?;
+        let (status, how) = match self
+            .submit_group(&group, entry.idem, hints, entry.body.clone())
+            .await
+        {
+            Ok(sent) => sent,
+            // Only sealed sends are allowed, and this one couldn't go sealed (D-0332).
+            Err(Error::NotSealed(why)) => {
+                log::info!("a group message wasn't sent: it couldn't go sealed ({why:?})");
+                self.store.group_outbox_done(&entry.message)?;
+                self.store.set_sent_as(&me, &entry.message, why)?;
+                self.store.advance(&me, &entry.message, Status::Failed)?;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         self.store.group_outbox_done(&entry.message)?;
+        self.after_group_send(&entry.gid, how).await;
         if status == SendStatus::Accepted {
+            self.store.set_sent_as(&me, &entry.message, how)?;
             self.store.advance(&me, &entry.message, Status::Sent)?;
             Ok(())
         } else {
@@ -802,15 +935,140 @@ impl<N: Net> Messenger<N> {
             group: Some(*gid),
             ..SendHints::default()
         };
-        if self
-            .net
-            .send_group(*random::<16>()?, hints, tls(&msg)?)
-            .await?
-            == SendStatus::Accepted
-        {
+        let (status, how) = self
+            .submit_group(&group, *random::<16>()?, hints, tls(&msg)?)
+            .await?;
+        self.after_group_send(gid, how).await;
+        if status == SendStatus::Accepted {
             Ok(())
         } else {
             Err(Error::Server(0))
+        }
+    }
+
+    /// Sends a group message sealed when it can (D-0331): with the group access key of the
+    /// group's epoch, unless the group is a channel (its posts are identified). The server
+    /// refusing the key (401, an epoch it holds none for), sealed sender off (404), a stale
+    /// epoch or a channel sends it identified instead, with the same idempotency key (nothing
+    /// was stored); a rate limit or a stored answer stands. Also says whether the server refused
+    /// the sealed send, for [`Self::heal_group_access`].
+    /// The epoch and group access key that seal `gid`'s messages and typing now (D-0331,
+    /// D-0332): none in a channel (its posts name the poster) or while this device's own
+    /// commit is in flight (the key would be the next epoch's).
+    pub(crate) fn group_sealing(&self, gid: &[u8; 16]) -> Result<Option<(u64, [u8; 16])>> {
+        let group = self.load_group(gid)?;
+        if is_channel(&group) || group.pending_commit().is_some() {
+            return Ok(None);
+        }
+        let key = group_access_key(&group, self.mls.crypto())?;
+        Ok(Some((group.epoch().as_u64(), *key)))
+    }
+
+    /// Sends a group body: sealed under the group access key of its epoch (D-0331), else
+    /// identified, with how it went (D-0332). With [`Messenger::sealed_only`] a body that
+    /// can't go sealed fails with [`Error::NotSealed`], or waits ([`Error::Network`]) while this
+    /// device's own commit is in flight.
+    pub(crate) async fn submit_group(
+        &self,
+        group: &MlsGroup,
+        idem: [u8; 16],
+        hints: SendHints,
+        body: Vec<u8>,
+    ) -> Result<(SendStatus, SentAs)> {
+        let how = if is_channel(group) {
+            SentAs::Channel
+        } else if group.pending_commit().is_some() {
+            if self.sealed_only {
+                return Err(Error::Network);
+            }
+            SentAs::GroupChanging
+        } else {
+            let key = group_access_key(group, self.mls.crypto())?;
+            match self
+                .net
+                .send_group_sealed(idem, hints, body.clone(), *key)
+                .await?
+            {
+                Sealed::Sent(SendStatus::Rejected {
+                    reason: songbird_proto::frame::RejectReason::StaleEpoch,
+                    ..
+                }) => SentAs::GroupChanging,
+                Sealed::Sent(SendStatus::Rejected {
+                    reason: songbird_proto::frame::RejectReason::NotAllowed,
+                    ..
+                })
+                | Sealed::Refused => SentAs::Refused,
+                Sealed::Off => SentAs::ServerOff,
+                Sealed::Sent(status) => return Ok((status, SentAs::Sealed)),
+            }
+        };
+        if self.sealed_only {
+            return Err(Error::NotSealed(how));
+        }
+        Ok((self.net.send_group(idem, hints, body).await?, how))
+    }
+
+    /// After a refused sealed group send (D-0331), once per epoch: asks the server for the
+    /// group's stored access key hash (`POST /v1/groups/access`). At this device's own epoch, a
+    /// hash other than the one it derives, or none (a committer that sent none or a wrong one; a
+    /// group made before D-0331), is replaced by an empty commit with the right one. Any other
+    /// answer leaves it: another epoch is not this device's to judge. Best effort: a failure
+    /// waits for the next refusal at a later epoch.
+    /// After the server refused a sealed group send (outside strict mode: the check is an
+    /// identified request): asks it which access key hash it holds for `gid`. At this epoch and
+    /// right, the refusal had no reason, and it counts toward telling the user (`Ok(true)`,
+    /// D-0332). Missing or wrong at this epoch (a group from before D-0331, a lost write), a
+    /// commit replaces it, once per epoch.
+    pub(crate) async fn heal_group_access(&mut self, gid: &[u8; 16]) -> Result<bool> {
+        let group = self.load_group(gid)?;
+        let epoch = group.epoch().as_u64();
+        let mut body = vec![1];
+        body.extend_from_slice(gid);
+        let (status, answer) = self.net.api("POST", "/v1/groups/access", body).await?;
+        if status != 200 {
+            return Ok(false);
+        }
+        let mut r = crate::crypto::Reader::new(&answer);
+        let at = r.u64()?;
+        let stored: Option<[u8; 32]> = match r.u8()? {
+            0 => None,
+            _ => Some(r.array()?),
+        };
+        r.finish()?;
+        if at != epoch {
+            return Ok(false);
+        }
+        if stored == Some(group_access_hash(&group, self.mls.crypto())?) {
+            log::warn!("the server refused a sealed group send with the key it holds");
+            return Ok(true);
+        }
+        let mark = format!("group_access_checked.{}", hex(gid));
+        if self
+            .store
+            .secret(&mark)?
+            .is_some_and(|v| v.as_slice() == epoch.to_be_bytes())
+        {
+            return Ok(false);
+        }
+        self.store.put_secret(&mark, &epoch.to_be_bytes())?;
+        log::warn!("a group's access key hash is missing or wrong: committing to replace it");
+        self.commit(gid, Vec::new(), Vec::new(), None).await?;
+        Ok(false)
+    }
+
+    /// After a group send went `how` (D-0332): a sealed one starts the chat's refusal count
+    /// again; a refused one is checked (outside strict mode) and healed.
+    async fn after_group_send(&mut self, gid: &[u8; 16], how: SentAs) {
+        match how {
+            SentAs::Sealed => {
+                let _ = self.store.clear_sealed_refusals(gid);
+            }
+            SentAs::Refused if !self.sealed_only => {
+                if let Ok(true) = self.heal_group_access(gid).await {
+                    self.unexplained_refusal(gid);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -885,7 +1143,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// The group's device → account pairs this device verified and keeps (D-0155).
-    fn account_cache(&self, gid: &[u8; 16]) -> Result<HashMap<[u8; 16], [u8; 16]>> {
+    pub(crate) fn account_cache(&self, gid: &[u8; 16]) -> Result<HashMap<[u8; 16], [u8; 16]>> {
         Ok(self
             .store
             .secret(&format!("group_accounts.{}", hex(gid)))?
@@ -1436,7 +1694,7 @@ impl<N: Net> Messenger<N> {
                     return Ok(Received::Nothing);
                 }
                 if !matches!(data.kind, Some(data_message::Kind::GroupUpdate(_)))
-                    && let Some(r) = self.apply_event(&gid, account, data)?
+                    && let Some(r) = self.apply_event(&gid, account, data, content.sent_at_ms)?
                 {
                     return Ok(r);
                 }
@@ -1460,11 +1718,25 @@ impl<N: Net> Messenger<N> {
                     // info ("only admins can edit group info", §6.6).
                     if matches!(
                         kind,
-                        group_update::Kind::TitleChanged | group_update::Kind::DescriptionChanged
+                        group_update::Kind::TitleChanged
+                            | group_update::Kind::DescriptionChanged
+                            | group_update::Kind::AvatarChanged
                     ) && songbird_groups::ds::roles_in(group.extensions())
                         .is_ok_and(|r| !r.may_edit_info(&AccountId::from_bytes(*account)))
                     {
                         return Ok(Received::Nothing);
+                    }
+                    // A new photo (GAP-20): its object and key, or none; never a title.
+                    if kind == group_update::Kind::AvatarChanged {
+                        let value = super::links::parse_photo(&u.value)
+                            .map(|_| u.value.as_bytes())
+                            .unwrap_or_default();
+                        self.store
+                            .put_secret(&format!("group_photo.{}", hex(&gid)), value)?;
+                        return Ok(Received::GroupUpdated {
+                            group: gid,
+                            title: String::new(),
+                        });
                     }
                     if kind == group_update::Kind::DescriptionChanged {
                         self.store.put_secret(
@@ -1596,5 +1868,41 @@ mod tests {
                 .contains(&ExtensionType::Unknown(ROLES_EXTENSION))
         );
         assert!(c.ciphersuites().contains(&GROUP_CIPHERSUITE.into()));
+    }
+
+    #[test]
+    fn leaving_drops_the_leavers_role_and_names_an_heir() {
+        use songbird_groups::roles::Role;
+        let acc = |n: u8| AccountId::from_bytes([n; 16]);
+        let mut old = Roles::new(acc(1), Policy::GROUP);
+        old.explicit.insert(acc(2), Role::Admin);
+        old.explicit.insert(acc(3), Role::Admin);
+        let all = |xs: &[u8]| xs.iter().map(|n| acc(*n)).collect::<BTreeSet<_>>();
+        // A member leaving changes nothing.
+        assert_eq!(roles_after_leaving(&old, &[[4; 16]], &all(&[1, 2, 3])), old);
+        // An admin leaving: the entry goes, the owner stays.
+        let new = roles_after_leaving(&old, &[[2; 16]], &all(&[1, 3, 4]));
+        assert_eq!(new.role(&acc(2)), Role::Member);
+        assert_eq!(new.role(&acc(1)), Role::Owner);
+        // An account with another device still in the group keeps its role.
+        assert_eq!(roles_after_leaving(&old, &[[2; 16]], &all(&[1, 2, 3])), old);
+        // The owner leaving: the admin with the lowest ID becomes the owner, not the member.
+        let new = roles_after_leaving(&old, &[[1; 16]], &all(&[2, 3, 4]));
+        assert_eq!(new.role(&acc(1)), Role::Member);
+        assert_eq!(
+            (new.role(&acc(2)), new.role(&acc(3)), new.role(&acc(4))),
+            (Role::Owner, Role::Admin, Role::Member)
+        );
+        // The checks the server runs agree.
+        let change = songbird_groups::roles::Change {
+            before: all(&[1, 2, 3, 4]),
+            after: all(&[2, 3, 4]),
+            left: all(&[1]),
+            ..songbird_groups::roles::Change::default()
+        };
+        assert_eq!(
+            songbird_groups::roles::authorize(&acc(4), &old, &new, &change),
+            Ok(())
+        );
     }
 }

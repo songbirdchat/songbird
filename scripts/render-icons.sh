@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Renders Songbird's app icons (D-0179) from their SVG masters in apps/ui/assets/icon with
+# Renders Songbird's app icons (D-0179) from their SVG masters in design/icon with
 # macOS's own tools (Quick Look renders, Core Graphics drops the alpha channel the App Store
-# refuses). Run after changing a master; the PNGs are committed.
+# refuses). Run after changing a master; the PNGs are committed, then copied into each app
+# (tools/gen-tokens/tests/icons.rs checks the copies byte for byte).
 #   scripts/render-icons.sh
-#   → icon.png (the main icon, 1024, for nsh.json), <name>-1024.png (iOS's asset catalog),
+#   → icon.png (the main icon, 1024), <name>-1024.png (iOS's asset catalog),
 #     <name>-512.png (the desktop's Dock and window icons, embedded in the app: Apple's macOS
 #     shape, a rounded square on 824 of 1024 with a transparent margin, as the Dock doesn't mask),
 #     icon-macos.png (the same shape at 1024, the macOS bundle's icon).
 set -euo pipefail
-dir=$(cd "$(dirname "$0")/../apps/ui/assets/icon" && pwd)
+dir=$(cd "$(dirname "$0")/../design/icon" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/opaque.swift" <<'SWIFT'

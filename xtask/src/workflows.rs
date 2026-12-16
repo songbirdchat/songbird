@@ -4,9 +4,10 @@
 //!
 //! The repository is public: anyone can open a pull request, and a pull request from a fork runs
 //! the fork's copy of the workflows. Rules, per workflow file:
-//! 1. Every job names a standard GitHub-hosted Ubuntu image, pinned (`ubuntu-24.04`, or its `-arm`
-//!    variant): a fresh VM per job, free for a public repository. Never a self-hosted runner, a
-//!    label list, an expression, `-latest`, or a larger runner (those are billed even here).
+//! 1. Every job names a standard GitHub-hosted image, pinned: Ubuntu (`ubuntu-24.04`, or its `-arm`
+//!    variant), or macOS (`macos-26`) for what only builds there, the iOS app (D-0193): a fresh VM
+//!    per job, free for a public repository. Never a self-hosted runner, a label list, an
+//!    expression, `-latest`, or a larger runner (those are billed even here).
 //! 2. The privileged workflows, `release.yml` and `deploy.yml` (write scopes, signing, production
 //!    secrets), run only on a pushed tag or by hand, never on a branch push, a pull request or a
 //!    schedule; they are the only workflows that may reference `secrets.`.
@@ -128,8 +129,13 @@ fn pinned(target: &str) -> bool {
     })
 }
 
-/// `ubuntu-NN.NN` or `ubuntu-NN.NN-arm`: a standard hosted runner on a pinned image.
+/// `ubuntu-NN.NN` or `ubuntu-NN.NN-arm`, or `macos-NN` for what only builds on macOS (the iOS
+/// app, D-0193): a standard hosted runner on a pinned image. The larger macOS runners
+/// (`-large`, `-xlarge`) are billed even for a public repository and stay refused.
 fn standard_hosted(label: &str) -> bool {
+    if let Some(version) = label.strip_prefix("macos-") {
+        return version.len() == 2 && version.bytes().all(|c| c.is_ascii_digit());
+    }
     let Some(rest) = label.strip_prefix("ubuntu-") else {
         return false;
     };
@@ -272,8 +278,8 @@ fn check_jobs(lines: &[&str], problems: &mut Vec<String>) {
             if !standard_hosted(v) {
                 problems.push(format!(
                     "job `{job}`: runs-on `{v}`: only a standard GitHub-hosted image such as \
-                     `ubuntu-24.04` (never self-hosted, a label list, an expression, `-latest` \
-                     or a larger runner)"
+                     `ubuntu-24.04` or `macos-26` (never self-hosted, a label list, an expression, \
+                     `-latest` or a larger runner)"
                 ));
             }
         }
@@ -335,7 +341,11 @@ jobs:
             "ubuntu-latest",
             "ubuntu-24.04-8core",
             "ubuntu-24.04-arm64",
-            "macos-15",
+            "macos-latest",
+            "macos-15-large",
+            "macos-15-xlarge",
+            "macos-15.4",
+            "windows-2025",
         ] {
             let text = GOOD.replacen(
                 "runs-on: ubuntu-24.04\n",
@@ -353,6 +363,10 @@ jobs:
         assert!(!standard_hosted("ubuntu-2404"));
         assert!(!standard_hosted("ubuntu-24.04.1"));
         assert!(!standard_hosted("ubuntu-"));
+        assert!(standard_hosted("macos-15"));
+        assert!(standard_hosted("macos-26"));
+        assert!(!standard_hosted("macos-26-xlarge"));
+        assert!(!standard_hosted("macos-"));
     }
 
     #[test]

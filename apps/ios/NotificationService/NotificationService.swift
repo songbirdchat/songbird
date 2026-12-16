@@ -19,7 +19,9 @@ final class NotificationService: UNNotificationServiceExtension {
         withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
     ) {
         self.contentHandler = contentHandler
-        let content = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
+        // Built fresh, never a copy of the push: nothing the server sent (a subtitle, a badge, an
+        // attachment, a category) reaches the screen (PHX-M6).
+        let content = UNMutableNotificationContent()
         fallback = content
         let prefs = Preferences(defaults: UserDefaults(suiteName: appGroup))
         let shown = decide(prefs)
@@ -33,7 +35,7 @@ final class NotificationService: UNNotificationServiceExtension {
         contentHandler(content)
     }
 
-    // Out of time: show what the push carried, unchanged (it is generic anyway).
+    // Out of time: show what was decided so far (fresh content, never the push's own).
     override func serviceExtensionTimeWillExpire() {
         if let handler = contentHandler, let content = fallback {
             handler(content)

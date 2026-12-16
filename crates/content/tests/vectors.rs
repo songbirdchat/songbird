@@ -17,9 +17,10 @@
 use prost::Message as _;
 use songbird_content::schema::{
     AttachmentPointer, BlockListSync, CallAnswer, CallEvent, CallHangup, CallHistorySync,
-    CallMessage, CallOffer, CallSenderKey, ChatPolicy, ChatRef, ChatState, ChatStateSync,
-    ContactCard, Content, DataMessage, Delete, Edit, EventCreate, GroupUpdate, LinkPreview,
-    LocationPin, Message, MessageRef, Nudge, Pin, Plaintext, PollClose, PollCreate, PollVote,
+    CallLinkGrant, CallLive, CallMessage, CallOffer, CallSenderKey, ChatPolicy, ChatRef, ChatState,
+    ChatStateSync, ContactCard, Content, DataMessage, Delete, DeviceNameSync, Edit, EventCreate,
+    GroupUpdate, HistoryTransfer, LinkPreview, LiveLocation, LocationDecline, LocationPin,
+    LocationRequest, Message, MessageRef, Nudge, Pin, Plaintext, PollClose, PollCreate, PollVote,
     Quote, ReadMark, ReadSync, ReceiptMessage, RequestResponse, Rsvp, SentTranscript, SettingsSync,
     Span, StarredSync, StickerRef, SyncMessage, Text, TimerChange, TypingMessage, VoteHead,
     call_event, call_hangup, call_message, content::Body, data_message::Kind, group_update,
@@ -176,14 +177,14 @@ fn vectors() -> Vec<(&'static str, Content)> {
                     latitude_e7: 525_200_066,
                     longitude_e7: -1_234_567,
                     name: "Berlin".into(),
-                    address: String::new(),
+                    ..LocationPin::default()
                 }),
                 sticker: Some(StickerRef {
                     pack_id: b(0x05, 16),
                     pack_key: b(0x06, 32),
                     sticker_id: 7,
                     emoji: "\u{1F426}".into(),
-                    data: None,
+                    ..StickerRef::default()
                 }),
                 previews: vec![LinkPreview {
                     url: "https://example.org".into(),
@@ -226,6 +227,80 @@ fn vectors() -> Vec<(&'static str, Content)> {
                         counter: 1,
                     },
                 ],
+            })),
+        ),
+        (
+            "live_location_start",
+            data_in(
+                Kind::Message(Message {
+                    location: Some(LocationPin {
+                        latitude_e7: 444_268_000,
+                        longitude_e7: 261_025_000,
+                        live_s: 3_600,
+                        accuracy_m: 12,
+                        ..LocationPin::default()
+                    }),
+                    ..Message::default()
+                }),
+                b(0x99, 16),
+                0,
+            ),
+        ),
+        (
+            "live_location_update",
+            data_in(
+                Kind::LiveLocation(LiveLocation {
+                    target_message_id: b(0x33, 16),
+                    latitude_e7: 444_270_500,
+                    longitude_e7: 261_031_000,
+                    accuracy_m: 8,
+                    counter: 4,
+                    stop: false,
+                }),
+                b(0x99, 16),
+                0,
+            ),
+        ),
+        (
+            "live_location_stop",
+            data(Kind::LiveLocation(LiveLocation {
+                target_message_id: b(0x33, 16),
+                latitude_e7: 444_270_500,
+                longitude_e7: 261_031_000,
+                accuracy_m: 0,
+                counter: 5,
+                stop: true,
+            })),
+        ),
+        (
+            "location_request",
+            data_in(
+                Kind::Message(Message {
+                    location_request: Some(LocationRequest {}),
+                    ..Message::default()
+                }),
+                b(0x99, 16),
+                0,
+            ),
+        ),
+        (
+            "location_request_answer_live",
+            data(Kind::Message(Message {
+                location: Some(LocationPin {
+                    latitude_e7: 444_268_000,
+                    longitude_e7: 261_025_000,
+                    live_s: 900,
+                    accuracy_m: 20,
+                    answers: Some(r(0x22, 0x33)),
+                    ..LocationPin::default()
+                }),
+                ..Message::default()
+            })),
+        ),
+        (
+            "location_decline",
+            data(Kind::LocationDecline(LocationDecline {
+                request: Some(r(0x22, 0x33)),
             })),
         ),
         (
@@ -420,6 +495,46 @@ fn vectors() -> Vec<(&'static str, Content)> {
             })),
         ),
         (
+            "sync_call_live_1to1",
+            sync(sync_message::Kind::CallLive(CallLive {
+                call_id: b(0x07, 16),
+                media: call_event::Kind::Video.into(),
+                peer: b(0x22, 16),
+                call_secret: b(0x42, 32),
+                device_name: "Radu's MacBook".into(),
+                move_to: b(0x0d, 16),
+                since_ms: 1_800_000_000_000,
+                outgoing: true,
+                ..CallLive::default()
+            })),
+        ),
+        (
+            "sync_call_live_link",
+            sync(sync_message::Kind::CallLive(CallLive {
+                call_id: b(0x07, 16),
+                media: call_event::Kind::Audio.into(),
+                link: Some(CallLinkGrant {
+                    root: b(0x55, 32),
+                    admin: b(0x66, 32),
+                    name: "Standup".into(),
+                    lobby: true,
+                    expires_ms: 1_802_592_000_000,
+                }),
+                device_name: "your iPhone".into(),
+                since_ms: 1_800_000_000_000,
+                ..CallLive::default()
+            })),
+        ),
+        (
+            "sync_call_live_ended",
+            sync(sync_message::Kind::CallLive(CallLive {
+                call_id: b(0x07, 16),
+                device_name: "your iPhone".into(),
+                ended: true,
+                ..CallLive::default()
+            })),
+        ),
+        (
             "sync_call_history",
             sync(sync_message::Kind::CallHistory(CallHistorySync {
                 calls: vec![CallEvent {
@@ -432,6 +547,37 @@ fn vectors() -> Vec<(&'static str, Content)> {
                     peer: b(0x22, 16),
                     group_id: Vec::new(),
                 }],
+                ..CallHistorySync::default()
+            })),
+        ),
+        (
+            "sync_call_history_removed",
+            sync(sync_message::Kind::CallHistory(CallHistorySync {
+                removed: vec![b(0x07, 16), b(0x08, 16)],
+                cleared_before_ms: 1_800_000_000_000,
+                ..CallHistorySync::default()
+            })),
+        ),
+        (
+            "sync_device_name",
+            sync(sync_message::Kind::DeviceName(DeviceNameSync {
+                name: "Radu's ThinkPad".into(),
+            })),
+        ),
+        (
+            "sync_history_transfer",
+            sync(sync_message::Kind::History(HistoryTransfer {
+                device: b(0x0d, 16),
+                archive: Some(AttachmentPointer {
+                    object_id: b(0x44, 32),
+                    key: b(0x55, 64),
+                    digest: b(0x66, 32),
+                    size: 1_048_576,
+                    content_type: "application/vnd.songbird.history".into(),
+                    ..AttachmentPointer::default()
+                }),
+                secret: b(0x42, 32),
+                messages: 1200,
             })),
         ),
         (
@@ -461,7 +607,13 @@ fn vectors() -> Vec<(&'static str, Content)> {
         ),
         (
             "call_answer",
-            call(Some(call_message::Kind::Answer(CallAnswer {}))),
+            call(Some(call_message::Kind::Answer(CallAnswer::default()))),
+        ),
+        (
+            "call_answer_named",
+            call(Some(call_message::Kind::Answer(CallAnswer {
+                device_name: "Radu's MacBook".into(),
+            }))),
         ),
         (
             "call_hangup",

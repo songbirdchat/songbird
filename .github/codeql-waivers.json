@@ -66,6 +66,30 @@
       "path": "crates/app-core/src/username_link.rs",
       "line": "const CONTEXT: &[u8] = b\"songbird.v1/username-link\";",
       "reason": "A context label for blob sealing; the key is a fresh random link key."
+    },
+    {
+      "rule": "rust/hard-coded-cryptographic-value",
+      "path": "crates/app-core/src/blob.rs",
+      "line": "pub const GROUP_PHOTO: &[u8] = b\"songbird.v1/group-photo\";",
+      "reason": "A context label (HKDF salt and AEAD associated data), as AVATAR above; the key is the group's random photo key, which travels only inside the group, and the nonce is random."
+    },
+    {
+      "rule": "rust/cleartext-logging",
+      "path": "apps/desktop/examples/test_peer.rs",
+      "line": "other => panic!(\"the peer's core didn't start: {other:?}\"),",
+      "reason": "The desktop's scripted test peer (an example, never shipped) stops with its own core's lifecycle when it fails to start; the account is a throwaway test account on a test stack."
+    },
+    {
+      "rule": "rust/cleartext-logging",
+      "path": "apps/desktop/examples/test_peer.rs",
+      "line": "Ok(done) => println!(\"PEER {done}\"),",
+      "reason": "The scripted test peer's reply line on stdout, read by the harness that drives it; it names only throwaway test accounts on a test stack."
+    },
+    {
+      "rule": "rust/cleartext-logging",
+      "path": "crates/songbird-ffi/tests/plans.rs",
+      "line": "assert_eq!(plus.level, PlanLevel::Plus, \"{plus:?}\");",
+      "reason": "A test's assertion message showing a test account's plan when the assertion fails."
     }
   ]
 }

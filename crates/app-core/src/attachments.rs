@@ -16,7 +16,7 @@ use songbird_content::attachment::{self, Suite};
 use songbird_content::schema::AttachmentPointer;
 use zeroize::Zeroizing;
 
-use crate::messenger::Net;
+use crate::messenger::{Net, Progress};
 use crate::{Error, Result};
 
 /// Largest file the format and the server take (2 GiB by default); the app holds a file in
@@ -145,6 +145,35 @@ pub fn decrypt(pointer: &AttachmentPointer, ciphertext: &[u8]) -> Result<Zeroizi
 
 /// Uploads a ciphertext for `fetches` recipient devices: answers the object ID.
 pub async fn upload<N: Net>(net: &N, ciphertext: &[u8], fetches: usize) -> Result<[u8; 32]> {
+    upload_with(net, ciphertext, fetches, None).await
+}
+
+/// One part's `PUT`, telling `progress` the bytes gone in all, `before` counted already.
+async fn put<N: Net>(
+    net: &N,
+    path: &str,
+    chunk: &[u8],
+    before: u64,
+    progress: Option<&Progress>,
+) -> Result<(u16, Vec<u8>)> {
+    match progress {
+        Some(p) => {
+            let p = std::sync::Arc::clone(p);
+            let told: Progress = std::sync::Arc::new(move |n| p(before + n));
+            net.upload_progress("PUT", path, chunk.to_vec(), told).await
+        }
+        None => net.upload("PUT", path, chunk.to_vec()).await,
+    }
+}
+
+/// [`upload`], telling `progress` how many bytes of the ciphertext have gone, as they go (a
+/// part sent again starts its count again).
+pub async fn upload_with<N: Net>(
+    net: &N,
+    ciphertext: &[u8],
+    fetches: usize,
+    progress: Option<Progress>,
+) -> Result<[u8; 32]> {
     let body = serde_json::json!({ "size": ciphertext.len(), "fetches": fetches.clamp(1, 1024) })
         .to_string()
         .into_bytes();
@@ -172,7 +201,7 @@ pub async fn upload<N: Net>(net: &N, ciphertext: &[u8], fetches: usize) -> Resul
         .ok_or(Error::Malformed)?;
     let base = format!("/v1/attachments/{}", hex(&id));
     if parts <= 1 {
-        let (status, _) = net.upload("PUT", &base, ciphertext.to_vec()).await?;
+        let (status, _) = put(net, &base, ciphertext, 0, progress.as_ref()).await?;
         return if status == 201 {
             Ok(id)
         } else {
@@ -189,9 +218,9 @@ pub async fn upload<N: Net>(net: &N, ciphertext: &[u8], fetches: usize) -> Resul
         // One retry per part; parts are idempotent.
         let mut ok = false;
         for _ in 0..2 {
-            let (status, _) = net
-                .upload("PUT", &format!("{base}/parts/{n}"), chunk.to_vec())
-                .await?;
+            let before = u64::try_from(start).unwrap_or(u64::MAX);
+            let path = format!("{base}/parts/{n}");
+            let (status, _) = put(net, &path, chunk, before, progress.as_ref()).await?;
             if status == 204 {
                 ok = true;
                 break;

@@ -37,6 +37,9 @@ pub const CARD_TOPIC: &str = "songbird.v1/call-card";
 pub const KEY_TOPIC: &str = "songbird.v1/call-key";
 /// The data-channel topic of a raised hand in a link call (sealed, [`seal_link_data`]).
 pub const HAND_TOPIC: &str = "songbird.v1/call-hand";
+/// The data-channel topic of a link's name, from its admin to each person who joins, sealed
+/// with [`seal_link_data`] (D-0183): the name is in neither the URL nor the server.
+pub const LINK_NAME_TOPIC: &str = "songbird.v1/call-link-name";
 /// Associated data of other sealed link data.
 const DATA_AAD: &[u8] = b"songbird.v1/call-link-data\0";
 /// How long a new link lasts (the server's default, a day).

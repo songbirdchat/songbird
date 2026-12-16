@@ -1,0 +1,66 @@
+[package]
+name = "songbird-session"
+description = "The client core every app runs on (D-0190): its runtime, the store and the vault, HTTP, delivery, the one Messenger as an actor, the call controller, and what it asks of the platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Development builds only (D-0215, D-0221): an endpoint may carry a development machine's CA,
+# pinned to its private addresses. Release builds leave it off and refuse such an endpoint.
+dev-tls = []
+
+[dependencies]
+# What carries over unchanged (PHX-plan.md): the store, the Messenger, MLS, the ratchets and the
+# calls key schedule; the delivery client; the registration wire format and its proof of work.
+songbird-app-core.workspace = true
+songbird-client.workspace = true
+songbird-content.workspace = true
+songbird-pow.workspace = true
+songbird-proto.workspace = true
+songbird-types.workspace = true
+# M2's services (D-0203): usernames (hash and proof), the record store that syncs settings, chat
+# state and contacts across the account's devices, and the groups' roles.
+songbird-groups.workspace = true
+songbird-keys.workspace = true
+songbird-sync.workspace = true
+# Backups, restore and the transfer (PROTOCOL §11, D-0224): the format, the stores and the runs;
+# the vault's blinded day passes (D-0130).
+songbird-backup-format.workspace = true
+songbird-backup-storage.workspace = true
+songbird-tokens.workspace = true
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util.workspace = true
+# app-core reports why it dropped something through `log` (D-0184); the core does the same.
+log = "0.4"
+# Reading a stored message's content (a `Content` protobuf) into what the screens show.
+prost.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+# The core's own records in the store (names, drafts, device settings): derive, off the hot path.
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros"] }
+tokio-rustls.workspace = true
+# Mozilla's roots, beside a development build's pinned CA (`tls.rs`, D-0221).
+webpki-roots.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+# The content relay, end to end with a preview's fetch (preview.rs, D-0222).
+songbird-proxy = { path = "../../services/proxy" }
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+rcgen.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros", "io-util"] }
+
+[lints]
+workspace = true

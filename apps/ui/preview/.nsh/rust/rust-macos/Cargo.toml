@@ -1,0 +1,18 @@
+[package]
+name = "nsh-app-nsh-app-songbird-rust-macos"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "nsh-app-nsh-app-songbird-rust-macos"
+path = "main.rs"
+
+[dependencies]
+nsh-macos-app = { version = "=0.5.0", default-features = false }
+nsh-core = { version = "=0.5.0" }
+nsh-base = { version = "=0.5.0", features = ["highlight"] }
+app_nsh_app_songbird = { package = "nsh-app-songbird", path = "/Users/radudiaconu/Desktop/Code/Rust/songbird/apps/ui" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "=0.5.0", default-features = false, features = ["shader", "editor", "emoji-picker", "highlight", "math", "plot", "rich-editor", "term"] }

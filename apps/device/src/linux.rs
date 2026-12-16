@@ -17,34 +17,41 @@ fn attrs() -> HashMap<&'static str, &'static str> {
 pub(crate) fn vault_key() -> Result<Zeroizing<[u8; 32]>, Error> {
     // D-Bus calls block: never on the caller's runtime.
     std::thread::spawn(|| {
+        // Only a missing service is Unavailable (the app may then keep the key in a file of
+        // the user's own, D-0283). Once the service answers, every failure is Refused: a key
+        // it holds but won't give (a dismissed prompt) is never replaced, nor a new one made
+        // elsewhere, or the vault it opens would be lost (PHX-M6).
         let ss = SecretService::connect(EncryptionType::Dh).map_err(|_| Error::Unavailable)?;
-        let found = ss.search_items(attrs()).map_err(|_| Error::Unavailable)?;
-        let item = found.unlocked.into_iter().next().or_else(|| {
-            let locked = found.locked.into_iter().next()?;
-            locked.unlock().ok()?;
+        let found = ss.search_items(attrs()).map_err(|_| Error::Refused)?;
+        let item = if let Some(item) = found.unlocked.into_iter().next() {
+            Some(item)
+        } else if let Some(locked) = found.locked.into_iter().next() {
+            locked.unlock().map_err(|_| Error::Refused)?;
             Some(locked)
-        });
+        } else {
+            None
+        };
         if let Some(item) = item {
             let s = Zeroizing::new(item.get_secret().map_err(|_| Error::Refused)?);
             let k: [u8; 32] = s.as_slice().try_into().map_err(|_| Error::Refused)?;
             return Ok(Zeroizing::new(k));
         }
         let k = fresh()?;
-        let collection = ss
-            .get_default_collection()
-            .map_err(|_| Error::Unavailable)?;
+        let collection = ss.get_default_collection().map_err(|_| Error::Refused)?;
         if collection.is_locked().unwrap_or(true) {
-            collection.unlock().map_err(|_| Error::Unavailable)?;
+            collection.unlock().map_err(|_| Error::Refused)?;
         }
         collection
             .create_item(
                 "Songbird",
                 attrs(),
                 &k[..],
-                true,
+                // Never over an item that's there: one appearing between the search and now
+                // is the key a vault may already need.
+                false,
                 "application/octet-stream",
             )
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_| Error::Refused)?;
         Ok(k)
     })
     .join()

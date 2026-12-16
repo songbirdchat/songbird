@@ -1,9 +1,9 @@
 # Brand and design system spec
 
-> **Palette changed (2026-11-17, owner):** the brand moved from green-teal to **Dusk violet** so Songbird does not look like WhatsApp. The token values in this file's tables are the earlier palette; the source of truth is `apps/ui/theme.json` (and the high-contrast overrides in `apps/ui/src/theming.rs`). Rerun `python3 docs/design/tools/contrast.py` for current ratios (0 failing pairs at the change).
+> **Palette changed (2026-11-17, owner):** the brand moved from green-teal to **Dusk violet** so Songbird does not look like WhatsApp. The token values in this file's tables are the earlier palette; the source of truth is `design/theme.json` (and the high-contrast overrides in `design/source/theming.rs`; both copied from the NSH app, D-0306). Rerun `python3 docs/design/tools/contrast.py` for current ratios (0 failing pairs at the change).
 
 Status: **proposal, pending owner approval** (A1 gate). The tokens already live in
-`apps/ui/theme.json`; this file explains them, checks them and specifies what is not yet in code
+`design/theme.json`; this file explains them, checks them and specifies what is not yet in code
 (logo, sounds, licensed type).
 
 ## 1. Logo and app icon brief
@@ -35,13 +35,13 @@ sheet (clear space = the feather's width / 4, minimum size 16 px).
 
 ## 2. Colour
 
-Rationale (from `apps/ui/DESIGN.md`): a deep green-teal primary, trustworthy without being
+Rationale (from `design/DESIGN.md`): a deep green-teal primary, trustworthy without being
 WhatsApp's green or Proton's purple; warm paper chat background; mint outgoing bubbles; status
 colours only for their meaning, never colour alone (ticks have shapes, banners have icons).
 
 ### 2.1 Every token
 
-High contrast (HC) is `theme.json` with the overrides in `apps/ui/src/theming.rs`; **bold** = a
+High contrast (HC) is `theme.json` with the overrides in `design/source/theming.rs`; **bold** = a
 value the HC override changes.
 
 | Token | Light | Dark | HC light | HC dark |
@@ -178,7 +178,7 @@ The full table (every pair, every theme) is in the appendix at the end.
 
 ## 4. Icons
 
-- **Lucide** (ISC licence, lucide.dev), shapes redrawn inline in `apps/ui/src/ui/icons.rs`, 2 pt
+- **Lucide** (ISC licence, lucide.dev), shapes redrawn inline in `design/source/ui/icons.rs`, 2 pt
   stroke, round caps, `currentColor`, 24 pt grid; sizes 16 (inline), 20 (rows), 24 (bars, tabs).
 - Licence text (ISC, "Copyright (c) Lucide Contributors" and the Feather MIT notice Lucide
   carries) goes into the in-app licences list.

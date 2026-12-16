@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Builds the core for the phone apps (D-0190): crates/songbird-ffi through BoltFFI (D-0191).
+# The bindings and libraries are generated here, never committed, so they can't drift from the
+# crate. songbird-ffi is a workspace of its own (D-0194: it links libwebrtc for calls), building
+# into target/ffi; libwebrtc comes pinned from scripts/fetch-libwebrtc.sh, and on Android
+# SQLCipher's crypto is AWS-LC's libcrypto (scripts/build-aws-lc-libcrypto.sh), never OpenSSL.
+#   scripts/build-core.sh ios [release|dev]  → target/boltffi/apple
+#       lib/iphoneos/ and lib/iphonesimulator/libsongbird_ffi.a, swift/ (the bindings), and
+#       include/ (the C module SongbirdCoreFFI) for apps/ios-native
+#   scripts/build-core.sh android            → target/boltffi/android
+#       jniLibs/arm64-v8a/libsongbird_ffi.so (with BoltFFI's JNI glue) and kotlin/ for
+#       apps/android-native; needs ANDROID_HOME with an NDK, and CMake
+# With SONGBIRD_DEV_BACKEND=target/dev-tls (from scripts/dev-app-backend.sh --lan), either build
+# is a development build (D-0221): the `dev-tls` feature, and that backend's endpoint and CA baked
+# in (SongbirdCore.devConfig). Never for a build that ships.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+ffi="$root/crates/songbird-ffi"
+features=()
+if [ -n "${SONGBIRD_DEV_BACKEND:-}" ]; then
+  endpoint="$(cd "$root" && cd "$SONGBIRD_DEV_BACKEND" && pwd)/endpoint.json"
+  [ -f "$endpoint" ] || { echo "no $endpoint: run scripts/dev-app-backend.sh --lan first" >&2; exit 1; }
+  export SONGBIRD_DEV_ENDPOINT="$(cat "$endpoint")"
+  features=(--features dev-tls)
+  echo "development build for $(sed 's/.*"api":"\([^"]*\)".*/\1/' "$endpoint")" >&2
+fi
+
+case "${1:-}" in
+ios)
+  profile=${2:-release}
+  dir=$([ "$profile" = dev ] && echo debug || echo "$profile")
+  out="$root/target/boltffi/apple"
+  export IPHONEOS_DEPLOYMENT_TARGET=17.0
+  # From the crate's directory: Cargo reads its .cargo/config.toml (target/ffi, -ObjC) from
+  # where it runs, not from --manifest-path. Each target links its own libwebrtc.
+  cd "$ffi"
+  for pair in aarch64-apple-ios:ios-device-arm64-release aarch64-apple-ios-sim:ios-simulator-arm64-release; do
+    (eval "$("$root/scripts/fetch-libwebrtc.sh" "${pair#*:}")" &&
+      cargo build --locked --profile "$profile" --target "${pair%%:*}" ${features[@]+"${features[@]}"})
+  done
+  rm -rf "$out" && mkdir -p "$out/lib/iphoneos" "$out/lib/iphonesimulator" "$out/swift" "$out/include"
+  cp "$root/target/ffi/aarch64-apple-ios/$dir/libsongbird_ffi.a" "$out/lib/iphoneos/"
+  cp "$root/target/ffi/aarch64-apple-ios-sim/$dir/libsongbird_ffi.a" "$out/lib/iphonesimulator/"
+  # The generator expands the crate on this Mac.
+  (eval "$("$root/scripts/fetch-libwebrtc.sh" mac-arm64-release)" && boltffi generate swift -o "$out/swift")
+  mv "$out/swift/boltffi.h" "$out/include/"
+  printf 'module SongbirdCoreFFI {\n    header "boltffi.h"\n    export *\n}\n' > "$out/include/module.modulemap"
+  ;;
+android)
+  : "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
+  export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}
+  # The NDK's clang for API 26, named for the C and C++ crates (cc-rs; D-0175).
+  ndk_bin=$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin | head -1)
+  export CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android26-clang"
+  export CXX_aarch64_linux_android="$ndk_bin/aarch64-linux-android26-clang++"
+  export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
+  cd "$ffi" # its .cargo/config.toml: target/ffi
+  cargo fetch --locked # aws-lc-sys's source, for libcrypto
+  eval "$(AWS_LC_LOCK="$ffi/Cargo.lock" "$root/scripts/build-aws-lc-libcrypto.sh" aarch64-linux-android)"
+  # The phone's libwebrtc for the phone; a build for this machine (BoltFFI's) links its own.
+  eval "$("$root/scripts/fetch-libwebrtc.sh" "$(uname -m | sed 's/arm64/mac-arm64/; s/x86_64/linux-x64/')-release")"
+  eval "$("$root/scripts/fetch-libwebrtc.sh" android-arm64-release)"
+  # BoltFFI's JNI glue defines JNI_OnLoad, and so does libwebrtc's jni_onload.o: linked whole,
+  # they clash. The core links a copy of the verified archive without that one object (D-0201);
+  # the app hands libwebrtc the JavaVM and its context itself at start, through the core's
+  # WebRtc.init (D-0253).
+  webrtc="$LK_CUSTOM_WEBRTC_aarch64_linux_android"
+  core_webrtc="$root/target/libwebrtc/android-arm64-release-core"
+  if [ ! -f "$core_webrtc/lib/libwebrtc.a" ] || [ "$webrtc/lib/libwebrtc.a" -nt "$core_webrtc/lib/libwebrtc.a" ]; then
+    rm -rf "$core_webrtc" && mkdir -p "$core_webrtc/lib"
+    for entry in "$webrtc"/* "$webrtc"/lib/*; do
+      case "$entry" in "$webrtc/lib" | "$webrtc/lib/libwebrtc.a") ;; *) ln -s "$entry" "$core_webrtc/${entry#"$webrtc"/}" ;; esac
+    done
+    cp "$webrtc/lib/libwebrtc.a" "$core_webrtc/lib/libwebrtc.a.part"
+    "$ndk_bin/llvm-ar" d "$core_webrtc/lib/libwebrtc.a.part" jni_onload.o
+    mv "$core_webrtc/lib/libwebrtc.a.part" "$core_webrtc/lib/libwebrtc.a"
+  fi
+  export LK_CUSTOM_WEBRTC_aarch64_linux_android="$core_webrtc" LK_CUSTOM_WEBRTC="$core_webrtc"
+  dev_args=()
+  [ ${#features[@]} -eq 0 ] || dev_args=(--cargo-arg --features --cargo-arg dev-tls)
+  boltffi pack android --release --deny-skipped ${dev_args[@]+"${dev_args[@]}"}
+  # libwebrtc's own Java half (renamed livekit.org.webrtc), from the same verified build: the
+  # native half in the core calls into it for audio, cameras and screen capture (D-0253).
+  mkdir -p "$root/target/boltffi/android/libs" && cp "$webrtc/libwebrtc.jar" "$root/target/boltffi/android/libs/"
+  ;;
+*)
+  echo "usage: scripts/build-core.sh ios [release|dev] | android" >&2
+  exit 2
+  ;;
+esac

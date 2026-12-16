@@ -1,7 +1,7 @@
 # MDH M1: the stored data matches the threat model, and usernames are keyed
 
 - Date: 2026-12-16
-- Decision: D-0191, "Less metadata than Signal". M1 was approved by the owner on 2026-12-16
+- Decision: D-0333, "Less metadata than Signal". M1 was approved by the owner on 2026-12-16
   ("approve M1, M2 after parity"), with its changes to `THREAT_MODEL.md` §1.
 - Branch: `metadata-m1`
 - Status: **approved by the owner on 2026-12-16** ("Approve the gate"), with the §1 changes listed
@@ -10,7 +10,7 @@
 ## Why
 
 Nadim Kobeissi's source review of Signal (IACR ePrint 2026/3262, December 2026) found metadata
-that Signal's server keeps beyond its public "two timestamps" claim. D-0191 checked each finding
+that Signal's server keeps beyond its public "two timestamps" claim. D-0333 checked each finding
 against Songbird. M1 fixes what this server shares with Signal, and the places where the code
 had drifted from the threat model.
 
@@ -48,7 +48,7 @@ SurrealDB v4.0.1, the pinned version.
 - **Clients:** Nothing changes for them. Claims and lookups carry the same hash and proof as
   before, and lookup timing doesn't depend on whether the bytes are a valid point.
 
-D-0191 originally promised that "a database or backup copy can no longer test guesses". That
+D-0333 originally promised that "a database or backup copy can no longer test guesses". That
 holds for the username rows but not for the directory, which clients must be able to verify. The
 decision now says so.
 
@@ -64,7 +64,7 @@ RustFS, WebDAV, LiveKit):
   that non-points and the identity are refused; that a zero key is refused; and that `Debug`
   redacts the key.
 - `songbird-accounts` (live):
-  - `times_are_kept_to_the_day_and_push_rows_have_none`: a database in the pre-D-0191 shape is
+  - `times_are_kept_to_the_day_and_push_rows_have_none`: a database in the pre-D-0333 shape is
     opened, its times are floored, its push time is dropped, and reopening changes nothing.
   - `new_rows_keep_only_the_day`.
   - `push_store_rows_lose_their_time`.
@@ -130,3 +130,15 @@ same way on `verify-checklist`, the commit before M1. None of the three touches 
    row (commitments).
 2. Merging needs nothing else. No new secret: `k` comes from the existing `[api.usernames]
    secret`. On the next deploy, the times are floored and the usernames keyed automatically.
+
+## Merged with `main` (2026-12-16)
+
+- **Renumbered D-0191 → D-0333.** `main` had taken D-0191 for BoltFFI (D-0192 to D-0332 landed
+  there since this branch started). The commits before the merge still say D-0191.
+- **Two stores without a §1 row, found by the new check.** `main` added group photos (D-0240:
+  `grp.avatar` and the `gavatar` table) and group access-key hashes (D-0331: `grp.access`)
+  without §1 rows. Both rows are drafted in `THREAT_MODEL.md` §1, marked **waiting for the
+  owner**, and listed in `docs/server-fields.toml`, so CI passes while the owner decides.
+- **`gavatar.at` is written and never read.** It is listed as an exact time. Removing it, as
+  M1 removed the push time, is the owner's call along with its row.
+

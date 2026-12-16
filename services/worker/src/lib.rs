@@ -309,6 +309,14 @@ fn storage_object_name(id: &[u8; 32]) -> String {
     name
 }
 
+/// A group photo's object name (as `api` writes it, `songbird_api::groups::avatar_name`).
+fn group_avatar_name(id: &[u8; 32]) -> String {
+    let mut name = String::with_capacity(66);
+    name.push_str("g/");
+    name.push_str(&ObjectKey(*id).to_hex_unredacted());
+    name
+}
+
 /// An avatar's object name (as `api` writes it, `songbird_api::profiles::avatar_name`).
 fn avatar_name(id: &[u8; 32]) -> String {
     let mut name = String::with_capacity(66);
@@ -875,6 +883,17 @@ impl Worker {
                 }
             }
             Err(e) => tracing::warn!(error = %e, "avatar sweep failed"),
+        }
+        // Replaced group photos (GAP-20, D-0240), the same way.
+        match self.registry.stale_group_avatars(SWEEP_BATCH).await {
+            Ok(ids) => {
+                for id in ids {
+                    if self.s3.delete_object(&group_avatar_name(&id)).await.is_ok() {
+                        let _ = self.registry.delete_group_avatar(&id).await;
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "group photo sweep failed"),
         }
         // Backup vaults turned off (Prompt 10, M2).
         match self

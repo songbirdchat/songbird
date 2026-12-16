@@ -75,7 +75,7 @@ mod v2 {
     pub(crate) struct DataMessage {
         #[prost(message, optional, tag = "10")]
         pub(crate) message: Option<Message>,
-        #[prost(bytes = "vec", tag = "23")]
+        #[prost(bytes = "vec", tag = "39")]
         pub(crate) new_kind: Vec<u8>,
     }
 

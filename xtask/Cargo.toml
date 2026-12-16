@@ -13,7 +13,7 @@ songbird-telemetry.workspace = true
 # The dev-env secrets from the OS's CSPRNG on every platform (Windows has no /dev/urandom); already
 # in the tree (D-0069).
 getrandom.workspace = true
-# Reads docs/server-fields.toml for the server-fields check (D-0191); both already in the tree.
+# Reads docs/server-fields.toml for the server-fields check (D-0333); both already in the tree.
 serde.workspace = true
 toml.workspace = true
 

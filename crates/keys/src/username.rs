@@ -40,7 +40,7 @@
 //! Lookups are therefore signed, rate-limited and exact-match only, and the optional username key
 //! answers "not found" to strangers without it (D-0049).
 //!
-//! # What the server stores (D-0191)
+//! # What the server stores (D-0333)
 //!
 //! Not the hash itself but `k·hash` ([`StoreKey`]), under a scalar `k` derived from a secret
 //! that is never in the database or its backups. A copy of the database alone can no longer test
@@ -174,10 +174,12 @@ pub enum UsernameError {
     /// `..`, or a final `.`.
     #[error("periods")]
     Periods,
-    /// A [`StoreKey`] that reduced to zero.
-    #[error("store key")]
-    Key,
 }
+
+/// A [`StoreKey`] that reduced to zero: the secret it came from cannot key usernames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the username store key reduced to zero")]
+pub struct StoreKeyError;
 
 /// A username.
 #[derive(Clone, PartialEq, Eq)]
@@ -262,7 +264,7 @@ impl Username {
     }
 }
 
-/// The server's key for the username hashes it stores (D-0191): it stores `k·hash`, never `hash`.
+/// The server's key for the username hashes it stores (D-0333): it stores `k·hash`, never `hash`.
 ///
 /// Multiplying by a secret scalar keeps the stored values unique (it is a bijection of the
 /// group) and unlinkable to a guessed username without `k`. The scalar is wiped when dropped.
@@ -272,11 +274,11 @@ impl StoreKey {
     /// The key from 64 uniformly random bytes (an HKDF output), reduced mod `l`.
     ///
     /// # Errors
-    /// [`UsernameError::Key`] if the result is zero (probability 2⁻²⁵²).
-    pub fn from_wide(bytes: &[u8; 64]) -> Result<Self, UsernameError> {
+    /// [`StoreKeyError`] if the result is zero (probability 2⁻²⁵²).
+    pub fn from_wide(bytes: &[u8; 64]) -> Result<Self, StoreKeyError> {
         let k = Scalar::from_bytes_mod_order_wide(bytes);
         if k == Scalar::ZERO {
-            return Err(UsernameError::Key);
+            return Err(StoreKeyError);
         }
         Ok(Self(k))
     }
@@ -387,10 +389,7 @@ mod tests {
         // A key that reduces to zero is refused: l itself, widened.
         let mut wide = [0u8; 64];
         wide[..32].copy_from_slice(&L);
-        assert!(matches!(
-            StoreKey::from_wide(&wide),
-            Err(UsernameError::Key)
-        ));
+        assert!(matches!(StoreKey::from_wide(&wide), Err(StoreKeyError)));
         assert_eq!(format!("{k:?}"), "StoreKey(..)");
     }
 

@@ -1,0 +1,115 @@
+# The M5 desktop app (commit 84c776a source, built in songbird-gnome) read and pressed over AT-SPI, as Orca does.
+# Ubuntu 26.04.1 LTS, Linux 7.0.0-44-generic aarch64, GNOME on Wayland, AT-SPI 2.60.4. 2026-12-07
+# The app is linked to a test peer playing the phone; Mara is a second test peer on the Mac. The screen is locked, so nothing is typed: reading and pressing only.
+== Calls tab after a voice call from Mara, answered and ended through AT-SPI
+== tree (23 elements)
+application name='songbird'
+  frame name='Songbird'
+    panel name='Calls'
+      heading name='Calls'
+      button name='New call' focusable actions=click
+      button name='More' focusable actions=click
+      page tab list
+        page tab name='All' focusable selected actions=click
+        page tab name='Missed' focusable actions=click
+      button name='Create call link, Anyone with the link can join' focusable actions=click
+      heading name='Recent'
+      list box name='Recent'
+        list item name='Mara Ionescu, Incoming voice call, 17:25, 15 sec' focusable actions=click
+        button name='Voice call Mara Ionescu' focusable actions=click
+      label name='Your call history is end-to-end encrypted and synced across your devices.'
+      page tab list name='Destinations'
+        page tab name='Chats' focusable actions=click
+        page tab name='Calls' focusable focused selected actions=click
+        page tab name='Spaces' focusable actions=click
+        page tab name='You' focusable actions=click
+    panel name='Conversation'
+      label name='Calls'
+      label name='Choose a call to see its details, or start one.'
+pressed list item 'Mara Ionescu, Hello from mara.lx 👋, 17:16': True
+== the conversation
+== tree (35 elements)
+application name='songbird'
+  frame name='Songbird'
+    panel name='Chats'
+      heading name='Chats'
+      button name='New chat' focusable actions=click
+      button name='More options' focusable actions=click
+      entry name='Search chats and messages' focusable
+      button name='Unread' focusable actions=click
+      page tab list name='Chat lists'
+        page tab name='All' focusable selected actions=click
+        page tab name='Family' focusable actions=click
+        page tab name='Work' focusable actions=click
+        page tab name='Friends' focusable actions=click
+      button name='Manage chat lists' focusable actions=click
+      list box name='Chats'
+        list item name='Mara Ionescu, Hello from mara.lx 👋, 17:16' focusable focused selected actions=click
+      page tab list name='Destinations'
+        page tab name='Chats' focusable selected actions=click
+        page tab name='Calls' focusable actions=click
+        page tab name='Spaces' focusable actions=click
+        page tab name='You' focusable actions=click
+    panel name='Conversation'
+      button name='Mara Ionescu, info' focusable actions=click
+        heading name='Mara Ionescu'
+      button name='Voice call' focusable actions=click
+      button name='Video call' focusable actions=click
+      button name='Chat info' focusable actions=click
+      list name='Messages'
+        label
+        list item name='Mara Ionescu, 17:16: Hello from Mara on the Mac'
+        list item name='You, 17:16: Hello from ana.lx 👋, delivered'
+        list item name='Mara Ionescu, 17:16: Hello from mara.lx 👋'
+      button name='Attach' focusable actions=click
+      entry name='Message' focusable
+      button name='Send'
+== You
+== tree (43 elements)
+application name='songbird'
+  frame name='Songbird'
+    panel name='You'
+      heading name='You'
+      button name='My QR code' focusable actions=click
+      entry name='Search settings' focusable
+      button name='Your profile, Ana Pop' focusable actions=click
+      panel name='Presence'
+        radio button name='Online' focusable checked actions=click
+        radio button name='Away' focusable actions=click
+        radio button name='Busy' focusable actions=click
+        radio button name='Invisible' focusable actions=click
+      button name='Set a status' focusable actions=click
+      button name='What Songbird can see, Exactly what our servers know, and what they never see.' focusable actions=click
+      button name='Account' focusable actions=click
+      button name='Privacy' focusable actions=click
+      button name='Chats' focusable actions=click
+      button name='Backups' focusable actions=click
+      button name='Appearance' focusable actions=click
+      button name='Notifications' focusable actions=click
+      button name='Storage and data' focusable actions=click
+      button name='Contacts' focusable actions=click
+      button name='Linked devices' focusable actions=click
+      button name='Broadcast lists' focusable actions=click
+      button name='Starred messages' focusable actions=click
+      button name='Parental controls' focusable actions=click
+      button name='WhatsApp chats' focusable actions=click
+      button name='Subscription, Free' focusable actions=click
+      button name='Help and feedback' focusable actions=click
+      button name='Invite a friend' focusable actions=click
+      button name='Server connection' focusable actions=click
+      button name='Desktop' focusable actions=click
+      button name='Keyboard shortcuts' focusable actions=click
+      button name='About' focusable actions=click
+      label name='Songbird 0.1.0 · Made in the EU'
+      page tab list name='Destinations'
+        page tab name='Chats' focusable actions=click
+        page tab name='Calls' focusable actions=click
+        page tab name='Spaces' focusable actions=click
+        page tab name='You' focusable focused selected actions=click
+    panel name='Conversation'
+      label name='Settings'
+      label name='Choose a setting.'
+
+# 2026-12-07 17:40, the merged source (2d826df) rebuilt in the VM: `cargo build --features dev-tls --bin songbird`
+# finished with no warnings and the app starts in GNOME. It was not driven again: the screen is locked and its
+# display was in power saving, so the compositor sent the window no frames and its tree stayed as it was at start.

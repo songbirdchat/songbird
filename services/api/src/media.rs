@@ -187,6 +187,8 @@ pub struct Media {
     record_key: hmac::Key,
     url_key: hmac::Key,
     gifs: Option<crate::gifs::Gifs>,
+    maps: crate::maps::Archive,
+    places: Option<crate::places::Places>,
 }
 
 impl std::fmt::Debug for Media {
@@ -218,7 +220,28 @@ impl Media {
             ),
             url_key: hmac::Key::new(hmac::HMAC_SHA256, &derive(secret, b"songbird.v1/media-url")),
             gifs: None,
+            maps: crate::maps::Archive::default(),
+            places: None,
         }
+    }
+
+    /// The map archive's reader (D-0318).
+    #[must_use]
+    pub fn maps(&self) -> &crate::maps::Archive {
+        &self.maps
+    }
+
+    /// With place search (D-0318).
+    #[must_use]
+    pub fn with_places(mut self, places: crate::places::Places) -> Self {
+        self.places = Some(places);
+        self
+    }
+
+    /// Place search, if configured.
+    #[must_use]
+    pub fn places(&self) -> Option<&crate::places::Places> {
+        self.places.as_ref()
     }
 
     /// With the GIF proxy.
@@ -289,6 +312,11 @@ impl Media {
         // Map tiles (`t`, D-0142) share it: a map view asks for a few dozen tiles at once.
         let (per_hour, burst) = if kind == "v" || kind == "t" {
             (d.serve_per_hour, d.serve_burst)
+        } else if kind == "g"
+            && let Some(p) = &self.places
+        {
+            // Place searches (D-0318) have a budget of their own.
+            (p.settings().searches_per_hour, p.settings().search_burst)
         } else {
             (d.per_hour, d.burst)
         };

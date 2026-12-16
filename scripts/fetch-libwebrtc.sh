@@ -24,7 +24,11 @@ if [ "$got" != "$want" ]; then
   exit 1
 fi
 out="$dir/$triple"
-if [ ! -d "$out" ]; then
+# The library itself, not the directory, says the unpack is whole: CI's target/ cache can give
+# the directory back without the archive in it (D-0320).
+case "$triple" in win-*) lib="$out/lib/webrtc.lib" ;; *) lib="$out/lib/libwebrtc.a" ;; esac
+if [ ! -f "$lib" ]; then
+  rm -rf "$out"
   tmp="$dir/.extract-$triple"
   rm -rf "$tmp"
   mkdir -p "$tmp"
@@ -40,7 +44,9 @@ case "$triple" in
   ios-simulator-arm64-*) rust=aarch64_apple_ios_sim ;;
   android-arm64-*) rust=aarch64_linux_android ;;
   linux-x64-*) rust=x86_64_unknown_linux_gnu ;;
+  linux-arm64-*) rust=aarch64_unknown_linux_gnu ;;
   win-x64-*) rust=x86_64_pc_windows_msvc ;;
+  win-arm64-*) rust=aarch64_pc_windows_msvc ;;
   *) rust= ;;
 esac
 # Per target first (apps/vendor/webrtc-sys-build, D-0175): a build of several targets (a phone

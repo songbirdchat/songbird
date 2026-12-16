@@ -1,38 +1,55 @@
-# Map tiles (D-0142)
+# Maps and place search (D-0142, D-0318)
 
-Songbird serves OpenStreetMap vector tiles from its own storage (`GET /v1/maps/v1/<z>/<x>/<y>`),
-so no map company learns where users look. Until the tiles are loaded, maps in the app show only
-the background and the attribution.
+Songbird serves OpenStreetMap vector tiles (`GET /v1/maps/v1/<z>/<x>/<y>`) from one PMTiles
+archive in its own storage, and place search (`GET /v1/places/search`) from its own Photon, so
+no map company learns where users look or what they look for. Until the tiles are loaded, maps
+in the app show only the background and the attribution; until Photon runs, search says it isn't
+available (nearby places and naming a point still work, from the tiles).
 
-## Build and load (once, then about yearly)
+## Tiles: build and load (once, then about yearly)
 
-1. Build the tiles with [Planetiler](https://github.com/onthegomap/planetiler) (Java 21, about
-   64 GB of RAM for Europe; a few hours):
-
-   ```bash
-   java -Xmx60g -jar planetiler.jar --download --area=europe --output=europe.mbtiles --maxzoom=14
-   ```
-
-   The output uses the OpenMapTiles schema, which `songbird_app_core::maps` styles.
-2. Load it into the media bucket the api serves from (the same RustFS credentials as `api`):
+1. Build the archive with [Planetiler](https://github.com/onthegomap/planetiler) 0.11.2. Europe
+   fits a 15 GB, 8-core machine with ~200 GB free (about half a day); the planet wants 64 GB of
+   RAM and ~500 GB free:
 
    ```bash
-   SONGBIRD_S3_ACCESS_KEY=… SONGBIRD_S3_SECRET_KEY=… \
-     cargo run --release -p songbird-maps-import -- \
-     --mbtiles europe.mbtiles --s3 <rustfs host:port> --bucket <api media bucket>
+   docker run --rm -v /opt/songbird/maps-build:/data ghcr.io/onthegomap/planetiler:0.11.2 \
+     --area=europe --download --output=/data/europe.pmtiles --maxzoom=14 \
+     --storage=mmap --nodemap-type=sparsearray -Xmx5g
    ```
 
-   Europe at z0–14 is roughly 30 to 60 million tiles and 40 to 70 GB.
+   `--nodemap-type=sparsearray`: the default `array` node map writes a ~100 GB file for Europe.
+   On the test server, `/opt/songbird/maps-build/build.sh` does this with an md5-checked
+   Geofabrik download; it logs to `build.log` and ends with `BUILD-DONE`.
+2. Load it into the api's media bucket (the stack's RustFS credentials):
+
+   ```bash
+   deploy/dev-vps/deploy.sh maps /opt/songbird/maps-build/europe.pmtiles
+   ```
+
+   Elsewhere: `songbird-maps-import --pmtiles <file> --s3 <host:port> --bucket <api media
+   bucket>` with `SONGBIRD_S3_ACCESS_KEY`/`SONGBIRD_S3_SECRET_KEY`. It checks the header (v3,
+   vector tiles, z ≤ 14) and uploads `maps/v2/tiles.pmtiles` in 256 MiB parts. The api picks the
+   new archive up within 10 minutes; no restart.
 3. Check: `curl -s -o /dev/null -w '%{http_code}' https://api.<domain>/v1/maps/v1/0/0/0` answers
-   `200`.
+   `200`. Then delete the build's PBF and temporary files.
+
+## Search: Photon
+
+`deploy/dev-vps/deploy.sh photon` streams GraphHopper's Europe index (~32 GB compressed; the md5 is
+checked while it streams) to `/opt/songbird/photon` and starts the `photon`
+service (profile `places`, private network only, 6 GB memory limit). The api reaches it at
+`[api.media.places] base_url` (`http://photon:2322`). To update, run the command again: it
+unpacks beside the old index and swaps.
 
 ## Licence
 
 The data is © OpenStreetMap contributors under the ODbL. The app shows the attribution on every
-map. Keep it if the style changes.
+map and under search results. Keep it if the style changes.
 
 ## Privacy
 
-Tile requests are unsigned and name no account. The server sees which areas an IP address asks
-for (D-0142, threat-model row proposed). Keep the api's access logs off for `/v1/maps/` (as for
-every Songbird route, invariant 6).
+Tile and search requests are unsigned and name no account. The server sees which areas an IP
+address looks at and what it searches for, the search's bias point rounded to ~10 km (D-0318,
+threat-model rows proposed). Neither api nor Photon logs queries; keep access logs off for
+`/v1/maps/` and `/v1/places/` (invariant 6).

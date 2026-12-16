@@ -1139,7 +1139,7 @@ async fn resumable_grants_record_one_upload_and_slide_to_a_deadline() {
     assert!(!r.spend_part(&late, 3).await.unwrap(), "expired");
 }
 
-// ----- D-0191: times to the day, no push time, keyed usernames -----
+// ----- D-0333: times to the day, no push time, keyed usernames -----
 
 fn bytes_var(name: &str, b: &[u8]) -> (String, songbird_surreal::Value) {
     (
@@ -1148,8 +1148,8 @@ fn bytes_var(name: &str, b: &[u8]) -> (String, songbird_surreal::Value) {
     )
 }
 
-/// The registry's database as it was before D-0191: exact times, a push registration's time.
-/// Opening the registry over it floors the times once and drops the push time (D-0191).
+/// The registry's database as it was before D-0333: exact times, a push registration's time.
+/// Opening the registry over it floors the times once and drops the push time (D-0333).
 #[tokio::test]
 async fn times_are_kept_to_the_day_and_push_rows_have_none() {
     let Some(cfg) = db_config("accounts") else {
@@ -1233,7 +1233,7 @@ async fn times_are_kept_to_the_day_and_push_rows_have_none() {
 }
 
 /// New rows: whatever a query sends, a day is what is kept (floored, and recent), and a push
-/// time can no longer be written at all (D-0191).
+/// time can no longer be written at all (D-0333).
 #[tokio::test]
 async fn new_rows_keep_only_the_day() {
     let Some(r) = registry().await else { return };
@@ -1279,7 +1279,7 @@ async fn new_rows_keep_only_the_day() {
     );
 }
 
-/// The push store's database before D-0191: rows with a time lose it when the store opens.
+/// The push store's database before D-0333: rows with a time lose it when the store opens.
 #[tokio::test]
 async fn push_store_rows_lose_their_time() {
     let Some(cfg) = db_config("push") else { return };
@@ -1315,14 +1315,14 @@ async fn push_store_rows_lose_their_time() {
     );
 }
 
-/// Username rows from before D-0191 (the ID the client's hash) are keyed once: the row moves to
+/// Username rows from before D-0333 (the ID the client's hash) are keyed once: the row moves to
 /// its stored value, the account names it, and the directory gets the commitment.
 #[tokio::test]
 async fn rows_from_before_d0191_are_keyed_once() {
     let Some(r) = registry().await else { return };
     let a = registered(&r).await;
     let (held, owned) = (uname(), uname());
-    // Written as before D-0191: no `kv`, the account naming the hash itself.
+    // Written as before D-0333: no `kv`, the account naming the hash itself.
     r.db()
         .query(
             "CREATE username:[$o] SET account = $a, held_until = NONE RETURN NONE;

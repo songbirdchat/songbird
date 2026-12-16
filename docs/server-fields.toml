@@ -1,4 +1,4 @@
-# Every field the server's databases define, table by table (D-0191).
+# Every field the server's databases define, table by table (D-0333).
 #
 # `cargo xtask ci` (the `server-fields` step) reads every `DEFINE FIELD` in the schemas below and
 # fails when the code and this file disagree:
@@ -146,14 +146,24 @@ rows = ["**Family mailboxes**"]
 fields = ["fam", "auth", "sealed"]
 
 [[table]]
+name = "gavatar"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per MLS group: the current photo's random ID"]
+fields = ["grp", "at", "replaced_at"]
+# `at` is written and never read (D-0333 M1 report: a candidate for removal).
+exact = ["at", "replaced_at"]
+
+[[table]]
 name = "grp"
 schema = "crates/accounts/src/lib.rs"
 rows = [
     "Per MLS group (`grp`)",
     "Per MLS group, in its context (part of the group state above)",
     "Per MLS group: the encrypted metadata",
+    "Per MLS group: the current photo's random ID",
+    "Per MLS group: the SHA-256 of the group access key",
 ]
-fields = ["epoch", "state", "roster", "last", "rev", "meta", "meta_v", "devs"]
+fields = ["epoch", "state", "roster", "last", "rev", "meta", "meta_v", "devs", "avatar", "access"]
 
 [[table]]
 name = "grp_fanout"
