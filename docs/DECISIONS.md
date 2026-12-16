@@ -20,9 +20,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Open owner decisions
 
-- Less metadata than Signal (D-0191): **waiting for the owner**. Three questions: approve M1's
-  threat-model changes; who runs the M3 relay; whether M2 comes before or after native-app
-  parity.
+- Less metadata than Signal (D-0191): **waiting for the owner**. Two questions: approve M1's
+  threat-model changes; whether M2 comes before or after native-app parity. The IP-hiding
+  relay was dropped by the owner on 2026-12-16.
 - Prompt 11 gate (`P11-gate.md`, D-0127 to D-0134): **approved by the owner on 2026-11-19**
   ("Approve all"), with the threat-model rows (§1, §3.27, §3.28, §4, §6). PR #70 waits for the
   owner to merge. Still the owner's: App Store Connect, Google Play and Mollie test accounts
@@ -255,9 +255,25 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     7 and 8.
   - Match Signal (sealed sender on, nothing else): we'd still have the bug the audit found, the
     shared connection.
-  - Go past Signal: unlinkable sealed traffic on its own connection, behind a relay that hides
-    the IP address, with group rosters of pseudonyms. Chosen, in milestones, so the cheap fixes
-    land first.
+  - Go past Signal: unlinkable sealed traffic on its own connection, with group rosters of
+    pseudonyms. Chosen, in milestones, so the cheap fixes land first.
+  - Also hide IP addresses from Songbird with an Oblivious HTTP relay (RFC 9458) run by an
+    independent EU operator. **Dropped by the owner on 2026-12-16** ("Drop M3"), for these
+    reasons:
+    - OHTTP carries single requests and answers, not the signed WebSocket that receives
+      messages, so the server would still see each account's IP on that connection. It would
+      hide the IP only on the sealed connection, not "from Songbird".
+    - IPs are already held in memory only and never logged, so the gain is limited to a
+      compromised server or an order to start logging a user (Proton, 2021).
+    - Registration, proof-of-work, username lookup and sealed-send limits count per IP range.
+      Behind a relay every user shares the relay's addresses, so each would need redesigning.
+    - An outside operator in every request: cost, latency, and a degraded mode to run.
+    - Users who want to hide their IP already use a VPN or Tor. If they ask for more, a "connect
+      through a proxy" setting (as Signal has) is the smaller answer.
+    - Songbird never takes a user's country from the IP address: the age of consent is chosen
+      on the child's device (§5), and payment country comes from Apple, Google or Mollie.
+      Should a country ever be needed, it comes from the device's region or the store's, not the
+      IP.
 - Decision:
   1. **M1: make the stored data match the threat model** (server only, small):
      - drop `push_token.at` (writes and schema) in both databases; the deletion check keeps
@@ -291,34 +307,25 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
        8), so their times don't line up;
      - Prompt 12's check of sealed sender, then `[api.profiles] sealed_sender = true` in every
        environment.
-  4. **M3: hide the IP address from Songbird.** The anonymous transport goes through an
-     Oblivious HTTP relay (RFC 9458) run by an independent operator in the EU. Songbird's
-     gateway sees requests but not addresses, and the relay sees addresses but not requests.
-     Signal still sees IP addresses, so this goes further than Signal.
-  5. **M4: group rosters of pseudonyms, plan only.** Each device gets a different pseudonym
+  4. **M3: group rosters of pseudonyms, plan only.** Each device gets a different pseudonym
      and mailbox capability per group. MLS leaf credentials carry the pseudonym, not the device
      ID, and fan-out goes through capabilities, so the registry no longer links groups to
      devices. The plan weighs this against Signal-style anonymous credentials and against
      what the server must still check (commit authorization, roles, D-0065 to D-0067). Built
      only once the owner approves the plan.
-  6. **M5: publish what can be handed over.** The site gets a page generated from `THREAT_MODEL.md`
+  5. **M4: publish what can be handed over.** The site gets a page generated from `THREAT_MODEL.md`
      §1 (and `server-fields.toml`): every field, why it is kept, and for how long. We then
      invite an outside source review against that page.
 - Questions for the owner:
   1. Approve M1's changes to §1 (push rows unchanged; times to the day; the keyed username
      hash)?
-  2. The relay operator for M3 (it must be in the EU and independent of Songbird), or should
-     Songbird run a relay itself at another host until we find one? (That weakens the
-     separation, and the page would say so.)
-  3. Should M2 come before the native apps reach parity (D-0190, M6), or after?
+  2. Should M2 come before the native apps reach parity (D-0190, M6), or after?
 - Consequences:
   - Each milestone has its own report and gate, as usual (`docs/reports/MDH-<gate>.md`).
   - M2 adds a second connection per device. Its battery and data cost is measured before the
     gate.
-  - M3 adds an outside party to the request path. If it's down, the anonymous transport falls
-    back to a direct connection only when the user's setting allows it (off by default), and
-    that fallback is a degraded mode with a runbook (invariant 8).
-  - M4 may change the group protocol (PROTOCOL §5), so it waits for its own plan.
+  - The server keeps seeing source IPs, in memory only, as §1 says; the per-IP-range limits stay.
+  - M3 may change the group protocol (PROTOCOL §5), so it waits for its own plan.
 
 ## D-0190 — Leaving NSH: native phone apps and a GPUI desktop on one Rust core
 
