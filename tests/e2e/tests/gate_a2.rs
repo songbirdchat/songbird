@@ -1356,7 +1356,8 @@ async fn a_group_message_whose_answer_was_lost_is_not_doubled() {
         alice.core.store.message(&me, &id).unwrap().unwrap().status,
         Status::Sent
     );
-    assert!(quiet(&mut bob).await, "no second copy");
+    // (Bob's own delivered receipt still comes back to him, as any sealed group send does.)
+    assert!(no_message(&mut bob).await, "no second copy");
 }
 
 /// A message deleted while it waits is never sent: not a photo still to upload, not a group
@@ -2001,9 +2002,10 @@ async fn group_members_write_sealed_and_a_wrong_key_hash_heals() {
     alice.core.net().poison_access.store(true, SeqCst);
     alice.core.create_link(&gid, false).await.unwrap();
     assert!(!alice.core.net().poison_access.load(SeqCst), "it went");
-    // Bob drops his own copy of "Sealed back", then takes the commit (no event of its own).
+    // Bob drops his own copy of "Sealed back", reads Alice's receipt for it (D-0341), then takes
+    // the commit (no event of its own).
     assert_eq!(pump(&mut bob).await, Received::Nothing);
-    let _ = pump(&mut bob).await;
+    while matches!(pump(&mut bob).await, Received::Status { .. }) {}
     let id = bob
         .core
         .send_group_text(&gid, "Refused sealed")
@@ -2025,7 +2027,12 @@ async fn group_members_write_sealed_and_a_wrong_key_hash_heals() {
             break;
         }
     }
-    assert_eq!(server(), s0 + 1 + u64::try_from(b0).unwrap() + 1);
+    // Every sealed send reached the server: the messages, and the members' receipts (D-0341).
+    let sealed = |p: &Person| u64::try_from(p.core.net().sealed_groups.load(SeqCst)).unwrap();
+    assert_eq!(
+        server(),
+        s0 + sealed(&alice) - u64::try_from(a0).unwrap() + sealed(&bob)
+    );
 }
 
 /// D-0332 end to end: typing goes sealed, 1:1 under the contact's access key and in a group
