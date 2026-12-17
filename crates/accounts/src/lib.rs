@@ -416,7 +416,7 @@ DEFINE INDEX IF NOT EXISTS tnull_until ON tnull FIELDS until;
 DEFINE TABLE IF NOT EXISTS entfloor SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS level ON entfloor TYPE int;
 DEFINE FIELD IF NOT EXISTS last ON entfloor TYPE int;
-DEFINE FIELD IF NOT EXISTS at ON entfloor TYPE datetime;
+DEFINE FIELD OVERWRITE at ON entfloor TYPE datetime VALUE time::floor($value, 1d);
 DEFINE TABLE IF NOT EXISTS entver SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS version ON entver TYPE int;
 UPSERT entver:v SET version = version ?? 1 RETURN NONE;
