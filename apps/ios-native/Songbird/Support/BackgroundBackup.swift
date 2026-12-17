@@ -1,6 +1,7 @@
 import BackgroundTasks
 import SongbirdCore
 import Network
+import UIKit
 
 /// Backups with Songbird closed: a processing task iOS runs while the phone charges with a
 /// network. It backs up only when one is due and the network is Wi-Fi or wired, never cellular
@@ -45,10 +46,39 @@ enum BackgroundBackup {
         let work = Task { finish(await backUpIfDue()) }
         task.expirationHandler = {
             MainActor.assumeIsolated {
+                // The core's run goes on without the Swift task: stop it too, or it freezes
+                // with the app and keeps "Backing up…" (and refuses Back up now) on return.
+                AppModel.shared.core?.stopBackup()
                 work.cancel()
                 finish(false)
             }
         }
+    }
+
+    /// A backup started on screen (Back up now, the first one after setting up): when the
+    /// person leaves the app mid-way it asks iOS for the time to finish, and stops the core's
+    /// run cleanly if that time runs out, rather than freezing it with the app.
+    static func backUpNow() async throws {
+        guard let core = AppModel.shared.core else { return }
+        if granted == .invalid {
+            granted = UIApplication.shared.beginBackgroundTask(withName: "Back up") {
+                MainActor.assumeIsolated {
+                    core.stopBackup()
+                    endGrant()
+                }
+            }
+        }
+        defer { endGrant() }
+        _ = try await core.backUpNow()
+    }
+
+    /// The time iOS gave an on-screen backup to finish away from the screen.
+    private static var granted: UIBackgroundTaskIdentifier = .invalid
+
+    private static func endGrant() {
+        guard granted != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(granted)
+        granted = .invalid
     }
 
     /// `true` when there was nothing to do or the backup went through.

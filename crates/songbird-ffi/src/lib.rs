@@ -862,6 +862,7 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
                 | Received::GroupUpdated { group, .. }
                 | Received::GroupRulesBroken { group } => chat(group),
                 Received::TimerChanged { chat: c, .. }
+                | Received::SceneChanged { chat: c, .. }
                 | Received::LiveLocation { chat: c, .. }
                 | Received::Pinned { chat: c, .. }
                 | Received::RsvpChanged { chat: c, .. }

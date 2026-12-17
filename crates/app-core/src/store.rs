@@ -488,6 +488,9 @@ fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
     r.map_err(|_| Error::Storage)
 }
 
+/// An account and the profile key it shared.
+pub type ProfileKeyOf = ([u8; 16], Zeroizing<[u8; 32]>);
+
 fn arr16(v: &[u8]) -> Result<[u8; 16]> {
     v.try_into().map_err(|_| Error::Storage)
 }
@@ -2029,6 +2032,39 @@ impl Store {
             params![&account[..], &key[..]],
         ))
         .map(|_| ())
+    }
+
+    /// Every account whose profile key this device holds, with the key (a backup carries them,
+    /// so a restored or linked device shows them by name, D-0340).
+    pub fn profile_keys(&self) -> Result<Vec<ProfileKeyOf>> {
+        let mut st = db(self
+            .db
+            .prepare("SELECT account, profile_key FROM accounts WHERE profile_key IS NOT NULL"))?;
+        let rows = db(st.query_map([], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+        }))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (account, key) = db(row)?;
+            let key = Zeroizing::new(key);
+            if let Ok(key) = <[u8; 32]>::try_from(key.as_slice()) {
+                out.push((arr16(&account)?, Zeroizing::new(key)));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Keeps a profile key that came from a backup or the phone's history, unless this device
+    /// already holds one for `account` (learnt from them directly, so as new or newer).
+    /// Answers whether it was kept.
+    pub fn adopt_profile_key(&self, account: &[u8; 16], key: &[u8; 32]) -> Result<bool> {
+        let n = db(self.db.execute(
+            "INSERT INTO accounts (account, identity_key, profile_key) VALUES (?1, x'', ?2)
+             ON CONFLICT (account) DO UPDATE SET profile_key = excluded.profile_key
+             WHERE accounts.profile_key IS NULL",
+            params![&account[..], &key[..]],
+        ))?;
+        Ok(n > 0)
     }
 
     /// A contact's profile key.

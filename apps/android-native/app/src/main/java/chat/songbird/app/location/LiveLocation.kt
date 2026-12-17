@@ -62,7 +62,11 @@ object LiveLocation {
     /** The shares as the service last read them. */
     internal fun adopt(shares: List<LiveShare>) {
         here = shares
-        if (shares.isEmpty()) LiveLocationService.stop()
+        if (shares.isEmpty()) {
+            LiveLocationService.stop()
+            // The last share here ended away from the screen: the connection closes (D-0340).
+            if (!AppModel.inFront) chat.songbird.app.core.Away.later(10_000)
+        }
     }
 
     /**

@@ -261,7 +261,7 @@ struct BackupsPage: View {
     private func backUpNow() {
         Task {
             do {
-                _ = try await model.core?.backUpNow()
+                try await BackgroundBackup.backUpNow()
             } catch {
                 // The status card shows the problem the core recorded.
                 if model.backup?.problem == nil { toast(explain(error)) }
