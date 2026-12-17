@@ -14,6 +14,8 @@
 //!   the wheel there (a positive number goes down the page);
 //! - `focus <name>`: gives that control the keyboard, as a screen reader would;
 //! - `files <path>…`: sends those files to the open chat, as a drop on the window does;
+//! - `scene <path>`: reads a picture or video as "Choose a picture…" does and opens the
+//!   framer for the open chat;
 //! - `key <keystroke>`: a key as GPUI writes it (`cmd-k`, `enter`, `escape`, `shift-tab`);
 //! - `type <text>`: types the text into whatever has the focus;
 //! - `tab <chats|calls|spaces|you>`, `chat <title>`: goes there;
@@ -300,6 +302,17 @@ fn run(verb: &str, rest: &str, dir: &Path, window: AnyWindowHandle, cx: &mut App
                     crate::rich::send_files(chat, paths, window, cx)
                 })
                 .map_or_else(|e| e.to_string(), |()| "ok".to_owned())
+        }
+        "scene" => {
+            let Some(chat) = nav::current_chat(cx) else {
+                return "no chat is open".to_owned();
+            };
+            let path = PathBuf::from(rest.trim());
+            window
+                .update(cx, |_, window, cx| {
+                    crate::info::scene::choose_file(chat, &path, window, cx)
+                })
+                .unwrap_or_else(|e| e.to_string())
         }
         "a11y" => {
             let json = window.update(cx, |_, window, _| {
