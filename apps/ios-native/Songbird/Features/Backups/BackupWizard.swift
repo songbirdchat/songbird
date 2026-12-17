@@ -71,16 +71,24 @@ enum BackupFolder {
 
 /// The backup wizard (BK-1): where, the key check, how often, then on. Onboarding starts it at
 /// "where" (it just asked why and showed the key).
+extension BackupSettings {
+    /// What a new account starts with: daily, to Songbird's servers, photos included. Also where a
+    /// restore looks on a device with no account yet (no settings of its own to read).
+    static var fresh: BackupSettings {
+        BackupSettings(
+            on: true, place: .server, includeMedia: true, every: .day, folder: "",
+            nextcloud: NextcloudLogin(url: "", user: "", password: ""),
+            s3: S3Login(endpoint: "", bucket: "", region: "", accessKey: "", secretKey: ""),
+            second: nil
+        )
+    }
+}
+
 struct BackupSetupStep: View {
     var fromOnboarding = true
     let onDone: () -> Void
     @State private var page: Page
-    @State private var settings = BackupSettings(
-        on: true, place: .server, includeMedia: true, every: .day, folder: "",
-        nextcloud: NextcloudLogin(url: "", user: "", password: ""),
-        s3: S3Login(endpoint: "", bucket: "", region: "", accessKey: "", secretKey: ""),
-        second: nil
-    )
+    @State private var settings = BackupSettings.fresh
     @State private var typed = ""
     @State private var saving = false
     @Environment(\.sb) private var sb
@@ -177,7 +185,7 @@ struct BackupSetupStep: View {
             defer { saving = false }
             guard await AppModel.shared.run({ try await $0.setBackupSettings(settings: chosen) }) else { return }
             page = .done
-            Task { try? await AppModel.shared.core?.backUpNow() }
+            Task { try? await BackgroundBackup.backUpNow() }
         }
     }
 }

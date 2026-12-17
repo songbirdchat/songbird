@@ -212,6 +212,38 @@ impl Conversation {
                 };
                 notice_line(("notice", index), Icon::Timer, words, ink).into_any_element()
             }
+            // A scene set for both people, or taken away (D-0340).
+            ChatNoticeKind::SceneChanged { removed, mine } => {
+                let words = match (mine, removed) {
+                    (true, false) => "You set this chat's scene for you both".to_owned(),
+                    (true, true) => "You took away the scene you set for you both".to_owned(),
+                    (false, false) => format!("{who} set this chat's scene for you both"),
+                    (false, true) => format!("{who} took away the scene they set"),
+                };
+                // Their scene shows until this person goes back to their own.
+                let theirs =
+                    !mine && !removed && self.chat_item(cx).is_some_and(|c| c.state.scene_by_them);
+                if !theirs {
+                    return notice_line(("notice", index), Icon::Image, words, ink)
+                        .into_any_element();
+                }
+                notice_line(("notice", index), Icon::Image, words, ink)
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        crate::design::button(("notice-own-scene", index), "Use my own")
+                            .small()
+                            .ghost()
+                            .on_click(move |_, _, cx| {
+                                attempt(
+                                    cx,
+                                    "Couldn't go back to your scene",
+                                    move |core| async move { core.use_own_scene(chat).await },
+                                );
+                            }),
+                    )
+                    .into_any_element()
+            }
             ChatNoticeKind::NewDevices { count } => {
                 let words = if count > 1 {
                     format!("{who} added {count} devices. Check that it is really them.")

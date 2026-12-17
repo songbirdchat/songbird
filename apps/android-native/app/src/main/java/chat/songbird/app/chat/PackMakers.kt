@@ -126,7 +126,7 @@ internal fun ScenePreview(draft: ByteArray, item: ByteArray, modifier: Modifier 
         modifier.clip(RoundedCornerShape(20.dp)).background(ink.canvas)
             .semantics(mergeDescendants = true) { contentDescription = "Preview: the photo faintly behind a chat's messages" },
     ) {
-        DraftPicture(draft, item, 1600, Modifier.fillMaxSize(), crop = true, alpha = SCENE_OPACITY)
+        DraftPicture(draft, item, 1600, Modifier.fillMaxSize(), crop = true, alpha = sceneAlpha(null))
         Column(Modifier.fillMaxSize().padding(14.dp).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)) {
             SampleBubble("Are we still on for Saturday?", mine = false, fill = ink.inFill, text = ink.inText)
             SampleBubble("Yes! I'll bring the cake", mine = true, fill = ink.outFill, text = ink.outText)

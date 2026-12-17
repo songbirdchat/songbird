@@ -300,7 +300,8 @@ fun PacksPage() {
     val art = remember { PackArt() }
     val scope = rememberCoroutineScope()
     val label = packKinds.firstOrNull { it.first == kind }?.second ?: "Stickers"
-    val ofKind = packs.filter { it.kind == kind }
+    // A photo set as a chat's scene is kept as a pack of its own, but isn't one to list.
+    val ofKind = packs.filter { it.kind == kind && !it.photo }
 
     suspend fun load() { packs = runCatching { AppModel.core?.packs() }.getOrNull() ?: emptyList() }
     LaunchedEffect(Unit) { load() }

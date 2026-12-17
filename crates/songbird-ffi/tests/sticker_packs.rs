@@ -825,7 +825,16 @@ async fn scenes_and_emoticons_are_made_shared_and_used() {
     let preview = ben.core.preview_pack(link).await.unwrap();
     assert_eq!(preview.pack.kind, PackKind::Scene);
     let added = ben.core.add_previewed_pack(preview.pack.id).await.unwrap();
-    ben.core.set_chat_scene(a.id, Some(added.id)).await.unwrap();
+    ben.core
+        .set_chat_scene(
+            a.id,
+            Some(added.id),
+            0,
+            songbird_session::SceneFrame::default(),
+            false,
+        )
+        .await
+        .unwrap();
     let art = ben
         .core
         .pack_item(added.id, added.items[0].object)

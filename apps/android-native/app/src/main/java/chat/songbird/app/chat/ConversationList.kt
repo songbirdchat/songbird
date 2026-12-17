@@ -120,6 +120,7 @@ import chat.songbird.core.MessageEntry
 import chat.songbird.core.PackKind
 import chat.songbird.core.SecurityLine
 import chat.songbird.core.SecurityLineKind
+import chat.songbird.core.SceneFrame
 import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
 import chat.songbird.design.Glyph
@@ -287,6 +288,13 @@ fun MessageList(
         buildRows(state, messages, security, changes, calls, typing)
     }
     val reversed = remember(rows) { rows.asReversed() }
+    // Opened at the end: once laid out with its rows, the list stands on the newest, then older
+    // pages may load (D-0340).
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        list.scrollToItem(0)
+        settled = true
+    }
 
     Box(modifier) {
         LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true) {
@@ -294,7 +302,9 @@ fun MessageList(
                 when (row) {
                     is ListRow.Older -> Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                         Spinner(20.dp, t.mutedFg)
-                        LaunchedEffect(row.before) { state.loadOlder(row.before) }
+                        // Only once the list stood at its end: composed during the first
+                        // layout, it would load a page while the list found its place (D-0340).
+                        LaunchedEffect(row.before, settled) { if (settled) state.loadOlder(row.before) }
                     }
                     ListRow.Start -> EncryptionNote(onSafety, Modifier.padding(top = 24.dp, bottom = 8.dp))
                     is ListRow.Label -> Text(
@@ -671,6 +681,35 @@ fun SecurityNotice(line: SecurityLine, chat: ByteArray, onVerify: (() -> Unit)?)
         is SecurityLineKind.TimerChanged -> Quiet(Icon.Timer, timerWords(kind.secs, if (kind.mine) null else line.who.ifEmpty { AppModel.name(chat) }))
         SecurityLineKind.NudgeSent -> Quiet(Icon.Zap, "You sent a nudge")
         SecurityLineKind.NudgeReceived -> Quiet(Icon.Zap, "${AppModel.name(chat)} sent you a nudge")
+        // A scene set for both people (D-0340): theirs can be swapped for this account's own.
+        is SecurityLineKind.SceneChanged -> {
+            val who = line.who.ifEmpty { AppModel.name(chat) }
+            val text = when {
+                kind.mine && kind.removed -> "You took away the scene you set for you both"
+                kind.mine -> "You set this chat's scene for you both"
+                kind.removed -> "$who took away the scene they set"
+                else -> "$who set this chat's scene for you both"
+            }
+            if (!kind.mine && !kind.removed && AppModel.chat(chat)?.sceneByThem == true) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Glyph(Icon.Image, 13.dp, t.mutedFg)
+                    Text(text, style = sbStyle(SBText.Caption), color = t.mutedFg, textAlign = TextAlign.Center, modifier = Modifier.weight(1f, fill = false))
+                    Text(
+                        "Use my own",
+                        style = sbStyle(SBText.Caption, FontWeight.SemiBold),
+                        color = t.primary,
+                        modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { AppModel.launch { it.useOwnScene(chat) } }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+            } else {
+                Quiet(Icon.Image, text)
+            }
+        }
         // The server kept refusing to take messages here sealed (D-0332): Privacy has the switch.
         SecurityLineKind.SealedRefused -> Row(
             Modifier.fillMaxWidth().clickable(role = Role.Button) { SettingsIndex.push(SettingsPage.Privacy) }
@@ -1002,37 +1041,29 @@ fun ChatSearchSteps(state: ConversationState, modifier: Modifier = Modifier) {
 
 // MARK: - The canvas
 
-/** A chat scene's artwork behind the messages: faint, so text over it stays readable. */
-internal const val SCENE_OPACITY = 0.14f
-
 /**
  * The chat's background (MSG-13): the theme's canvas or the app's; the Settings → Chats
- * wallpaper's wash while the chat keeps the default theme; and the chat's scene, faint artwork
- * from an installed Scene pack, over both.
+ * wallpaper's wash while the chat keeps the default theme; and the chat's scene over both:
+ * picture `sceneObject` of an installed Scene pack (a photo, or a short muted video), framed
+ * and as strong as `frame` says (D-0340).
  */
 @Composable
-fun ChatWallpaper(ink: BubbleInk, modifier: Modifier = Modifier, themed: Boolean = false, scene: ByteArray? = null) {
+fun ChatWallpaper(
+    ink: BubbleInk,
+    modifier: Modifier = Modifier,
+    themed: Boolean = false,
+    scene: ByteArray? = null,
+    sceneObject: UInt = 0u,
+    frame: SceneFrame? = null,
+) {
     val t = sb
     val index = (AppModel.settings?.chatWallpaper ?: 0u).toInt()
-    var art by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(scene?.let { Id.of(it).hex }) { art = sceneArtwork(scene) }
+    var art by remember { mutableStateOf<SceneArt?>(null) }
+    LaunchedEffect(scene?.let { "${Id.of(it).hex}/$sceneObject" }) { art = if (scene == null) null else SceneFiles.art(scene, sceneObject) }
     Box(modifier.background(ink.canvas)) {
         if (index > 0 && !themed) Box(Modifier.fillMaxSize().background(t.avatarHue(index - 1).copy(alpha = Tokens.WALLPAPER_OPACITY)))
         val shown = art
-        if (scene != null && shown != null) {
-            Image(shown.asImageBitmap(), null, Modifier.fillMaxSize().alpha(SCENE_OPACITY), contentScale = ContentScale.Crop)
-        }
+        if (scene != null && shown != null) SceneLayer(shown, frame, Modifier.fillMaxSize())
     }
-}
-
-/** The scene pack's first artwork, or null for no scene (or one no longer installed). */
-private suspend fun sceneArtwork(scene: ByteArray?): Bitmap? {
-    val core = AppModel.core ?: return null
-    scene ?: return null
-    val pack = runCatching { core.packs() }.getOrNull()?.firstOrNull { it.id.contentEquals(scene) && it.kind == PackKind.SCENE } ?: return null
-    // The pack's cover (D-0347), else its first picture.
-    val first = pack.items.firstOrNull { it.`object` == pack.cover } ?: pack.items.firstOrNull() ?: return null
-    val data = runCatching { core.packItem(scene, first.`object`) }.getOrNull() ?: return null
-    return withContext(Dispatchers.Default) { chat.songbird.app.media.MediaCache.decode(data, 1600) }
 }
 

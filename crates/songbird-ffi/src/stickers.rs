@@ -107,6 +107,75 @@ pub struct PackInfo {
     pub cover: u32,
     /// This account made it: it can be deleted from the server.
     pub own: bool,
+    /// A scene pack this account made: pictures can be added to it (D-0340).
+    pub mine: bool,
+    /// A photo set as a chat's scene, not a pack to list.
+    pub photo: bool,
+}
+
+/// How a scene's picture sits behind the messages (D-0340).
+#[data]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SceneFrame {
+    /// The picture's point kept in view, across (0 to 1000: left to right).
+    pub x: u16,
+    /// The same, down (0 to 1000: top to bottom).
+    pub y: u16,
+    /// Zoom past filling the screen, in percent (100 to 500).
+    pub zoom: u16,
+    /// How strongly it shows, in percent (5 to 100); 0 for the app's default. A `u16` though
+    /// it fits a byte: BoltFFI writes a record of plain numbers as its memory, padding
+    /// included, but the bindings read it field by field, so a padded `SceneFrame` inside
+    /// `ChatEntry` shifted every field after it and crashed the iOS app.
+    pub strength: u16,
+}
+
+impl From<core::SceneFrame> for SceneFrame {
+    fn from(f: core::SceneFrame) -> Self {
+        Self {
+            x: f.x,
+            y: f.y,
+            zoom: f.zoom,
+            strength: f.strength.into(),
+        }
+    }
+}
+
+impl From<SceneFrame> for core::SceneFrame {
+    fn from(f: SceneFrame) -> Self {
+        Self {
+            x: f.x,
+            y: f.y,
+            zoom: f.zoom,
+            strength: u8::try_from(f.strength.min(100)).unwrap_or(100),
+        }
+    }
+}
+
+/// A picture for a scene: a JPEG, PNG or WebP of at most 8 MiB, or a short MP4 or MOV
+/// video without sound of at most 12 MiB (a live scene), with its size in pixels.
+#[data]
+#[derive(Clone, PartialEq, Eq)]
+pub struct SceneImage {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl std::fmt::Debug for SceneImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SceneImage { .. }")
+    }
+}
+
+impl From<SceneImage> for core::SceneImage {
+    fn from(i: SceneImage) -> Self {
+        Self {
+            bytes: i.bytes,
+            width: i.width,
+            height: i.height,
+        }
+    }
 }
 
 impl From<core::PackInfo> for PackInfo {
@@ -132,6 +201,8 @@ impl From<core::PackInfo> for PackInfo {
                     shortcodes: i.shortcodes,
                 })
                 .collect(),
+            mine: p.mine,
+            photo: p.photo,
         }
     }
 }
@@ -808,6 +879,77 @@ impl SongbirdCore {
         let pack = id16(&pack, "the pack")?;
         self.on_core(|core| async move { core.remove_pack(pack).await })
             .await
+    }
+
+    /// A frame that shows the whole picture as it always did (D-0340).
+    pub fn default_scene_frame(&self) -> SceneFrame {
+        core::SceneFrame::default().into()
+    }
+
+    /// How strongly a scene shows when its frame says 0, in percent.
+    pub fn default_scene_strength(&self) -> u8 {
+        core::DEFAULT_PACK_STRENGTH
+    }
+
+    /// The most bytes one picture of a scene may have.
+    pub fn max_scene_bytes(&self) -> u32 {
+        u32::try_from(core::MAX_SCENE_BYTES).unwrap_or(u32::MAX)
+    }
+
+    /// The most bytes one live scene (a short muted video) may have.
+    pub fn max_live_scene_bytes(&self) -> u32 {
+        u32::try_from(core::MAX_LIVE_SCENE_BYTES).unwrap_or(u32::MAX)
+    }
+
+    /// The longest live scene, in seconds.
+    pub fn max_live_scene_secs(&self) -> u32 {
+        core::MAX_LIVE_SCENE_SECS
+    }
+
+    /// Makes a scene pack of `images` named `title` and installs it on this account's devices.
+    pub async fn create_scene_pack(
+        &self,
+        title: String,
+        images: Vec<SceneImage>,
+    ) -> Result<PackInfo, CoreFailure> {
+        let images = images.into_iter().map(Into::into).collect();
+        self.on_core(|core| async move { core.create_scene_pack(title, images).await })
+            .await
+            .map(PackInfo::from)
+    }
+
+    /// Changes a scene pack this account made: `remove` (objects) go, `add` come after the
+    /// rest, `title` renames it. The chats showing it move to the new version.
+    pub async fn edit_scene_pack(
+        &self,
+        pack: Vec<u8>,
+        title: Option<String>,
+        remove: Vec<u32>,
+        add: Vec<SceneImage>,
+    ) -> Result<PackInfo, CoreFailure> {
+        let pack = id16(&pack, "the pack")?;
+        let add = add.into_iter().map(Into::into).collect();
+        self.on_core(|core| async move { core.edit_scene_pack(pack, title, remove, add).await })
+            .await
+            .map(PackInfo::from)
+    }
+
+    /// Sets a photo (or a short video) as a chat's scene, framed by `frame`; with `for_both`
+    /// the other person of a 1:1 chat sees it too.
+    pub async fn scene_from_photo(
+        &self,
+        chat: Vec<u8>,
+        image: SceneImage,
+        frame: SceneFrame,
+        for_both: bool,
+    ) -> Result<PackInfo, CoreFailure> {
+        let chat = id16(&chat, "the chat")?;
+        self.on_core(move |core| async move {
+            core.scene_from_photo(chat, image.into(), frame.into(), for_both)
+                .await
+        })
+        .await
+        .map(PackInfo::from)
     }
 
     /// Moves an installed pack up or down the picker.
@@ -1512,5 +1654,32 @@ impl SongbirdCore {
     pub async fn gif_file(&self, path: String) -> Result<Vec<u8>, CoreFailure> {
         self.on_core(|core| async move { core.gif_file(path).await })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use boltffi::__private::wire::WireEncode;
+
+    use super::SceneFrame;
+
+    /// The bindings read a `SceneFrame` field by field; BoltFFI writes its memory. They agree
+    /// only while the record has no padding, which this keeps true.
+    #[test]
+    fn a_scene_frame_is_written_as_the_bindings_read_it() {
+        let frame = SceneFrame {
+            x: 0x0102,
+            y: 0x0304,
+            zoom: 0x0506,
+            strength: 0x0708,
+        };
+        let mut buf = [0_u8; 16];
+        let written = frame.encode_to(&mut buf);
+        assert_eq!(written, frame.wire_size());
+        assert_eq!(
+            buf.get(..written),
+            Some(&[2, 1, 4, 3, 6, 5, 8, 7][..]),
+            "x, y, zoom and strength, little-endian, nothing between"
+        );
     }
 }

@@ -415,7 +415,16 @@ impl DraftPage {
                     let title = title.clone();
                     crate::core::model::send(
                         cx,
-                        move |core| async move { core.set_chat_scene(id, Some(pack)).await },
+                        move |core| async move {
+                            core.set_chat_scene(
+                                id,
+                                Some(pack),
+                                0,
+                                songbird_session::SceneFrame::default(),
+                                false,
+                            )
+                            .await
+                        },
                         move |done, cx| match done {
                             Ok(()) => crate::design::toast::show(
                                 format!("The scene is now “{title}”’s background"),

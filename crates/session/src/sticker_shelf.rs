@@ -25,6 +25,7 @@ use songbird_app_core::stickers::{
     MAX_FAVORITES, MAX_RECENT, Origin, Saved, SavedList, StickerKey,
 };
 use songbird_app_core::{sticker_art, sticker_sound};
+use songbird_content::pack::Kind;
 use zeroize::Zeroizing;
 
 use crate::actor::Actor;
@@ -377,10 +378,12 @@ impl PackRecord {
 async fn share_packs(actor: &Actor, records: &Records) {
     let Ok(Ok(rows)) = actor
         .with(|m| {
-            let packs = m.store.packs()?;
-            packs
+            // Scene packs go by their own records (`sp/`, `scenes.rs`), which know a photo or
+            // a borrowed pack from one kept for good.
+            m.packs()?
                 .into_iter()
-                .map(|(id, key, _)| Ok((id, key, m.store.pack_token(&id)?)))
+                .filter(|p| p.kind != Kind::Scene)
+                .map(|p| Ok((p.id, p.key, m.store.pack_token(&p.id)?)))
                 .collect::<songbird_app_core::Result<Vec<_>>>()
         })
         .await
@@ -401,8 +404,13 @@ async fn share_packs(actor: &Actor, records: &Records) {
 }
 
 /// Reads the shelf again.
-pub(crate) async fn reload(actor: &Actor, shelf: &crate::observable::Observable<StickerShelf>) {
-    let Ok(Ok(next)) = actor
+pub(crate) async fn reload(
+    actor: &Actor,
+    records: &Records,
+    shelf: &crate::observable::Observable<StickerShelf>,
+) {
+    let kept = crate::scenes::kept(records);
+    let Ok(Ok(mut next)) = actor
         .with(|m| -> songbird_app_core::Result<StickerShelf> {
             let favorites = m.store.saved_stickers(SavedList::Favorites)?;
             let recent = m.store.saved_stickers(SavedList::Recent)?;
@@ -419,6 +427,11 @@ pub(crate) async fn reload(actor: &Actor, shelf: &crate::observable::Observable<
     else {
         return;
     };
+    // A photo set as a chat's scene is a pack only underneath (D-0340).
+    next.packs = crate::stickers::with_scenes(std::mem::take(&mut next.packs), &kept)
+        .into_iter()
+        .filter(|p| !p.photo)
+        .collect();
     shelf.set(next);
 }
 
@@ -448,7 +461,7 @@ pub(crate) async fn apply_synced(
         changed = true;
     }
     if changed {
-        reload(actor, shelf).await;
+        reload(actor, records, shelf).await;
     }
 }
 
@@ -576,9 +589,12 @@ pub(crate) async fn adopt(actor: &Actor, records: &Records) {
         .collect();
     let Ok(Ok(ids)) = actor
         .with(|m| {
-            m.store
-                .packs()
-                .map(|p| p.into_iter().map(|x| x.0).collect::<Vec<_>>())
+            m.packs().map(|p| {
+                p.into_iter()
+                    .filter(|x| x.kind != Kind::Scene)
+                    .map(|x| x.id)
+                    .collect::<Vec<_>>()
+            })
         })
         .await
     else {
@@ -598,7 +614,7 @@ impl Core {
 
     pub(crate) async fn reload_shelf(&self) -> Result<(), CoreError> {
         let s = self.session()?;
-        reload(&s.actor, &self.shared().views.stickers).await;
+        reload(&s.actor, &s.records, &self.shared().views.stickers).await;
         Ok(())
     }
 
@@ -721,6 +737,9 @@ impl Core {
             .get(&pack)
             .ok_or(CoreError::Invalid("open the pack again to add it"))?;
         let kept = s.actor.with(move |m| m.keep_pack(&fetched)).await??;
+        if kept.kind == Kind::Scene {
+            crate::scenes::record_installed(&s.records, &kept.id, &kept.key, false);
+        }
         share_packs(&s.actor, &s.records).await;
         self.reload_shelf().await?;
         PackInfo::of(kept).ok_or(CoreError::Invalid("this kind of pack isn't known"))
@@ -1460,7 +1479,7 @@ impl Core {
                     .store
                     .draft(&draft)?
                     .ok_or(CoreError::Invalid("that pack is gone"))?;
-                if d.kind != songbird_content::pack::Kind::Stickers {
+                if d.kind != Kind::Stickers {
                     return Err(CoreError::Invalid("that pack isn't a sticker pack"));
                 }
                 if d.items.len() >= MAX_DRAFT_STICKERS {
@@ -1505,7 +1524,7 @@ impl Core {
                     .store
                     .draft(&draft)?
                     .ok_or(CoreError::Invalid("that pack is gone"))?;
-                if d.kind != songbird_content::pack::Kind::Stickers {
+                if d.kind != Kind::Stickers {
                     return Err(CoreError::Invalid("that pack isn't a sticker pack"));
                 }
                 m.store.update_draft_item(&draft, &item, now_ms())?;
@@ -1639,6 +1658,10 @@ impl Core {
             })?;
         if let Some(old) = before {
             s.records.put(&pack_record(&old), None);
+            crate::scenes::record_removed(&s.records, &old);
+        }
+        if pack.kind == Kind::Scene {
+            crate::scenes::record_installed(&s.records, &pack.id, &pack.key, false);
         }
         share_packs(&s.actor, &s.records).await;
         self.reload_shelf().await?;

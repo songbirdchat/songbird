@@ -144,6 +144,22 @@ fn b64url(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A picture for a pack this device makes: its bytes as they go (a JPEG, PNG or WebP the app
+/// already sized) and what the manifest says of it.
+#[derive(Clone)]
+pub struct NewAsset {
+    pub bytes: Vec<u8>,
+    pub content_type: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl std::fmt::Debug for NewAsset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NewAsset { .. }")
+    }
+}
+
 /// A pack link's (pack ID, pack key), strictly.
 #[must_use]
 pub fn parse_link(link: &str) -> Option<([u8; 16], Zeroizing<[u8; 32]>)> {
@@ -393,6 +409,123 @@ impl<N: Net> Messenger<N> {
             &items,
         )?;
         Ok(fetched.pack.clone())
+    }
+
+    /// Makes a pack of `assets` (D-0340): each sealed under a key from a fresh pack key, the
+    /// manifest with them, uploaded through the anonymous pack service, then installed here
+    /// from what was sealed. Answers the pack and its link. The management token stays on this
+    /// device: it marks the pack as this account's to extend, and can take it off the server.
+    pub async fn create_pack(
+        &mut self,
+        kind: Kind,
+        title: &str,
+        author: &str,
+        assets: &[NewAsset],
+    ) -> Result<(Pack, Zeroizing<String>)> {
+        use songbird_content::attachment::{self, Suite};
+        use songbird_content::pack::{Item, MAX_ITEMS};
+        if assets.is_empty() || assets.len() > MAX_ITEMS {
+            return Err(Error::Malformed);
+        }
+        let key = Zeroizing::new(*crate::crypto::random::<32>()?);
+        let token = Zeroizing::new(*crate::crypto::random::<32>()?);
+        let mut objects = Vec::with_capacity(assets.len() + 1);
+        let mut items = Vec::with_capacity(assets.len());
+        let mut kept = Vec::with_capacity(assets.len());
+        for (i, a) in assets.iter().enumerate() {
+            let n = u16::try_from(i + 1).map_err(|_| Error::Malformed)?;
+            let size = u64::try_from(a.bytes.len()).map_err(|_| Error::Malformed)?;
+            let (_, salt) = attachment::fresh().map_err(|_| Error::Malformed)?;
+            let mut ct = Vec::new();
+            let digest = attachment::encrypt(
+                Suite::DEFAULT,
+                &*object_key(&key, n).map_err(|_| Error::Malformed)?,
+                &salt,
+                size,
+                &mut a.bytes.as_slice(),
+                &mut ct,
+            )
+            .map_err(|_| Error::Malformed)?;
+            objects.push(ct);
+            items.push(Item {
+                object: u32::from(n),
+                content_type: a.content_type.clone(),
+                size,
+                digest: digest.to_vec(),
+                width: a.width,
+                height: a.height,
+                ..Item::default()
+            });
+            kept.push((u32::from(n), a.bytes.clone()));
+        }
+        let manifest = Manifest {
+            version: 1,
+            kind: kind.into(),
+            title: title.to_owned(),
+            author: author.to_owned(),
+            cover: 1,
+            items,
+        };
+        let sealed = manifest.seal().map_err(|_| Error::Malformed)?;
+        let (_, salt) = attachment::fresh().map_err(|_| Error::Malformed)?;
+        let mut mct = Vec::new();
+        attachment::encrypt(
+            Suite::DEFAULT,
+            &*object_key(&key, 0).map_err(|_| Error::Malformed)?,
+            &salt,
+            u64::try_from(sealed.len()).map_err(|_| Error::Malformed)?,
+            &mut sealed.as_slice(),
+            &mut mct,
+        )
+        .map_err(|_| Error::Malformed)?;
+        objects.insert(0, mct);
+
+        let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &token[..]);
+        let sizes: Vec<usize> = objects.iter().map(Vec::len).collect();
+        let body = serde_json::json!({ "sizes": sizes, "token": hex(hash.as_ref()) })
+            .to_string()
+            .into_bytes();
+        let (status, answer) = self.net.api("POST", "/v1/packs", body).await?;
+        if status != 201 {
+            return Err(Error::Server(status));
+        }
+        let id: [u8; 16] = serde_json::from_slice::<serde_json::Value>(&answer)
+            .ok()
+            .and_then(|v| v.get("pack")?.as_str().map(str::to_owned))
+            .and_then(|h| crate::messenger::unhex(&h).ok())
+            .ok_or(Error::Malformed)?;
+        for (n, o) in objects.into_iter().enumerate() {
+            let (status, _) = self
+                .net
+                .upload("PUT", &format!("/v1/packs/{}/{n}", hex(&id)), o)
+                .await?;
+            if status != 201 && status != 200 {
+                return Err(Error::Server(status));
+            }
+        }
+        let (status, _) = self
+            .net
+            .api(
+                "POST",
+                &format!("/v1/packs/{}/complete", hex(&id)),
+                Vec::new(),
+            )
+            .await?;
+        if status != 201 && status != 200 {
+            return Err(Error::Server(status));
+        }
+        let encoded = prost::Message::encode_to_vec(&manifest);
+        self.store.put_pack(&id, &key, &encoded, &kept)?;
+        self.store.set_pack_token(&id, &token)?;
+        Ok((
+            opened(id, Zeroizing::new(*key), &manifest, true),
+            Zeroizing::new(link_of(&id, &key)),
+        ))
+    }
+
+    /// Whether this device made pack `id` (it holds its management token).
+    pub fn made_pack(&self, id: &[u8; 16]) -> Result<bool> {
+        Ok(self.store.pack_token(id)?.is_some())
     }
 
     /// The installed packs, in order.
@@ -651,6 +784,14 @@ pub fn sticker_in(content: &[u8]) -> Option<([u8; 16], String, bool)> {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
     use super::*;
+
+    #[test]
+    fn a_made_link_installs_the_same_pack() {
+        let (id, key) = ([0x3c; 16], [0xa7; 32]);
+        let link = link_of(&id, &key);
+        let (i, k) = parse_link(&link).unwrap();
+        assert_eq!((i, *k), (id, key));
+    }
 
     #[test]
     fn links_parse_strictly() {

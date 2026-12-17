@@ -412,7 +412,7 @@ struct ScenePreview: View {
             .background(sb.bg)
             .overlay {
                 if let image {
-                    Image(uiImage: image).resizable().scaledToFill().opacity(ChatWallpaper.sceneOpacity)
+                    Image(uiImage: image).resizable().scaledToFill().opacity(SceneFrame.whole.opacity)
                 }
             }
             .overlay(alignment: .bottom) {

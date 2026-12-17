@@ -879,15 +879,13 @@ pub const MAX_QUESTION_CHARS: usize = 255;
 /// The most options a poll has.
 pub const MAX_OPTIONS: usize = 12;
 
-/// Rebuilds the open conversation.
-pub(crate) async fn refresh(
+/// `chat`'s latest `window` messages and the security lines among them.
+async fn build(
     actor: &crate::actor::Actor,
     records: &Records,
-    view: &Observable<Conversation>,
-) {
-    let open = view.get();
-    let Some(chat) = open.chat else { return };
-    let window = open.window.clamp(1, MAX_PAGE);
+    chat: [u8; 16],
+    window: u32,
+) -> Option<(Vec<MessageItem>, Vec<crate::security::ChatNotice>)> {
     let starred: HashSet<_> = stars(records, &chat).into_iter().collect();
     let built = actor
         .with(move |m| {
@@ -902,7 +900,22 @@ pub(crate) async fn refresh(
             Ok::<_, songbird_app_core::Error>((items(m, rows, &starred)?, notices))
         })
         .await;
-    if let Ok(Ok((messages, notices))) = built {
+    match built {
+        Ok(Ok(b)) => Some(b),
+        _ => None,
+    }
+}
+
+/// Rebuilds the open conversation.
+pub(crate) async fn refresh(
+    actor: &crate::actor::Actor,
+    records: &Records,
+    view: &Observable<Conversation>,
+) {
+    let open = view.get();
+    let Some(chat) = open.chat else { return };
+    let window = open.window.clamp(1, MAX_PAGE);
+    if let Some((messages, notices)) = build(actor, records, chat, window).await {
         view.update(|v| {
             if v.chat != Some(chat) || (v.messages == messages && v.notices == notices) {
                 return false;
@@ -944,19 +957,26 @@ impl Core {
     }
 
     /// Opens `chat`: [`Self::conversation`] holds its latest `window` messages and follows it.
+    /// The view names `chat` only once its messages are in it.
     ///
     /// # Errors
     /// [`CoreError`].
     pub async fn open_chat(&self, chat: [u8; 16], window: u32) -> Result<(), CoreError> {
         let s = self.session()?;
         let view = &self.shared().views.conversation;
+        let window = window.clamp(1, MAX_PAGE);
+        // Read first, then shown in one step: the chat never shows empty while its messages
+        // load, so a screen that sees `chat` set has them (D-0340). A screen laid out around an
+        // empty list, then given 80 messages at once, could stay blank until scrolled.
+        let (messages, notices) = build(&s.actor, &s.records, chat, window)
+            .await
+            .ok_or(CoreError::NotReady)?;
         view.set(Conversation {
             chat: Some(chat),
-            messages: Vec::new(),
-            notices: Vec::new(),
-            window: window.clamp(1, MAX_PAGE),
+            messages,
+            notices,
+            window,
         });
-        refresh(&s.actor, &s.records, view).await;
         Ok(())
     }
 

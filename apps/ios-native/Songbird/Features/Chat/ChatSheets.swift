@@ -369,34 +369,46 @@ enum MessageInfoBook {
     }
 }
 
-/// A chat's last messages, for the list's long-press preview.
+/// A chat's latest messages over its wallpaper, for the list's long-press preview (D-0340):
+/// as the chat opens, at its end. A tap on it opens the chat (`ChatPreviewMenu`).
 struct ChatPeek: View {
     let chatId: Data
-    @State private var messages: [MessageEntry] = []
+    @State private var messages: [MessageEntry]?
     @Environment(\.sb) private var sb
 
     var body: some View {
         let chat = AppModel.shared.chat(chatId)
         let ink = BubbleInk.of(theme: chat?.theme ?? 0, sb: sb)
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Avatar(name: chat?.displayTitle ?? "", id: chatId, size: 32, photo: chat?.isGroup == true ? nil : AppModel.shared.photo(of: chatId), group: chat?.isGroup ?? false)
-                Text(chat?.displayTitle ?? "").sbFont(.body, .semibold)
-                Spacer()
+            HStack(spacing: 10) {
+                Avatar(name: chat?.displayTitle ?? "", id: chatId, size: 34, photo: chat?.isGroup == true ? nil : AppModel.shared.photo(of: chatId), group: chat?.isGroup ?? false)
+                Text(chat?.displayTitle ?? "").sbFont(.body, .semibold).foregroundStyle(sb.fg).lineLimit(1)
+                Spacer(minLength: 0)
             }
-            .padding(12)
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(MessageList.items(messages)) { item in
-                        MessageBubble(item: item, group: chat?.isGroup ?? false, ink: ink, latestMine: false, onReply: { _ in }, onJump: { _ in })
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(sb.bg)
+            if let messages {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(MessageList.items(messages)) { item in
+                            MessageBubble(item: item, group: chat?.isGroup ?? false, ink: ink, latestMine: false, onReply: { _ in }, onJump: { _ in })
+                        }
                     }
+                    .padding(.vertical, 8)
                 }
+                .defaultScrollAnchor(.bottom)
+                .scrollDisabled(true)
+                .allowsHitTesting(false)
+            } else {
+                Spacer(minLength: 0)
             }
-            .defaultScrollAnchor(.bottom)
         }
-        .frame(width: 340, height: 440)
-        .background(ink.canvas)
-        .task { messages = (try? await AppModel.shared.core?.messages(chat: chatId, beforeMs: nil, limit: 12)) ?? [] }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ChatWallpaper(ink: ink, themed: (chat?.theme ?? 0) != 0, scene: SceneRef(chat: chat)))
+        .accessibilityElement(children: .contain)
+        .accessibilityHint("Opens the chat")
+        .task { messages = (try? await AppModel.shared.core?.messages(chat: chatId, beforeMs: nil, limit: 30)) ?? [] }
     }
 }
 

@@ -280,7 +280,10 @@ object AppModel {
         }
         read(core.links()) { link = it }
         read(core.calls()) { u ->
+            val ended = call != null && u.call == null
             call = u.call
+            // A call that kept the connection away from the screen ended: it closes (D-0340).
+            if (ended && !inFront) Away.later(10_000)
             CallCenter.observe(u.call)
             CallVideo.observe(u.call)
         }

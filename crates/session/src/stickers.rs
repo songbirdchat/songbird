@@ -109,6 +109,10 @@ pub struct PackInfo {
     pub cover: u32,
     /// This account made it (it can be deleted from the server).
     pub own: bool,
+    /// A scene pack this account made: pictures can be added to it (D-0340).
+    pub mine: bool,
+    /// A photo set as a chat's scene, not a pack to list.
+    pub photo: bool,
 }
 
 impl PackInfo {
@@ -134,8 +138,28 @@ impl PackInfo {
                     shortcodes: i.shortcodes,
                 })
                 .collect(),
+            mine: false,
+            photo: false,
         })
     }
+}
+
+/// `packs` marked as their scene records (`sp/`) say: whether this account made one and
+/// whether it is only a photo set as a chat's scene (D-0340).
+pub(crate) fn with_scenes(
+    packs: Vec<PackInfo>,
+    kept: &std::collections::HashMap<[u8; 16], crate::scenes::Kept>,
+) -> Vec<PackInfo> {
+    packs
+        .into_iter()
+        .map(|mut p| {
+            if let Some(k) = kept.get(&p.id) {
+                p.mine = k.own && !k.photo;
+                p.photo = k.photo;
+            }
+            p
+        })
+        .collect()
 }
 
 /// One GIF of a search: its size, and the proxy paths of a still frame and the file.
@@ -214,7 +238,10 @@ impl Core {
     pub async fn packs(&self) -> Result<Vec<PackInfo>, CoreError> {
         let s = self.session()?;
         let packs = s.actor.with(|m| m.packs()).await??;
-        Ok(packs.into_iter().filter_map(PackInfo::of).collect())
+        Ok(with_scenes(
+            packs.into_iter().filter_map(PackInfo::of).collect(),
+            &crate::scenes::kept(&s.records),
+        ))
     }
 
     /// Installs a pack from its link (`https://songbird.chat/pack#…`): every object fetched,
@@ -296,6 +323,7 @@ impl Core {
     pub async fn remove_pack(&self, pack: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
         s.actor.with(move |m| m.remove_pack(&pack)).await??;
+        crate::scenes::record_removed(&s.records, &pack);
         self.packs_changed(Some(pack)).await
     }
 

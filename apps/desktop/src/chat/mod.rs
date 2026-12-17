@@ -68,6 +68,7 @@ mod parts;
 mod react;
 mod reactions;
 mod rows;
+pub mod scene;
 mod sheets;
 mod smileys;
 mod suggest;

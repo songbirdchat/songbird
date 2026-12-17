@@ -81,6 +81,7 @@ fn notice_tag(kind: &ChatNoticeKind) -> u8 {
         ChatNoticeKind::NudgeReceived => 3,
         ChatNoticeKind::TimerChanged { .. } => 4,
         ChatNoticeKind::SealedRefused => 5,
+        ChatNoticeKind::SceneChanged { .. } => 6,
     }
 }
 

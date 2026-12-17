@@ -578,6 +578,8 @@ extension CallCenter: PKPushRegistryDelegate {
             pending = nil
             provider?.reportCall(with: uuid, endedAt: nil, reason: .failed)
             Self.manualAudio(false)
+            // The ring's call never came: the connection it opened closes again (D-0340).
+            if AppModel.shared.call == nil { AppModel.shared.wentAwayIfAway() }
         }
     }
 }

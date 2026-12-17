@@ -1362,6 +1362,8 @@ impl Render for Conversation {
         .size_full();
         let shake = self.shakes;
         let reduced = !self.model.read(cx).settings.animations;
+        // The chat's scene (MSG-64), behind the messages only.
+        let scene = super::scene::behind(self.chat, cx);
 
         let body = div()
             .size_full()
@@ -1374,6 +1376,7 @@ impl Render for Conversation {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .children(scene)
                     .child(
                         div()
                             .id("messages")

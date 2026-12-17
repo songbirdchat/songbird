@@ -4,7 +4,8 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::schema::{
-    DataMessage, Message, MessageRef, PollVote, Span, Text, content::Body, data_message::Kind, span,
+    DataMessage, Message, MessageRef, PollVote, SceneChange, Span, Text, content::Body,
+    data_message::Kind, span,
 };
 
 fn text_content(body: &str) -> Content {
@@ -499,4 +500,42 @@ fn a_location_request_is_the_whole_message_and_answers_name_it() {
     };
     assert!(decline(Some(reference(16))).is_ok());
     assert!(decline(None).is_err());
+}
+
+#[test]
+fn a_scene_change_is_a_whole_scene_or_none() {
+    let with = |c: SceneChange| {
+        let mut content = text_content("");
+        content.body = Some(Body::Data(DataMessage {
+            kind: Some(Kind::SceneChange(c)),
+            ..DataMessage::default()
+        }));
+        validate::content(&content)
+    };
+    let good = || SceneChange {
+        pack_id: vec![1; ID_LEN],
+        pack_key: vec![2; KEY_LEN],
+        object: 2,
+        focus_x: 300,
+        focus_y: 1000,
+        zoom: 180,
+        strength: 0,
+    };
+    assert_eq!(with(good()), Ok(()));
+    assert_eq!(with(SceneChange::default()), Ok(()), "taken away");
+    let bad: [fn(&mut SceneChange); 8] = [
+        |c| c.pack_id.clear(),
+        |c| c.pack_key.pop().map(drop).unwrap_or_default(),
+        |c| c.object = 0,
+        |c| c.object = 201,
+        |c| c.focus_x = 1001,
+        |c| c.zoom = 99,
+        |c| c.zoom = 501,
+        |c| c.strength = 4,
+    ];
+    for (n, change) in bad.iter().enumerate() {
+        let mut c = good();
+        change(&mut c);
+        assert!(with(c).is_err(), "case {n}");
+    }
 }

@@ -182,6 +182,57 @@ impl std::fmt::Debug for HistoryArchive {
     }
 }
 
+/// A 1:1 chat's scene, set for both people (D-0340): picture `object` of a Scene pack, framed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SharedScene {
+    pub pack: [u8; 16],
+    /// The pack's key, which installs it.
+    pub key: Zeroizing<[u8; 32]>,
+    pub object: u32,
+    /// The point kept in view, 0 to 1000 across and down.
+    pub x: u16,
+    pub y: u16,
+    /// Percent past filling the screen, 100 to 500.
+    pub zoom: u16,
+    /// Percent, 5 to 100; 0 the app's default.
+    pub strength: u8,
+}
+
+impl std::fmt::Debug for SharedScene {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedScene { .. }")
+    }
+}
+
+impl SharedScene {
+    fn of(c: &schema::SceneChange) -> Option<Self> {
+        if c.pack_id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            pack: c.pack_id.as_slice().try_into().ok()?,
+            key: Zeroizing::new(c.pack_key.as_slice().try_into().ok()?),
+            object: c.object,
+            x: u16::try_from(c.focus_x).ok()?,
+            y: u16::try_from(c.focus_y).ok()?,
+            zoom: u16::try_from(c.zoom).ok()?,
+            strength: u8::try_from(c.strength).ok()?,
+        })
+    }
+
+    fn change(scene: Option<&Self>) -> schema::SceneChange {
+        scene.map_or_else(schema::SceneChange::default, |s| schema::SceneChange {
+            pack_id: s.pack.to_vec(),
+            pack_key: s.key.to_vec(),
+            object: s.object,
+            focus_x: u32::from(s.x),
+            focus_y: u32::from(s.y),
+            zoom: u32::from(s.zoom),
+            strength: u32::from(s.strength),
+        })
+    }
+}
+
 /// What a received envelope produced, for the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Received {
@@ -315,6 +366,13 @@ pub enum Received {
         chat: [u8; 16],
         by: [u8; 16],
         secs: u32,
+    },
+    /// The other person of a 1:1 chat set its scene for both (`None`: took it away), D-0340.
+    /// Only from someone this account accepted: a message request sets nothing.
+    SceneChanged {
+        chat: [u8; 16],
+        by: [u8; 16],
+        scene: Option<SharedScene>,
     },
     /// A message was pinned (until `until_ms`) or unpinned (`until_ms` 0) in a chat.
     Pinned {
@@ -2839,6 +2897,9 @@ impl<N: Net> Messenger<N> {
                     secs: t.expire_timer_s,
                 }))
             }
+            Some(data_message::Kind::SceneChange(c)) => {
+                Ok(Some(self.apply_scene(chat, account, data, c)))
+            }
             Some(data_message::Kind::Pin(p)) => {
                 let Some((author, id)) = target(p.target.as_ref()) else {
                     return nothing;
@@ -3343,6 +3404,61 @@ impl<N: Net> Messenger<N> {
         .await
     }
 
+    /// A scene the other person of a 1:1 chat set for both (D-0340): only someone this account
+    /// accepted, and only in their own chat; a message request sets nothing.
+    fn apply_scene(
+        &self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        data: &DataMessage,
+        c: &schema::SceneChange,
+    ) -> Received {
+        let request = self.is_request(account).unwrap_or(true);
+        if !data.group_id.is_empty() || *chat != *account || request {
+            return Received::Nothing;
+        }
+        let scene = SharedScene::of(c);
+        if !c.pack_id.is_empty() && scene.is_none() {
+            return Received::Nothing;
+        }
+        Received::SceneChanged {
+            chat: *chat,
+            by: *account,
+            scene,
+        }
+    }
+
+    /// Sets a 1:1 chat's scene for both people (`None`: takes the shared one away), D-0340.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] for a group, or a scene out of bounds; the send's.
+    pub async fn send_scene(&mut self, chat: &[u8; 16], scene: Option<&SharedScene>) -> Result<()> {
+        if self.is_group(chat) {
+            return Err(Error::Malformed);
+        }
+        if let Some(s) = scene {
+            let fits = (1..=200).contains(&s.object)
+                && s.x <= 1000
+                && s.y <= 1000
+                && (100..=500).contains(&s.zoom)
+                && (s.strength == 0 || (5..=100).contains(&s.strength));
+            if !fits {
+                return Err(Error::Malformed);
+            }
+        }
+        let kind = data_message::Kind::SceneChange(SharedScene::change(scene));
+        self.send_event(chat, kind).await
+    }
+
+    /// An installed pack's key, which installs it elsewhere.
+    pub fn pack_key(&self, id: &[u8; 16]) -> Result<Option<Zeroizing<[u8; 32]>>> {
+        Ok(self
+            .packs()?
+            .into_iter()
+            .find(|p| p.id == *id)
+            .map(|p| p.key))
+    }
+
     /// A chat's disappearing timer (0: off).
     pub fn timer(&self, chat: &[u8; 16]) -> Result<u32> {
         self.store.timer(chat)
@@ -3356,6 +3472,85 @@ impl<N: Net> Messenger<N> {
     /// A chat's pinned messages now: (author, id, until).
     pub fn pins(&self, chat: &[u8; 16]) -> Result<Vec<crate::store::PinRow>> {
         self.store.pins(chat, now_ms())
+    }
+
+    /// Keeps a delivered receipt for `id` (by `author`) to send with [`Self::flush_receipts`]:
+    /// stored with the message, so one that fails to go (offline, suspended, a stale device
+    /// list) goes later instead of never (D-0340).
+    fn queue_delivered(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
+        let mut pending = receipts::decode(
+            self.store
+                .secret(receipts::KEY)?
+                .as_ref()
+                .map(|v| v.as_slice()),
+        );
+        receipts::push(&mut pending, *author, *id);
+        self.store
+            .put_secret(receipts::KEY, &receipts::encode(&pending))
+    }
+
+    /// Whether delivered receipts wait to go.
+    pub fn receipts_waiting(&self) -> Result<bool> {
+        Ok(!receipts::decode(
+            self.store
+                .secret(receipts::KEY)?
+                .as_ref()
+                .map(|v| v.as_slice()),
+        )
+        .is_empty())
+    }
+
+    /// Sends the delivered receipts waiting, one receipt per author; those that don't go stay
+    /// for the next call. A 409 (the author's devices changed) fetches their list and tries
+    /// once more, as a message does.
+    pub async fn flush_receipts(&mut self) -> Result<()> {
+        let pending = receipts::decode(
+            self.store
+                .secret(receipts::KEY)?
+                .as_ref()
+                .map(|v| v.as_slice()),
+        );
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let mut kept = Vec::new();
+        let mut first_error = None;
+        for (author, ids) in receipts::by_author(&pending) {
+            let result = match self
+                .send_receipt(&author, &ids, receipt_message::Kind::Delivered)
+                .await
+            {
+                Err(Error::Server(409)) => self.send_receipt_fresh(&author, &ids).await,
+                r => r,
+            };
+            match result {
+                Ok(()) => {}
+                // An account that is gone, or this device no longer may write to: dropped.
+                Err(Error::Server(403 | 404 | 410)) => {
+                    log::info!("a delivered receipt was dropped: its author is gone");
+                }
+                Err(e) => {
+                    kept.extend(ids.iter().map(|id| (author, *id)));
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        self.store
+            .put_secret(receipts::KEY, &receipts::encode(&kept))?;
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// A delivered receipt after a 409: the author's devices fetched again first.
+    async fn send_receipt_fresh(&mut self, author: &[u8; 16], ids: &[[u8; 16]]) -> Result<()> {
+        let devices = self.devices_of(author, true).await?;
+        let receipt = ReceiptMessage {
+            kind: receipt_message::Kind::Delivered.into(),
+            group_id: Vec::new(),
+            message_ids: ids.iter().map(|i| i.to_vec()).collect(),
+            up_to: Vec::new(),
+        };
+        self.send_silent(author, &devices, Body::Receipt(receipt))
+            .await
     }
 
     /// Sends receipts for `ids` (messages by `author`) at `kind`.
@@ -3491,9 +3686,9 @@ impl<N: Net> Messenger<N> {
                         &opened.content_bytes,
                     )?;
                 }
-                let _ = self
-                    .send_receipt(&account, &[row.id], receipt_message::Kind::Delivered)
-                    .await;
+                // Sent by the host right after, with any others waiting (D-0340): kept in the
+                // store with the message, it goes even if this device is suspended first.
+                self.queue_delivered(&account, &row.id)?;
                 Ok(Received::Message(row))
             }
             Some(Body::Call(c))
@@ -3970,4 +4165,104 @@ fn is_event(row: &MessageRow) -> bool {
             ..
         })))
     )
+}
+
+/// Delivered receipts waiting to go, kept in the store (D-0340): each an author and a message
+/// id, 32 bytes, oldest first.
+mod receipts {
+    use songbird_content::validate::MAX_BATCH;
+
+    /// Where they're kept.
+    pub(super) const KEY: &str = "core.pending_receipts";
+    /// The most kept: past this the oldest go unsent (a device offline for weeks).
+    pub(super) const MAX: usize = 4096;
+
+    pub(super) type Pending = Vec<([u8; 16], [u8; 16])>;
+
+    pub(super) fn decode(bytes: Option<&[u8]>) -> Pending {
+        bytes
+            .unwrap_or_default()
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .filter_map(|c| {
+                let (a, i) = c.split_at(16);
+                Some((a.try_into().ok()?, i.try_into().ok()?))
+            })
+            .collect()
+    }
+
+    pub(super) fn encode(p: &[([u8; 16], [u8; 16])]) -> Vec<u8> {
+        p.iter()
+            .flat_map(|(a, i)| a.iter().chain(i))
+            .copied()
+            .collect()
+    }
+
+    /// Adds one, once; the oldest go past [`MAX`].
+    pub(super) fn push(p: &mut Pending, author: [u8; 16], id: [u8; 16]) {
+        if p.contains(&(author, id)) {
+            return;
+        }
+        p.push((author, id));
+        if p.len() > MAX {
+            let over = p.len() - MAX;
+            p.drain(..over);
+        }
+    }
+
+    /// The ids by author, in the order first seen, at most [`MAX_BATCH`] to a receipt.
+    pub(super) fn by_author(p: &[([u8; 16], [u8; 16])]) -> Vec<([u8; 16], Vec<[u8; 16]>)> {
+        let mut out: Vec<([u8; 16], Vec<[u8; 16]>)> = Vec::new();
+        for (a, i) in p {
+            match out
+                .iter_mut()
+                .find(|(x, ids)| x == a && ids.len() < MAX_BATCH)
+            {
+                Some((_, ids)) => ids.push(*i),
+                None => out.push((*a, vec![*i])),
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn receipts_round_trip_once_each_and_bounded() {
+            let mut p = Pending::new();
+            push(&mut p, [1; 16], [9; 16]);
+            push(&mut p, [1; 16], [9; 16]);
+            push(&mut p, [2; 16], [8; 16]);
+            assert_eq!(p.len(), 2);
+            assert_eq!(decode(Some(&encode(&p))), p);
+            assert_eq!(decode(None), Pending::new());
+            for n in 0..(MAX + 10) {
+                let id = u32::try_from(n).unwrap().to_le_bytes();
+                let mut i = [0; 16];
+                i[..4].copy_from_slice(&id);
+                push(&mut p, [3; 16], i);
+            }
+            assert_eq!(p.len(), MAX);
+            assert!(!p.contains(&([1; 16], [9; 16])), "the oldest went");
+        }
+
+        #[test]
+        fn one_receipt_per_author_within_the_batch_bound() {
+            let mut p = Pending::new();
+            for n in 0..=MAX_BATCH {
+                let mut i = [0; 16];
+                i[..4].copy_from_slice(&u32::try_from(n).unwrap().to_le_bytes());
+                push(&mut p, [1; 16], i);
+            }
+            push(&mut p, [2; 16], [7; 16]);
+            let g = by_author(&p);
+            assert_eq!(g.len(), 3);
+            assert_eq!(g[0].1.len(), MAX_BATCH);
+            assert_eq!((g[1].0, g[1].1.len()), ([1; 16], 1));
+            assert_eq!(g[2], ([2; 16], vec![[7; 16]]));
+        }
+    }
 }

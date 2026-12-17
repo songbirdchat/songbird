@@ -104,7 +104,7 @@ pub struct DataMessage {
     pub expire_timer_s: u32,
     #[prost(
         oneof = "data_message::Kind",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25"
     )]
     pub kind: Option<data_message::Kind>,
 }
@@ -143,6 +143,8 @@ pub mod data_message {
         LiveLocation(super::LiveLocation),
         #[prost(message, tag = "24")]
         LocationDecline(super::LocationDecline),
+        #[prost(message, tag = "25")]
+        SceneChange(super::SceneChange),
     }
 }
 
@@ -547,6 +549,31 @@ pub struct Pin {
 pub struct TimerChange {
     #[prost(uint32, tag = "1")]
     pub expire_timer_s: u32,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct SceneChange {
+    #[prost(bytes = "vec", tag = "1")]
+    pub pack_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub pack_key: Vec<u8>,
+    #[prost(uint32, tag = "3")]
+    pub object: u32,
+    #[prost(uint32, tag = "4")]
+    pub focus_x: u32,
+    #[prost(uint32, tag = "5")]
+    pub focus_y: u32,
+    #[prost(uint32, tag = "6")]
+    pub zoom: u32,
+    #[prost(uint32, tag = "7")]
+    pub strength: u32,
+}
+
+impl Drop for SceneChange {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.pack_key);
+    }
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1043,6 +1070,7 @@ redacted_debug!(
     Rsvp,
     Pin,
     TimerChange,
+    SceneChange,
     Nudge,
     CallEvent,
     GroupUpdate,

@@ -234,7 +234,8 @@ pub struct BackupStatus {
     pub running: Option<BackupProgress>,
     /// When the last one finished (ms since the epoch; 0: never).
     pub last_ms: u64,
-    /// What it uploaded (bytes of new chunks).
+    /// How much it backed up (plaintext bytes over every stream): a run that found nothing new
+    /// uploads nothing, but the backup is still this size.
     pub last_bytes: u64,
     /// Why the last one failed, in words (`None` once one passes).
     pub problem: Option<String>,
@@ -736,6 +737,11 @@ pub(crate) fn write_all(
     let Some(st) = core else {
         return Ok(());
     };
+    // Everyone this device can show by name, so a restored or linked device can too (D-0340).
+    for c in contacts_of(&st).map_err(|_| store_error("contacts"))? {
+        w.record(Rec::Contact(c))?;
+        count();
+    }
     for (id, group) in st.backup_chats().map_err(|_| store_error("chats"))? {
         let state = snap.chats.get(&id);
         w.record(Rec::Chat(schema::Chat {
@@ -805,6 +811,82 @@ pub(crate) fn write_all(
         return Err(e);
     }
     r.map_err(|_| store_error("messages"))
+}
+
+/// A contact record for every account whose profile key this device holds, with what it last
+/// opened of their profile.
+fn contacts_of(
+    st: &songbird_app_core::store::Store,
+) -> songbird_app_core::Result<Vec<schema::Contact>> {
+    let names: crate::profile::Names = kv::get_or_default(st, kv::key::NAMES);
+    let mut out = Vec::new();
+    for (account, key) in st.profile_keys()? {
+        let known = names.get(&wire::hex(&account));
+        let (avatar_id, avatar_key) = known.and_then(|k| k.avatar.clone()).unwrap_or_default();
+        out.push(schema::Contact {
+            contact_id: account.to_vec(),
+            account_id: account.to_vec(),
+            name: String::new(),
+            notes: String::new(),
+            buddy_groups: Vec::new(),
+            identity_key: Vec::new(),
+            verified: false,
+            profile_key: key.to_vec(),
+            profile_name: known.map(|k| k.name.clone()).unwrap_or_default(),
+            username: known.map(|k| k.username.clone()).unwrap_or_default(),
+            avatar_id,
+            avatar_key,
+        });
+    }
+    Ok(out)
+}
+
+/// Keeps the profile keys and names a backup or the phone's history carries, without
+/// overwriting what this device learnt itself; answers the accounts whose key it kept, whose
+/// profiles are fetched afresh.
+fn import_contacts(
+    st: &songbird_app_core::store::Store,
+    records: &[Rec],
+) -> songbird_app_core::Result<Vec<[u8; 16]>> {
+    let mut names: crate::profile::Names = kv::get_or_default(st, kv::key::NAMES);
+    let mut fresh = Vec::new();
+    let mut changed = false;
+    for r in records {
+        let Rec::Contact(c) = r else { continue };
+        let Ok(account) = <[u8; 16]>::try_from(c.account_id.as_slice()) else {
+            continue;
+        };
+        if let Ok(key) = <[u8; 32]>::try_from(c.profile_key.as_slice()) {
+            let key = Zeroizing::new(key);
+            if st.adopt_profile_key(&account, &key)? {
+                fresh.push(account);
+            }
+        }
+        let entry = names.entry(wire::hex(&account)).or_default();
+        // Bounded as a fetched profile is: one name, one photo reference.
+        let name: String = c
+            .profile_name
+            .trim()
+            .chars()
+            .take(crate::profile::MAX_NAME_CHARS)
+            .collect();
+        if entry.name.is_empty() && !name.is_empty() {
+            entry.name = name;
+            changed = true;
+        }
+        if entry.username.is_empty() && !c.username.is_empty() && c.username.len() <= 64 {
+            entry.username.clone_from(&c.username);
+            changed = true;
+        }
+        if entry.avatar.is_none() && c.avatar_id.len() == 32 && c.avatar_key.len() == 32 {
+            entry.avatar = Some((c.avatar_id.clone(), c.avatar_key.clone()));
+            changed = true;
+        }
+    }
+    if changed {
+        kv::put(st, kv::key::NAMES, &names).map_err(|_| songbird_app_core::Error::Storage)?;
+    }
+    Ok(fresh)
 }
 
 /// A verified backup, read whole.
@@ -879,7 +961,8 @@ pub(crate) fn import_into(
     st: &mut songbird_app_core::store::Store,
     records: &[Rec],
     media: &HashMap<[u8; 32], Zeroizing<Vec<u8>>>,
-) -> songbird_app_core::Result<()> {
+) -> songbird_app_core::Result<Vec<[u8; 16]>> {
+    let fresh = import_contacts(st, records)?;
     for r in records {
         if let Rec::Chat(c) = r
             && let Ok(id) = <[u8; 16]>::try_from(c.chat_id.as_slice())
@@ -918,7 +1001,32 @@ pub(crate) fn import_into(
             }
         }
     }
-    Ok(())
+    Ok(fresh)
+}
+
+/// Fetches the profiles of accounts whose keys a restore or the history brought, one after
+/// another (the screens are told every few), so each shows with their current name and photo
+/// without anyone writing again.
+pub(crate) fn refresh_profiles(
+    handle: &tokio::runtime::Handle,
+    actor: &Actor,
+    net: &CoreNet,
+    views: &Arc<crate::views::Views>,
+    accounts: Vec<[u8; 16]>,
+) {
+    if accounts.is_empty() {
+        return;
+    }
+    let (actor, net, views) = (actor.clone(), net.clone(), Arc::clone(views));
+    handle.spawn(async move {
+        for (n, account) in accounts.into_iter().enumerate() {
+            crate::profile::refresh(&actor, &net, account).await;
+            if n % 8 == 7 {
+                views.touch();
+            }
+        }
+        views.touch();
+    });
 }
 
 // ---------------------------------------------------------------------- account recovery
@@ -1163,11 +1271,18 @@ async fn apply(
             _ => None,
         })
         .collect();
-    session
+    let fresh = session
         .actor
         .with(move |m| import_into(&mut m.store, &records, &media))
         .await?
         .map_err(|_| refused("Your messages couldn't be written on this device."))?;
+    refresh_profiles(
+        &shared.handle,
+        &session.actor,
+        &session.net,
+        &shared.views,
+        fresh,
+    );
     for gid in &groups {
         crate::groups::mark(&session.records, gid, true);
     }
@@ -1186,6 +1301,18 @@ async fn apply(
 
 // ---------------------------------------------------------------------- runs
 
+/// What a backup stopped by `stop_backup` answers.
+const STOPPED: &str = "The backup was stopped before it finished. Your last backup is still there.";
+
+/// Aborts its task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Backs up to the configured destination now; `status` shows it going.
 async fn run_backup(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<BackupDone, CoreError> {
     let status = &shared.views.backup;
@@ -1202,12 +1329,39 @@ async fn run_backup(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<Back
     if !claimed {
         return Err(refused("A backup is already going on."));
     }
-    let result = back_up(shared, session, false).await;
-    // The second copy (BK-3), after the main one: its failure doesn't undo the main backup,
-    // but it is said.
-    let second = match &result {
-        Ok(_) => back_up(shared, session, true).await.err(),
-        Err(_) => None,
+    // Its own task, so `stop_backup` can end it when the platform takes the app's time away: a
+    // run frozen with the app and never ended would keep "Backing up…" (and refuse Back up
+    // now) until the process died. A run stopped at any point leaves the last backup whole.
+    let work = shared.handle.spawn({
+        let (shared, session) = (Arc::clone(shared), Arc::clone(session));
+        async move {
+            let result = back_up(&shared, &session, false).await;
+            // The second copy (BK-3), after the main one: its failure doesn't undo the main
+            // backup, but it is said.
+            let second = match &result {
+                Ok(_) => back_up(&shared, &session, true).await.err(),
+                Err(_) => None,
+            };
+            (result, second)
+        }
+    });
+    *shared
+        .backup_run
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(work.abort_handle());
+    let outcome = work.await;
+    shared
+        .backup_run
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    let Ok((result, second)) = outcome else {
+        // Stopped: nothing to tell beyond that; the next due run starts over.
+        status.update(|s| {
+            s.running = None;
+            true
+        });
+        return Err(refused(STOPPED));
     };
     let now = wire::now_ms();
     status.update(|s| {
@@ -1215,7 +1369,7 @@ async fn run_backup(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<Back
         match &result {
             Ok(d) => {
                 s.last_ms = now;
-                s.last_bytes = d.uploaded;
+                s.last_bytes = d.plaintext;
                 s.problem = second
                     .as_ref()
                     .map(|e| format!("Backed up, but the second copy wasn't made. {e}"));
@@ -1227,7 +1381,7 @@ async fn run_backup(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<Back
     if let Ok(d) = &result {
         let last = Last {
             ms: now,
-            bytes: d.uploaded,
+            bytes: d.plaintext,
         };
         let _ = session
             .actor
@@ -1283,12 +1437,13 @@ async fn back_up(
             }
         })
     };
+    // Ended with this run, also when the run is stopped mid-way.
+    let _watch = AbortOnDrop(watch);
     let k = Arc::clone(&keys);
     let result = run::backup(store, k, previous, options(), move |w| {
         write_all(w, snap, &done)
     })
     .await;
-    watch.abort();
     match result {
         Ok(d) => {
             save_seen(&session.actor, &keys, config.destination, Some(d.seen)).await;
@@ -1537,6 +1692,21 @@ impl Core {
             .spawn(async move { run_backup(&shared, &session).await })
             .await
             .map_err(|_| CoreError::Stopped(crate::actor::Stopped))?
+    }
+
+    /// Stops the backup going on, if any: for when the platform ends the app's background time
+    /// (iOS's expiration, Android's job stop). The last finished backup stays as it was, and
+    /// the next due run starts over, reusing what this one uploaded.
+    pub fn stop_backup(&self) {
+        let run = self
+            .shared()
+            .backup_run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(run) = run {
+            run.abort();
+        }
     }
 
     /// Deletes the backup at the configured destination and turns scheduled backups off.

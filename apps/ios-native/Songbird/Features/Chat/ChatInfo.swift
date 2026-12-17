@@ -358,7 +358,8 @@ struct ChatSettingsGroup: View {
         .padding(.top, 20)
         .task(id: chat.scene) {
             guard let scene = chat.scene else { sceneName = nil; return }
-            sceneName = (try? await model.core?.packs())?.first { $0.id == scene }?.title
+            let pack = (try? await model.core?.packs())?.first { $0.id == scene }
+            sceneName = pack.map { $0.photo ? "Photo" : $0.title }.map { chat.sceneByThem ? "\($0), from \(chat.displayTitle)" : $0 }
         }
         .task(id: chat.id) {
             guard chat.kind == .direct, let off = try? await model.core?.nudgesOff() else { return }
@@ -373,97 +374,6 @@ struct ChatSettingsGroup: View {
             nudges = on
         } catch {
             toast(explain(error))
-        }
-    }
-}
-
-/// A chat's scene (MSG-64): none, or one of the installed Scene packs, drawn faintly behind the
-/// messages. Synced to this account's devices; the other person doesn't see it.
-struct ChatScenePage: View {
-    let chat: ChatEntry
-    @State private var scenes: [PackInfo]?
-    @State private var thumbs: [Data: UIImage] = [:]
-    @Environment(\.sb) private var sb
-
-    var body: some View {
-        SBPage {
-            SBGroup {
-                choice(nil, "None")
-                ForEach(scenes ?? [], id: \.id) { p in choice(p, p.title) }
-            }
-            .padding(.top, 20)
-            if scenes?.isEmpty == true {
-                Footnote("No scenes yet. Make one from your photos, or add a pack from a link.")
-            } else {
-                Footnote("Only your devices show the scene you choose.")
-            }
-            SBGroup {
-                NavigationLink { NewScenePage(chat: chat.id) } label: {
-                    SBRow("Make a chat scene", icon: .image, subtitle: "From 1 to 10 of your photos", end: .chevron)
-                }
-                .buttonStyle(.plain)
-                if scenes?.isEmpty == true {
-                    NavigationLink { PacksPage() } label: {
-                        SBRow("Add from a link", icon: .link, end: .chevron)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.top, 12)
-        }
-        .navigationTitle("Chat scene")
-        .task { await load() }
-    }
-
-    private func choice(_ pack: PackInfo?, _ title: String) -> some View {
-        let subtitle = pack.map { $0.author.isEmpty ? "\($0.items.count) artworks" : "By \($0.author)" }
-        return SBRow(title: title, subtitle: subtitle, end: .check(chat.scene == pack?.id), action: {
-            Task { await AppModel.shared.run { try await $0.setChatScene(chat: chat.id, pack: pack?.id) } }
-        }, leading: {
-            if let pack {
-                Group {
-                    if let image = thumbs[pack.id] {
-                        Image(uiImage: image).resizable().scaledToFill()
-                    } else {
-                        sb.muted
-                    }
-                }
-                .frame(width: 36, height: 36)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .accessibilityHidden(true)
-            } else {
-                IconTile(icon: .close)
-            }
-        }, trailing: { EmptyView() })
-    }
-
-    private func load() async {
-        guard let core = AppModel.shared.core else { return }
-        let all = (try? await core.packs())?.filter { $0.kind == .scene } ?? []
-        scenes = all
-        for p in all {
-            if let item = p.items.first, let data = try? await core.packItem(pack: p.id, object: item.object), let image = UIImage(data: data) {
-                thumbs[p.id] = image
-            }
-        }
-    }
-}
-
-/// A new chat scene from a chat's Chat scene page: name it, then the scene maker, which
-/// offers "Use in this chat…" once it's shared.
-struct NewScenePage: View {
-    let chat: Data
-    @State private var made: Data?
-
-    var body: some View {
-        if let made {
-            SceneDraftPage(draftId: made, chatId: chat)
-        } else {
-            NewPackForm(kinds: [.scene]) { _, title, author in
-                guard let id = await AppModel.shared.ask({ try await $0.createDraftOf(kind: .scene, title: title, author: author) }) else { return false }
-                withAnimation { made = id }
-                return false
-            }
         }
     }
 }
