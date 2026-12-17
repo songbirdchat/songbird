@@ -138,7 +138,10 @@ async fn a_backup_brings_the_account_back_on_a_new_phone() {
     });
     assert!(matches!(stopped, Err(CoreError::Refused(_))), "{stopped:?}");
     let status = ana.core.backup_status().get();
-    assert!(status.running.is_none(), "{status:?}");
+    assert!(
+        status.running.is_none(),
+        "the stopped backup still shows as running"
+    );
     assert_eq!(
         status.last_ms, before,
         "a stopped backup isn't the last one"

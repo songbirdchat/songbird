@@ -6,7 +6,7 @@
 //! The replica is saved in the store after every change, so an edit survives a restart before
 //! any server sees it; a sync runs soon after each edit and every 30 s while connected. Edits
 //! made while a sync holds the replica are queued and applied on top when it returns, with newer
-//! stamps, so they win.
+//! stamps, so they win; reads meanwhile see the replica as the sync took it, with those edits.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -28,10 +28,27 @@ const SETTLE: Duration = Duration::from_millis(300);
 struct Engine {
     /// The replica; `None` while a sync holds it.
     replica: Option<Replica>,
+    /// While a sync holds the replica: a copy as it took it, which reads go to meanwhile (a
+    /// read that found nothing would move no chat to a new pack, or sweep a photo in use).
+    held: Option<Replica>,
     /// Edits made while a sync held the replica (`None`: a deletion).
     queued: Vec<(String, Option<String>)>,
     /// A key from the main phone that arrived while a sync held the replica.
     next_key: Option<StorageKey>,
+}
+
+impl Engine {
+    /// The replica to read: this device's own, or while a sync holds it the copy it took.
+    fn readable(&self) -> Option<&Replica> {
+        self.replica.as_ref().or(self.held.as_ref())
+    }
+
+    /// Hands the replica to a sync, keeping a copy for reads until it comes back.
+    fn hold(&mut self) -> Option<Replica> {
+        let replica = self.replica.take()?;
+        self.held = Some(replica.clone());
+        Some(replica)
+    }
 }
 
 /// The record store as this device holds it.
@@ -80,6 +97,7 @@ impl Records {
         let this = Arc::new(Self {
             engine: Mutex::new(Engine {
                 replica: Some(replica),
+                held: None,
                 queued: Vec::new(),
                 next_key: None,
             }),
@@ -116,8 +134,7 @@ impl Records {
         if let Some((_, v)) = e.queued.iter().rev().find(|(k, _)| k == key) {
             return v.clone();
         }
-        e.replica
-            .as_ref()?
+        e.readable()?
             .get(key)
             .and_then(|v| String::from_utf8(v.to_vec()).ok())
     }
@@ -127,8 +144,7 @@ impl Records {
     pub(crate) fn under(&self, prefix: &str) -> Vec<(String, String)> {
         let e = self.engine();
         let mut out: Vec<(String, String)> = e
-            .replica
-            .as_ref()
+            .readable()
             .map(|r| {
                 r.with_prefix(prefix)
                     .into_iter()
@@ -155,6 +171,8 @@ impl Records {
             for (key, value) in edits {
                 let current = match e.queued.iter().rev().find(|(k, _)| *k == key) {
                     Some((_, v)) => v.clone(),
+                    // Not the held copy: an edit made during a sync goes on top of whatever the
+                    // sync brings, even when the copy already says the same.
                     None => e
                         .replica
                         .as_ref()
@@ -227,7 +245,7 @@ impl Records {
     /// [`SyncError`]; the replica keeps every local edit for the next try.
     pub(crate) async fn sync(&self) -> Result<Vec<String>, SyncError> {
         let _one = self.syncing.lock().await;
-        let Some(mut replica) = self.engine().replica.take() else {
+        let Some(mut replica) = self.engine().hold() else {
             return Ok(Vec::new());
         };
         let result = songbird_sync::sync(&mut replica, &Store(&self.net), now_ms()).await;
@@ -245,7 +263,7 @@ impl Records {
     /// [`SyncError`]; the old key stays in use.
     pub(crate) async fn rotate_key(&self) -> Result<(), SyncError> {
         let _one = self.syncing.lock().await;
-        let Some(mut replica) = self.engine().replica.take() else {
+        let Some(mut replica) = self.engine().hold() else {
             return Err(SyncError::Busy);
         };
         let key = StorageKey::from_bytes(w::random());
@@ -270,6 +288,7 @@ impl Records {
                 };
             }
             e.replica = Some(replica);
+            e.held = None;
             !queued.is_empty()
         };
         self.save();
@@ -475,6 +494,33 @@ mod tests {
         // A sync that went through with nothing new takes the words back.
         assert!(f.succeeded());
         assert!(!f.succeeded());
+    }
+
+    #[test]
+    fn records_stay_readable_while_a_sync_holds_the_replica() {
+        let mut replica = fresh(StorageKey::from_bytes(w::random()));
+        replica.set("c/01/state", b"pinned".to_vec(), 1).unwrap();
+        let mut e = Engine {
+            replica: Some(replica),
+            held: None,
+            queued: Vec::new(),
+            next_key: None,
+        };
+        let taken = e.hold().expect("the replica");
+        assert!(e.replica.is_none(), "the sync has it");
+        let read = e
+            .readable()
+            .and_then(|r| r.get("c/01/state"))
+            .map(<[u8]>::to_vec);
+        assert_eq!(
+            read.as_deref(),
+            Some(&b"pinned"[..]),
+            "still there for reads"
+        );
+        assert!(e.hold().is_none(), "one sync at a time");
+        e.replica = Some(taken);
+        e.held = None;
+        assert!(e.readable().is_some());
     }
 
     #[test]

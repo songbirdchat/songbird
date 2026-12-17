@@ -151,6 +151,14 @@ goes through clears the banner.
   `a_scene_frame_is_written_as_the_bindings_read_it` pins its bytes. The other padded records in
   the FFI (`RestoreResult`, `LockStatus`) are only ever read last or passed by value, so they
   decode correctly today.
+- **Records read as missing during a settings sync, found by CI:** while a sync held the
+  account's records, every read saw only the edits made meanwhile. A chat's state read then
+  came back as the default, so a scene pack edited during a sync moved no chat to its new
+  version, and the photo clean-up could have removed a photo scene still in use. Reads now go
+  to a copy of the records as the sync took them, with the edits made meanwhile on top
+  (`records_stay_readable_while_a_sync_holds_the_replica`).
+- The end-to-end tests drive the app core directly, so since receipts wait in a queue they now
+  send it after taking their mail, as the app's session does.
 
 ## Not done
 
