@@ -95,6 +95,8 @@ final class AppModel {
     @ObservationIgnored private var asking: Set<Data> = []
     @ObservationIgnored private var fetchingPhoto: Set<Data> = []
     @ObservationIgnored private var path = NWPathMonitor()
+    /// The conversation shown before the core started again, kept until it is open again.
+    @ObservationIgnored private var keptConversation = false
 
     private init() {}
 
@@ -213,6 +215,10 @@ final class AppModel {
         do {
             let core = try SongbirdCore(start: KeychainVault(), config: Self.config())
             self.core = core
+            // Starting again, what the screens show stays until the store is open: a core still
+            // opening it has only blanks (default settings, the free plan, no chat open), which
+            // the app would act on, switching the app icon to the main one and back (D-0342).
+            let fresh = !restarting
             state = core.state()
             let known = core.account()
             if known != nil || !restarting { account = known }
@@ -254,8 +260,15 @@ final class AppModel {
             try? core.setDeviceName(name: Self.deviceName())
             CallVideo.shared.start(core)
             read(core.chatLists()) { m, l in m.chats = l.chats; m.updateBadge(); Notices.clearRead(l.chats) }
-            read(core.conversations()) { $0.conversation = $1 }
-            adopt(core.settings())
+            // Starting again, the conversation on screen stays until the screen opens it in the
+            // new core, which starts with none open.
+            keptConversation = !fresh
+            read(core.conversations()) { m, c in
+                if m.keptConversation, c.chat == nil, m.conversation.chat != nil { return }
+                m.keptConversation = false
+                m.conversation = c
+            }
+            if fresh { adopt(core.settings()) }
             read(core.settingsChanges()) { $0.adopt($1) }
             read(core.profiles()) { m, p in
                 if let me = m.me, p.photo != m.profile.photo, let kept = m.photos[me], kept.id.isEmpty {
@@ -270,15 +283,15 @@ final class AppModel {
             read(core.uploadLists()) { $0.uploads = $1.uploads }
             read(core.backupStates()) { $0.backup = $1 }
             read(core.transferStages()) { $0.transfer = $1 }
-            plan = core.plan()
+            if fresh { plan = core.plan() }
             read(core.planStates()) { $0.plan = $1 }
             Store.shared.start()
-            presence = core.presence()
+            if fresh { presence = core.presence() }
             read(core.presenceChanges()) { $0.presence = $1 }
             read(core.contactPresences()) { m, l in
                 m.contactPresence = Dictionary(l.contacts.map { ($0.account, $0) }, uniquingKeysWith: { $1 })
             }
-            shelf = core.stickerShelf()
+            if fresh { shelf = core.stickerShelf() }
             read(core.stickerShelfStates()) { $0.shelf = $1 }
             read(core.events()) { $0.handle($1) }
             watchNetwork(core)

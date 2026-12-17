@@ -205,6 +205,12 @@ struct ConversationScreen: View {
         // Only while it is still this chat: a chat opened over it (a notification, a link)
         // may already be in the view, and closing would empty its screen.
         .onDisappear { if model.conversation.chat == nil || model.conversation.chat == chatId { try? model.core?.closeChat() } }
+        // A core started again (the app back in front, D-0342) has no chat open: the one shown
+        // opens again in it, at once, so the conversation never empties.
+        .onChange(of: model.ready) { was, now in
+            guard now, !was, model.conversation.chat == chatId else { return }
+            Task { try? await model.core?.openChat(chat: chatId, window: 80) }
+        }
         .modifier(Shake(amount: shaking ? 1 : 0))
         .onChange(of: model.nudge?.at) { _, _ in
             // Under Reduce Motion the buzz carries it, without the swing.
