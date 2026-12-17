@@ -138,7 +138,10 @@ pub struct ApiSettings {
     /// Account creation for operators and tests (Prompt 3 replaces it with registration).
     #[serde(default)]
     pub admin: Option<AdminSettings>,
-    /// Concurrent connections.
+    /// Concurrent connections. Past it a new connection is closed unanswered. Sealed sends keep
+    /// a connection per sending device for up to a minute (D-0332), so at the beta's peak several
+    /// thousand are open at once; each idle TLS connection costs about 36 KiB
+    /// (SEALED-load).
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
     /// `PUT /v1/messages` (D-0037, D-0044); absent: the endpoint answers 503.
@@ -763,7 +766,7 @@ impl Validate for ProfileSettings {
 }
 
 const fn default_max_connections() -> usize {
-    4096
+    65_536
 }
 
 impl Validate for ApiSettings {

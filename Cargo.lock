@@ -5548,15 +5548,22 @@ dependencies = [
  "futures-sink",
  "getrandom 0.4.3",
  "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "mimalloc",
  "rustls",
  "rustls-pki-types",
  "serde_json",
  "sockudo-ws",
+ "songbird-accounts",
  "songbird-client",
+ "songbird-keys",
  "songbird-proto",
+ "songbird-surreal",
  "songbird-types",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

@@ -25,6 +25,7 @@ mod checker;
 mod echo;
 mod pusher;
 mod run;
+mod sealed;
 mod stats;
 
 use std::path::PathBuf;
@@ -75,6 +76,10 @@ enum Cmd {
     Echo(echo::Args),
     /// 1:1 relay through a Pusher-protocol server (the Sockudo server baseline).
     Pusher(pusher::Args),
+    /// Write accounts with closed profiles into the registry for `sealed` (D-0330).
+    SealedSeed(sealed::SeedArgs),
+    /// Sealed sends, receipts and typing through `api` (D-0330, D-0332).
+    Sealed(sealed::RunArgs),
 }
 
 fn keys(devices: usize, out: &std::path::Path) -> anyhow::Result<()> {
@@ -113,6 +118,8 @@ fn main() -> ExitCode {
         Cmd::Run(a) => run::main(&a),
         Cmd::Echo(a) => echo::main(&a).map(|()| true),
         Cmd::Pusher(a) => pusher::main(&a),
+        Cmd::SealedSeed(a) => sealed::seed_main(&a).map(|()| true),
+        Cmd::Sealed(a) => sealed::run_main(&a),
     };
     match r {
         Ok(true) => ExitCode::SUCCESS,
