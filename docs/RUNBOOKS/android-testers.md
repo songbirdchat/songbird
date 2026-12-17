@@ -3,7 +3,7 @@
 How the native Android app (`apps/android-native`) reaches friends who test it, as the iOS app
 does through TestFlight, against the `songbird.chat` test server (D-0328).
 
-- **Channel, first choice:** Google Play internal testing (D-0333). Testers install from the Play
+- **Channel, first choice:** Google Play internal testing (D-0334). Testers install from the Play
   Store through an opt-in link, with no "unknown app" or Play Protect warnings, and get updates
   like any Play app. Up to 100 testers, no review. Personal developer account for now; an
   organization account before launch (the app moves to it by Play's app transfer).

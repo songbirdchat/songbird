@@ -200,7 +200,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
-## D-0333 — Android testers through Google Play internal testing, on a personal account for now
+## D-0334 — Android testers through Google Play internal testing, on a personal account for now
 
 - Date: 2026-12-16
 - Status: accepted by the owner (2026-12-16: Play internal testing, a personal developer account
