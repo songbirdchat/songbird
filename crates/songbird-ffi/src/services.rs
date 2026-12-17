@@ -1268,6 +1268,8 @@ pub struct GroupDetails {
     pub may_manage_links: bool,
     /// This account may pin and delete other people's messages for everyone.
     pub may_moderate: bool,
+    /// Its members send each other receipts (groups of up to 32 people, D-0341).
+    pub receipts: bool,
 }
 
 impl From<core::GroupInfo> for GroupDetails {
@@ -1298,6 +1300,7 @@ impl From<core::GroupInfo> for GroupDetails {
             may_edit: g.may_edit,
             may_manage_links: g.may_manage_links,
             may_moderate: g.may_moderate,
+            receipts: g.receipts,
         }
     }
 }

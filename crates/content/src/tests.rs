@@ -539,3 +539,26 @@ fn a_scene_change_is_a_whole_scene_or_none() {
         assert!(with(c).is_err(), "case {n}");
     }
 }
+
+/// A group's receipts (D-0341) survive sealing and opening: the body's tag must be among the
+/// oneof's decoded tags, or a reader would see no body at all.
+#[test]
+fn a_group_receipt_opens_as_one() {
+    use crate::schema::{GroupReceipt, SealedReceipts};
+    let content = Content {
+        version: VERSION,
+        message_id: vec![1; ID_LEN],
+        sent_at_ms: 1,
+        body: Some(Body::GroupReceipt(GroupReceipt {
+            group_id: vec![2; ID_LEN],
+            ephemeral: vec![3; 32],
+            parts: vec![SealedReceipts {
+                device: vec![4; ID_LEN],
+                sealed: vec![5; 48],
+            }],
+        })),
+        ..Content::default()
+    };
+    let (padded, _) = seal(&content, None).unwrap();
+    assert_eq!(open(&padded).unwrap().content, content);
+}

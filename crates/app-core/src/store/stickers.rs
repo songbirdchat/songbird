@@ -647,9 +647,9 @@ const STICKER_TABLES: &str = "
         PRIMARY KEY (draft, item));
 ";
 
-/// Step 19: stickers, emoji and reactions (D-0344 to D-0350), each part only when missing, so
-/// a store that took these as steps 16 to 18 on their own line of work is unharmed.
-pub(super) fn migrate_19(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+/// Step 20: stickers, emoji and reactions (D-0344 to D-0350), each part only when missing, so
+/// a store that took these as steps 16 to 19 on their own line of work is unharmed.
+pub(super) fn migrate_20(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     let has_token: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('packs') WHERE name = 'token')",
         [],
@@ -666,7 +666,7 @@ pub(super) fn migrate_19(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()>
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS reaction_art (sha BLOB PRIMARY KEY, bytes BLOB NOT NULL);",
     )?;
-    tx.execute_batch("PRAGMA user_version = 19;")
+    tx.execute_batch("PRAGMA user_version = 20;")
 }
 
 /// The columns added to the sticker tables after they were first made, each only when missing.

@@ -2790,6 +2790,11 @@ impl<N: Net> Messenger<N> {
     /// Marks a received voice note played and, in a 1:1 chat, tells its author (§5.7).
     pub async fn mark_played(&mut self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
         self.store.advance(author, id, Status::Played)?;
+        let chat = self.store.message(author, id)?.map(|m| m.chat);
+        if let Some(gid) = chat.filter(|c| self.is_group(c)) {
+            self.queue_group_receipt(&gid, author, id, receipt_message::Kind::Played)?;
+            return self.flush_group_receipts().await;
+        }
         self.send_receipt(author, &[*id], receipt_message::Kind::Played)
             .await
     }
@@ -3489,7 +3494,7 @@ impl<N: Net> Messenger<N> {
             .put_secret(receipts::KEY, &receipts::encode(&pending))
     }
 
-    /// Whether delivered receipts wait to go.
+    /// Whether receipts wait to go (1:1 delivered ones, or any in a group).
     pub fn receipts_waiting(&self) -> Result<bool> {
         Ok(!receipts::decode(
             self.store
@@ -3497,13 +3502,20 @@ impl<N: Net> Messenger<N> {
                 .as_ref()
                 .map(|v| v.as_slice()),
         )
-        .is_empty())
+        .is_empty()
+            || self.group_receipts_waiting()?)
     }
 
-    /// Sends the delivered receipts waiting, one receipt per author; those that don't go stay
-    /// for the next call. A 409 (the author's devices changed) fetches their list and tries
-    /// once more, as a message does.
+    /// Sends the receipts waiting: in groups one group message each (D-0341), else one
+    /// delivered receipt per author. Those that don't go stay for the next call. A 409 (the
+    /// author's devices changed) fetches their list and tries once more, as a message does.
     pub async fn flush_receipts(&mut self) -> Result<()> {
+        let groups = self.flush_group_receipts().await;
+        let direct = self.flush_direct_receipts().await;
+        groups.and(direct)
+    }
+
+    async fn flush_direct_receipts(&mut self) -> Result<()> {
         let pending = receipts::decode(
             self.store
                 .secret(receipts::KEY)?
@@ -3579,7 +3591,14 @@ impl<N: Net> Messenger<N> {
     /// §5.10).
     pub async fn mark_read(&mut self, chat: &[u8; 16]) -> Result<()> {
         let unread = self.store.mark_read(chat, &self.local.account)?;
-        if !self.is_group(chat) && self.is_request(chat)? {
+        // A group's go into the group (D-0341).
+        if self.is_group(chat) {
+            for (author, id) in &unread {
+                self.queue_group_receipt(chat, author, id, receipt_message::Kind::Read)?;
+            }
+            return self.flush_group_receipts().await;
+        }
+        if self.is_request(chat)? {
             return Ok(());
         }
         let ids: Vec<_> = unread.iter().map(|(_, id)| *id).collect();
@@ -3766,6 +3785,14 @@ impl<N: Net> Messenger<N> {
                     let Ok(id) = <[u8; 16]>::try_from(id.as_slice()) else {
                         continue;
                     };
+                    // Only for a message in their own chat: a group's come inside the group.
+                    let chat = self
+                        .store
+                        .message(&self.local.account, &id)?
+                        .map(|m| m.chat);
+                    if chat != Some(account) {
+                        continue;
+                    }
                     self.store
                         .receipt(&self.local.account, &id, &account, status, now_ms(), 1)?;
                     if let Some(m) = self.store.message(&self.local.account, &id)? {

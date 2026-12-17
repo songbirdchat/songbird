@@ -15,6 +15,7 @@
 //! - **Status only moves forward** (sending → sent → delivered → read → played), except a failed
 //!   send that is retried.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -88,10 +89,10 @@ pub struct MapTileRow {
     pub body: Vec<u8>,
 }
 
-/// The schema version this code writes. Step 19 brings stickers, emoji and reactions
-/// (D-0344 to D-0350) and repeats steps 16 and 17, so a store from either line of work
+/// The schema version this code writes. Step 20 brings stickers, emoji and reactions
+/// (D-0344 to D-0350) and repeats steps 16 to 18, so a store from either line of work
 /// ends up whole.
-pub const SCHEMA: i64 = 19;
+pub const SCHEMA: i64 = 20;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -755,16 +756,29 @@ impl Store {
         if v < 17 {
             self.migrate_17()?;
         }
-        if v < 19 {
+        if v < 20 {
             // Every part of this is idempotent: a store that took the sticker steps as 16 to
-            // 18 before main's 16 and 17 gains those too.
+            // 19 before main's 16 to 18 gains those too, and main's 18 gains the stickers.
             self.migrate_16()?;
             self.migrate_17()?;
+            self.migrate_18()?;
             let tx = db(self.db.transaction())?;
-            db(stickers::migrate_19(&tx))?;
+            db(stickers::migrate_20(&tx))?;
             db(tx.commit())?;
         }
         Ok(())
+    }
+
+    /// Who each of this account's group messages went to (D-0341): its ticks wait for them, and
+    /// for nobody who joined later.
+    fn migrate_18(&mut self) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        db(tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS audiences (author BLOB NOT NULL, id BLOB NOT NULL, account BLOB NOT NULL,
+                 PRIMARY KEY (author, id, account));
+             PRAGMA user_version = 18;",
+        ))?;
+        db(tx.commit())
     }
 
     /// How each message this account sent reached the server, and refusals of sealed sends the
@@ -1275,6 +1289,7 @@ impl Store {
             "files",
             "reactions",
             "receipts",
+            "audiences",
             "franks",
             "poll_votes",
             "poll_closes",
@@ -1321,6 +1336,7 @@ impl Store {
             "files",
             "reactions",
             "receipts",
+            "audiences",
             "franks",
             "poll_votes",
             "poll_closes",
@@ -2554,6 +2570,107 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps who a group message of this account's went to (D-0341): the members then, the
+    /// author left out.
+    pub fn set_audience(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        accounts: &[[u8; 16]],
+    ) -> Result<()> {
+        let mut st = db(self
+            .db
+            .prepare("INSERT OR IGNORE INTO audiences (author, id, account) VALUES (?1, ?2, ?3)"))?;
+        for a in accounts.iter().filter(|a| *a != author) {
+            db(st.execute(params![&author[..], &id[..], &a[..]]))?;
+        }
+        Ok(())
+    }
+
+    /// Records a receipt from `account` for one of this account's group messages, then settles
+    /// its status ([`Self::settle_group_message`]).
+    pub fn group_receipt(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        account: &[u8; 16],
+        level: Status,
+        at_ms: u64,
+        members: &[[u8; 16]],
+    ) -> Result<()> {
+        // An audience of everyone: the status is settled below, from the members.
+        self.receipt(author, id, account, level, at_ms, usize::MAX)?;
+        self.settle_group_message(author, id, members)
+    }
+
+    /// A group message's status from its receipts (PROTOCOL §5.6, D-0341): the lowest level of
+    /// everyone it went to who is still in the group (`members` now); while one of them hasn't
+    /// answered, it stays where it is. A message sent before its audience was kept waits for
+    /// every member.
+    pub fn settle_group_message(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        members: &[[u8; 16]],
+    ) -> Result<()> {
+        let audience = self.column16(
+            "SELECT account FROM audiences WHERE author = ?1 AND id = ?2",
+            author,
+            id,
+        )?;
+        let waited: Vec<[u8; 16]> = members
+            .iter()
+            .filter(|m| *m != author && (audience.is_empty() || audience.contains(m)))
+            .copied()
+            .collect();
+        if waited.is_empty() {
+            return Ok(());
+        }
+        let mut st = db(self
+            .db
+            .prepare("SELECT account, level FROM receipts WHERE author = ?1 AND id = ?2"))?;
+        let levels = db(st.query_map(params![&author[..], &id[..]], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
+        }))?
+        .map(|r| {
+            let (a, l) = db(r)?;
+            Ok((arr16(&a)?, l))
+        })
+        .collect::<Result<HashMap<[u8; 16], i64>>>()?;
+        let lowest = waited
+            .iter()
+            .map(|m| levels.get(m).copied())
+            .try_fold(i64::MAX, |low, l| l.map(|l| low.min(l)));
+        if let Some(level) = lowest {
+            self.advance(author, id, Status::from_i64(level))?;
+        }
+        Ok(())
+    }
+
+    /// This account's messages in `chat` whose ticks may still move (sent or delivered), newest
+    /// first, at most `limit`.
+    pub fn unsettled(
+        &self,
+        chat: &[u8; 16],
+        author: &[u8; 16],
+        limit: u32,
+    ) -> Result<Vec<[u8; 16]>> {
+        let mut st = db(self.db.prepare(
+            "SELECT id FROM messages WHERE chat = ?1 AND author = ?2 AND status IN (1, 2)
+             ORDER BY sent_ms DESC LIMIT ?3",
+        ))?;
+        let rows = db(st.query_map(params![&chat[..], &author[..], limit], |r| {
+            r.get::<_, Vec<u8>>(0)
+        }))?;
+        rows.map(|r| arr16(&db(r)?)).collect()
+    }
+
+    fn column16(&self, sql: &str, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<[u8; 16]>> {
+        let mut st = db(self.db.prepare(sql))?;
+        let rows = db(st.query_map(params![&author[..], &id[..]], |r| r.get::<_, Vec<u8>>(0)))?;
+        rows.map(|r| arr16(&db(r)?)).collect()
+    }
+
     /// Edits a message's text (the newest edit wins; `crates/content` decides which).
     pub fn set_text(&self, author: &[u8; 16], id: &[u8; 16], text: &str) -> Result<()> {
         db(self.db.execute(
@@ -3209,6 +3326,7 @@ mod tests {
              DROP TABLE map_tiles;
              ALTER TABLE messages DROP COLUMN sent_as;
              DROP TABLE sealed_refusals;
+             DROP TABLE audiences;
              PRAGMA user_version = 7;",
         )
         .unwrap();
@@ -3255,19 +3373,23 @@ mod tests {
     }
 
     #[test]
-    fn a_store_from_the_sticker_steps_gains_main_steps_16_and_17() {
-        // The sticker work numbered its steps 16 to 18 before main's 16 (map tiles) and 17
-        // (sealed sends) were merged; such a store reaches 19 with both.
+    fn a_store_from_the_sticker_steps_gains_main_steps_16_to_18() {
+        // The sticker work numbered its steps 16 to 19 before main's 16 (map tiles), 17
+        // (sealed sends) and 18 (group audiences) were merged; such a store reaches 20 with all.
         let mut s = Store::memory(&[1; 32]).unwrap();
         s.db.execute_batch(
             "DROP TABLE map_tiles;
              DROP TABLE sealed_refusals;
+             DROP TABLE audiences;
              ALTER TABLE messages DROP COLUMN sent_as;
-             PRAGMA user_version = 18;",
+             PRAGMA user_version = 19;",
         )
         .unwrap();
         s.migrate().unwrap();
         let has = |sql: &str| -> bool { s.db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'audiences')"
+        ));
         assert!(has(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'map_tiles')"
         ));
@@ -3276,6 +3398,39 @@ mod tests {
         ));
         assert!(has(
             "SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = 'sent_as')"
+        ));
+        let version: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(version, SCHEMA);
+    }
+
+    #[test]
+    fn a_store_from_main_step_18_gains_the_sticker_tables() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        s.db.execute_batch(
+            "DROP TABLE saved_stickers;
+             DROP TABLE draft_items;
+             DROP TABLE draft_packs;
+             DROP TABLE reaction_art;
+             ALTER TABLE packs DROP COLUMN token;
+             PRAGMA user_version = 18;",
+        )
+        .unwrap();
+        s.migrate().unwrap();
+        let has = |sql: &str| -> bool { s.db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        for table in [
+            "saved_stickers",
+            "draft_packs",
+            "draft_items",
+            "reaction_art",
+        ] {
+            assert!(has(&format!(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = '{table}')"
+            )));
+        }
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('packs') WHERE name = 'token')"
         ));
         let version: i64 =
             s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -3496,6 +3651,47 @@ mod tests {
             s.message(&m.author, &m.id).unwrap().unwrap().status,
             Status::Read
         );
+    }
+
+    #[test]
+    fn group_ticks_wait_for_the_audience_and_not_for_who_left_or_joined() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let m = msg(9, 2, 3, 10, "x");
+        let (ana, ben, cy, dee) = ([5; 16], [6; 16], [7; 16], [8; 16]);
+        s.insert_message(&m, false).unwrap();
+        s.advance(&m.author, &m.id, Status::Sent).unwrap();
+        // Sent to Ana, Ben and Cy (the author's own account is never waited for).
+        s.set_audience(&m.author, &m.id, &[m.author, ana, ben, cy])
+            .unwrap();
+        let status = |s: &Store| s.message(&m.author, &m.id).unwrap().unwrap().status;
+        let members = [m.author, ana, ben, cy, dee];
+        s.group_receipt(&m.author, &m.id, &ana, Status::Read, 1, &members)
+            .unwrap();
+        s.group_receipt(&m.author, &m.id, &ben, Status::Delivered, 2, &members)
+            .unwrap();
+        assert_eq!(status(&s), Status::Sent, "cy hasn't answered");
+        // Dee joined later: not waited for.
+        s.group_receipt(&m.author, &m.id, &cy, Status::Delivered, 3, &members)
+            .unwrap();
+        assert_eq!(status(&s), Status::Delivered);
+        s.group_receipt(&m.author, &m.id, &ben, Status::Read, 4, &members)
+            .unwrap();
+        assert_eq!(status(&s), Status::Delivered, "cy hasn't read it");
+        // Cy leaves: read by everyone still there.
+        s.settle_group_message(&m.author, &m.id, &[m.author, ana, ben, dee])
+            .unwrap();
+        assert_eq!(status(&s), Status::Read);
+        assert_eq!(
+            s.unsettled(&m.chat, &m.author, 10).unwrap(),
+            Vec::<[u8; 16]>::new()
+        );
+        // Message info: each who answered, once.
+        assert_eq!(s.receipt_times(&m.author, &m.id).unwrap().len(), 3);
+        s.delete_chat(&m.chat).unwrap();
+        let left: i64 =
+            s.db.query_row("SELECT count(*) FROM audiences", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(left, 0, "the audience goes with its chat");
     }
 
     #[test]

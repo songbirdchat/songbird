@@ -193,7 +193,8 @@ struct ForwardPicker: View {
 
 /// Message info (MSG-26): the message on the chat's own canvas, then when it was sent and who
 /// it reached, read or played, each with its time ("Earlier" when the receipt came without one).
-/// In a group, the members it hasn't reached yet too. Last, whether Songbird's servers were told
+/// In a group, the members it hasn't reached yet too; a group too large for receipts says so
+/// (D-0341). Last, whether Songbird's servers were told
 /// who sent it (D-0332).
 struct MessageInfoSheet: View {
     let m: MessageEntry
@@ -201,6 +202,7 @@ struct MessageInfoSheet: View {
     @State private var receipts: [Receipt] = []
     @State private var sentAs: SentAs = .unknown
     @State private var members: [GroupMember] = []
+    @State private var groupSendsReceipts = true
     @State private var loaded = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sb) private var sb
@@ -231,7 +233,10 @@ struct MessageInfoSheet: View {
                 let core = AppModel.shared.core
                 receipts = (try? await core?.receipts(author: m.author, id: m.id)) ?? []
                 sentAs = (try? await core?.sentAs(author: m.author, id: m.id)) ?? .unknown
-                if group { members = (try? await core?.groupInfo(group: m.chat))?.members ?? [] }
+                if group, let info = try? await core?.groupInfo(group: m.chat) {
+                    members = info.members
+                    groupSendsReceipts = info.receipts
+                }
                 loaded = true
             }
         }
@@ -261,6 +266,15 @@ struct MessageInfoSheet: View {
         let lists = MessageInfoBook.lists(receipts, members: members)
         SBGroup(inset: 58) { row("Sent", .sent, m.status == .sending ? "Not yet" : Times.sentAt(m.sentMs)) }
             .padding(.top, 16)
+        // Large groups and channels send none: each would reach every member's devices (D-0341).
+        if !groupSendsReceipts {
+            Footnote(MessageInfoBook.noGroupReceipts).padding(.top, 8)
+        } else {
+            groupLists(lists)
+        }
+    }
+
+    @ViewBuilder private func groupLists(_ lists: (played: [(account: Data, at: String)], read: [(account: Data, at: String)], delivered: [(account: Data, at: String)], waiting: [GroupMember])) -> some View {
         if !lists.played.isEmpty {
             SectionTitle("Played by")
             people(lists.played)
@@ -346,6 +360,9 @@ struct MessageInfoSheet: View {
 
 /// How Message info reads a message's receipts.
 enum MessageInfoBook {
+    /// Why a large group's or a channel's Message info lists nobody.
+    static let noGroupReceipts = "Groups of more than 32 people and channels don't send receipts."
+
     /// A receipt's time; "Earlier" when the level was reached but its time isn't known; `nil`
     /// when it wasn't reached.
     static func time(_ ms: UInt64?, reached: Bool) -> String? {

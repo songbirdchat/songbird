@@ -9,10 +9,10 @@
 
 use crate::schema::{
     AttachmentPointer, CallEvent, CallLive, ChatRef, ContactCard, Content, DataMessage,
-    EventCreate, GroupUpdate, LinkPreview, LiveLocation, LocationPin, Message, MessageRef,
-    PollClose, PollCreate, PollVote, Quote, ReceiptMessage, RequestResponse, SceneChange,
-    SentTranscript, StickerRef, SyncMessage, Text, content::Body, data_message::Kind as DataKind,
-    span, sync_message::Kind as SyncKind,
+    EventCreate, GroupReceipt, GroupReceiptBatch, GroupUpdate, LinkPreview, LiveLocation,
+    LocationPin, Message, MessageRef, PollClose, PollCreate, PollVote, Quote, ReceiptMessage,
+    RequestResponse, SceneChange, SentTranscript, StickerRef, SyncMessage, Text, content::Body,
+    data_message::Kind as DataKind, span, sync_message::Kind as SyncKind,
 };
 use crate::{Error, ID_LEN, KEY_LEN, MAX_CONTENT};
 
@@ -97,6 +97,7 @@ pub fn content(c: &Content) -> R {
         None => Ok(()),
         Some(Body::Data(d)) => data(d),
         Some(Body::Receipt(r)) => receipt(r),
+        Some(Body::GroupReceipt(g)) => group_receipt(g),
         Some(Body::Typing(t)) => opt_id(&t.group_id, "typing.group_id"),
         Some(Body::Sync(s)) => sync(s),
         Some(Body::RequestResponse(r)) => request_response(r),
@@ -613,6 +614,42 @@ fn receipt(r: &ReceiptMessage) -> R {
         !r.message_ids.is_empty() || !r.up_to.is_empty(),
         "receipt.empty",
     )
+}
+
+/// The most parts a [`GroupReceipt`] has: one per device of each author answered.
+pub const MAX_RECEIPT_PARTS: usize = 256;
+/// The most bytes one part's sealed batch has (3 receipts of [`MAX_BATCH`] ids, and the tag).
+pub const MAX_SEALED_RECEIPTS: usize = 32 << 10;
+
+fn group_receipt(g: &GroupReceipt) -> R {
+    id(&g.group_id, "group_receipt.group_id")?;
+    check(g.ephemeral.len() == 32, "group_receipt.ephemeral")?;
+    check(
+        !g.parts.is_empty() && g.parts.len() <= MAX_RECEIPT_PARTS,
+        "group_receipt.parts",
+    )?;
+    g.parts.iter().try_for_each(|p| {
+        id(&p.device, "group_receipt.device")?;
+        check(
+            p.sealed.len() > 16 && p.sealed.len() <= MAX_SEALED_RECEIPTS,
+            "group_receipt.sealed",
+        )
+    })
+}
+
+/// What one part of a [`GroupReceipt`] opens to.
+///
+/// # Errors
+/// [`Error::Invalid`] naming the first field out of bounds.
+pub fn group_receipt_batch(b: &GroupReceiptBatch) -> R {
+    check(
+        !b.receipts.is_empty() && b.receipts.len() <= 3,
+        "group_receipt_batch.receipts",
+    )?;
+    b.receipts.iter().try_for_each(|r| {
+        receipt(r)?;
+        check(r.group_id.is_empty(), "group_receipt_batch.group_id")
+    })
 }
 
 fn request_response(r: &RequestResponse) -> R {

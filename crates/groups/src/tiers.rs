@@ -1,15 +1,16 @@
-//! Group tiers and the receipt rule (Prompt 5, M4; D-0065 §5, D-0072).
+//! Group tiers and the receipt rule (Prompt 5, M4; D-0065 §5, D-0072, D-0341).
 //!
 //! Receipts are encrypted, so this rule is the apps': every app applies the same function.
 //!
 //! | Tier | Members (people) | Delivered receipts | Read receipts | Batching window |
 //! | --- | --- | --- | --- | --- |
 //! | Small group | up to 32 | every device | yes (if enabled) | 1 s |
-//! | Large group | 33 and more | the primary device only | yes (if enabled) | 10 s |
+//! | Large group | 33 and more | none | none | — |
 //! | Channel | any | none | none | — |
 //!
-//! "Primaries only" means a large group's "delivered" waits for each member's phone; it saves
-//! about a quarter of the envelopes in Prompt 4's busy case (47 % to 34 %).
+//! Group receipts travel inside the group (D-0341), so that the server never sees them converge
+//! on a message's author: each is fanned out to every member device. Above 32 people that is
+//! over a thousand envelopes per receipt, so large groups send none.
 
 use std::time::Duration;
 
@@ -54,22 +55,16 @@ pub struct Receipts {
     pub window: Duration,
 }
 
-/// The receipt rule for a device in a group of this tier; `primary` is whether the device is
-/// its account's primary (the signed device list says which).
+/// The receipt rule for a device in a group of this tier (every device alike).
 #[must_use]
-pub const fn receipts(tier: Tier, primary: bool) -> Receipts {
+pub const fn receipts(tier: Tier) -> Receipts {
     match tier {
         Tier::Small => Receipts {
             delivered: true,
             read: true,
             window: Duration::from_secs(1),
         },
-        Tier::Large => Receipts {
-            delivered: primary,
-            read: true,
-            window: Duration::from_secs(10),
-        },
-        Tier::Channel => Receipts {
+        Tier::Large | Tier::Channel => Receipts {
             delivered: false,
             read: false,
             window: Duration::ZERO,
@@ -93,20 +88,16 @@ mod tests {
 
     #[test]
     fn receipts_by_tier() {
-        for primary in [true, false] {
-            let small = receipts(Tier::Small, primary);
-            assert!(small.delivered && small.read);
-            assert_eq!(small.window, Duration::from_secs(1));
-            let channel = receipts(Tier::Channel, primary);
-            assert!(
-                !channel.delivered && !channel.read,
-                "no receipts in channels"
-            );
-        }
-        // Large groups: delivered receipts from primaries only, read receipts from any device.
-        assert!(receipts(Tier::Large, true).delivered);
-        assert!(!receipts(Tier::Large, false).delivered);
-        assert!(receipts(Tier::Large, false).read);
-        assert_eq!(receipts(Tier::Large, true).window, Duration::from_secs(10));
+        let small = receipts(Tier::Small);
+        assert!(small.delivered && small.read);
+        assert_eq!(small.window, Duration::from_secs(1));
+        let channel = receipts(Tier::Channel);
+        assert!(
+            !channel.delivered && !channel.read,
+            "no receipts in channels"
+        );
+        // Large groups: none, each would reach over a thousand devices (D-0341).
+        let large = receipts(Tier::Large);
+        assert!(!large.delivered && !large.read);
     }
 }

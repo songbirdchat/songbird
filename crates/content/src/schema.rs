@@ -48,7 +48,10 @@ pub struct Content {
     pub message_id: Vec<u8>,
     #[prost(uint64, tag = "4")]
     pub sent_at_ms: u64,
-    #[prost(oneof = "content::Body", tags = "10, 11, 12, 13, 14, 15, 16, 17, 18")]
+    #[prost(
+        oneof = "content::Body",
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19"
+    )]
     pub body: Option<content::Body>,
 }
 
@@ -74,6 +77,8 @@ pub mod content {
         Presence(crate::presence::Presence),
         #[prost(message, tag = "18")]
         Attention(crate::presence::Attention),
+        #[prost(message, tag = "19")]
+        GroupReceipt(super::GroupReceipt),
     }
 }
 
@@ -692,6 +697,33 @@ pub mod receipt_message {
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
+pub struct GroupReceipt {
+    #[prost(bytes = "vec", tag = "1")]
+    pub group_id: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub ephemeral: Vec<u8>,
+    #[prost(message, repeated, tag = "3")]
+    pub parts: Vec<SealedReceipts>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct SealedReceipts {
+    #[prost(bytes = "vec", tag = "1")]
+    pub device: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub sealed: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct GroupReceiptBatch {
+    #[prost(message, repeated, tag = "1")]
+    pub receipts: Vec<ReceiptMessage>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct TypingMessage {
     #[prost(bool, tag = "1")]
     pub started: bool,
@@ -1076,6 +1108,9 @@ redacted_debug!(
     GroupUpdate,
     ChatPolicy,
     ReceiptMessage,
+    GroupReceipt,
+    SealedReceipts,
+    GroupReceiptBatch,
     TypingMessage,
     RequestResponse,
     SyncMessage,
