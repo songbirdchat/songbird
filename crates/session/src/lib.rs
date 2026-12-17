@@ -45,6 +45,7 @@ mod observable;
 mod onboarding;
 mod outbox;
 mod pack_making;
+mod pass;
 mod plans;
 mod platform;
 mod prefs;
@@ -60,6 +61,7 @@ mod settings;
 mod sticker_making;
 mod sticker_shelf;
 mod stickers;
+mod storelock;
 mod supervision;
 mod tls;
 mod tokens;
@@ -119,6 +121,7 @@ pub use crate::notify::{Notice, NoticeKind, PRIVATE_TITLE};
 pub use crate::observable::{Changes, Observable};
 pub use crate::onboarding::{Found, InviteAllowance, check_username};
 pub use crate::pack_making::{Emoticon, MAX_EMOTICON_MATCHES, reaction_picture_id};
+pub use crate::pass::{Pass, PassError, PassNotice};
 pub use crate::plans::{
     Entitlement, FamilySeat, Interval, InviteCode, MAX_SEATS, PlanChoice, PlanLevel, Standing,
     StoreProof, Subscription, Ticket, TicketKind, TicketMessage,
@@ -148,6 +151,7 @@ pub use crate::sticker_shelf::{
 pub use crate::stickers::{
     BUILTIN_PACK_NAME, BUILTIN_STICKERS, Gif, GifPage, MAX_GIF_QUERY, PackInfo, PackItem, PackKind,
 };
+pub use crate::storelock::LockError;
 pub use crate::supervision::{
     APPROVAL_TRIES, CHILD_AGES, ChildCode, ChildContact, ContactApproval, FirstPolicy,
     MAX_CHILD_NAME_CHARS, MyRules, NEEDS_APPROVAL, ParentalRules, PendingContact, RevealedRules,

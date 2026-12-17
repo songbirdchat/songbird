@@ -20,6 +20,18 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Open owner decisions
 
+- Less metadata than Signal (D-0333): M1's gate (`MDH-M1.md`, branch `metadata-m1`) was
+  **approved by the owner on 2026-12-16** ("Approve the gate"), with its §1 rows (the day a
+  device was added, creation and passkey days, the keyed username, the directory's commitments).
+  M2 waits until the native apps reach parity (D-0190, M6); M3 waits for its own plan. The
+  IP-hiding relay was dropped.
+- Two §1 rows found by D-0333's field check (`MDH-M1.md`, "Merged with `main`"): group photos
+  (D-0240) and group access-key hashes (D-0331), stored without a row, were **approved by the
+  owner on 2026-12-16** ("Approve both rows"). Still open: whether to drop `gavatar.at`, which
+  nothing reads.
+- M3's plan (D-0333, `MDH-M3-plan.md`): **approved by the owner on 2026-12-16** ("Approve the
+  plan"), all five decisions as recommended, including that the server stops validating MLS
+  commits (reversing D-0065 §1). Built after M2; M3a, the spike, starts when M2's gate passes.
 - Prompt 11 gate (`P11-gate.md`, D-0127 to D-0134): **approved by the owner on 2026-11-19**
   ("Approve all"), with the threat-model rows (§1, §3.27, §3.28, §4, §6). PR #70 waits for the
   owner to merge. Still the owner's: App Store Connect, Google Play and Mollie test accounts
@@ -604,6 +616,99 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   - A live scene from someone else reaches AVFoundation's decoder, as on the phones.
   - Windows and Linux players are the open part, with the cost of a redraw per frame there.
 
+## D-0342 — The iPhone's notification extension opens the message itself (GAP-4)
+
+- Date: 2026-12-17
+- Status: built by the agent (the owner's bar: Proton-level care); the owner's phones still to
+  verify it (APNs on a device, `docs/reports/GAP-4-ios-notify.md`). Supersedes D-0314's "the store
+  lives outside the app group".
+- Decided by: agent
+- Context: a push says nothing (D-0036). Since D-0327 a put-away iPhone goes offline, so a
+  message wakes it with a push, but the extension could only say "Songbird / New message", and
+  nothing on the phone took the message: D-0340 queues the Delivered receipt, yet a frozen app
+  can't send it. Taking the message means opening the store from a second process. D-0314 moved
+  the store out of the app group because iOS kills an app suspended holding a lock on a file in a
+  shared container (`0xdead10cc`), and SQLCipher in WAL mode holds one while open. An unfinished
+  attempt of 2026-12-12 (never merged) was reviewed and taken as the starting point.
+- Options considered:
+  - The extension asks the app. Rejected: the app is frozen or not running when the push comes;
+    that's the case to cover.
+  - Both processes open the store at once (SQLCipher's plaintext header lets iOS's SQLite
+    exemption apply). Rejected: each core holds the ratchets, sequence numbers and outbox in
+    memory; SQLite would keep the file sound while the two overwrote each other's state (a
+    ratchet stepped twice, a message lost).
+  - A second, smaller store for the extension. Rejected: a message's keys are the session's own;
+    two copies of a ratchet diverge.
+  - **One core at a time on one store, in the app group, taking turns under a lock across the
+    processes; the app stops its core before it can be suspended.** Chosen.
+- Decision:
+  - **The store** (vault, SQLCipher store, WAL) lives in `Songbird/` in the app group's
+    container, excluded from backups. An install's store moves there from Application Support
+    once, as one rename, before the core opens it; if that fails the old place stays in use and
+    the next launch tries again (the extension then shows "New message" as before).
+  - **The lock** (`crates/session/src/storelock.rs`): an exclusive `flock` on `songbird.lock`
+    beside the store, taken before the vault is read and released only after the store is closed
+    (the messenger's thread holds it to its end; `Core::stop` ends that thread after the job
+    running and waits for it). The system drops it with a process that dies, so a killed
+    extension or app never strands the store. The app's core waits for it as long as it takes; a
+    headless core waits 3 s, then yields. It also keeps a second core in one process off a store
+    an earlier one hasn't closed.
+  - **One delivery connection per device**: only the core holding the lock connects, so the
+    app's and the extension's never fight over the device's session (invariant 4).
+  - **The app hands the store over when put away**: 2 s after going to the background (D-0327's
+    grace), the app stops its core (the connection closes cleanly with its last ACK, then the
+    store) and only then ends its background task, so it is never frozen holding the lock. A
+    call, a live location, a ring waiting for its call (PushKit) or a backup (scheduled or "Back
+    up now") holds the core; when the last ends away, it hands the store over. Coming back, the
+    app starts its core again once the old one has closed, and tells an extension mid-pass to
+    finish now (a Darwin notification).
+  - **The pass** (`crates/session/src/pass.rs`, songbird-ffi `NotificationPass`): a core started
+    with `Config::headless` takes the lock, connects as the device, sends the Delivered receipts
+    an earlier run left queued (D-0340), stores what waits, and lets the app's own notice rules
+    decide each notice (`notify.rs`: hidden content, the app lock, a locked chat, muted and
+    archived chats). It ends when nothing has come for 0.8 s after connecting, at its budget
+    (20 s of iOS's 30) or when cut; waits for the notices being decided; sends the receipts for
+    what came; closes the connection cleanly; fetches the photos of the senders it may name; and
+    stops, releasing the store, before the extension shows anything. A headless core makes
+    nothing where the app kept no vault, and starts no presence, records sync, publishing,
+    scheduled jobs, profile fetches, downloads, outbox or key refill. A scene set for both that
+    it takes is kept for the app to install (`defer_scene`): a live scene's video could pass the
+    extension's memory.
+  - **What shows**: each notice is a communication notification drawn as the app draws it (the
+    sender's photo; a group's photo with the sender's on its corner), only when the core named
+    the sender. With more than one, the push's own notice carries the oldest, quietly, and the
+    rest are added after it, the newest ringing. With nothing to show (a muted chat, or the app
+    took the message first) the push can't be dropped without Apple's filtering entitlement: it
+    shows quietly what its slot already showed, or the generic text. When the pass can't run (the
+    app has the store, no account, no network) the mirrored preferences decide, as before.
+  - **The vault key** stays in the Keychain item it was in, now named by its access group
+    (`<team>.chat.songbird.app`, the app's own id, which held it already); the extension lists
+    the same group and never makes a key.
+  - **A read chat takes its notices back** on iOS, read here or on another device, whenever the
+    chat list changes (a missed call stays).
+  - The extension links the core without `-ObjC`, so libwebrtc's Objective-C isn't loaded into it.
+  - Logs: the extension logs counts, times and memory only; a failure's reason stays private in
+    the system log (invariant 6).
+- Security: nothing new reaches the server or Apple. The server sees one more short connection
+  by the device, as a reconnect. On the phone, the store is readable by Songbird's own signed
+  extension, through the same two keys as before. THREAT_MODEL §3.29 has the rows.
+- Evidence: `storelock` tests (two open file descriptions; a child process holding the lock,
+  then killed); `a_headless_core_makes_nothing_where_the_app_kept_no_vault`,
+  `a_headless_core_yields_while_the_app_has_the_store_and_gets_it_once_stopped`,
+  `the_app_waits_for_a_pass_to_let_go` (`core.rs`); `pass` tests; `deferred_scenes_round_trip_…`
+  (app-core); `a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered`
+  (`crates/songbird-ffi/tests/notification_pass.rs`, on the compose stack, green on 2026-12-17
+  once no other run held the shared Iggy; 22 s). The
+  iOS app and the extension build for the simulator and the device (Debug, unsigned).
+- Consequences: a message to a put-away or locked iPhone should show who wrote, what and their
+  photo, and the sender see Delivered within seconds of the push, Songbird not opened: the
+  owner's phones verify it (the list in the report). Coming back to the app starts its core
+  again (a moment; the screens stay). Known limits: a call offer a pass happens to take shows as
+  an "Incoming call" notice, not CallKit's ring; a muted chat's push still shows a quiet notice
+  until Apple grants the filtering entitlement (an owner request); a pass killed by iOS
+  mid-way leaves what it stored, and what it didn't acknowledge comes again to the next core
+  (stored once). Android is unchanged: the push wakes the app's own core there (D-0328).
+
 ## D-0341 — Group receipts travel inside the group, sealed to the author
 
 - Date: 2026-12-17
@@ -742,6 +847,158 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Consequences: the owner backs up the upload key and its password as well. Uploads are by hand
   in the Console for now; automating them (a Play Developer API service account) waits until the
   organization account exists. Runbook: `docs/RUNBOOKS/android-testers.md`.
+
+## D-0333 — Less metadata than Signal: what the Signal audit found, checked against Songbird
+
+- Date: 2026-12-16
+- Status: accepted. M1 approved by the owner on 2026-12-16 with its threat-model §1 changes, and
+  **built** (report `MDH-M1.md`, branch `metadata-m1`), its gate **approved by the owner on
+  2026-12-16** ("Approve the gate"); M2 after
+  native-app parity; M3's plan **approved by the owner on 2026-12-16** ("Approve the plan"),
+  built after M2; the relay dropped
+- Decided by: owner ("i think we can surpass signal too"; "Drop M3"; "approve M1, M2 after
+  parity. we nned to have the best cha tproduct in the world"); design by agent
+- Context:
+  - Nadim Kobeissi's source review of Signal's server, iOS app and libsignal ("Beyond Two
+    Timestamps", IACR ePrint 2026/3262, reported by CyberInsider on 2026-12-15) found that
+    Signal holds more metadata than its "two timestamps" claim. The findings:
+    1. account records hold far more than two timestamps;
+    2. unsalted, cheap username hashes (about 39 µs a guess on one M4 core);
+    3. registration times kept to the second by a rate limiter;
+    4. push-token update times that show iOS app launches to the millisecond;
+    5. a permanent phone-number-to-ID table;
+    6. deletion commands that default to dry runs;
+    7. sealed sends on the same iOS connection as a weekly key-transparency check that names
+       the account;
+    8. matching timestamps on linked-device sync messages, automatic delivery receipts, and
+       plaintext recipients in group and Story sends;
+    9. a WebSocket request logger, on by default, that can record IPs with account
+       identifiers.
+  - Checked against Songbird's code and `THREAT_MODEL.md` §1 on 2026-12-16 (source review, like
+    the audit; nothing measured):
+    - **Already ahead:** 5 does not apply (no phone numbers anywhere); 9 is ruled out by
+      invariant 6; paid levels (1) exist only for accounts not on Free and are deleted on their
+      last day.
+    - **Same weakness as Signal:**
+      - 2: D-0049's `hash = s·G` has no key. The threat model says so: "Anyone who guesses a
+        username can compute its hash", so a copy of the database or a backup is enough to
+        test guesses offline.
+      - 3: `account.at`, `device.at` and `passkey.at` hold creation times to the millisecond
+        for the life of the row.
+    - **Where the code and the threat model disagree** (the threat model must win):
+      - `push_token.at` (`crates/accounts/src/push_store.rs`) is set to `time::now()` at every
+        registration, and the app registers at every start. That is Signal's finding 4. §1's
+        push row lists no time, and nothing reads the field.
+      - `account.last_seen` (`Registry::touch`) is written at most once a day, at full
+        precision, so it records the first use of each day. §1 says "a day's precision".
+    - **Behind Signal:**
+      - 7 is worse here: sealed sends exist on the server (D-0054) but are off by default, and
+        `app-core` never calls `/v1/messages/sealed`. Every 1:1 send is signed by the device,
+        so the server sees sender and recipient (in memory only, never stored). Key-transparency
+        reads (`/v1/kt/*`, `crates/app-core/src/kt.rs`) go through `Net::api`, a signed request
+        that names the device.
+      - Part of 8 is worse too: the MLS roster in `grp` names every member device ("Anyone with
+        the registry can tell which devices share a group"). Signal's server sees group
+        membership only as encrypted entries (zkgroup).
+    - **Not yet checked:** that every sweep runs by default with no dry-run switch (6).
+- Options considered:
+  - Fix only what disagrees with the threat model: cheap, but leaves Songbird behind Signal on
+    7 and 8.
+  - Match Signal (sealed sender on, nothing else): we'd still have the bug the audit found, the
+    shared connection.
+  - Go past Signal: unlinkable sealed traffic on its own connection, with group rosters of
+    pseudonyms. Chosen, in milestones, so the cheap fixes land first.
+  - Also hide IP addresses from Songbird with an Oblivious HTTP relay (RFC 9458) run by an
+    independent EU operator. **Dropped by the owner on 2026-12-16** ("Drop M3"), for these
+    reasons:
+    - OHTTP carries single requests and answers, not the signed WebSocket that receives
+      messages, so the server would still see each account's IP on that connection. It would
+      hide the IP only on the sealed connection, not "from Songbird".
+    - IPs are already held in memory only and never logged, so the gain is limited to a
+      compromised server or an order to start logging a user (Proton, 2021).
+    - Registration, proof-of-work, username lookup and sealed-send limits count per IP range.
+      Behind a relay every user shares the relay's addresses, so each would need redesigning.
+    - An outside operator in every request: cost, latency, and a degraded mode to run.
+    - Users who want to hide their IP already use a VPN or Tor. If they ask for more, a "connect
+      through a proxy" setting (as Signal has) is the smaller answer.
+    - Songbird never takes a user's country from the IP address: the age of consent is chosen
+      on the child's device (§5), and payment country comes from Apple, Google or Mollie.
+      Should a country ever be needed, it comes from the device's region or the store's, not the
+      IP.
+- Decision:
+  1. **M1: make the stored data match the threat model** (server only, small):
+     - drop `push_token.at` (writes and schema) in both databases; the deletion check keeps
+       working on `sealed`;
+     - store `last_seen` as the UTC day (`time::floor(time::now(), 1d)`);
+     - store `account.at`, `device.at` and `passkey.at` as the UTC day; nothing needs more;
+     - **as built:** the schema enforces each day (`VALUE time::floor($value, 1d)`), and
+       `ent.at`, already floored by every query, is enforced the same way. `device.at` was never
+       in §1; the device-list row now names it, at day precision;
+     - **a schema guard in CI:** a test reads every `DEFINE FIELD` in every SurrealDB schema
+       and fails on any field missing from a checked-in list (`docs/server-fields.toml`). Each
+       entry names its §1 row and, for times, its precision. A new field then needs a §1 row
+       and the owner, and the code and the threat model can't drift apart again;
+     - a test that every sweep, deletion and expiry job runs by default and has no dry-run
+       setting (finding 6).
+  2. **M1: keyed username hashes.** Store and look up `k·hash`, where `k` is a Ristretto
+     scalar from the secrets store (like the PIN pepper; never in the database or backups).
+     Clients and poksho proofs are unchanged: the server checks the proof of `hash = s·G`, then
+     multiplies. Rotation multiplies every row by `k'·k⁻¹`, with no client involved. A database
+     or backup copy can no longer test guesses. The operator still can, one lookup at a time,
+     and the threat model says so.
+     - **As built** (corrected while building M1): `k` is derived from `[api.usernames] secret`
+       (HKDF, info `username-store-key`), like the pepper, so there is no new secret. Rotation
+       is not built: rotating that secret already invalidates username keys.
+     - The plain hash had a second copy: `account.kt_v3`, the directory's last published value.
+       The directory now publishes a per-account commitment `HMAC(salt, hash)`, computed while
+       a claim is in hand, and the account keeps only that. Clients can still verify it.
+     - So the promise above holds for the username rows only. The directory's commitments are
+       salted per account, and the salt is in the database, so a copy can test a guess against
+       one account at a time, though not against all at once (Signal's table allows that).
+     - `curve25519-dalek`'s `zeroize` feature is enabled in `songbird-keys` to wipe `k` on drop.
+       It adds no crate (`zeroize` is already in the workspace).
+  3. **M2: sealed by default, on its own connection** (`app-core` and the server; the native
+     apps of D-0190 get it through the core):
+     - 1:1 messages, receipts, typing, presence and nudges go sealed whenever the recipient's
+       access key is known. Signed sends are kept for MLS commits, message requests and the
+       first message to someone who hasn't shared a profile key;
+     - **an anonymous transport:** a separate TLS connection that never carries a signed
+       request, never resumes a session from the signed connection, shares no HTTP/2 pool,
+       and sends no cookies or device headers. It reconnects on a random schedule, not at app
+       start or at the same moments as the signed connection;
+     - key-transparency reads (`/v1/kt/keys`, `/roots`, `/audit` and lookups) move to it and run
+       at random times, never right after the app starts;
+     - receipts and linked-device sync messages are batched and sent with random delays (finding
+       8), so their times don't line up;
+     - Prompt 12's check of sealed sender, then `[api.profiles] sealed_sender = true` in every
+       environment.
+  4. **M3: group rosters of pseudonyms, plan only.** Each device gets a different pseudonym
+     and mailbox capability per group. MLS leaf credentials carry the pseudonym, not the device
+     ID, and fan-out goes through capabilities, so the registry no longer links groups to
+     devices. The plan weighs this against Signal-style anonymous credentials and against
+     what the server must still check (commit authorization, roles, D-0065 to D-0067). Built
+     only once the owner approves the plan.
+     - **Planned** (`docs/reports/MDH-M3-plan.md`, 2026-12-16): the pseudonyms alone would not
+       hide membership (KeyPackage fetches, fan-out and public external commits re-link them),
+       and zkgroup is AGPL. The plan instead encrypts handshakes, so the server keeps no
+       tree. Group logs are read by per-epoch capability, roles are checked by per-epoch role
+       keys, Welcomes go as sealed 1:1 sends, and members prune by leaf lifetime. It is built
+       after M2, whose anonymous connection it needs. **Approved by the owner on 2026-12-16**
+       ("Approve the plan"), with all five of its decisions as recommended.
+  5. **M4: publish what can be handed over.** The site gets a page generated from `THREAT_MODEL.md`
+     §1 (and `server-fields.toml`): every field, why it is kept, and for how long. We then
+     invite an outside source review against that page.
+- Owner's answers (2026-12-16):
+  1. M1's changes to §1 are approved: the push rows unchanged (and the code made to match them),
+     stored times to the day, the keyed username hash.
+  2. M2 comes after the native apps reach parity (D-0190, M6), so it is built once, in the core
+     the native apps share.
+- Consequences:
+  - Each milestone has its own report and gate, as usual (`docs/reports/MDH-<gate>.md`).
+  - M2 adds a second connection per device. Its battery and data cost is measured before the
+    gate.
+  - The server keeps seeing source IPs, in memory only, as §1 says; the per-IP-range limits stay.
+  - M3 may change the group protocol (PROTOCOL §5), so it waits for its own plan.
 
 ## D-0332 — Sealed sends: a short-lived connection, sealed typing, and a sender who can see and insist
 
@@ -1746,7 +2003,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   tries again, so an account is never stranded.
 - Consequences: verified on the iPhone 18 Pro Max: the account and chats moved, and the app no
   longer crashes when it goes to the background. An extension that ever needs the store must go
-  through the app, not the file.
+  through the app, not the file. (Superseded by D-0342: the store is in the group again, and the
+  app stops its core before it can be suspended.)
 
 ## D-0313 — The test server runs the whole stack
 
@@ -9030,7 +9288,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 ## D-0065 — Prompt 5: the plan, and the owner's decisions it needed
 
 - Date: 2026-11-16
-- Status: accepted (owner, 2026-11-16: "Approve all")
+- Status: accepted (owner, 2026-11-16: "Approve all"); §1 (the server validates with
+  `PublicGroup`) and §2 (the roster) to be reversed by D-0333 M3, whose plan the owner approved
+  on 2026-12-16; they stand until M3d is built
 - Decided by: owner (every recommendation below), on the agent's plan `docs/reports/P05-plan.md`
 - Context:
   - Prompt 5 asks for "OpenMLS for validation", but D-0051 kept OpenMLS off the server

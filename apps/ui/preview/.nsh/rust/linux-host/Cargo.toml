@@ -1,0 +1,18 @@
+[package]
+name = "nsh-app-nsh-app-songbird-linux-host"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "nsh-app-nsh-app-songbird-linux-host"
+path = "main.rs"
+
+[dependencies]
+nsh-linux-host = { version = "=0.5.0" }
+nsh-core = { version = "=0.5.0" }
+nsh-base = { version = "=0.5.0", features = ["highlight"] }
+app_nsh_app_songbird = { package = "nsh-app-songbird", path = "/Users/radudiaconu/Desktop/Code/Rust/songbird/apps/ui" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.5.0" }

@@ -1,8 +1,8 @@
 # Songbird for iPhone and iPad (D-0190): SwiftUI over the Rust core. xcodegen writes the Xcode
 # project from this file (the project itself is never committed):
 #   scripts/build-core.sh ios && (cd apps/ios-native && xcodegen) && open apps/ios-native/Songbird.xcodeproj
-# The NotificationService extension and its NotifyRules compile from apps/ios as they are (the NSH
-# app's build uses the same files); ScreenShare's copy lives here.
+# The NotificationService extension lives here (it runs the core, D-0342); NotifyRules compiles
+# from apps/ios as it is (the NSH app's build uses the same files); ScreenShare's copy lives here.
 name: Songbird
 options:
   bundleIdPrefix: chat.songbird
@@ -18,6 +18,23 @@ settings:
     # arm64 only: every supported iPhone, and the simulator on Apple silicon (the core is built
     # for these two; scripts/build-core.sh).
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+    # The Keychain group the app and the notification extension share the vault key in
+    # (KeychainVault, D-0342): the app's own id, which a key the app made before is in already.
+    SONGBIRD_KEYCHAIN_GROUP: $(AppIdentifierPrefix)chat.songbird.app
+    # The core, for the app and the notification extension (D-0342): the C module and the static
+    # library for the SDK being built (each target links it in its own OTHER_LDFLAGS; the
+    # screen-share extension doesn't). Call media (libwebrtc, D-0194) brings Objective-C categories (-ObjC) and the system frameworks
+    # webrtc-sys names for iOS, which a static library can't carry itself.
+    SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+    HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
+    CORE_LDFLAGS: >-
+      -ObjC -lc++
+      -framework AVFoundation -framework AudioToolbox -framework CoreAudio
+      -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework GLKit
+      -framework Metal -framework MetalKit -framework Network -framework OpenGLES
+      -framework QuartzCore -framework Security -framework VideoToolbox
+    "CORE_LINK[sdk=iphoneos*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphoneos/libsongbird_ffi.a
+    "CORE_LINK[sdk=iphonesimulator*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphonesimulator/libsongbird_ffi.a
 # The one package (D-0348): Airbnb's Lottie player for animated single emoji (Apache-2.0),
 # from its SPM mirror (prebuilt XCFramework), pinned to an exact release.
 packages:
@@ -64,6 +81,7 @@ targets:
       path: Songbird/Songbird.entitlements
       properties:
         com.apple.security.application-groups: [group.chat.songbird.app]
+        keychain-access-groups: [$(SONGBIRD_KEYCHAIN_GROUP)]
         aps-environment: development
         # Pack links (https://songbird.chat/pack#…) open the app (D-0344); the domain's
         # apple-app-site-association names this app (an owner step on songbird.chat).
@@ -98,6 +116,7 @@ targets:
         LSApplicationQueriesSchemes: [comgooglemaps, waze, om]
         # The intent a communication notification is made from (Notices.withSender).
         NSUserActivityTypes: [INSendMessageIntent]
+        SongbirdKeychainGroup: $(SONGBIRD_KEYCHAIN_GROUP)
     settings:
       base:
         # The app's real id, the NSH app's (D-0202): installing it replaces the NSH app.
@@ -124,19 +143,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Night Paper Lavender
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
-        # The core: the C module and the static library for the SDK being built. Call media
-        # (libwebrtc, D-0194) brings Objective-C categories (-ObjC) and the system frameworks
-        # webrtc-sys names for iOS, which a static library can't carry itself.
-        SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
-        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../target/boltffi/apple/include
-        CORE_LDFLAGS: >-
-          -ObjC -lc++
-          -framework AVFoundation -framework AudioToolbox -framework CoreAudio
-          -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework GLKit
-          -framework Metal -framework MetalKit -framework Network -framework OpenGLES
-          -framework QuartzCore -framework Security -framework VideoToolbox
-        "OTHER_LDFLAGS[sdk=iphoneos*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphoneos/libsongbird_ffi.a
-        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(CORE_LDFLAGS) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphonesimulator/libsongbird_ffi.a
+        OTHER_LDFLAGS: $(CORE_LINK)
   # Screen sharing (D-0180, CL-13): ReplayKit's broadcast extension, the NSH app's, sending the
   # screen to the app over a socket in the app group's container.
   SongbirdScreen:
@@ -165,29 +172,48 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Songbird
-  # The notification service (NT-3, D-0099): every push is the same constant wake-up
-  # (D-0036); the extension decides what it shows from the preferences the app mirrors into the
-  # app group, never from anything the server sent. Swift 5 mode: the files are apps/ios's, as
-  # the NSH app builds them.
+  # The notification service (NT-3, D-0099, D-0342): every push is the same constant wake-up
+  # (D-0036). The extension opens the store it shares with the app with a headless core, takes
+  # what waits, sends the receipts and shows what the core's notice rules decided; the app's
+  # mirrored preferences (NotifyRules) only for a push it can't open. Swift 5 mode, as the core's
+  # bindings are.
   SongbirdNotify:
     type: app-extension
     platform: iOS
     sources:
-      - path: ../ios/NotificationService/NotificationService.swift
-        group: NotificationService
+      - path: NotificationService
       - path: ../ios/NotifyRules/Sources/NotifyRules/Rules.swift
         group: NotificationService
+      # What it shares with the app: the app group, the vault key, the server and the proxy.
+      - path: Songbird/Core/AppGroup.swift
+        group: NotificationService/Shared
+      - path: Songbird/Core/KeychainVault.swift
+        group: NotificationService/Shared
+      - path: Songbird/Core/ServerSetting.swift
+        group: NotificationService/Shared
+      - path: Songbird/Core/ProxySetting.swift
+        group: NotificationService/Shared
+    dependencies:
+      - target: SongbirdCore
+        embed: false
     entitlements:
       path: NotificationService/NotificationService.entitlements
       properties:
         com.apple.security.application-groups: [group.chat.songbird.app]
+        keychain-access-groups: [$(SONGBIRD_KEYCHAIN_GROUP)]
+        # A pushed notice is a communication notification, as the app's own are (D-0327).
+        com.apple.developer.usernotifications.communication: true
     info:
       path: NotificationService/Info.plist
       properties:
         CFBundleDisplayName: Songbird Notifications
+        SongbirdKeychainGroup: $(SONGBIRD_KEYCHAIN_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+          # A pushed notice is a communication notification (the sender's photo leads it).
+          NSExtensionAttributes:
+            IntentsSupported: [INSendMessageIntent]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.app.notify
@@ -199,6 +225,18 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Songbird Notifications
         SWIFT_VERSION: "5.0"
         SWIFT_STRICT_CONCURRENCY: minimal
+        # Only what the core reaches is linked, and without -ObjC: that loads every one of
+        # libwebrtc's Objective-C classes (its UIKit capture and audio code), which an extension
+        # that never joins a call doesn't need, within iOS's memory limit for it.
+        DEAD_CODE_STRIPPING: YES
+        "OTHER_LDFLAGS[sdk=iphoneos*]": $(CORE_LDFLAGS_NO_OBJC) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphoneos/libsongbird_ffi.a
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(CORE_LDFLAGS_NO_OBJC) $(PROJECT_DIR)/../../target/boltffi/apple/lib/iphonesimulator/libsongbird_ffi.a
+        CORE_LDFLAGS_NO_OBJC: >-
+          -lc++
+          -framework AVFoundation -framework AudioToolbox -framework CoreAudio
+          -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework GLKit
+          -framework Metal -framework MetalKit -framework Network -framework OpenGLES
+          -framework QuartzCore -framework Security -framework VideoToolbox -framework UIKit
   # "Make a sticker" in the share sheet (D-0345): a picture, GIF or video from another app is
   # copied into the app group and opens the sticker maker in Songbird.
   SongbirdShare:

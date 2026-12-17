@@ -22,6 +22,13 @@
 //! - Rate-limited per account and per IP range; key guesses limited per username across every
 //!   requester (so more accounts do not mean more guesses).
 //!
+//! # What the registry stores (D-0333)
+//!
+//! Claims and lookups carry the client's hash; the registry is given `k·hash` instead
+//! ([`songbird_keys::username::StoreKey`]), with `k` derived from `[api.usernames] secret` like
+//! the pepper. A copy of the database cannot test guessed usernames against its rows without it.
+//! Rows written before are keyed once at start ([`Usernames::key_existing`]).
+//!
 //! # The username key
 //!
 //! 4 to 10 digits, stored as `salt [16] || Argon2id(m, t, p = 1, secret = pepper)(key, salt)`.
@@ -36,8 +43,8 @@ use std::time::Duration;
 
 use aws_lc_rs::{constant_time, hkdf, hmac};
 use bytes::Bytes;
-use songbird_accounts::{Registry, RegistryError};
-use songbird_keys::username::{HASH_LEN, PROOF_LEN, Username, verify_proof};
+use songbird_accounts::{Registry, RegistryError, UsernameClaim};
+use songbird_keys::username::{HASH_LEN, PROOF_LEN, StoreKey, Username, verify_proof};
 use songbird_types::AccountId;
 use songbird_valkey::ValkeyConn;
 use tokio::sync::Semaphore;
@@ -229,6 +236,8 @@ pub struct Usernames {
     /// Settings.
     pub settings: UsernameSettings,
     pepper: Zeroizing<[u8; 32]>,
+    /// What the registry stores is `k·hash` under this key (D-0333).
+    store_key: StoreKey,
     throttle_key: hmac::Key,
     reserved: HashSet<[u8; HASH_LEN]>,
     /// Checked against when a keyed lookup has no verifier to check, so every keyed lookup costs
@@ -247,7 +256,8 @@ impl std::fmt::Debug for Usernames {
 }
 
 impl Usernames {
-    /// Derives the pepper and the throttle key from the secret; hashes the reserved names.
+    /// Derives the pepper, the store key and the throttle key from the secret; hashes the
+    /// reserved names.
     ///
     /// # Errors
     /// A reserved name that is not a username, or HKDF refusing a 32-byte output (it does not).
@@ -256,16 +266,28 @@ impl Usernames {
         secret: &[u8; 32],
         metrics: UsernameMetrics,
     ) -> Result<Self, &'static str> {
+        let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, b"songbird-usernames-v1").extract(secret);
+        let fill = |info: &[u8], out: &mut [u8]| -> Result<(), &'static str> {
+            /// HKDF output lengths up to 64 bytes.
+            struct Len(usize);
+            impl hkdf::KeyType for Len {
+                fn len(&self) -> usize {
+                    self.0
+                }
+            }
+            prk.expand(&[info], Len(out.len()))
+                .and_then(|o| o.fill(out))
+                .map_err(|_| "hkdf")
+        };
         let derive = |info: &[u8]| -> Result<[u8; 32], &'static str> {
             let mut k = [0u8; 32];
-            hkdf::Salt::new(hkdf::HKDF_SHA256, b"songbird-usernames-v1")
-                .extract(secret)
-                .expand(&[info], hkdf::HKDF_SHA256)
-                .and_then(|o| o.fill(&mut k))
-                .map_err(|_| "hkdf")?;
+            fill(info, &mut k)?;
             Ok(k)
         };
         let pepper = Zeroizing::new(derive(b"username-key-pepper")?);
+        let mut wide = Zeroizing::new([0u8; 64]);
+        fill(b"username-store-key", &mut wide[..])?;
+        let store_key = StoreKey::from_wide(&wide).map_err(|_| "username store key")?;
         let throttle = derive(b"username-throttle")?;
         let mut reserved = HashSet::new();
         for name in RESERVED
@@ -288,12 +310,22 @@ impl Usernames {
             dummy_salt,
             dummy_output,
             pepper,
+            store_key,
             throttle_key: hmac::Key::new(hmac::HMAC_SHA256, &throttle),
             reserved,
             checks: Arc::new(Semaphore::new(permits)),
             settings,
             metrics,
         })
+    }
+
+    /// Keys the registry's username rows written before D-0333, once, before `api` serves:
+    /// lookups and claims use keyed values only. Returns how many rows were keyed.
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn key_existing(&self, registry: &Registry) -> Result<usize, RegistryError> {
+        registry.key_usernames(|h| self.store_key.stored(h)).await
     }
 
     fn record(&self, kind: &str, subject: &[u8]) -> String {
@@ -409,7 +441,15 @@ impl Usernames {
             self.metrics.taken.inc();
             return Outcome::Taken;
         }
-        match registry.set_username(account, hash).await {
+        // A proven hash is a valid, non-identity point, so it always has a stored value.
+        let Some(stored) = self.store_key.stored(hash) else {
+            return Outcome::Malformed("hash");
+        };
+        let claim = UsernameClaim {
+            stored,
+            hash: *hash,
+        };
+        match registry.set_username(account, &claim).await {
             Ok(()) => {
                 self.metrics.claimed.inc();
                 Outcome::Done
@@ -453,7 +493,10 @@ impl Usernames {
             None => None,
         };
         self.metrics.lookups.inc();
-        let Ok(row) = registry.lookup_username_via(&hash, link.as_ref()).await else {
+        // Bytes that are no username's hash look up a value no row has (the identity), with
+        // the same work as any other lookup.
+        let stored = self.store_key.stored(&hash).unwrap_or([0; HASH_LEN]);
+        let Ok(row) = registry.lookup_username_via(&stored, link.as_ref()).await else {
             return Outcome::Unavailable;
         };
         let out = match key {
