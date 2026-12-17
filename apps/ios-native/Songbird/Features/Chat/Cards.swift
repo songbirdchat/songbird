@@ -482,6 +482,8 @@ struct MediaViewer: View {
     @State private var shareURL: URL?
     @State private var forwarding: MessageEntry?
     @State private var deleting: ViewerItem?
+    /// A photo being made into a sticker (D-0344), with its chat.
+    @State private var making: MakerSeed?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.messageActions) private var actions
 
@@ -524,6 +526,9 @@ struct MediaViewer: View {
         }
         .sheet(item: Binding(get: { forwarding.map { IdentifiedMessage(m: $0) } }, set: { forwarding = $0?.m })) { item in
             ForwardPicker(messages: [item.m]) { forwarding = nil }
+        }
+        .fullScreenCover(item: $making) { seed in
+            StickerMaker(target: MakerTarget(chat: seed.chat, draft: nil), start: .picture(seed.data)) { _ in making = nil }
         }
         .confirmationDialog(deleting?.video == true ? "Delete this video?" : "Delete this photo?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button("Delete for me", role: .destructive) { if let d = deleting { delete(d) } }
@@ -580,6 +585,9 @@ struct MediaViewer: View {
                 barAction(.download, "Save") { save(item) }
                     .disabled(blocked != nil)
                     .opacity(blocked != nil ? 0.4 : 1)
+                if !item.video {
+                    barAction(.sticker, "Sticker") { makeSticker(item, m) }
+                }
                 barAction(.trash, "Delete") { deleting = item }
             }
             if let blocked {
@@ -634,6 +642,14 @@ struct MediaViewer: View {
         }
     }
 
+    /// Opens the sticker maker on this photo; the sticker can go back to its chat.
+    private func makeSticker(_ item: ViewerItem, _ m: MessageEntry) {
+        Task {
+            guard let data = await MediaCache.shared.bytes(item.ref) else { toast("Couldn't download the photo. Try again."); return }
+            making = MakerSeed(chat: m.chat, data: data)
+        }
+    }
+
     private func star(_ m: MessageEntry) {
         AppModel.shared.now { try $0.setStarred(chat: m.chat, author: m.author, id: m.id, starred: !m.starred) }
         if let i = items.firstIndex(where: { $0.ref.id == m.id }) { items[i].m?.starred.toggle() }
@@ -678,6 +694,13 @@ struct MediaViewer: View {
             if items.isEmpty { dismiss() } else { index = min(index, items.count - 1) }
         }
     }
+}
+
+/// A photo handed to the sticker maker.
+struct MakerSeed: Identifiable {
+    let id = UUID()
+    let chat: Data
+    let data: Data
 }
 
 private struct ZoomableImage: View {

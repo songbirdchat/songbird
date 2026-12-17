@@ -16,6 +16,7 @@ dev-tls = []
 # What carries over unchanged (PHX-plan.md): the store, the Messenger, MLS, the ratchets and the
 # calls key schedule; the delivery client; the registration wire format and its proof of work.
 songbird-app-core.workspace = true
+songbird-emoji.workspace = true
 songbird-client.workspace = true
 songbird-content.workspace = true
 songbird-pow.workspace = true

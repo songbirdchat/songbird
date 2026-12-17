@@ -16,8 +16,11 @@ struct KeyboardPicture: Equatable {
     let description: String
     /// The picture.
     let image: UIImage
-    /// The `NSAdaptiveImageGlyph` itself, to put back into the field after the text changes.
+    /// The `NSAdaptiveImageGlyph` itself (or an emoticon's attachment), to put back into the
+    /// field after the text changes.
     let glyph: NSObject
+    /// An emoticon's picture as its pack has it, sent as it is (D-0347); nil for the keyboard's.
+    var bytes: Data?
 
     static func == (a: Self, b: Self) -> Bool { a.glyph === b.glyph }
 }
@@ -35,13 +38,12 @@ enum KeyboardPictures {
 
     /// The pictures in `text`, in order.
     static func collect(from text: NSAttributedString) -> [KeyboardPicture] {
-        guard #available(iOS 18.0, *) else { return [] }
         var out: [KeyboardPicture] = []
         let ns = text.string as NSString
-        text.enumerateAttribute(.adaptiveImageGlyph, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            guard let glyph = value as? NSAdaptiveImageGlyph, let image = UIImage(data: glyph.imageContent) else { return }
-            // Two of the same picture side by side may come as one run.
-            for i in range.location ..< range.location + range.length where ns.character(at: i) == 0xFFFC {
+        for i in 0 ..< ns.length where ns.character(at: i) == 0xFFFC {
+            if let e = text.attribute(.attachment, at: i, effectiveRange: nil) as? EmoticonAttachment, let image = e.image {
+                out.append(KeyboardPicture(identifier: e.shortcode, description: e.shortcode, image: image, glyph: e, bytes: e.bytes))
+            } else if #available(iOS 18.0, *), let glyph = text.attribute(.adaptiveImageGlyph, at: i, effectiveRange: nil) as? NSAdaptiveImageGlyph, let image = UIImage(data: glyph.imageContent) {
                 out.append(KeyboardPicture(identifier: glyph.contentIdentifier, description: glyph.contentDescription, image: image, glyph: glyph))
             }
         }
@@ -60,10 +62,16 @@ enum KeyboardPictures {
         }
         for c in text {
             guard c == placeholder else { run.append(c); continue }
-            guard #available(iOS 18.0, *), let p = next.next(), let glyph = p.glyph as? NSAdaptiveImageGlyph else { continue }
-            flush()
+            guard let p = next.next() else { continue }
             var a = attributes
-            a[.adaptiveImageGlyph] = glyph
+            if let e = p.glyph as? EmoticonAttachment {
+                a[.attachment] = e
+            } else if #available(iOS 18.0, *), let glyph = p.glyph as? NSAdaptiveImageGlyph {
+                a[.adaptiveImageGlyph] = glyph
+            } else {
+                continue
+            }
+            flush()
             out.append(NSAttributedString(string: String(placeholder), attributes: a))
         }
         flush()

@@ -75,8 +75,9 @@ pub(super) fn plain(text: &str) -> String {
     emphasis(text).into_iter().map(|p| p.text).collect()
 }
 
-/// The web addresses in `text`, as byte ranges: `http://`, `https://` and `www.` up to the
-/// next space, without the sentence's own punctuation at the end.
+/// The web addresses in `text`, as byte ranges: `http://`, `https://`, `www.` and the app's
+/// own pack links (`songbird://pack#`, D-0344) up to the next space, without the sentence's
+/// own punctuation at the end.
 pub(super) fn links(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -85,7 +86,8 @@ pub(super) fn links(text: &str) -> Vec<Range<usize>> {
         at += word.len();
         let bare = word.trim_end();
         let lower = bare.to_ascii_lowercase();
-        let is_link = (lower.starts_with("http://") && bare.len() > 10)
+        let is_link = (lower.starts_with("songbird://pack#") && bare.len() > 16)
+            || (lower.starts_with("http://") && bare.len() > 10)
             || (lower.starts_with("https://") && bare.len() > 11)
             || (lower.starts_with("www.") && bare.len() > 7 && bare.contains('.'));
         if !is_link {
@@ -122,23 +124,18 @@ pub(super) fn mentions(text: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Whether `text` is one to three emoji and nothing else: those are drawn large.
-pub(super) fn emoji_only(text: &str) -> bool {
-    let text = text.trim();
-    if text.is_empty() || text.len() > 48 {
-        return false;
-    }
-    let mut count = 0;
-    for ch in text.chars() {
-        let code = u32::from(ch);
-        match code {
-            // Joiners, variation selectors and skin tones belong to the emoji before them.
-            0x200D | 0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F => {}
-            0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x2300..=0x23FF => count += 1,
-            _ => return false,
-        }
-    }
-    (1..=3).contains(&count)
+/// How large a message of only emoji is drawn (D-0348, the core's count, the same in every
+/// app): one at about three times text size, two at 2.4 times, three at 1.9 times, each with
+/// no bubble round it; four or more, or anything else, at text size (`None`). As (size, line).
+pub(super) fn big_emoji(text: &str) -> Option<(f32, f32)> {
+    let times = match songbird_session::emoji::only_emoji(text)? {
+        1 => 3.,
+        2 => 2.4,
+        3 => 1.9,
+        _ => return None,
+    };
+    let size = dt::font::BODY_DESKTOP * times;
+    Some((size, (size * 1.2).round()))
 }
 
 /// The address a link's words open: `www.` gets its scheme.
@@ -319,10 +316,14 @@ mod tests {
 
     #[test]
     fn a_few_emoji_alone_are_large() {
-        assert!(emoji_only("🎉"));
-        assert!(emoji_only("👍🏽 ❤️".replace(' ', "").as_str()));
-        assert!(!emoji_only("ok 👍"));
-        assert!(!emoji_only(""));
+        let one = big_emoji("🎉").expect("one emoji is large").0;
+        let two = big_emoji("👍🏽❤️").expect("two are large").0;
+        let three = big_emoji("👩‍👩‍👧 🇪🇺 🦉").expect("three are large").0;
+        assert!(one > two && two > three && three > dt::font::BODY_DESKTOP);
+        assert_eq!(big_emoji("🦉🦉🦉🦉"), None);
+        assert_eq!(big_emoji("ok 👍"), None);
+        assert_eq!(big_emoji("1"), None);
+        assert_eq!(big_emoji(""), None);
     }
 
     #[test]

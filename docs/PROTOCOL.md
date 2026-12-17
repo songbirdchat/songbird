@@ -468,6 +468,11 @@ Decision D-0049 (unique handles, the owner's choice). Every request is signed by
   `hash = s·G` on Ristretto255, with `s = SHA-512("songbird.v1/username\0" || lower-cased
   username)` reduced mod l and `G` the point `Sho("songbird.v1/username-generator")` squeezes
   (64 bytes, `from_uniform_bytes`). The SHO is libsignal's poksho `ShoHmacSha256`.
+- **What the registry keeps** (D-0333): not the hash but `k·hash`, with `k` a scalar `api`
+  derives from `[api.usernames] secret` (HKDF-SHA256, salt `songbird-usernames-v1`, info
+  `username-store-key`, 64 bytes reduced mod l). Clients see no difference: claims and lookups
+  still carry the hash. A lookup whose hash is not a Ristretto point finds nothing, with the same
+  work. Rows from before D-0333 are keyed once when `api` starts.
 - **Claiming** needs a proof: a poksho proof (label `POKSHO_Ristretto_SHOHMACSHA256`, statement
   `hash = s·G`, encoded `01 01 01 00 02`, points base, hash, `G`, message the hash) that the
   client knows `s`: `challenge || response`, two canonical scalars, 64 bytes. libsignal's own
@@ -853,8 +858,12 @@ What the directory records about each account:
   deterministic, so each account has one label per kind. akd shows everyone the one value of a
   label, and its VRF keeps labels out of the tree.
 - **Value** = `HMAC-SHA256(salt, "songbird.v1/kt-value\0" || kind || raw)`.
-  - `raw` is SHA-256 of the identity key or of the signed device list, or the username hash (32
-    zero bytes once released).
+  - `raw` is SHA-256 of the identity key or of the signed device list, or for a username its
+    commitment `HMAC-SHA256(salt, "songbird.v1/kt-username\0" || hash)` (32 zero bytes once
+    released). The server computes the commitment while a claim is in hand and keeps only it
+    (D-0333); a client that knows the username recomputes it from the salt a lookup returns.
+    Values published before D-0333 committed to the hash itself; each account's username was
+    published again with its commitment when its row was keyed.
   - `salt` is a random per-account salt that whoever asks receives. A server that hands someone
     another salt cannot make the published value match another key.
   - The salt is deleted with the account, which leaves its values unlinkable (`akd` 0.13 cannot
@@ -907,7 +916,8 @@ Decision D-0056 (M7).
 
 - **Export** (`GET /v1/account/export`, the primary, signed): JSON of everything the registry
   holds about the account:
-  - the account row: creation, invites left, identity key, username hash, whether a username key
+  - the account row: creation (the day), invites left, identity key, the username's stored
+    value (`k·hash`, D-0333), whether a username key
     is set, the signed device list, the profile, the access key, the PIN's state, the
     transparency salt, last use and the inactivity period;
   - username links, passkeys and avatars;
@@ -1042,7 +1052,7 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 | Kind | Rules |
 | --- | --- |
 | `Message` | Text with spans; up to 32 attachments (voice notes and video notes are attachments with a flag; voice notes carry a waveform); a quote (`MessageRef`, a 2 KiB preview, a thumbnail); a forward counter; up to 8 contact cards; a location pin (degrees × 10⁷); a sticker reference (pack ID, pack key, sticker ID, a description); a poll; an event; `view_once`; up to 4 link previews; an album (`Album`); up to 64 pictures inside the text (`InlineImage`) with up to 16 files (`inline_files`). At least one visible part. |
-| `Reaction` | One per reactor and message; add, replace (a new emoji) or remove. The reactor's highest `counter` wins (§5.5). |
+| `Reaction` | One per reactor and message; add, replace (a new emoji) or remove. The reactor's highest `counter` wins (§5.5). An emoticon (D-0350) carries its `picture` (PNG or WebP, at most 64 KiB and 512 × 512, encrypted as any file) and `picture_sha256`, with its `:shortcode:` as `emoji`; never with `remove`. |
 | `Edit` | The sender's own message, within **24 hours** (D-0058); the highest `revision` is shown and every revision is kept as history. |
 | `Delete` | Delete for everyone, the sender's own message, within **24 hours** (D-0058); group admins delete others' (Prompt 5). |
 | `PollVote`, `PollClose`, `Rsvp` | §5.5 |
@@ -1123,7 +1133,11 @@ order or repeats (property tests: `crates/content/tests/convergence.rs`).
 - **A total order for state many people write.** Pins, the disappearing timer and the
   restricted-chat policy are decided by the greatest `(time, author, message ID)`. The time is the
   server's stamp (§5.13) when the message has one, else `sent_at_ms`.
-- **Reactions:** one per reactor and message; a new emoji replaces, `remove` clears.
+- **Reactions:** one per reactor and message; a new emoji replaces, `remove` clears. Reactions
+  with the same emoji group together; emoticon reactions group by `emoji` and `picture_sha256`.
+  A reader fetches an emoticon's picture when it first shows it, checks it against
+  `picture_sha256`, and keeps it by that hash; until then, or if it doesn't match, it shows the
+  shortcode.
 - **Polls:**
   - while open, each voter's vote with the highest counter counts. A vote for an option the poll
     lacks, or for several options in a single-choice poll, counts as none; no options retracts;
@@ -2010,8 +2024,30 @@ emoticon packs. The kind exists only inside the encrypted manifest (`PackManifes
     (`attachment::commitment`). Only the pack key opens it.
   - Each asset is opened against the commitment the manifest lists for it.
 - **The link:** `https://<web domain>/pack#<pack ID, 32 hex>.<pack key, base64url>`. The key is in
-  the fragment, which browsers and apps never send to a server. A sticker in a message is a
-  `StickerRef` carrying the pack ID, the pack key and the item's object number.
+  the fragment, which browsers and apps never send to a server. The app's own scheme
+  `songbird://pack#<same>` is the same link.
+- **A sticker travels alone (D-0344).** A sticker sent from a pack is a `StickerRef` with the
+  all-zero pack ID and key (`OWN_PACK_ID`), object 0, its emoji and description, and its artwork
+  attached (§7.1). Neither the pack's ID nor its key travels: one sticker never opens the rest
+  of its pack. A pack reaches people only through its link. A reader still opens the pack of a
+  `StickerRef` from an older sender that names one.
+- **Items** carry up to 3 emoji and a description (`PackItem.description`, at most 256 bytes)
+  read aloud by screen readers.
+- **Packs made on a device (D-0344).** Each sticker is decoded within bounds (20 MiB, 8192 px a
+  side, 512 MiB decoded), trimmed of transparent margins, fitted in 512 × 512 less an 8 px
+  margin, and re-encoded as lossless WebP of at most 1 MiB, so no byte or metadata of the
+  original picture travels. A published pack never changes: an edit publishes a new pack with a
+  new key and token; the old one stays for the stickers already sent until deleted or idle.
+- **Animated and sound stickers (D-0345).**
+  - An animated sticker is a 512 × 512 animated WebP (VP8X with ANIM/ANMF) of at most 512 KiB,
+    10 s, 60 frames and 15 fps; its pack item gives its loop in `duration_ms`. A reader checks
+    it (at most 1024 px a side, 240 frames, 20 s) before decoding, and shows the emoji otherwise.
+  - A sound is `audio/mp4` with one AAC track, at most 10 s and 256 KiB, its metadata boxes
+    blanked. In a message it is `StickerRef.sound` (tag 7), the message's second file, and only
+    beside `data`. In a pack, `PackItem.sound` (tag 11) names another object, an `audio/*` item
+    with no sound of its own, placed after the stickers; such items are not listed as stickers.
+- **Pack cards.** A message whose text is only a pack link is drawn as a card from the manifest
+  and the cover object alone; the other objects are fetched only when the person opens it.
 - **Requests:**
 
   | Request | Body or header | Answer |
@@ -2435,7 +2471,8 @@ Inside the ciphertext only:
 | `l/<id>` | A custom chat list |
 | `b/<id>` | A broadcast list |
 | `x/<id>` | A starred message |
-| `p/<id>` | An installed pack |
+| `p/<id>` | An installed pack (D-0344): JSON `{"k": <pack key, 64 hex>, "o": <place in the tray>, "t": <delete token, 64 hex, only for a pack the account made>}`. Another device fetches and installs it; a removed record removes it |
+| `f/<pack>.<object>` | A favorite pack sticker (D-0344): JSON `{"k": <pack key>, "e": <emoji>, "d": <description>, "c": <media type>, "a": <when, ms>}`. Another device fetches that one object. At most 200; a sticker of no pack stays on the device that saved it |
 
 The values of each setting are defined with the app's settings (M5).
 
@@ -3125,9 +3162,13 @@ through a last day; `revoke` puts it back on Free; `show` prints the row. Both w
 
 | Request | Body | Answer |
 | --- | --- | --- |
-| `GET /v1/entitlements` | signed, a listed device | `{"level": "free" \| "plus", "last_day": <UTC day> \| null, "standing": "good" \| "limited" \| "suspended", "catalog": <version>, "limits": {...}, "flags": {...}}`; 403 `pending` for a device not yet in the signed list |
+| `GET /v1/entitlements` | signed, a listed device | `{"level": "free" \| "plus", "last_day": <UTC day> \| null, "testing_until": <UTC day> \| null, "standing": "good" \| "limited" \| "suspended", "catalog": <version>, "limits": {...}, "flags": {...}}`; 403 `pending` for a device not yet in the signed list |
 | `POST /v1/entitlements/redeem` | signed, a listed device; a token (§14.4) | 200 `{"level", "last_day"}`; 400 `token`, `level`, `kind`; 409 `period` (not this month or the next), `invalid` (not the PRF of its nonce), `spent`; 429 past 30 an hour (burst 10) per account |
 | `GET /v1/tokens/keys` | none | `{"current": id, "keys": [{"id", "public": <64 hex>}]}`, the keys apps pin |
+
+While a deployment's testing floor holds (D-0346), every account's level is at least the floor's
+(the higher of its own and the floor's, with the later last day) and `testing_until` is the
+floor's last day; the apps then show the plan as free while testing instead of selling it.
 
 Plan refusals name the plan so the app can explain the moment (`docs/design/flows/plans-paywall.md`):
 

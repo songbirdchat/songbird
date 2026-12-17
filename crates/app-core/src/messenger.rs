@@ -182,6 +182,10 @@ impl std::fmt::Debug for HistoryArchive {
     }
 }
 
+/// A scene set for both that a notification pass kept for the app (D-0342): the chat, who set
+/// it, and the scene (`None`: taken away).
+pub type DeferredScene = ([u8; 16], [u8; 16], Option<SharedScene>);
+
 /// A 1:1 chat's scene, set for both people (D-0340): picture `object` of a Scene pack, framed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SharedScene {
@@ -1363,6 +1367,8 @@ impl<N: Net> Messenger<N> {
         chat: &[u8; 16],
         bytes: &[u8],
         description: &str,
+        emoji: &str,
+        sound: Option<&[u8]>,
     ) -> Result<[u8; 16]> {
         let content_type = crate::inline::image_type(bytes).ok_or(Error::Malformed)?;
         if bytes.len() > crate::inline::MAX_OWN_STICKER {
@@ -1383,19 +1389,37 @@ impl<N: Net> Messenger<N> {
         let (mut p, _) = crate::attachments::encrypt(&bytes, &meta)?;
         p.key.clear();
         p.digest.clear();
+        // A sound sticker's sound (D-0345): checked and blanked, file 1 beside the artwork.
+        let sound = sound.map(crate::sticker_sound::clean).transpose()?;
+        let sound_pointer = match &sound {
+            None => None,
+            Some(s) => {
+                let meta = crate::attachments::FileMeta {
+                    content_type: crate::sticker_sound::CONTENT_TYPE.to_owned(),
+                    file_name: "sound".into(),
+                    duration_ms: s.duration_ms,
+                    ..Default::default()
+                };
+                let (mut p, _) = crate::attachments::encrypt(&s.m4a, &meta)?;
+                p.key.clear();
+                p.digest.clear();
+                Some(p)
+            }
+        };
         let words = description.trim();
         let message = schema::Message {
             sticker: Some(schema::StickerRef {
                 pack_id: crate::inline::OWN_PACK_ID.to_vec(),
                 pack_key: crate::packs::BUILTIN_PACK_KEY.to_vec(),
                 sticker_id: 0,
-                emoji: String::new(),
+                emoji: crate::inline::first_emoji(emoji),
                 data: Some(p),
                 description: if words.is_empty() {
                     String::new()
                 } else {
                     crate::inline::description(words)
                 },
+                sound: sound_pointer,
             }),
             ..Default::default()
         };
@@ -1407,7 +1431,9 @@ impl<N: Net> Messenger<N> {
             id,
             now_ms(),
             message,
-            &[bytes],
+            &std::iter::once(bytes)
+                .chain(sound.map(|s| s.m4a))
+                .collect::<Vec<_>>(),
             "Sticker",
         )
     }
@@ -1645,6 +1671,71 @@ impl<N: Net> Messenger<N> {
             emoji: emoji.into(),
             remove: emoji.is_empty(),
             counter,
+            ..Default::default()
+        };
+        self.send_event(chat, data_message::Kind::Reaction(r)).await
+    }
+
+    /// Reacts with an emoticon (D-0350): `art` (a PNG or WebP of at most 64 KiB and 512 x 512)
+    /// goes with the reaction, encrypted as any file, so whoever reads it needs no pack. Its
+    /// shortcode stands in wherever the picture can't show.
+    pub async fn react_emoticon(
+        &mut self,
+        chat: &[u8; 16],
+        author: &[u8; 16],
+        id: &[u8; 16],
+        shortcode: &str,
+        art: &[u8],
+    ) -> Result<()> {
+        let content_type = crate::inline::image_type(art).ok_or(Error::Malformed)?;
+        let size = u64::try_from(art.len()).map_err(|_| Error::Malformed)?;
+        if !(1..=songbird_content::validate::MAX_REACTION_PICTURE).contains(&size) {
+            return Err(Error::Malformed);
+        }
+        let (width, height) = crate::pack_art::picture_size(art).ok_or(Error::Malformed)?;
+        if width > 512 || height > 512 {
+            return Err(Error::Malformed);
+        }
+        let meta = crate::attachments::FileMeta {
+            content_type: content_type.to_owned(),
+            file_name: "emoticon".to_owned(),
+            width,
+            height,
+            ..Default::default()
+        };
+        let fetches = if self.is_group(chat) {
+            self.group_devices(chat)?.len().saturating_sub(1).max(1)
+        } else {
+            let me = self.local.account;
+            self.devices_of(chat, false).await?.len()
+                + self.store.devices(&me)?.len().saturating_sub(1)
+        };
+        let (mut pointer, ct) = crate::attachments::encrypt(art, &meta)?;
+        let object = crate::attachments::upload(&self.net, &ct, fetches).await?;
+        pointer.object_id = object.to_vec();
+        pointer.uploaded_at_ms = now_ms();
+        let sha = crate::crypto::sha256(&[art]);
+        let counter = self.next_counter("reaction_counter")?;
+        let me = self.local.account;
+        self.store.keep_reaction_picture(&sha, art)?;
+        self.store.react_with(
+            author,
+            id,
+            &me,
+            shortcode,
+            counter,
+            Some((&pointer.encode_to_vec(), &sha)),
+        )?;
+        let r = schema::Reaction {
+            target: Some(schema::MessageRef {
+                author: author.to_vec(),
+                message_id: id.to_vec(),
+            }),
+            emoji: shortcode.into(),
+            remove: false,
+            counter,
+            picture: Some(pointer),
+            picture_sha256: sha.to_vec(),
         };
         self.send_event(chat, data_message::Kind::Reaction(r)).await
     }
@@ -2720,6 +2811,46 @@ impl<N: Net> Messenger<N> {
     /// Applies a received event (`data` in `chat`, from `account`): reactions, edits, deletes,
     /// votes, closes, pins and timer changes. `None` for a visible message (the caller stores
     /// it); `Some(Received::Nothing)` for an event refused (wrong author, unknown target).
+    /// Keeps `account`'s reaction `r` to `author`'s message `id` when it is newer than the one
+    /// held.
+    fn apply_reaction(
+        &mut self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        account: &[u8; 16],
+        r: &schema::Reaction,
+    ) -> Result<Option<Received>> {
+        let emoji = if r.remove {
+            String::new()
+        } else {
+            r.emoji.clone()
+        };
+        // An emoticon's picture (D-0350), fetched when it is first shown.
+        let picture = match (
+            &r.picture,
+            <[u8; 32]>::try_from(r.picture_sha256.as_slice()),
+        ) {
+            (Some(p), Ok(sha)) if !r.remove => Some((p.encode_to_vec(), sha)),
+            _ => None,
+        };
+        if self.store.react_with(
+            author,
+            id,
+            account,
+            &emoji,
+            r.counter,
+            picture.as_ref().map(|(p, s)| (p.as_slice(), s)),
+        )? {
+            return Ok(Some(Received::Reaction {
+                author: *author,
+                id: *id,
+                reactor: *account,
+                emoji,
+            }));
+        }
+        Ok(Some(Received::Nothing))
+    }
+
     pub(crate) fn apply_event(
         &mut self,
         chat: &[u8; 16],
@@ -2741,20 +2872,7 @@ impl<N: Net> Messenger<N> {
                 let Some((author, id)) = target(r.target.as_ref()) else {
                     return nothing;
                 };
-                let emoji = if r.remove {
-                    String::new()
-                } else {
-                    r.emoji.clone()
-                };
-                if self.store.react(&author, &id, account, &emoji, r.counter)? {
-                    return Ok(Some(Received::Reaction {
-                        author,
-                        id,
-                        reactor: *account,
-                        emoji,
-                    }));
-                }
-                nothing
+                self.apply_reaction(&author, &id, account, r)
             }
             Some(data_message::Kind::Edit(e)) => {
                 // Only the author edits, and only an existing message.
@@ -3365,6 +3483,55 @@ impl<N: Net> Messenger<N> {
         self.store.pins(chat, now_ms())
     }
 
+    /// Keeps a scene set for both in `chat` (by `by`; `None`: the scene was taken away) for the
+    /// app to apply when it next runs: a notification pass (D-0342) installs no pack, which
+    /// could be a video past its memory. The newest per chat is kept, at most
+    /// 64 chats.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn defer_scene(
+        &self,
+        chat: &[u8; 16],
+        by: &[u8; 16],
+        scene: Option<&SharedScene>,
+    ) -> Result<()> {
+        let mut kept = deferred::decode(
+            self.store
+                .secret(deferred::KEY)?
+                .as_ref()
+                .map(|v| v.as_slice()),
+        );
+        kept.retain(|(c, _, _)| c != chat);
+        kept.push((*chat, *by, SharedScene::change(scene).encode_to_vec()));
+        if kept.len() > deferred::MAX {
+            let over = kept.len() - deferred::MAX;
+            kept.drain(..over);
+        }
+        self.store
+            .put_secret(deferred::KEY, &deferred::encode(&kept))
+    }
+
+    /// Takes the scenes [`Self::defer_scene`] kept, oldest first, clearing them: a chat, who
+    /// set it, and the scene (`None`: taken away).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn take_deferred_scenes(&self) -> Result<Vec<DeferredScene>> {
+        let Some(bytes) = self.store.secret(deferred::KEY)? else {
+            return Ok(Vec::new());
+        };
+        let kept = deferred::decode(Some(bytes.as_slice()));
+        self.store.put_secret(deferred::KEY, &[])?;
+        Ok(kept
+            .into_iter()
+            .filter_map(|(chat, by, change)| {
+                let change = schema::SceneChange::decode(change.as_slice()).ok()?;
+                Some((chat, by, SharedScene::of(&change)))
+            })
+            .collect())
+    }
+
     /// Keeps a delivered receipt for `id` (by `author`) to send with [`Self::flush_receipts`]:
     /// stored with the message, so one that fails to go (offline, suspended, a stale device
     /// list) goes later instead of never (D-0340).
@@ -3854,8 +4021,9 @@ pub(crate) fn stamp_bytes(st: &Stamp) -> Vec<u8> {
 pub fn files_of(m: &schema::Message) -> Vec<&schema::AttachmentPointer> {
     if !m.attachments.is_empty() {
         m.attachments.iter().collect()
-    } else if let Some(d) = m.sticker.as_ref().and_then(|s| s.data.as_ref()) {
-        vec![d]
+    } else if let Some(s) = m.sticker.as_ref().filter(|s| s.data.is_some()) {
+        // The artwork, then a sound sticker's sound (D-0345).
+        s.data.iter().chain(s.sound.as_ref()).collect()
     } else {
         m.inline_files.iter().collect()
     }
@@ -3866,10 +4034,12 @@ fn file_of_mut(m: &mut schema::Message, idx: usize) -> Option<&mut schema::Attac
     if !m.attachments.is_empty() {
         m.attachments.get_mut(idx)
     } else if m.sticker.as_ref().is_some_and(|s| s.data.is_some()) {
-        m.sticker
-            .as_mut()
-            .and_then(|s| s.data.as_mut())
-            .filter(|_| idx == 0)
+        let s = m.sticker.as_mut()?;
+        match idx {
+            0 => s.data.as_mut(),
+            1 => s.sound.as_mut(),
+            _ => None,
+        }
     } else {
         m.inline_files.get_mut(idx)
     }
@@ -4075,6 +4245,82 @@ fn is_event(row: &MessageRow) -> bool {
             ..
         })))
     )
+}
+
+/// Scenes set for both that a notification pass took, for the app to apply (D-0342): each a
+/// chat, who set it and the encoded `SceneChange`, newest last.
+mod deferred {
+    /// Where they're kept.
+    pub(super) const KEY: &str = "core.deferred_scenes";
+    /// The most chats kept.
+    pub(super) const MAX: usize = 64;
+    /// The largest encoded change read back (a pack id and key, a picture and its frame).
+    const MAX_CHANGE: usize = 256;
+
+    pub(super) type Kept = Vec<([u8; 16], [u8; 16], Vec<u8>)>;
+
+    pub(super) fn encode(kept: &[([u8; 16], [u8; 16], Vec<u8>)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (chat, by, change) in kept {
+            let Ok(len) = u16::try_from(change.len()) else {
+                continue;
+            };
+            out.extend_from_slice(chat);
+            out.extend_from_slice(by);
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(change);
+        }
+        out
+    }
+
+    /// What [`encode`] wrote; a damaged tail is dropped, never read past.
+    pub(super) fn decode(bytes: Option<&[u8]>) -> Kept {
+        let mut rest = bytes.unwrap_or_default();
+        let mut kept = Kept::new();
+        while kept.len() < MAX {
+            let Some((head, tail)) = rest.split_at_checked(34) else {
+                break;
+            };
+            let (chat, by_len) = head.split_at(16);
+            let (by, len) = by_len.split_at(16);
+            let Ok(len) = <[u8; 2]>::try_from(len) else {
+                break;
+            };
+            let len = usize::from(u16::from_le_bytes(len));
+            if len > MAX_CHANGE {
+                break;
+            }
+            let Some((change, after)) = tail.split_at_checked(len) else {
+                break;
+            };
+            let (Ok(chat), Ok(by)) = (chat.try_into(), by.try_into()) else {
+                break;
+            };
+            kept.push((chat, by, change.to_vec()));
+            rest = after;
+        }
+        kept
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn deferred_scenes_round_trip_and_a_damaged_tail_is_dropped() {
+            let kept: Kept = vec![
+                ([1; 16], [2; 16], vec![9, 9]),
+                ([3; 16], [4; 16], Vec::new()),
+            ];
+            let bytes = encode(&kept);
+            assert_eq!(decode(Some(&bytes)), kept);
+            assert_eq!(decode(Some(&bytes[..bytes.len() - 1])), kept[..1]);
+            assert_eq!(decode(None), Kept::new());
+            let mut huge = bytes[..34].to_vec();
+            huge[32..34].copy_from_slice(&u16::MAX.to_le_bytes());
+            assert_eq!(decode(Some(&huge)), Kept::new());
+        }
+    }
 }
 
 /// Delivered receipts waiting to go, kept in the store (D-0340): each an author and a message

@@ -10,7 +10,7 @@ use gpui_kit::{
     Stateful, Window, canvas, div, img, point, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{MessageBody, MessageItem};
+use songbird_session::{MessageBody, MessageItem, StickerOrigin};
 
 use super::store::{FileRef, Pic, Progress, Shown, redraw, store};
 use crate::core::model::{attempt, model};
@@ -81,6 +81,11 @@ pub fn body(
     let l = look(window, cx);
     let ink = ink(message, l);
     Some(match &message.body {
+        // A text that is only a pack link draws as the pack's card, or as the link it is when
+        // the pack can't be fetched (D-0344).
+        MessageBody::Text {
+            pack: Some(link), ..
+        } => super::stickers::card::card(message, link, ink, l, cx)?,
         MessageBody::Text { text, pictures, .. } if !pictures.is_empty() => {
             with_pictures(message, text, pictures, ink, cx)
         }
@@ -118,8 +123,8 @@ pub fn body(
             emoji,
             art,
             description,
-            ..
-        } => sticker(message, emoji, art, description, l, cx),
+            pack,
+        } => sticker(message, emoji, art, description, *pack, l, cx),
         MessageBody::ViewOnce { photo, opened } => view_once(message, *photo, *opened, ink, l, cx),
         MessageBody::Poll { .. }
         | MessageBody::Event { .. }
@@ -853,77 +858,122 @@ fn file_card(
         .into_any_element()
 }
 
-/// A sticker (MSG-38): its pack artwork, or its emoji drawn large. A sound sticker has a
-/// speaker button, and plays by itself once a session when "Play sound stickers" is on.
+/// Pressing a sticker in a chat (D-0344): one that still names its pack (sent by an older
+/// app) opens the pack's sheet; one of no pack shows large, with Add to Favorites; a built-in
+/// one is an emoji, and does nothing.
+pub fn open_sticker(message: &MessageItem, window: &mut Window, cx: &mut App) {
+    let MessageBody::Sticker { pack, .. } = &message.body else {
+        return;
+    };
+    if super::stickers::origin_of(*pack) == StickerOrigin::Builtin {
+        return;
+    }
+    let held = message.clone();
+    let (author, id) = (message.author, message.id);
+    let handle = window.window_handle();
+    crate::core::model::send(
+        cx,
+        move |core| async move { core.message_sticker(author, id).await },
+        move |sticker, cx| {
+            let _closed = handle.update(cx, |_, window, cx| match sticker {
+                Ok(s) if s.origin == StickerOrigin::Pack => {
+                    super::open_pack_of_message(author, id, window, cx);
+                }
+                Ok(s) if s.origin == StickerOrigin::Builtin => {}
+                _ => super::stickers::sheet::open_single(held, window, cx),
+            });
+        },
+    );
+}
+
+/// A sticker (MSG-38, D-0345): its artwork, still or animated, or its emoji drawn large. A
+/// sound sticker wears a speaker and plays its sound on a click, never by itself; an
+/// animation plays again on a hover or click; a still, silent one with artwork opens on a
+/// press ([`open_sticker`]).
 fn sticker(
     message: &MessageItem,
     emoji: &str,
     art: &str,
     description: &str,
+    pack: [u8; 16],
     l: Look,
     cx: &mut App,
 ) -> AnyElement {
-    let file = FileRef::of(message);
+    use super::stickers::art::{self, Voice};
+    use super::stickers::hear::{self, Heard};
+
     let hexed = hex(&message.id);
+    let (author, id) = (message.author, message.id);
+    // A picture's sound is the message's second file; an older app sent the sound alone.
+    let older_sound = art.starts_with("audio/");
+    let voice = if older_sound || (art.starts_with("image/") && message.files > 1) {
+        Voice::Sound
+    } else {
+        Voice::Silent
+    };
     // A sticker made on a phone has no emoji, only what it shows (D-0323).
-    let spoken = SharedString::from(if description.is_empty() {
+    let mut spoken = if description.is_empty() {
         format!("Sticker {emoji}")
     } else {
         format!("Sticker: {description}")
-    });
-    if art.starts_with("image/") {
-        let shown = store(cx).update(cx, |s, cx| {
-            if !message.downloaded {
-                s.fetch(file, false, cx);
-            }
-            s.picture(message, 0, false, cx)
-        });
-        let picture: AnyElement = match shown {
-            Shown::Ready(pic) => img(source(&pic))
-                .size(px(140.))
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            _ => text(emoji.to_owned(), 96., 120., l.p.foreground).into_any_element(),
-        };
-        return div()
-            .id(SharedString::from(format!("sticker-{hexed}")))
-            .role(Role::Image)
-            .aria_label(spoken)
-            .size(px(140.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(picture)
-            .into_any_element();
+    };
+    if voice == Voice::Sound {
+        spoken.push_str(", plays a sound");
     }
-    let big = div()
-        .id(SharedString::from(format!("sticker-{hexed}")))
-        .role(Role::Image)
-        .aria_label(spoken)
-        .child(text(emoji.to_owned(), 96., 120., l.p.foreground));
-    if !art.starts_with("audio/") {
-        return big.into_any_element();
-    }
-    // A sound sticker: heard once a session by itself when the setting allows it.
-    let autoplay = model(cx).read(cx).settings.sound_stickers_autoplay;
-    let first = store(cx).update(cx, |s, _| s.heard.insert(message.id));
-    if autoplay && first && !message.mine {
-        play_sound(file, cx);
-    }
+    let drawn = if art.starts_with("image/") {
+        super::stickers::shelf::shelf(cx).update(cx, |s, cx| s.message_art(author, id, cx))
+    } else {
+        None
+    };
+    let animated = drawn.as_ref().is_some_and(|d| d.animated());
+    let side = if art.starts_with("image/") {
+        140.
+    } else {
+        120.
+    };
+    let picture = div().size(px(side)).child(art::sticker(
+        drawn.into(),
+        emoji,
+        side,
+        voice,
+        l.p.foreground,
+        cx,
+    ));
+    let opens = voice == Voice::Silent
+        && !animated
+        && art.starts_with("image/")
+        && super::stickers::origin_of(pack) != StickerOrigin::Builtin;
+    let pressed = message.clone();
     div()
+        .id(SharedString::from(format!("sticker-{hexed}")))
+        .role(if opens || voice == Voice::Sound {
+            Role::Button
+        } else {
+            Role::Image
+        })
+        .aria_label(SharedString::from(spoken))
+        .when(voice == Voice::Sound, |el| {
+            el.cursor_pointer().on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let heard = if older_sound {
+                    Heard::OlderMessage { author, id }
+                } else {
+                    Heard::Message { author, id }
+                };
+                hear::play(heard, cx);
+            })
+        })
+        .when(opens, |el| {
+            el.cursor_pointer().on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                open_sticker(&pressed, window, cx);
+            })
+        })
+        .size(px(side))
         .flex()
-        .items_end()
-        .gap_1()
-        .child(big)
-        .child(
-            icon_btn(
-                SharedString::from(format!("sticker-sound-{hexed}")),
-                Icon::Volume,
-                "Play sound",
-            )
-            .ink(l.p.primary)
-            .on_click(move |_, _, cx| play_sound(file, cx)),
-        )
+        .items_center()
+        .justify_center()
+        .child(picture)
         .into_any_element()
 }
 
@@ -999,25 +1049,6 @@ fn with_pictures(
     }
     row = push_words(row, words.get(at..).unwrap_or_default());
     row.into_any_element()
-}
-
-/// Plays a sound sticker's sound.
-fn play_sound(file: FileRef, cx: &mut App) {
-    super::files::fetch(file, "Couldn't play the sound.", cx, |bytes, cx| {
-        cx.spawn(async move |cx| {
-            let clip = cx
-                .background_executor()
-                .spawn(async move { super::sound::decode(bytes) })
-                .await;
-            cx.update(
-                |cx| match clip.and_then(|clip| super::sound::Player::start(clip, 0.)) {
-                    Some(player) => store(cx).update(cx, |s, _| s.sticker_sound = Some(player)),
-                    None => crate::design::toast::show("Couldn't play the sound.", cx),
-                },
-            );
-        })
-        .detach();
-    });
 }
 
 /// A photo or video seen once (MSG-39): a "1" badge; "Open to view", "Sent" or "Opened".

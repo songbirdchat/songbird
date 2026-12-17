@@ -269,7 +269,7 @@ pub(crate) struct Kept {
 impl Kept {
     fn of_link(id: &[u8; 16], key: &[u8; 32]) -> Self {
         Self {
-            link: songbird_app_core::packs::link_of(id, key).to_string(),
+            link: songbird_app_core::packs::link_of(id, key),
             own: false,
             photo: false,
             borrowed: false,
@@ -405,7 +405,8 @@ pub(crate) async fn take_shared(
                     .await;
                 match got {
                     Ok(Ok(p))
-                        if p.kind == Kind::Scene && p.items.iter().any(|i| i.0 == sc.object) => {}
+                        if p.kind == Kind::Scene
+                            && p.items.iter().any(|i| i.object == sc.object) => {}
                     Ok(Ok(_)) => {
                         // Not a scene, or no such picture: nothing is shown, and the pack goes.
                         let _ = actor.with(move |m| m.remove_pack(&id)).await;

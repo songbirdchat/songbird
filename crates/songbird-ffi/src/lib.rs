@@ -25,6 +25,7 @@ mod backup;
 mod crash;
 mod maps;
 pub mod media;
+pub mod pass;
 mod plans;
 mod services;
 mod stickers;
@@ -994,6 +995,7 @@ pub struct SongbirdCore {
     backups: backup::Streams,
     /// The plan.
     plans: plans::Streams,
+    stickers: stickers::Streams,
 }
 
 impl std::fmt::Debug for SongbirdCore {
@@ -1134,6 +1136,7 @@ impl SongbirdCore {
                     dev_ca: config.dev_ca,
                 },
                 media,
+                headless: false,
             },
         );
         let core = match started {
@@ -1162,11 +1165,13 @@ impl SongbirdCore {
             views: services::Streams::new(),
             backups: backup::Streams::new(),
             plans: plans::Streams::new(),
+            stickers: stickers::Streams::new(),
             core: Mutex::new(None),
         };
         this.views.feed(&core);
         this.backups.feed(&core);
         this.plans.feed(&core);
+        this.stickers.feed(&core);
         feed(
             &core,
             core.lifecycle().changes(),
@@ -1486,11 +1491,10 @@ impl SongbirdCore {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(core) = core {
-            // Commands still running hold the core; the last of them drops it (which stops it
-            // too, in the background).
-            if let Ok(core) = Arc::try_unwrap(core) {
-                core.stop();
-            }
+            // Stopped whatever other handles remain (commands still running find it stopped):
+            // the store is closed and its lock let go before this returns (D-0342), so the app
+            // can be suspended, or the notification extension take its turn.
+            core.stop();
             // The streams' feeders ended with the runtime; the last state is said here.
             let _ = self.states.push_event(CoreState::Stopped);
             RUNNING.store(false, Ordering::SeqCst);

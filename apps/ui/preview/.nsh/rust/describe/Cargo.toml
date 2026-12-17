@@ -1,0 +1,13 @@
+[package]
+name = "nsh-app-nsh-app-songbird-describe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "nsh-app-nsh-app-songbird-describe"
+path = "main.rs"
+
+[dependencies]
+nsh-core = { version = "=0.5.0", features = ["declarations"] }
+app_nsh_app_songbird = { package = "nsh-app-songbird", path = "/Users/radudiaconu/Desktop/Code/Rust/songbird/apps/ui" }

@@ -58,6 +58,8 @@ final class AppModel {
     private(set) var presence: PresenceChoice = .online
     /// The contacts' presence as their apps last said.
     private(set) var contactPresence: [Data: ContactPresence] = [:]
+    /// The sticker tray: favorites, recents, added packs and packs being made (D-0344).
+    private(set) var shelf = StickerShelf(favorites: [], recent: [], packs: [], drafts: [])
 
     /// Who is typing, by chat (the account, for direct chats; the group's id): each person in
     /// the order they started, with when they last said so. In a group several can type at
@@ -99,14 +101,69 @@ final class AppModel {
     var ready: Bool { state == .ready }
     var me: Data? { account?.id }
 
-    /// Starts the core once; later calls do nothing.
+    /// Starts the core once; later calls do nothing. After the app handed the store to the
+    /// notification extension (`park`), starts it again: the screens stay meanwhile, and the
+    /// extension is asked to finish its pass at once (D-0342).
     func start() {
-        guard core == nil, startFailure == nil else { return }
-        do {
-            try boot()
-        } catch {
-            startFailure = String(describing: error)
+        guard core == nil, startFailure == nil, resuming == nil else { return }
+        guard parked else {
+            do {
+                try boot()
+            } catch {
+                startFailure = String(describing: error)
+            }
+            return
         }
+        parked = false
+        restarting = true
+        StoreTurns.want()
+        // The core stopped as the app was put away may still be closing the store: the new one
+        // starts once it has (one core per process), then waits for the extension's pass, if
+        // one is running, to let go of the store.
+        let stopped = stopping
+        stopping = nil
+        resuming = Task { [weak self] in
+            await stopped?.value
+            guard let self else { return }
+            var attempt = 0
+            while true {
+                do {
+                    try self.boot()
+                    break
+                } catch StartFailure.alreadyRunning where attempt < 20 {
+                    attempt += 1
+                    try? await Task.sleep(for: .milliseconds(250))
+                } catch {
+                    self.failedToStart(error)
+                    break
+                }
+            }
+            self.resuming = nil
+            // The new core learns whether the app is in front (it came back while starting).
+            try? self.core?.setAppFocused(focused: UIApplication.shared.applicationState == .active)
+            // Put away again meanwhile: hand the store back, unless something holds the core.
+            self.wentAwayIfAway()
+        }
+    }
+
+    /// The start after `park`, while the stopped core finishes closing the store.
+    @ObservationIgnored private var resuming: Task<Void, Never>?
+    /// The stop `park` began, until the store is closed.
+    @ObservationIgnored private var stopping: Task<Void, Never>?
+    /// Work in the background that needs the core (a ring waiting for its call, a backup):
+    /// the app doesn't hand the store over while any holds it.
+    @ObservationIgnored private var holds = 0
+
+    /// Keeps the core running in the background until `letGo`, starting it if it was parked.
+    func hold() {
+        holds += 1
+        start()
+    }
+
+    /// Ends a `hold`; the last one, away, hands the store over.
+    func letGo() {
+        holds = max(0, holds - 1)
+        if holds == 0 { wentAwayIfAway() }
     }
 
     /// Starts the core again, so a change to how it connects (the proxy) takes effect. Never
@@ -183,8 +240,8 @@ final class AppModel {
             read(core.calls()) { m, u in
                 let ended = m.call != nil && u.call == nil
                 m.call = u.call
-                // A call answered or rung in the background kept the connection: once it ends,
-                // the app goes offline again so the next message pushes (D-0340).
+                // A call answered or rung in the background kept the core running: once it ends,
+                // the app hands the store over again so the next message pushes (D-0340, D-0342).
                 if ended { m.wentAwayIfAway() }
                 CallCenter.shared.observe(u.call)
                 CallVideo.shared.observe(u.call)
@@ -196,7 +253,7 @@ final class AppModel {
             // What this account's other devices call this phone ("Moved to Radu's iPhone").
             try? core.setDeviceName(name: Self.deviceName())
             CallVideo.shared.start(core)
-            read(core.chatLists()) { m, l in m.chats = l.chats; m.updateBadge() }
+            read(core.chatLists()) { m, l in m.chats = l.chats; m.updateBadge(); Notices.clearRead(l.chats) }
             read(core.conversations()) { $0.conversation = $1 }
             adopt(core.settings())
             read(core.settingsChanges()) { $0.adopt($1) }
@@ -221,6 +278,8 @@ final class AppModel {
             read(core.contactPresences()) { m, l in
                 m.contactPresence = Dictionary(l.contacts.map { ($0.account, $0) }, uniquingKeysWith: { $1 })
             }
+            shelf = core.stickerShelf()
+            read(core.stickerShelfStates()) { $0.shelf = $1 }
             read(core.events()) { $0.handle($1) }
             watchNetwork(core)
         }
@@ -344,25 +403,31 @@ final class AppModel {
 
     /// The app came to the front or left it (notices for the open chat go silent; NT-1).
     func setFocused(_ focused: Bool) {
+        if focused, core == nil, parked { start() }
         try? core?.setAppFocused(focused: focused)
         if focused { try? core?.reconnect() }
     }
 
     @ObservationIgnored private var away: UIBackgroundTaskIdentifier = .invalid
+    /// The core was stopped as the app was put away; the store is the notification
+    /// extension's to take until the app comes back (D-0342).
+    @ObservationIgnored private(set) var parked = false
 
-    /// Put away: the delivery connection closes, a moment later, so the server wakes this
-    /// iPhone with a push for what comes next. iOS freezes the app with its socket open, and
-    /// the server would write messages to it, waking nobody, until its heartbeat gave up a
-    /// minute on. The moment lets what's in flight go out (the close sends the last ACK). A
-    /// call or a live location keeps the app running, and its connection with it.
+    /// Put away: a moment later the core stops, closing the delivery connection (its last ACK
+    /// sent) and the store. The server then wakes this iPhone with a push for what comes next,
+    /// and the notification extension opens the store to show who wrote and what (D-0327,
+    /// D-0342). iOS freezes the app, and kills one frozen holding a lock on a file in the app
+    /// group's container (the store's), so it never keeps the core while suspended. The moment
+    /// lets what's in flight go out. A call or a live location keeps the app running, and its
+    /// core with it; when either ends away, this runs again.
     func wentAway() {
-        guard away == .invalid, staysConnectedAway == false else { return }
-        away = UIApplication.shared.beginBackgroundTask(withName: "Go offline") { [weak self] in
-            MainActor.assumeIsolated { self?.goOffline() }
+        guard away == .invalid, staysConnectedAway == false, core != nil else { return }
+        away = UIApplication.shared.beginBackgroundTask(withName: "Hand over the store") { [weak self] in
+            MainActor.assumeIsolated { self?.park() }
         }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            self?.goOffline()
+            self?.park()
         }
     }
 
@@ -372,15 +437,32 @@ final class AppModel {
         if UIApplication.shared.applicationState == .background { wentAway() }
     }
 
-    private var staysConnectedAway: Bool { call != nil || !LiveLocationService.shared.shares.isEmpty }
+    private var staysConnectedAway: Bool { call != nil || holds > 0 || !LiveLocationService.shared.shares.isEmpty }
 
-    private func goOffline() {
+    /// Stops the core, if still away, and ends the background task once the store is closed.
+    private func park() {
         guard away != .invalid else { return }
-        if UIApplication.shared.applicationState == .background, !staysConnectedAway {
-            try? core?.goOffline()
-        }
-        UIApplication.shared.endBackgroundTask(away)
+        let task = away
         away = .invalid
+        guard UIApplication.shared.applicationState == .background, !staysConnectedAway, let core else {
+            UIApplication.shared.endBackgroundTask(task)
+            return
+        }
+        readers.forEach { $0.cancel() }
+        readers = []
+        path.cancel()
+        path = NWPathMonitor()
+        CallVideo.shared.stop()
+        self.core = nil
+        parked = true
+        // Stopping waits for the store to close (milliseconds, at most a few seconds): off the
+        // main thread, inside the background task, which ends only once the store's lock is
+        // let go.
+        let closing = Task.detached(priority: .userInitiated) { core.stop() }
+        stopping = Task {
+            await closing.value
+            UIApplication.shared.endBackgroundTask(task)
+        }
     }
 
     func updateBadge() {
@@ -516,35 +598,38 @@ final class AppModel {
 
     // MARK: - Configuration
 
-    /// The store's folder: the app's own Application Support, never backed up to iCloud
-    /// (D-0314). Not the app group's container: the store is SQLCipher in WAL mode, whose open
-    /// connection always holds a lock on its `-shm` file, and iOS kills an app that suspends
-    /// holding a lock on a file in a shared container (0xdead10cc) unless it can read a plain
-    /// SQLite header there, which an encrypted database hasn't. No extension reads the store.
+    /// The store's folder: `Songbird/` in the app group's container, which the notification
+    /// extension shares (D-0342), never backed up to iCloud (D-0314). The app and the extension
+    /// take turns on it under the core's lock; the app stops its core before iOS suspends it
+    /// (`park`), since iOS kills an app frozen holding a lock on a file there (0xdead10cc).
     static func dataDir() throws -> URL {
-        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        var dir = base.appendingPathComponent("Songbird", isDirectory: true)
         let fm = FileManager.default
-        // A store an earlier build kept in the app group's container moves out once, with its
-        // WAL beside it (same device, same Keychain key), before the core opens it. An empty
-        // folder here doesn't count as a store.
-        if let group = fm.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.id)?
-            .appendingPathComponent("Songbird", isDirectory: true),
-            fm.fileExists(atPath: group.path),
-            (try? fm.contentsOfDirectory(atPath: dir.path).isEmpty) ?? true {
+        guard let group = fm.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.id) else {
+            throw StartFailure.config(reason: "the app group's container isn't available")
+        }
+        let dir = group.appendingPathComponent("Songbird", isDirectory: true)
+        // A store an earlier build kept in the app's own Application Support (D-0314) moves in
+        // once, with its WAL and vault (same device, same Keychain key), before the core opens
+        // it. Both folders are on the same volume, so the move is one rename. An empty folder
+        // here doesn't count as a store.
+        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let old = base.appendingPathComponent("Songbird", isDirectory: true)
+        if fm.fileExists(atPath: old.path), (try? fm.contentsOfDirectory(atPath: dir.path).isEmpty) ?? true {
             do {
                 if fm.fileExists(atPath: dir.path) { try fm.removeItem(at: dir) }
-                try fm.moveItem(at: group, to: dir)
+                try fm.moveItem(at: old, to: dir)
             } catch {
                 // Not moved: the account stays reachable where it is (a new, empty store here
-                // would lose it), and the next launch tries again.
-                return group
+                // would lose it), the extension shows "New message" as before, and the next
+                // launch tries again.
+                return old
             }
         }
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try dir.setResourceValues(values)
+        var marked = dir
+        try marked.setResourceValues(values)
         return dir
     }
 
@@ -578,12 +663,6 @@ final class AppModel {
             devCa: nil
         )
     }
-}
-
-/// The app group the app and its extensions share (NT-3, GAP-12).
-enum AppGroup {
-    static let id = "group.chat.songbird.app"
-    static var defaults: UserDefaults? { UserDefaults(suiteName: id) }
 }
 
 /// A core failure in the words a screen shows.

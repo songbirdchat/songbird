@@ -426,6 +426,20 @@ struct LicencesPage: View {
                     }
                 }
             }
+            if query.isEmpty {
+                SectionTitle("Also in the app")
+                SBGroup {
+                    // D-0348: the animated emoji the core carries, and the player that draws them.
+                    Link(destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!) {
+                        SBRow("Animated Noto Emoji", subtitle: "© Google, CC BY 4.0, repackaged unchanged", end: .chevron)
+                    }
+                    .buttonStyle(.plain)
+                    Link(destination: URL(string: "https://www.apache.org/licenses/LICENSE-2.0")!) {
+                        SBRow("lottie-ios", subtitle: "© Airbnb, Apache-2.0", end: .chevron)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             Footnote("Songbird is built on open-source software. Each component's full licence text ships with the app.")
         }
         .navigationTitle("Version and licences")

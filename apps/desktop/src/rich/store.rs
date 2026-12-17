@@ -1,6 +1,6 @@
 //! What the rich bodies keep between frames: pictures decoded for the screen, the core's
 //! uploads and open conversation, the voice message that plays, the recording in progress,
-//! sticker artwork and map tiles. A body is drawn by a plain function (`rich::body`), so
+//! the sticker sound that plays and map tiles. A body is drawn by a plain function (`rich::body`), so
 //! nothing of it lives in a view: it reads this store, and the store draws the windows again
 //! when something it holds changes.
 //!
@@ -82,6 +82,9 @@ pub type Reply = Rc<dyn Fn(&MessageItem, &mut Window, &mut App)>;
 /// What picking an emoji does: the composer of the picker's chat takes it.
 pub type Insert = Rc<dyn Fn([u8; 16], &str, &mut Window, &mut App)>;
 
+/// What picking an emoticon does: the composer of the tray's chat takes it.
+pub type InsertEmoticon = Rc<dyn Fn([u8; 16], songbird_session::Emoticon, &mut Window, &mut App)>;
+
 /// The store.
 pub struct Store {
     pics: HashMap<(FileRef, bool), Slot>,
@@ -89,7 +92,6 @@ pub struct Store {
     used: HashMap<(FileRef, bool), u64>,
     tick: u64,
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
-    art: HashMap<([u8; 16], u32), Option<Arc<Image>>>,
     names: HashMap<[u8; 16], String>,
     /// The file messages on their way up.
     pub uploads: Vec<Upload>,
@@ -100,10 +102,8 @@ pub struct Store {
     pub voice: super::voice::Playing,
     /// The recording in progress.
     pub recording: Option<super::voice::Recording>,
-    /// The sound sticker that plays.
+    /// The sound sticker that plays (one at a time: a new one takes its place).
     pub sticker_sound: Option<super::sound::Player>,
-    /// Sound stickers heard this session.
-    pub heard: std::collections::HashSet<[u8; 16]>,
     /// Map tiles.
     pub tiles: super::map::Tiles,
     /// Files being fetched for opening or saving, so a second press doesn't fetch twice.
@@ -114,6 +114,8 @@ pub struct Store {
     pub reply: Option<Reply>,
     /// The conversation's composer, when it gave one.
     pub insert: Option<Insert>,
+    /// The conversation's composer, for an emoticon.
+    pub insert_emoticon: Option<InsertEmoticon>,
 }
 
 struct Shared(Entity<Store>);
@@ -182,19 +184,18 @@ impl Store {
             used: HashMap::new(),
             tick: 0,
             blurs: HashMap::new(),
-            art: HashMap::new(),
             names: HashMap::new(),
             uploads: core.uploads().get(),
             open: core.conversation().get(),
             voice: super::voice::Playing::default(),
             recording: None,
             sticker_sound: None,
-            heard: std::collections::HashSet::new(),
             tiles: super::map::Tiles::default(),
             fetching: std::collections::HashSet::new(),
             opened: Vec::new(),
             reply: None,
             insert: None,
+            insert_emoticon: None,
         }
     }
 
@@ -349,34 +350,6 @@ impl Store {
                 Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
             })
             .clone()
-    }
-
-    /// The artwork of object `object` of installed pack `pack`, for the picker; the first ask
-    /// fetches it.
-    pub fn art(
-        &mut self,
-        pack: [u8; 16],
-        object: u32,
-        cx: &mut Context<Self>,
-    ) -> Option<Arc<Image>> {
-        if let Some(art) = self.art.get(&(pack, object)) {
-            return art.clone();
-        }
-        self.art.insert((pack, object), None);
-        let core = core(cx);
-        let work = Arc::clone(&core);
-        let task = core.spawn(async move { work.pack_item(pack, object).await });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(bytes)) = task.await {
-                let _gone = this.update(cx, |this, cx| {
-                    this.art
-                        .insert((pack, object), crate::core::model::image_of(bytes));
-                    redraw(cx);
-                });
-            }
-        })
-        .detach();
-        None
     }
 
     /// What account `id` is called; the first ask looks it up.

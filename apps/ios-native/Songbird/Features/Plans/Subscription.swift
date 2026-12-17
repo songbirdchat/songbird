@@ -45,6 +45,52 @@ enum PlanCatalog {
     }
 }
 
+/// The server's testing floor (D-0346): while it holds, every account is on Plus until a day,
+/// and nothing is offered for sale. It ends by itself when the server clears it.
+@MainActor enum TestingFloor {
+    /// Its last UTC day, while it holds (and the plan is Plus).
+    static var until: UInt32? {
+        guard let p = AppModel.shared.plan, p.tier == .plus else { return nil }
+        return p.testingUntil
+    }
+
+    static var on: Bool { until != nil }
+
+    static let line = "Plus is free while Songbird is in testing"
+
+    /// "until 14 January 2027", in this person's language, for the UTC day.
+    static var untilLine: String? { until.map { "until \(PlanCatalog.date(day: $0))" } }
+
+    /// The end is a week or less away: the one-time notice is due, unless it was dismissed.
+    static var endingSoon: Bool {
+        guard let until else { return false }
+        let today = UInt32(Date().timeIntervalSince1970 / 86_400)
+        return until >= today && until - today <= 7
+    }
+
+    /// The notice's key on this device: one per end date, so a new date notices again.
+    static var noticeKey: String { "testing.endNotice.\(until ?? 0)" }
+}
+
+/// The testing floor in a quiet card: Plus is free, until when.
+struct TestingFloorNote: View {
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        if let until = TestingFloor.untilLine {
+            HStack(alignment: .top, spacing: 10) {
+                Glyph(.feather, size: 18).foregroundStyle(sb.primary).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(TestingFloor.line).sbFont(.body, .semibold).foregroundStyle(sb.fg)
+                    Text(until.prefix(1).uppercased() + until.dropFirst()).sbFont(.small).foregroundStyle(sb.mutedFg)
+                }
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
 /// The account's plan in a word, for the You tab's row: "Free", "Plus" or "Family".
 @MainActor enum PlanName {
     static var current: String {
@@ -68,7 +114,45 @@ struct SubscriptionPage: View {
     var body: some View {
         SBPage {
             currentCard.padding(.top, 16)
+            if TestingFloor.on {
+                SBCard {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(PlanCatalog.plus.includes, id: \.self) { Bullet(icon: .check, text: $0) }
+                    }
+                }
+                .padding(.top, 12)
+            } else {
+                offers
+            }
 
+            alwaysFree.padding(.top, 20)
+
+            SectionTitle("Manage")
+            SBGroup {
+                SBRow("Restore purchases", icon: .refresh, subtitle: "Bought Plus with this Apple account on another device? Get it here too.", end: restoring ? .value("Checking…") : .none) {
+                    restore()
+                }
+                SBRow("Manage subscription", icon: .settings, subtitle: "Change how you pay, or cancel", end: .chevron) {
+                    SettingsIndex.push(.manageSubscription)
+                }
+                if !TestingFloor.on {
+                    SBRow("Family", icon: .users, subtitle: "Share Plus with up to 5 more people", end: .chevron) {
+                        SettingsIndex.push(.family)
+                    }
+                }
+            }
+            Footnote("Payments go through the App Store. Songbird never sees your card or your Apple account, and the App Store never learns who you are on Songbird.")
+        }
+        .navigationTitle("Subscription")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await store.load()
+            _ = try? await model.core?.refreshPlan()
+        }
+    }
+
+    /// The plans for sale, their prices and how to pay.
+    @ViewBuilder private var offers: some View {
             if let why = store.unavailableLine {
                 Banner(tone: .info, icon: .info, text: why, action: store.unavailable == .unreachable ? ("Try again", { Task { await store.load() } }) : nil)
                     .padding(.horizontal, 16)
@@ -93,29 +177,6 @@ struct SubscriptionPage: View {
             if store.testBuild, store.loading == .loaded {
                 Footnote("This is a test build: purchases go through Apple's sandbox and cost nothing.")
             }
-
-            alwaysFree.padding(.top, 20)
-
-            SectionTitle("Manage")
-            SBGroup {
-                SBRow("Restore purchases", icon: .refresh, subtitle: "Bought Plus with this Apple account on another device? Get it here too.", end: restoring ? .value("Checking…") : .none) {
-                    restore()
-                }
-                SBRow("Manage subscription", icon: .settings, subtitle: "Change how you pay, or cancel", end: .chevron) {
-                    SettingsIndex.push(.manageSubscription)
-                }
-                SBRow("Family", icon: .users, subtitle: "Share Plus with up to 5 more people", end: .chevron) {
-                    SettingsIndex.push(.family)
-                }
-            }
-            Footnote("Payments go through the App Store. Songbird never sees your card or your Apple account, and the App Store never learns who you are on Songbird.")
-        }
-        .navigationTitle("Subscription")
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            await store.load()
-            _ = try? await model.core?.refreshPlan()
-        }
     }
 
     private var currentCard: some View {
@@ -138,6 +199,7 @@ struct SubscriptionPage: View {
     }
 
     private var currentLine: String {
+        if TestingFloor.on, let until = TestingFloor.untilLine { return "\(TestingFloor.line), \(until)." }
         guard plus else { return "Everything you need to talk privately. Plus adds a few extras." }
         let end = store.expires.map(PlanCatalog.date) ?? model.plan?.lastDay.map(PlanCatalog.date(day:))
         guard let end else { return "Thank you for supporting Songbird." }
@@ -275,11 +337,13 @@ struct PaywallSheet: View {
                 .sbFont(.heading, .bold)
                 .foregroundStyle(sb.fg)
                 .accessibilityAddTraits(.isHeader)
-            Text("Plus includes, and you can cancel any time:").sbFont(.body).foregroundStyle(sb.mutedFg)
+            Text(TestingFloor.on ? "Plus includes:" : "Plus includes, and you can cancel any time:").sbFont(.body).foregroundStyle(sb.mutedFg)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(PlanCatalog.plus.includes, id: \.self) { Bullet(icon: .check, text: $0) }
             }
-            if let why = store.unavailableLine {
+            if TestingFloor.on {
+                TestingFloorNote()
+            } else if let why = store.unavailableLine {
                 Text(why).sbFont(.small).foregroundStyle(sb.mutedFg)
             } else {
                 Picker("How you pay", selection: $every) {
@@ -289,7 +353,7 @@ struct PaywallSheet: View {
                 .pickerStyle(.segmented)
             }
             HStack(spacing: 12) {
-                if store.unavailable != nil {
+                if store.unavailable != nil || TestingFloor.on {
                     Button("Close") { dismiss() }
                         .buttonStyle(.sb(.secondary, .large, fill: true))
                 } else {

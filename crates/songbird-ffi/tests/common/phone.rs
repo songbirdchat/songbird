@@ -48,6 +48,17 @@ impl Phone {
         Self::start_with(name, dir, endpoint, None).await
     }
 
+    /// A phone whose vault key is `key`: started again later with the same key, it opens the
+    /// same account (as an app does after being closed).
+    pub async fn start_keyed(
+        name: &'static str,
+        dir: PathBuf,
+        endpoint: &Endpoint,
+        key: [u8; 32],
+    ) -> Self {
+        Self::start_inner(name, dir, endpoint, None, key).await
+    }
+
     /// A phone that joins calls: LiveKit media fed PCM instead of a microphone.
     pub async fn with_media(
         name: &'static str,
@@ -68,12 +79,23 @@ impl Phone {
         endpoint: &Endpoint,
         media: Option<Arc<dyn CallMedia>>,
     ) -> Self {
+        Self::start_inner(name, dir, endpoint, media, random_key()).await
+    }
+
+    async fn start_inner(
+        name: &'static str,
+        dir: PathBuf,
+        endpoint: &Endpoint,
+        media: Option<Arc<dyn CallMedia>>,
+        key: [u8; 32],
+    ) -> Self {
         let core = Core::start(
-            Arc::new(Keychain(random_key())),
+            Arc::new(Keychain(key)),
             Config {
                 data_dir: dir.clone(),
                 endpoint: endpoint.clone(),
                 media,
+                headless: false,
             },
         )
         .unwrap();

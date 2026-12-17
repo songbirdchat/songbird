@@ -164,6 +164,9 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     /** Images pasted into the field, shown before they're sent. */
     var pasted by remember { mutableStateOf<List<chat.songbird.core.FileToSend>?>(null) }
     var choosingEmoji by remember { mutableStateOf(false) }
+    /** Emoticons a typed `:name` brings up, and those put in this message (D-0347). */
+    var emoticonsFound by remember { mutableStateOf<List<chat.songbird.core.Emoticon>>(emptyList()) }
+    val chosenEmoticons = remember(Id.of(chatId)) { HashMap<String, chat.songbird.core.Emoticon>() }
     var preview by remember { mutableStateOf<LinkPreview?>(null) }
     var focused by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
@@ -217,8 +220,15 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         }
         val to = state.replyTo
         state.replyTo = null
+        emoticonsFound = emptyList()
+        val known = HashMap(chosenEmoticons)
+        chosenEmoticons.clear()
         AppModel.scope.launch {
-            AppModel.ask { it.sendText(chatId, body, to?.author, to?.id) }?.let { watch(listOf(it)) }
+            // Each emoticon's name becomes its picture inside the text (D-0347, D-0323).
+            val pictures = AppModel.core?.let { withEmoticons(it, body, known) }
+            val id = if (pictures != null) AppModel.ask { it.sendTextWithPictures(chatId, pictures.first, pictures.second, to?.author, to?.id) }
+            else AppModel.ask { it.sendText(chatId, body, to?.author, to?.id) }
+            id?.let { watch(listOf(it)) }
             runCatching { AppModel.core?.setDraft(chatId, "") }
         }
     }
@@ -360,6 +370,36 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         if (recorder.capped) recorder.stop(send = true)?.let { (f, ms) -> sendVoice(f, ms) }
     }
 
+    // A colon and two letters or more: the installed emoticons with that name (a space cancels).
+    val typedName = if (editing == null) typedEmoticon(text, field.selection) else null
+    LaunchedEffect(typedName?.second) {
+        val q = typedName?.second
+        if (q == null) { emoticonsFound = emptyList(); return@LaunchedEffect }
+        delay(120)
+        emoticonsFound = runCatching { AppModel.core?.emoticons(q) }.getOrNull().orEmpty()
+    }
+    fun putEmoticon(e: chat.songbird.core.Emoticon, range: IntRange?) {
+        val code = e.code()
+        chosenEmoticons[code.trim(':')] = e
+        field.edit {
+            val start = range?.first ?: selection.min
+            val end = range?.let { it.last + 1 } ?: selection.max
+            val before = if (start > 0 && !originalText[start - 1].isWhitespace() && range == null) " " else ""
+            val insert = "$before$code "
+            replace(start, end, insert)
+            selection = TextRange(start + insert.length)
+        }
+        emoticonsFound = emptyList()
+    }
+    // One chosen in the tray.
+    val fromTray = StickerUi.insertEmoticon
+    LaunchedEffect(fromTray) {
+        val e = fromTray ?: return@LaunchedEffect
+        StickerUi.insertEmoticon = null
+        putEmoticon(e, null)
+        runCatching { focus.requestFocus() }
+    }
+
     val typed = typedMention(text, field.selection)
     val suggestions = if (!focused || typed == null) emptyList() else suggestions(typed.second, mentionable, handles)
 
@@ -399,6 +439,9 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         }
         val shownPreview = preview
         if (shownPreview != null && editing == null) LinkPreviewCard(shownPreview)
+        if (emoticonsFound.isNotEmpty() && typedName != null && !recorder.recording) {
+            EmoticonStrip(emoticonsFound) { e -> putEmoticon(e, typedName.first) }
+        }
         if (suggestions.isNotEmpty() && !recorder.recording) {
             MentionList(suggestions) { p ->
                 val (start, end) = typed?.first ?: return@MentionList
@@ -493,7 +536,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     }
 
     if (choosingEmoji) {
-        EmojiSheet(pick = { e ->
+        FullEmojiSheet("Emoji", keepOpen = true, pick = { e ->
             field.edit {
                 val start = selection.min
                 replace(start, selection.max, e)
@@ -997,123 +1040,4 @@ private fun RecorderRow(recorder: VoiceRecorder, onDelete: () -> Unit, onSend: (
             }
         }
     }
-}
-
-// MARK: - Emoji
-
-/** The 48 emoji the NSH app offers (MSG-45, MSG-20). */
-private val emojiSet = listOf(
-    "😀", "😂", "🥲", "😊", "😍", "🥰", "😘", "😉", "😎", "🤔", "😴", "😅", "😭", "😡", "😮", "🙄",
-    "👍", "👎", "👏", "🙏", "🙌", "👋", "💪", "🤝", "❤️", "🧡", "💛", "💚", "💙", "💜", "🔥", "✨",
-    "🎉", "🎂", "☕", "🍷", "🍕", "🌻", "🏡", "🚴", "⚽", "📚", "📞", "📷", "✅", "❌", "⏰", "🐦",
-)
-
-/**
- * The emoji sheet (MSG-45, MSG-20, GAP-26): every emoji through the person's own keyboard (its
- * emoji panel and search), the first one chosen taken; and NSH's 48 to tap. Into the draft, or
- * as a reaction.
- */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-fun EmojiSheet(pick: (String) -> Unit, onDismiss: () -> Unit) {
-    val t = sb
-    chat.songbird.design.SBSheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-            EmojiField(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { pick(it); onDismiss() }
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                emojiSet.chunked(8).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        row.forEach { e ->
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .clip(t.smallShape)
-                                    .clickable(role = Role.Button) { pick(e); onDismiss() }
-                                    .semantics { contentDescription = e },
-                                contentAlignment = Alignment.Center,
-                            ) { Text(e, fontSize = 30.sp) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * A field that opens the keyboard and hands over the first emoji typed, keeping nothing: the
- * keyboard's own emoji panel (with its search) offers every emoji there is.
- */
-@Composable
-private fun EmojiField(modifier: Modifier = Modifier, pick: (String) -> Unit) {
-    val t = sb
-    val v = rememberTextFieldState()
-    // What's typed is never kept: the first emoji in it is taken, and the field stays empty.
-    var chosen by remember { mutableStateOf<String?>(null) }
-    val take = remember {
-        InputTransformation {
-            val e = firstEmoji(toString())
-            revertAllChanges()
-            if (e != null) chosen = e
-        }
-    }
-    LaunchedEffect(chosen) {
-        val e = chosen ?: return@LaunchedEffect
-        chosen = null
-        pick(e)
-    }
-    BasicTextField(
-        state = v,
-        inputTransformation = take,
-        lineLimits = TextFieldLineLimits.SingleLine,
-        textStyle = sbStyle(SBText.Body).copy(color = t.fg),
-        cursorBrush = SolidColor(t.primary),
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.secondary)
-            .semantics { contentDescription = "All emoji. Opens the keyboard: choose any emoji" },
-        decorator = { inner ->
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                Glyph(Icon.Smile, 18.dp, t.mutedFg)
-                Box(Modifier.padding(start = 10.dp).widthIn(min = 1.dp)) {
-                    if (v.text.isEmpty()) Text("All emoji", style = sbStyle(SBText.Body), color = t.mutedFg, modifier = Modifier.clearAndSetSemantics {})
-                    inner()
-                }
-            }
-        },
-    )
-}
-
-/**
- * The first emoji in `s` as people mean it: drawn as a picture by default, or made so by a
- * sequence (a variation selector, a skin tone, a joined family), not a bare digit or "#".
- */
-private fun firstEmoji(s: String): String? {
-    if (s.isEmpty()) return null
-    val it = android.icu.text.BreakIterator.getCharacterInstance()
-    it.setText(s)
-    var start = it.first()
-    var end = it.next()
-    while (end != android.icu.text.BreakIterator.DONE) {
-        val g = s.substring(start, end)
-        if (isEmoji(g)) return g
-        start = end
-        end = it.next()
-    }
-    return null
-}
-
-private fun isEmoji(g: String): Boolean {
-    val cp = g.codePointAt(0)
-    val many = g.codePointCount(0, g.length) > 1
-    if (android.os.Build.VERSION.SDK_INT >= 28) {
-        val presentation = android.icu.lang.UCharacter.hasBinaryProperty(cp, android.icu.lang.UProperty.EMOJI_PRESENTATION)
-        val emoji = android.icu.lang.UCharacter.hasBinaryProperty(cp, android.icu.lang.UProperty.EMOJI)
-        return presentation || (emoji && many)
-    }
-    return cp in 0x1F000..0x1FAFF || (cp in 0x2300..0x27BF && many) || (cp in 0x2B00..0x2BFF)
 }

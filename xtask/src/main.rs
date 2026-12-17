@@ -19,6 +19,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 mod secret_scope;
+mod server_fields;
 mod workflows;
 
 type Result<T = ()> = std::result::Result<T, String>;
@@ -35,7 +36,9 @@ cargo xtask <command>
                           only there, pinned actions, read-only token, concurrency
   secret-scope          push provider credentials and the push key are named in deploy/ and
                           config/ only by the push task and secrets-init (D-0097)
-  smoke                 start every service, check /readyz and /metrics, SIGTERM, expect exit 0
+  server-fields         every field the schemas define is in docs/server-fields.toml, tied to
+                          a THREAT_MODEL.md §1 row, with its time precision (D-0333)
+  smoke                start every service, check /readyz and /metrics, SIGTERM, expect exit 0
   sanitize              workspace tests under ASan and TSan (nightly, -Zbuild-std)
   miri                  Miri on the pure crates (nightly)
   bench [ARGS...]       cargo bench --workspace (extra args go to the bench harness)
@@ -84,6 +87,7 @@ fn main() -> ExitCode {
         "ci" => ci(rest.first().map_or("fast", String::as_str)),
         "workflows" => workflows::check(Path::new(".github/workflows")),
         "secret-scope" => secret_scope::check(Path::new(".")),
+        "server-fields" => server_fields::check(Path::new(".")),
         "smoke" => smoke(),
         "sanitize" => sanitizers(),
         "miri" => miri(),
@@ -185,6 +189,8 @@ fn ci(level: &str) -> Result {
     workflows::check(Path::new(".github/workflows"))?;
     step("push credentials only in the push service (D-0097)");
     secret_scope::check(Path::new("."))?;
+    step("every stored field listed and allowed by the threat model (D-0333)");
+    server_fields::check(Path::new("."))?;
     step("rustfmt");
     run(cargo().args(["fmt", "--all", "--", "--check"]))?;
     step("clippy (pedantic + selected restriction lints, -D warnings)");

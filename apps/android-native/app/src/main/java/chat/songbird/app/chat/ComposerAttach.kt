@@ -408,7 +408,7 @@ private suspend fun cleanVideo(c: Context, uri: Uri): FileToSend? = withContext(
 // MARK: - Camera
 
 /** What the camera brings back: a photo's JPEG bytes, or a recorded video's file. */
-private sealed interface Shot {
+internal sealed interface Shot {
     class Photo(val jpeg: ByteArray) : Shot
     class Movie(val file: File) : Shot
 }
@@ -427,7 +427,7 @@ private const val MAX_VIDEO_MS = 300_000L
  */
 @SuppressLint("MissingPermission")
 @Composable
-private fun CameraCapture(onDismiss: () -> Unit, onShot: (Shot) -> Unit) {
+internal fun CameraCapture(onDismiss: () -> Unit, onShot: (Shot) -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val context = LocalContext.current
         val lifecycle = LocalLifecycleOwner.current

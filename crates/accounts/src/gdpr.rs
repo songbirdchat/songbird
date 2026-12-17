@@ -41,8 +41,8 @@ fn not_attributable() -> serde_json::Value {
 }
 
 impl Registry {
-    /// Records that the account was used now (at most daily, by the caller) and clears any
-    /// inactivity warning.
+    /// Records that the account was used today (at most daily, by the caller) and clears any
+    /// inactivity warning. The schema keeps the UTC day only (D-0333).
     ///
     /// # Errors
     /// [`RegistryError`].
@@ -109,14 +109,15 @@ impl Registry {
     }
 
     /// Accounts to warn (a month and a week before) or delete for inactivity; the warnings are
-    /// marked sent. A month is 30 days.
+    /// marked sent. A month is 30 days. `last_seen` holds a UTC day (D-0333), counted as used
+    /// until that day's end, so nothing comes earlier than the period the user chose.
     ///
     /// # Errors
     /// [`RegistryError`].
     pub async fn inactive(&self, limit: usize) -> Result<Inactive, RegistryError> {
         let base = "SELECT VALUE meta::id(id)[0] FROM account
                WHERE deleting = false AND last_seen != NONE AND last_seen < time::now()
-                 - duration::from_days((inactive_months ?? 12) * 30";
+                 - duration::from_days((inactive_months ?? 12) * 30 + 1";
         let expired = self
             .inactive_ids(&format!("{base}) LIMIT $n;"), limit)
             .await?;

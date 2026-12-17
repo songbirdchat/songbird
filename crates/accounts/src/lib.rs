@@ -13,7 +13,7 @@
 //! | `attachment` | object key | size, fetches left, expiry (30 days) | at the last fetch or expiry |
 //! | `outbox` | job ID | the job (IDs only) | relayed to the queue |
 //! | `invite` | SHA-256 of the code | uses left, expiry; **no issuer** (D-0038, D-0047) | at its last use, revocation, or expiry |
-//! | `username` | username hash (Ristretto, D-0049) | its account, or none while held after release | held [`USERNAME_HOLD`] after release, then swept |
+//! | `username` | `k·hash`: the Ristretto hash (D-0049) under `api`'s store key (D-0333) | its account, or none while held after release; `kv` once keyed | held [`USERNAME_HOLD`] after release, then swept |
 //! | `ulink` | random link handle | its account, the link's ciphertext | replaced, deleted, at a username change, or with the account |
 //! | `device` (M3 fields) | device ID | identity key, signed prekey, last-resort ML-KEM prekey | replaced (prekeys), or with the device |
 //! | `otpk`, `otkem` | (device, key ID) | one one-time X25519 or ML-KEM-1024 prekey | claimed by one fetch, or with the device |
@@ -87,9 +87,11 @@ const SCHEMA: &str = "
 -- move; dropped when every environment has moved.
 DEFINE TABLE IF NOT EXISTS push_token SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS sealed ON push_token TYPE bytes;
-DEFINE FIELD IF NOT EXISTS at ON push_token TYPE datetime;
+REMOVE FIELD IF EXISTS at ON push_token;
+UPDATE push_token UNSET at WHERE at != NONE RETURN NONE;
 DEFINE TABLE IF NOT EXISTS account SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS at ON account TYPE datetime;
+-- Times kept to the UTC day (D-0333): the schema floors every write, whatever the query sends.
+DEFINE FIELD OVERWRITE at ON account TYPE datetime VALUE time::floor($value, 1d);
 DEFINE FIELD IF NOT EXISTS deleting ON account TYPE bool;
 DEFINE FIELD IF NOT EXISTS identity ON account TYPE option<bytes>;
 DEFINE FIELD IF NOT EXISTS invites ON account TYPE option<int>;
@@ -102,6 +104,10 @@ DEFINE FIELD IF NOT EXISTS ukey ON account TYPE option<bytes>;
 DEFINE TABLE IF NOT EXISTS username SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS account ON username TYPE option<bytes>;
 DEFINE FIELD IF NOT EXISTS held_until ON username TYPE option<datetime>;
+-- D-0333: 1 once the row's ID is the keyed value (`k·hash`); rows written before are keyed at
+-- `api`'s start (`Registry::key_usernames`).
+DEFINE FIELD IF NOT EXISTS kv ON username TYPE option<int>;
+DEFINE INDEX IF NOT EXISTS username_kv ON username FIELDS kv;
 DEFINE INDEX IF NOT EXISTS username_account ON username FIELDS account;
 DEFINE INDEX IF NOT EXISTS username_held ON username FIELDS held_until;
 DEFINE FIELD IF NOT EXISTS ik ON device TYPE option<bytes>;
@@ -137,7 +143,7 @@ DEFINE TABLE IF NOT EXISTS device SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS account ON device TYPE bytes;
 DEFINE FIELD IF NOT EXISTS key ON device TYPE bytes;
 DEFINE FIELD IF NOT EXISTS disabled ON device TYPE bool;
-DEFINE FIELD IF NOT EXISTS at ON device TYPE datetime;
+DEFINE FIELD OVERWRITE at ON device TYPE datetime VALUE time::floor($value, 1d);
 DEFINE INDEX IF NOT EXISTS device_account ON device FIELDS account;
 DEFINE FIELD IF NOT EXISTS prim ON device TYPE option<bool>;
 DEFINE FIELD IF NOT EXISTS pending ON device TYPE option<bool>;
@@ -160,7 +166,7 @@ DEFINE FIELD IF NOT EXISTS account ON passkey TYPE bytes;
 DEFINE FIELD IF NOT EXISTS cid ON passkey TYPE bytes;
 DEFINE FIELD IF NOT EXISTS key ON passkey TYPE bytes;
 DEFINE FIELD IF NOT EXISTS count ON passkey TYPE int;
-DEFINE FIELD IF NOT EXISTS at ON passkey TYPE datetime;
+DEFINE FIELD OVERWRITE at ON passkey TYPE datetime VALUE time::floor($value, 1d);
 DEFINE INDEX IF NOT EXISTS passkey_account ON passkey FIELDS account;
 DEFINE FIELD IF NOT EXISTS profile ON account TYPE option<bytes>;
 DEFINE FIELD IF NOT EXISTS profile_v ON account TYPE option<int>;
@@ -177,11 +183,14 @@ DEFINE INDEX IF NOT EXISTS avatar_at ON avatar FIELDS at;
 DEFINE FIELD IF NOT EXISTS kt_gen ON account TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS kt_logged ON account TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS kt_salt ON account TYPE option<bytes>;
+-- D-0333: the username's directory commitment (`kt::username_commitment`), never the hash.
+DEFINE FIELD IF NOT EXISTS kt_u ON account TYPE option<bytes>;
 DEFINE FIELD IF NOT EXISTS kt_v1 ON account TYPE option<bytes>;
 DEFINE FIELD IF NOT EXISTS kt_v2 ON account TYPE option<bytes>;
 DEFINE FIELD IF NOT EXISTS kt_v3 ON account TYPE option<bytes>;
 DEFINE INDEX IF NOT EXISTS account_kt ON account FIELDS kt_gen;
-DEFINE FIELD IF NOT EXISTS last_seen ON account TYPE option<datetime>;
+DEFINE FIELD OVERWRITE last_seen ON account TYPE option<datetime>
+  VALUE IF $value != NONE { time::floor($value, 1d) } ELSE { NONE };
 DEFINE FIELD IF NOT EXISTS inactive_months ON account TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS inact_warned ON account TYPE option<int>;
 DEFINE INDEX IF NOT EXISTS account_last_seen ON account FIELDS last_seen;
@@ -352,7 +361,7 @@ DEFINE TABLE IF NOT EXISTS ent SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS level ON ent TYPE int;
 DEFINE FIELD IF NOT EXISTS last ON ent TYPE int;
 DEFINE FIELD IF NOT EXISTS source ON ent TYPE string;
-DEFINE FIELD IF NOT EXISTS at ON ent TYPE datetime;
+DEFINE FIELD OVERWRITE at ON ent TYPE datetime VALUE time::floor($value, 1d);
 DEFINE INDEX IF NOT EXISTS ent_last ON ent FIELDS last;
 DEFINE TABLE IF NOT EXISTS fam SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS mgmt ON fam TYPE bytes;
@@ -404,6 +413,10 @@ DEFINE FIELD IF NOT EXISTS n ON legal TYPE int;
 DEFINE TABLE IF NOT EXISTS tnull SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS until ON tnull TYPE int;
 DEFINE INDEX IF NOT EXISTS tnull_until ON tnull FIELDS until;
+DEFINE TABLE IF NOT EXISTS entfloor SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS level ON entfloor TYPE int;
+DEFINE FIELD IF NOT EXISTS last ON entfloor TYPE int;
+DEFINE FIELD OVERWRITE at ON entfloor TYPE datetime VALUE time::floor($value, 1d);
 DEFINE TABLE IF NOT EXISTS entver SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS version ON entver TYPE int;
 UPSERT entver:v SET version = version ?? 1 RETURN NONE;
@@ -424,6 +437,16 @@ DEFINE INDEX IF NOT EXISTS org_member_account ON org_member FIELDS account UNIQU
 DEFINE TABLE IF NOT EXISTS org_device SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS org ON org_device TYPE bytes;
 DEFINE FIELD IF NOT EXISTS device ON org_device TYPE bytes;
+-- One-off steps over existing rows, each done once (a row per step marks it done). Every step is
+-- safe to repeat, so two instances starting together, or a crash before the mark, do no harm.
+DEFINE TABLE IF NOT EXISTS schema_step SCHEMAFULL;
+-- D-0333: rewriting a row applies its fields' VALUE clauses, which floor the times to the day.
+IF (SELECT id FROM ONLY schema_step:d0191_days) == NONE {
+  UPDATE account SET at = at RETURN NONE;
+  UPDATE device SET at = at RETURN NONE;
+  UPDATE passkey SET at = at RETURN NONE;
+  UPSERT schema_step:d0191_days RETURN NONE;
+};
 ";
 
 /// Registry failures. They carry no identifiers.
@@ -585,6 +608,25 @@ const CLAIM_ATTEMPTS: u32 = 32;
 /// How long a released username stays unavailable to everyone (impersonation of its previous
 /// owner by whoever grabs it first). The held row names no account.
 pub const USERNAME_HOLD: Duration = Duration::from_hours(30 * 24);
+
+/// A verified username claim (D-0333): the value stored and looked up, and the hash it came from.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UsernameClaim {
+    /// `k·hash` under the server's store key: the row's ID and the account's `username`.
+    pub stored: [u8; 32],
+    /// The client's hash: only for the directory's commitment, never stored.
+    pub hash: [u8; 32],
+}
+
+impl std::fmt::Debug for UsernameClaim {
+    // Both name a username: personal data, never printed by accident.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UsernameClaim(..)")
+    }
+}
+
+/// Rows keyed per round by [`Registry::key_usernames`].
+const KEY_BATCH: u64 = 200;
 
 /// A username as lookup sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1148,22 +1190,28 @@ impl Registry {
         Ok(id32(&v))
     }
 
-    // ----- usernames (Prompt 3, M2, D-0049) -----
+    // ----- usernames (Prompt 3, M2, D-0049; keyed, D-0333) -----
 
-    /// Gives an account the username with this hash, in one transaction: refused if another
+    /// Gives an account the claimed username, in one transaction: refused if another
     /// account holds it or it is held after a release; the account's previous username (if
     /// another) becomes held for [`USERNAME_HOLD`] with no account named; its link goes (the
     /// link's ciphertext names the old username). Setting the username the account already has
     /// changes nothing. Racing claims write the same row, so one commits and the others retry and
-    /// find it taken.
+    /// find it taken. Rows and the account name the claim's keyed value; the hash itself is used
+    /// only for the directory's commitment and is not stored (D-0333).
     ///
     /// # Errors
-    /// [`RegistryError::Taken`].
+    /// [`RegistryError::Taken`]; [`RegistryError::Shape`] for an account being deleted.
     pub async fn set_username(
         &self,
         account: &AccountId,
-        hash: &[u8; 32],
+        claim: &UsernameClaim,
     ) -> Result<(), RegistryError> {
+        let salt = self
+            .kt_salt_or_make(account.as_bytes())
+            .await?
+            .ok_or(RegistryError::Shape)?;
+        let commitment = kt::username_commitment(&salt, &claim.hash);
         let sql = "BEGIN TRANSACTION;
              LET $owner = username:[$h].account;
              LET $held = username:[$h].held_until;
@@ -1175,13 +1223,15 @@ impl Registry {
                  held_until = time::now() + duration::from_secs($hold) RETURN NONE;
                DELETE ulink WHERE account = $a RETURN NONE;
              };
-             UPSERT username:[$h] SET account = $a, held_until = NONE RETURN NONE;
-             UPDATE account:[$a] SET username = $h, kt_gen = (kt_gen ?? 0) + 1 RETURN NONE;
+             UPSERT username:[$h] SET account = $a, held_until = NONE, kv = 1 RETURN NONE;
+             UPDATE account:[$a] SET username = $h, kt_u = $c, kt_gen = (kt_gen ?? 0) + 1
+               RETURN NONE;
              COMMIT TRANSACTION;";
         self.retrying(sql, || {
             vec![
                 var("a", bytes(account.as_bytes())),
-                var("h", bytes(hash)),
+                var("h", bytes(&claim.stored)),
+                var("c", bytes(&commitment)),
                 var("hold", int(USERNAME_HOLD.as_secs())),
             ]
         })
@@ -1205,7 +1255,8 @@ impl Registry {
                  held_until = time::now() + duration::from_secs($hold) RETURN NONE;
              };
              DELETE ulink WHERE account = $a RETURN NONE;
-             UPDATE account:[$a] SET username = NONE, kt_gen = (kt_gen ?? 0) + 1 RETURN NONE;
+             UPDATE account:[$a] SET username = NONE, kt_u = NONE, kt_gen = (kt_gen ?? 0) + 1
+               RETURN NONE;
              COMMIT TRANSACTION;";
         self.retrying(sql, || {
             vec![
@@ -1216,8 +1267,69 @@ impl Registry {
         .await
     }
 
-    /// The account a username hash names, with its username key verifier; `None` for an unknown
-    /// or held username, or one whose account is being deleted.
+    /// Keys the username rows written before D-0333 (`kv` unset, the ID the client's hash):
+    /// each becomes a row under `stored(hash)`, its account names that value, and the account's
+    /// directory commitment is made from the hash and republished. Each row moves in its own
+    /// transaction and only if still unkeyed, so instances starting together, or a restart
+    /// midway, never key a row twice. Returns how many rows were keyed.
+    ///
+    /// # Errors
+    /// [`RegistryError::Shape`] for a stored hash `stored` refuses (claims were proven, so none
+    /// should exist); [`RegistryError`] otherwise.
+    pub async fn key_usernames(
+        &self,
+        stored: impl Fn(&[u8; 32]) -> Option<[u8; 32]>,
+    ) -> Result<usize, RegistryError> {
+        let sql = "BEGIN TRANSACTION;
+             LET $row = (SELECT account, held_until, kv FROM ONLY username:[$h]);
+             IF $row != NONE AND $row.kv = NONE {
+               DELETE username:[$h] RETURN NONE;
+               CREATE username:[$k] SET account = $row.account, held_until = $row.held_until,
+                 kv = 1 RETURN NONE;
+               IF $row.account != NONE {
+                 UPDATE account:[$row.account] SET username = $k, kt_u = $c ?? NONE,
+                   kt_gen = (kt_gen ?? 0) + 1 WHERE username = $h RETURN NONE;
+               };
+             };
+             COMMIT TRANSACTION;";
+        let mut keyed = 0;
+        loop {
+            let v = self
+                .db
+                .query1(
+                    "SELECT meta::id(id)[0] AS h, account FROM username WHERE kv = NONE LIMIT $n;",
+                    vec![var("n", int(KEY_BATCH))],
+                )
+                .await?;
+            let batch = rows(v);
+            if batch.is_empty() {
+                return Ok(keyed);
+            }
+            for row in &batch {
+                let hash = row.get("h").and_then(id32).ok_or(RegistryError::Shape)?;
+                let key = stored(&hash).ok_or(RegistryError::Shape)?;
+                let commitment = match row.get("account").and_then(id16) {
+                    Some(a) => self
+                        .kt_salt_or_make(&a)
+                        .await?
+                        .map(|salt| bytes(&kt::username_commitment(&salt, &hash))),
+                    None => None,
+                };
+                self.retrying(sql, || {
+                    vec![
+                        var("h", bytes(&hash)),
+                        var("k", bytes(&key)),
+                        var("c", commitment.clone().unwrap_or(Value::Null)),
+                    ]
+                })
+                .await?;
+                keyed += 1;
+            }
+        }
+    }
+
+    /// The account a username's stored value (`k·hash`, D-0333) names, with its username key
+    /// verifier; `None` for an unknown or held username, or one whose account is being deleted.
     ///
     /// # Errors
     /// [`RegistryError`].
