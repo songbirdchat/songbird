@@ -480,11 +480,12 @@ impl Registry {
     /// [`RegistryError`].
     pub async fn delete_device_rows(&self, devices: &[DeviceId]) -> Result<(), RegistryError> {
         let ds: Vec<Value> = devices.iter().map(|d| bytes(d.as_bytes())).collect();
+        // Devices are read by record ID, here and below: a filter on `meta::id(id)` scans the
+        // whole table (D-0353).
         self.db
             .query(
                 "BEGIN TRANSACTION;
-                 LET $gone = (SELECT VALUE meta::id(id)[0] FROM device
-                   WHERE meta::id(id)[0] INSIDE $ds AND disabled = true);
+                 LET $gone = array::filter($ds, |$d| device:[$d].disabled = true);
                  DELETE otpk WHERE device INSIDE $gone RETURN NONE;
                  DELETE otkem WHERE device INSIDE $gone RETURN NONE;
                  DELETE mlskp WHERE device INSIDE $gone RETURN NONE;
@@ -509,7 +510,7 @@ impl Registry {
         let v = self
             .db
             .query1(
-                "RETURN count(SELECT id FROM device WHERE meta::id(id)[0] INSIDE $ds)
+                "RETURN array::len(array::filter($ds, |$d| record::exists(device:[$d])))
                    + count(SELECT id FROM otpk WHERE device INSIDE $ds)
                    + count(SELECT id FROM otkem WHERE device INSIDE $ds)
                    + count(SELECT id FROM mlskp WHERE device INSIDE $ds)

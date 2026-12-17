@@ -25,6 +25,16 @@ serde_json.workspace = true
 rustls-pki-types.workspace = true
 sockudo-ws.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
+# `sealed` (D-0330, D-0332): sealed sends through the api over HTTPS, as app-core makes them,
+# and `sealed-seed`, which writes the accounts those sends need into the registry. The api's own
+# HTTP stack (hyper over tokio-rustls), so no new crate enters the tree.
+songbird-accounts.workspace = true
+songbird-keys.workspace = true
+songbird-surreal.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client"] }
+hyper-util.workspace = true
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true

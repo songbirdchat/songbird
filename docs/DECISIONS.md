@@ -212,6 +212,86 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0353 — Queries read records by ID or by index; no filter on `meta::id(id)` alone
+
+- Date: 2026-12-17
+- Status: accepted
+- Decided by: agent, at the owner's request (an audit after D-0352)
+- Context: D-0352 found a sealed send scanning the whole device table, because SurrealDB can't
+  use an index for a filter on a record ID's contents (`WHERE meta::id(id)[0] INSIDE $ds`). Every
+  `WHERE` in the server crates (195 statements) was checked for the same pattern and for filters
+  that no index covers.
+- Evidence (SurrealDB 4.0.1, the D-0352 bench data: 30,032 accounts and devices, and 100,000
+  `akdroot` epochs written for this):
+  - `POST /v1/kt/roots`, which any signed-in account can call: 74 ms filtering on the ID against
+    1.9 ms reading the record range `akdroot:[$f]..=[$t]`, and the filter's cost grows with every
+    epoch the worker publishes (one per minute at most).
+  - `delete_device_rows` (the worker, on each device removal), `device_remnants` and `remnants`
+    (deletion checks): 47 ms for the device-table scan against under 1 ms by record ID. All three
+    return the same result as before.
+  - A `meta::id` filter combined with an indexed field (`account = $a AND meta::id(id)[0]
+    NOTINSIDE $ids`) uses the index (`EXPLAIN`: `device_account`); those are kept.
+  - Whole-table loads that remain, measured: the device directory 49 ms, access rows
+    (`load_access`) 70 ms, the transparency publisher's pending scan 41 ms per minute, the
+    inactivity sweep under 1 ms. The two directory loads run on api and delivery whenever the
+    directory version changes.
+- Decision:
+  1. The four queries above read by record ID or record range.
+  2. Rule for new queries: a hot or client-triggered query reads by record ID, a record range or
+     an indexed field. A filter on `meta::id(id)` alone, or an `OR` across an indexed and an
+     unindexed field, is a table scan.
+- Consequences: KT audits no longer cost more as the log grows, and device removal no longer reads
+  every device. Left as they are, with their cost recorded above: the directory reloads, which grow
+  with accounts × directory changes (about 2 s a reload at a million accounts, extrapolated; an
+  incremental reload is the fix before that size); the legacy `push_token` count (an empty table);
+  `grp_prune` and `standing` filters (small tables). The SurrealDB mailbox's expiry uses an `OR`
+  but isn't deployed (Iggy is, D-0029).
+
+## D-0352 — Sealed sends keep their burst connections; the api's access-key lookup reads records, not the table
+
+- Date: 2026-12-17
+- Status: accepted
+- Decided by: agent, at the owner's request ("build the sealed path load test… test on my
+  macbook and decide the best path")
+- Context: since D-0330 and D-0332, contacts' messages, receipts and typing reach the api over
+  HTTPS on unlinked connections, a burst's connection kept while sends keep coming. P02-M7's
+  load suite drives only delivery's WebSocket, so the api's share of the beta's peak (D-0043)
+  had never been measured. The owner asked whether Signal's design, one anonymous socket for a
+  whole session, would be the better path.
+- Options considered: today's burst connections (D-0332); a connection per request (D-0330's
+  first design); a long-lived anonymous connection per device (Signal).
+- Evidence (report `docs/reports/SEALED-load.md`, new `songbird-loadgen sealed` and
+  `sealed-seed`, `bench/sealed/`; real api and delivery binaries, M5 Pro, stores in Docker):
+  - Every 1:1 sealed send ran `WHERE meta::id(id)[0] INSIDE $ds` on `device`, a scan of the
+    whole table: 16.4 s at 30,000 devices against 0.58 ms by record ID. At that size every
+    sealed send timed out with a 503 and starved the api's other SurrealDB work.
+  - The api's default cap of 4,096 connections refused up to 14,394 connections a run with
+    15,000 people writing every minute. At the beta's peak 12,236 burst connections were open
+    at once, about 36 KiB each.
+  - With both fixed, the beta's peak in burst mode: 3,503 requests/s (messages, typing, two
+    receipts), none refused, 795 handshakes/s, the api at 0.33 of one core (93 µs a request).
+  - The api spends about 115 µs per request and about 115 µs per TLS handshake. A connection
+    per request carried 3,180 requests/s on 0.54 cores without refusals.
+- Decision:
+  1. **Sealed sends keep D-0332's burst connections.** A Signal-style socket would save about a
+     quarter of the api's CPU at the beta's peak. It would also tie every sealed send of a
+     session together, keep a connection per online device (30,000 rather than 12,236), and need
+     a WebSocket endpoint the api doesn't have. CPU isn't the limit.
+  2. `Registry::access_keys` reads each device by its record ID (`device:[$d]`) in one round
+     trip, with the same rules: enabled, not pending, each account once.
+  3. The api's default `max_connections` is 65,536.
+- Consequences:
+  - Sealed sends work at the beta's size; before this they stopped at a few thousand devices.
+  - Follow-ups, in the report:
+    - the api runs on one core: about 2× headroom at the beta's peak, shared with every other
+      api request, so more cores or more api nodes before traffic passes the beta's;
+    - `remnants` and `device_remnants` still scan `device` (cold paths);
+    - the device directory is reloaded whole on every change, by both services;
+    - durable latency on the server's NVMe.
+  - `songbird-loadgen` now depends on `songbird-accounts`, `songbird-keys`, `songbird-surreal`,
+    `hyper` (with `client`), `hyper-util`, `http-body-util` and `tokio-rustls`. All are already
+    in the workspace, so no new crate enters the tree.
+
 ## D-0351 — A send that meets a device with no keys yet waits and goes shortly
 
 - Date: 2026-12-17
