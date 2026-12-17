@@ -23,9 +23,12 @@ use crate::design::{
 use crate::shell::nav;
 use crate::shell::page::{header, page, scroll};
 
-/// Opens `link` in the system's browser, when it is a web address.
-fn open_link(link: &str, cx: &mut App) {
-    if link.starts_with("https://") || link.starts_with("http://") {
+/// Opens `link`: a sticker pack's in its sheet, a web address in the system's
+/// browser.
+fn open_link(link: &str, window: &mut Window, cx: &mut App) {
+    if crate::rich::is_pack_link(link) {
+        crate::rich::open_pack_link(link, window, cx);
+    } else if link.starts_with("https://") || link.starts_with("http://") {
         cx.open_url(link);
     }
 }
@@ -88,9 +91,15 @@ pub fn card(chat: [u8; 16], shelf: &Shelf, window: &mut Window, cx: &mut App) ->
                     } else {
                         title
                     };
-                    link_tile(el("shelf-link", &m.id), &shown, 72., l, move |_, _, cx| {
-                        open_link(&link, cx);
-                    })
+                    link_tile(
+                        el("shelf-link", &m.id),
+                        &shown,
+                        72.,
+                        l,
+                        move |_, window, cx| {
+                            open_link(&link, window, cx);
+                        },
+                    )
                     .into_any_element()
                 }
                 _ => media_tile("shelf-tile", chat, m, 72., window, cx),
@@ -257,7 +266,7 @@ impl Render for Media {
                             row(el("media-link", &m.id), shown)
                                 .tile(Icon::Link)
                                 .subtitle(subtitle)
-                                .on_click(move |_, _, cx| open_link(&link, cx))
+                                .on_click(move |_, window, cx| open_link(&link, window, cx))
                                 .into_any_element()
                         })
                         .collect();

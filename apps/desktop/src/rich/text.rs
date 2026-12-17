@@ -45,6 +45,9 @@ impl Words {
     }
 }
 
+/// The app's own form of a sticker pack link, which reads as a link too.
+const APP_PACK_LINK: &str = "songbird://pack#";
+
 fn is_edge(ch: Option<char>) -> bool {
     ch.is_none_or(|ch| !ch.is_alphanumeric())
 }
@@ -68,9 +71,18 @@ pub fn read(text: &str) -> Words {
     while i < text.len() {
         let rest = &text[i..];
         let Some(ch) = rest.chars().next() else { break };
-        if is_edge(before) && (rest.starts_with("https://") || rest.starts_with("http://")) {
+        let app_link = rest.starts_with(APP_PACK_LINK);
+        if is_edge(before)
+            && (rest.starts_with("https://") || rest.starts_with("http://") || app_link)
+        {
             let end = link_end(text, i);
-            let scheme = if rest.starts_with("https://") { 8 } else { 7 };
+            let scheme = if app_link {
+                APP_PACK_LINK.len()
+            } else if rest.starts_with("https://") {
+                8
+            } else {
+                7
+            };
             if end > i + scheme {
                 let start = out.shown.len();
                 out.shown.push_str(&text[i..end]);
@@ -132,10 +144,12 @@ pub fn read(text: &str) -> Words {
     out
 }
 
-/// Opens a link a message carries: a call link joins its call after asking; anything else
-/// goes to the system's browser.
+/// Opens a link a message carries: a call link joins its call after asking, a sticker pack
+/// link opens its sheet; anything else goes to the system's browser.
 pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
-    if url.starts_with("https://songbird.chat/call") {
+    if super::stickers::is_pack_link(url) {
+        super::stickers::open_link(url, window, cx);
+    } else if url.starts_with("https://songbird.chat/call") {
         crate::calls::open_link(url, window, cx);
     } else if url.starts_with("https://") || url.starts_with("http://") {
         cx.open_url(url);

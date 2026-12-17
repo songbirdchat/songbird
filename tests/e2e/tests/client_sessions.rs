@@ -1779,7 +1779,7 @@ async fn reactions_edits_and_deletes_reach_the_other_side() {
     );
     assert_eq!(
         alice.core.store.reactions(&alice.account, &id).unwrap(),
-        vec![(bob.account, "👍".to_owned())]
+        vec![(bob.account, "👍".to_owned(), None)]
     );
     // Alice edits: Bob's copy changes.
     alice
@@ -3145,7 +3145,9 @@ async fn sticker_packs_install_from_a_link_and_stickers_travel() {
         &*bob.core.pack_item(&pack.id, 2).unwrap().unwrap(),
         &assets[1][..]
     );
-    // A sticker from it reaches Alice with its image, though she installed nothing.
+    // A sticker from it reaches Alice with its image, though she installed nothing; it goes
+    // alone: neither the pack's id nor its key travels, so one sticker never opens
+    // the rest of the pack.
     let id = bob
         .core
         .send_sticker(&alice.account, Some(&pack.id), 2, "🐦")
@@ -3158,7 +3160,15 @@ async fn sticker_packs_install_from_a_link_and_stickers_travel() {
     let Received::Message(row) = got else {
         unreachable!()
     };
-    assert_eq!(sticker_in(&row.content), Some((pack.id, "🐦".into(), true)));
+    assert_eq!(
+        sticker_in(&row.content),
+        Some((songbird_app_core::inline::OWN_PACK_ID, "🐦".into(), true))
+    );
+    assert!(
+        !row.content.windows(16).any(|w| w == pack.id)
+            && !row.content.windows(32).any(|w| w == &pack.key[..]),
+        "the pack's id and key stay home"
+    );
     assert_eq!(
         &*alice.core.file(&bob.account, &id, 0).await.unwrap(),
         &assets[1][..]

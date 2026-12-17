@@ -567,9 +567,27 @@ fun LicencePage(name: String) {
                             Text(listOf(c.version, c.licence).filter { it.isNotEmpty() }.joinToString(" · "), style = sbStyle(SBText.Small), color = t.mutedFg)
                         }
                     }
-                    items(paragraphs.size) { i -> Text(paragraphs[i], style = sbStyle(SBText.Small), color = t.fg) }
+                    items(paragraphs.size) { i -> Text(linked(paragraphs[i], t.primary), style = sbStyle(SBText.Small), color = t.fg) }
                 }
             }
         }
     }
 }
+
+/** A licence paragraph with its web addresses opened in the browser when tapped. */
+private fun linked(text: String, ink: androidx.compose.ui.graphics.Color): androidx.compose.ui.text.AnnotatedString =
+    androidx.compose.ui.text.buildAnnotatedString {
+        append(text)
+        val m = android.util.Patterns.WEB_URL.matcher(text)
+        while (m.find()) {
+            val raw = m.group() ?: continue
+            if (!raw.startsWith("https://")) continue
+            addLink(
+                androidx.compose.ui.text.LinkAnnotation.Url(
+                    raw,
+                    androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = ink, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)),
+                ),
+                m.start(), m.end(),
+            )
+        }
+    }

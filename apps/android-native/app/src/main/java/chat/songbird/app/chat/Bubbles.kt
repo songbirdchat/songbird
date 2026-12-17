@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -66,8 +67,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -114,8 +115,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** A chat's bubble and canvas colours, from its theme. */
-data class BubbleInk(val outFill: Color, val outText: Color, val inFill: Color, val inText: Color, val canvas: Color, val meta: Color) {
+/**
+ * A chat's bubble and canvas colours, from its theme. [plain]: nothing (a wallpaper's
+ * wash, a scene) lies over the canvas, so [canvas] is what shows behind the messages.
+ */
+data class BubbleInk(val outFill: Color, val outText: Color, val inFill: Color, val inText: Color, val canvas: Color, val meta: Color, val plain: Boolean = true) {
     companion object {
         fun of(theme: UByte, t: SBTheme): BubbleInk = t.chatTheme(theme.toInt())?.let {
             BubbleInk(it.bubble, it.onBubble, t.p.bubbleIn, t.p.bubbleInForeground, it.canvas, t.p.bubbleMeta)
@@ -269,7 +273,9 @@ fun MessageBubble(
 ) {
     val t = sb
     val m = item.m
-    val bare = m.body is MessageBody.Sticker
+    // A sticker, or a message of one to three emoji alone: drawn with no bubble.
+    val emojiCount = remember(m.body) { (m.body as? MessageBody.Text)?.takeIf { it.pictures.isEmpty() && it.packLink.isNullOrEmpty() && it.linkUrl.isNullOrEmpty() }?.let { bigEmojiCount(it.text) } ?: 0 }
+    val bare = m.body is MessageBody.Sticker || emojiCount > 0
     val fill = if (m.mine) ink.outFill else ink.inFill
     val text = if (m.mine) ink.outText else ink.inText
     val people = group && !m.mine
@@ -295,7 +301,7 @@ fun MessageBubble(
             }
             val media = item.album.size > 1 || m.body is MessageBody.Image || m.body is MessageBody.Video
             // Hugs its widest piece (NSH's fit-content); photos take the row's share.
-            val hug = !media && m.body !is MessageBody.Sticker && m.body !is MessageBody.Location
+            val hug = !media && !bare && m.body !is MessageBody.Location
             Column(
                 Modifier
                     .rowShare()
@@ -340,7 +346,7 @@ fun MessageBubble(
         if (m.reactions.isNotEmpty()) {
             // Half the chip over the bubble's bottom edge, from its text edge (NSH).
             ReactionChips(
-                m, ink.canvas,
+                m, ink,
                 Modifier
                     .overlapUp(12.dp)
                     .padding(start = if (m.mine) 0.dp else 10.dp + if (people) 36.dp else 0.dp, end = if (m.mine) 10.dp else 0.dp),
@@ -408,11 +414,25 @@ fun MessageContent(item: MessageItem, ink: Color) {
     }
     when (val b = m.body) {
         is MessageBody.Text -> Column {
+            // A message that's only a pack link: the pack's card.
+            val pack = b.packLink
+            if (!pack.isNullOrEmpty()) {
+                PackCardBubble(pack, ink, Modifier.padding(top = 4.dp))
+                if (room.isNotEmpty()) EndMarks(m, ink)
+                return@Column
+            }
             val url = b.linkUrl
             if (!url.isNullOrEmpty() && !(b.linkTitle.isEmpty() && b.linkDescription.isEmpty())) {
                 LinkCard(url, b.linkTitle, b.linkDescription, ink, Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp).fillMaxWidth())
             }
-            if (b.pictures.isEmpty()) MarkedText(m, b.text, ink, room, big = convEmojiOnly(b.text))
+            val big = if (b.pictures.isEmpty()) remember(b.text) { bigEmojiCount(b.text) } else 0
+            if (big > 0) Column(horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {
+                BigEmoji(m, b.text, big)
+                if (room.isNotEmpty()) {
+                    val t = sb
+                    Marks(m, t.mutedFg, Modifier.padding(top = 2.dp).clip(CircleShape).background(t.card).padding(horizontal = 8.dp, vertical = 2.dp))
+                }
+            } else if (b.pictures.isEmpty()) MarkedText(m, b.text, ink, room)
             else Box(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                 PictureText(m, b.text, b.pictures, ink, room)
                 if (room.isNotEmpty()) Marks(m, ink, Modifier.align(Alignment.BottomEnd).padding(bottom = 2.dp))
@@ -499,28 +519,6 @@ private fun convAspect(w: UInt, h: UInt): Float {
     return (w.toFloat() / h.toFloat()).coerceIn(0.6f, 2f)
 }
 
-/** Only emoji, three at most: drawn large. */
-private fun convEmojiOnly(s: String): Boolean {
-    val t = s.trim()
-    if (t.isEmpty()) return false
-    val it = java.text.BreakIterator.getCharacterInstance()
-    it.setText(t)
-    var count = 0
-    var start = it.first()
-    var end = it.next()
-    while (end != java.text.BreakIterator.DONE) {
-        val cluster = t.substring(start, end)
-        val cp = cluster.codePointAt(0)
-        val emoji = cp >= 0x1F000 || cp in 0x2600..0x27BF || cp in 0x2B00..0x2BFF || cluster.contains('️') ||
-            (cluster.length > 1 && Character.getType(cp) == Character.OTHER_SYMBOL.toInt())
-        if (!emoji) return false
-        count++
-        if (count > 3) return false
-        start = end
-        end = it.next()
-    }
-    return count in 1..3
-}
 
 // MARK: - Text
 
@@ -857,41 +855,55 @@ internal fun fileKind(mime: String, name: String): String {
 
 // MARK: - Reactions
 
-/** The reactions under a bubble: each emoji with how many, the user's own marked. */
+/**
+ * The reactions under a bubble: each emoji or emoticon with how many, the
+ * user's own marked. A tap opens who reacted on that reaction's tab; adding or changing one
+ * stays on the message's long-press (as WhatsApp and Signal do).
+ */
 @Composable
-fun ReactionChips(m: MessageEntry, canvas: Color, modifier: Modifier = Modifier) {
+fun ReactionChips(m: MessageEntry, ink: BubbleInk, modifier: Modifier = Modifier) {
     val t = sb
+    // In dark, a chip is lifted one step above both bubbles; yours is a lighter accent, so it
+    // reads on your own bubble. Light keeps the card and the accent.
+    val fill = if (t.dark) lerp(ink.inFill, Color.White, 0.055f) else t.card
+    val ownFill = if (t.dark) lerp(t.accent, t.primary, 0.25f) else t.accent
+    // A thin ring of the canvas cuts the chip from the bubble: only where the canvas is what shows.
+    val ring = if (ink.plain) Modifier.border(1.5.dp, ink.canvas, CircleShape) else Modifier
     // The reactions there when the bubble first showed: any other is new, and pops in.
-    val seen = remember(m.id.contentHashCode()) { m.reactions.map { it.emoji }.toSet() }
+    val seen = remember(m.id.contentHashCode()) { m.reactions.map { reactionKey(it) }.toSet() }
+    var opened by remember { mutableStateOf<String?>(null) }
+    var open by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { EmojiCatalogue.load() }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for (r in m.reactions) {
             val count = r.by.size
-            key(r.emoji) {
+            val tab = reactionKey(r)
+            key(tab) {
                 Row(
                     Modifier
-                        .convPopIn(r.emoji !in seen)
+                        .convPopIn(tab !in seen)
                         .convBounce(count)
                         .height(24.dp)
                         .clip(CircleShape)
-                        .background(if (r.mine) t.accent else t.card)
-                        .border(2.dp, canvas, CircleShape)
-                        .clickable(role = Role.Button) {
-                            AppModel.launch { it.react(m.chat, m.author, m.id, if (r.mine) "" else r.emoji) }
-                        }
+                        .background(if (r.mine) ownFill else fill)
+                        .then(ring)
+                        .clickable(role = Role.Button, onClickLabel = "see who reacted") { opened = tab; open = true }
                         .padding(horizontal = 7.dp)
                         .clearAndSetSemantics {
-                            contentDescription = if (r.mine) "${r.emoji} $count, including you" else "${r.emoji} $count"
-                            stateDescription = if (r.mine) "Removes your reaction" else "Adds this reaction"
+                            val many = if (count == 1) "1 reaction" else "$count reactions"
+                            contentDescription = "${reactionName(r)}, $many" + if (r.mine) ", including yours" else ""
+                            onClick(label = "see who reacted") { opened = tab; open = true; true }
                         },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Text(r.emoji, fontSize = 13.sp)
-                    if (count > 1) Text("$count", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (r.mine) t.onAccent else t.mutedFg)
+                    ReactionGlyph(r, 13f)
+                    if (count > 1) Text("$count", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (r.mine) t.onAccent else t.mutedFg, style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
                 }
             }
         }
     }
+    if (open) ReactionsSheet(m, opened) { open = false }
 }
 
 // MARK: - Receipts
@@ -960,9 +972,10 @@ fun ReceiptMark(status: MessageStatus, ink: BubbleInk, modifier: Modifier = Modi
     val pair = status == MessageStatus.DELIVERED || read
     val side = 12.dp
     val overlap = 5.dp
-    val cut = 1.5.dp
+    // In dark, the unread rings are quieter and the cut between the pair thinner.
+    val cut = if (t.dark) 1.dp else 1.5.dp
     val fill = if (read) ink.outFill else ink.canvas
-    val ring = if (read) ink.outFill else t.mutedFg
+    val ring = if (read) ink.outFill else if (t.dark) t.mutedFg.copy(alpha = 0.55f) else t.mutedFg
     val check = if (read) ink.outText else t.mutedFg
     val alpha = if (status == MessageStatus.SENDING) 0.5f else 1f
     val width = if (pair) side * 2 - overlap else side

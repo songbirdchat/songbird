@@ -45,6 +45,7 @@ pub mod gifs;
 pub mod groups;
 pub mod keys;
 pub mod kt;
+mod links;
 pub mod maps;
 pub mod media;
 pub mod messages;
@@ -357,6 +358,11 @@ impl App {
     async fn route(self: &Arc<Self>, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
         let path = req.uri().path().to_owned();
         let method = req.method().clone();
+        if method == Method::GET
+            && let Some(r) = links::route(&path)
+        {
+            return Ok(r);
+        }
         if path == "/v1/attachments" || path.starts_with("/v1/attachments/") {
             return media::route(self, req).await;
         }

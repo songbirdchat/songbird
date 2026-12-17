@@ -54,6 +54,19 @@ class MainActivity : ComponentActivity() {
         Notices.chatOf(intent)?.let { AppModel.openRequest = it }
         if (intent?.action == Intent.ACTION_VIEW) intent.dataString?.let { AppModel.pendingLink = it }
         if (intent?.action == chat.songbird.app.calls.ElsewhereNotice.SWITCH) AppModel.pendingSwitch = true
+        // Shared to "Make a sticker" (the share sheet's alias): what was shared, read later.
+        if (intent?.component?.className?.endsWith(".MakeSticker") == true &&
+            (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE)
+        ) {
+            val uris = if (intent.action == Intent.ACTION_SEND) {
+                listOfNotNull(androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java))
+            } else {
+                androidx.core.content.IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java).orEmpty()
+            }
+            // Only what others shared to the app, never the app's own files.
+            val outside = uris.filter { it.scheme == "content" && it.authority != "$packageName.files" }.take(chat.songbird.app.chat.StickerLimits.PACK_STICKERS)
+            if (outside.isNotEmpty()) AppModel.sharedForStickers = outside
+        }
     }
 }
 

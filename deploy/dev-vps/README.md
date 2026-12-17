@@ -19,11 +19,31 @@ SONGBIRD_FCM_SERVICE_ACCOUNT=<service-account.json> \
   deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4>
 ```
 
+GIF search needs a GIPHY **API** key (not the SDK one: the SDK would talk to GIPHY from the phones,
+and the api proxies every search so GIPHY never learns who searched). Put the key alone
+in a file outside the repository and pass it once; it stays in `/opt/songbird/secrets`:
+
+```bash
+SONGBIRD_GIPHY_KEY=~/.songbird-secrets/giphy-key \
+  deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4>
+```
+
 Billing takes TestFlight's App Store purchases with no credentials: it checks each signed
 transaction against Apple Root CA - G3 (`apple-root-ca-g3.cer` here, its hash checked on the
 server). With `SONGBIRD_APPLE_IAP_KEY=<.p8> SONGBIRD_APPLE_IAP_KEY_ID=… SONGBIRD_APPLE_IAP_ISSUER_ID=…`
 it also asks Apple's sandbox API for renewals and refunds; the key goes to
 `/opt/songbird/billing-secrets`, mounted into billing alone.
+
+Until testers can buy (it needs a company and Apple's Paid Apps Agreement), give everyone Plus
+for a while. The apps then say "Plus is free while Songbird is in testing" instead of
+offering to buy it. It applies within a minute, with no restart and no new app build; when the
+days run out, everyone is back on their own plan by itself:
+
+```bash
+deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> testing-on 90   # days
+deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> testing         # on or off, until when
+deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4> testing-off     # asks you to type OFF
+```
 
 `SONGBIRD_APNS_SANDBOX=true` (the default) suits development builds from Xcode; TestFlight and
 App Store builds need a production key and `false`. Web Push (UnifiedPush) needs nothing: the

@@ -253,6 +253,7 @@ proptest! {
                     emoji: emoji[usize::from(*val)].into(),
                     remove: *val == 0,
                     counter: *c,
+                    ..Default::default()
                 });
                 v.apply(acct(*who), &Rsvp {
                     event: Some(msg(7, *t)),

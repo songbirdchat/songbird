@@ -31,7 +31,13 @@ async fn device_settings(actor: &Actor) -> HashMap<String, String> {
 }
 
 /// Applies what a sync brought: settings, contacts, groups, chat state.
-pub(crate) async fn apply_synced(actor: &Actor, records: &Records, views: &Views, keys: &[String]) {
+pub(crate) async fn apply_synced(
+    actor: &Actor,
+    records: &Records,
+    net: &CoreNet,
+    views: &Views,
+    keys: &[String],
+) {
     if keys.iter().any(|k| k.starts_with("s/")) {
         let device = device_settings(actor).await;
         prefs::reload(records, &device, &views.settings);
@@ -45,10 +51,27 @@ pub(crate) async fn apply_synced(actor: &Actor, records: &Records, views: &Views
     if keys.iter().any(|k| k.starts_with("a/")) {
         profile::adopt(actor, records, &views.profile).await;
     }
+    if keys
+        .iter()
+        .any(|k| k.starts_with("p/") || k.starts_with("f/"))
+    {
+        crate::sticker_shelf::apply_synced(actor, records, net, &views.stickers, keys).await;
+    }
     if keys.iter().any(|k| k.starts_with("sp/")) {
         crate::scenes::adopt(actor, records).await;
     }
     views.touch();
+}
+
+/// The main phone records its profile key and profile when none is recorded yet (the account's
+/// first start, or one from before they were synced); a linked device waits for the sync.
+async fn share_profile_once(actor: &Actor, records: &Records, views: &Views) {
+    if records.get(profile::RECORD_PROFILE_KEY).is_none() {
+        profile::share_key(actor, records).await;
+    }
+    if records.get(profile::RECORD_PROFILE).is_none() {
+        profile::share(records, &views.profile.get());
+    }
 }
 
 /// Loads the views for a session that just opened and starts what keeps them current.
@@ -69,15 +92,10 @@ pub(crate) async fn start(
     views.profile.set(me);
     contacts::reload(records, &views.contacts);
     crate::calls_log::load(actor, &views.calls).await;
-    // The main phone records its profile key and profile when none is recorded yet (the account's
-    // first start, or one from before they were synced); a linked device waits for the sync.
+    crate::sticker_shelf::adopt(actor, records).await;
+    crate::sticker_shelf::reload(actor, records, &views.stickers).await;
     if primary {
-        if records.get(profile::RECORD_PROFILE_KEY).is_none() {
-            profile::share_key(actor, records).await;
-        }
-        if records.get(profile::RECORD_PROFILE).is_none() {
-            profile::share(records, &views.profile.get());
-        }
+        share_profile_once(actor, records, &views).await;
     }
     if !shared.headless {
         adopt_scenes(shared, actor, records, &views);
@@ -145,6 +163,7 @@ pub(crate) async fn start(
         let weak_records = Arc::downgrade(records);
         let synced_views = Arc::clone(&views);
         let problem_views = Arc::clone(&views);
+        let synced_net = net.clone();
         records.run(
             move || link.get() == Link::Connected,
             move |keys| {
@@ -153,7 +172,10 @@ pub(crate) async fn start(
                     return;
                 };
                 let views = Arc::clone(&synced_views);
-                handle.spawn(async move { apply_synced(&actor, &records, &views, &keys).await });
+                let net = synced_net.clone();
+                handle.spawn(
+                    async move { apply_synced(&actor, &records, &net, &views, &keys).await },
+                );
             },
             // Cleared by any sync that goes through, not only one that brings changes: a
             // blip's words stayed up until another device changed a setting.

@@ -92,6 +92,9 @@ pub enum MessageBody {
         link: Option<LinkCard>,
         /// The pictures inside it: each over its description in `text`, in order.
         pictures: Vec<InlinePicture>,
+        /// The text is only a sticker pack's link: the screens draw a pack card,
+        /// opening the pack's sheet from it ([`crate::Core::preview_pack`]).
+        pack: Option<String>,
     },
     /// A photo.
     Image {
@@ -265,8 +268,11 @@ pub struct QuoteItem {
 /// One emoji's reactions to a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactionItem {
-    /// The emoji.
+    /// The emoji, or an emoticon's shortcode.
     pub emoji: String,
+    /// An emoticon's picture: draw [`Core::reaction_picture`] of it, the shortcode
+    /// until it arrives.
+    pub picture: Option<[u8; 32]>,
     /// Who reacted with it.
     pub by: Vec<[u8; 16]>,
     /// This account is among them.
@@ -311,6 +317,8 @@ pub struct MessageItem {
     pub reply_to: Option<QuoteItem>,
     /// Its reactions, by emoji.
     pub reactions: Vec<ReactionItem>,
+    /// Everyone who reacted, newest first (each [`ReactionItem::by`] is oldest first).
+    pub reacted: Vec<[u8; 16]>,
     /// Starred by this account.
     pub starred: bool,
     /// Pinned in the chat.
@@ -547,16 +555,24 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
         };
         // The stored text, which an edit replaces; the content keeps the original.
         return MessageBody::Text {
+            pack: pack_card(&row.text),
             text: row.text.clone(),
             link,
             pictures,
         };
     }
     MessageBody::Text {
+        pack: pack_card(&row.text),
         text: row.text.clone(),
         link: None,
         pictures: Vec::new(),
     }
+}
+
+/// A text that is only a sticker pack's link, as the link.
+fn pack_card(text: &str) -> Option<String> {
+    let link = text.trim();
+    songbird_app_core::packs::parse_link(link).map(|_| link.to_owned())
 }
 
 /// A one-line preview for the chat list and notifications.
@@ -719,6 +735,39 @@ fn live_now(
     Ok(())
 }
 
+/// A message's reactions grouped by emoji (or emoticon), and everyone who reacted, newest first.
+fn reactions_of(
+    m: &Messenger,
+    author: &[u8; 16],
+    id: &[u8; 16],
+    me: &[u8; 16],
+) -> songbird_app_core::Result<(Vec<ReactionItem>, Vec<[u8; 16]>)> {
+    let mut reactions: Vec<ReactionItem> = Vec::new();
+    let mut reacted = Vec::new();
+    for (who, emoji, picture) in m.store.reactions(author, id)? {
+        if emoji.is_empty() {
+            continue;
+        }
+        reacted.insert(0, who);
+        match reactions
+            .iter_mut()
+            .find(|r| r.emoji == emoji && r.picture == picture)
+        {
+            Some(r) => {
+                r.by.push(who);
+                r.mine |= who == *me;
+            }
+            None => reactions.push(ReactionItem {
+                emoji,
+                picture,
+                by: vec![who],
+                mine: who == *me,
+            }),
+        }
+    }
+    Ok((reactions, reacted))
+}
+
 /// Decorates stored rows: bodies, quotes, reactions, polls, pins and stars. On the actor.
 pub(crate) fn items(
     m: &Messenger,
@@ -768,23 +817,7 @@ pub(crate) fn items(
                 .map(|t| t.body)
                 .unwrap_or_default(),
         });
-        let mut reactions: Vec<ReactionItem> = Vec::new();
-        for (who, emoji) in m.store.reactions(&row.author, &row.id)? {
-            if emoji.is_empty() {
-                continue;
-            }
-            match reactions.iter_mut().find(|r| r.emoji == emoji) {
-                Some(r) => {
-                    r.by.push(who);
-                    r.mine |= who == me;
-                }
-                None => reactions.push(ReactionItem {
-                    emoji,
-                    by: vec![who],
-                    mine: who == me,
-                }),
-            }
-        }
+        let (reactions, reacted) = reactions_of(m, &row.author, &row.id, &me)?;
         let first = message_in(&row.content);
         let forwarded = first.as_ref().is_some_and(|m| m.forward_count > 0);
         // An edit replaces the stored text and leaves the content as it arrived.
@@ -816,6 +849,7 @@ pub(crate) fn items(
             edited,
             reply_to,
             reactions,
+            reacted,
             body,
         });
     }
@@ -1140,7 +1174,11 @@ impl Core {
                 image: None,
             }];
         }
-        self.send_with_pictures(chat, message, files, text).await
+        let id = self
+            .send_with_pictures(chat, message, files, text.clone())
+            .await?;
+        self.count_emoji(&text).await;
+        Ok(id)
     }
 
     /// Sends `message`; with pictures inside its text they upload first, as a photo
@@ -1287,9 +1325,13 @@ impl Core {
         }
         let s = self.session()?;
         s.actor
-            .run(move |m| Box::pin(async move { m.react(&chat, &author, &id, &emoji).await }))
+            .run({
+                let emoji = emoji.clone();
+                move |m| Box::pin(async move { m.react(&chat, &author, &id, &emoji).await })
+            })
             .await??;
         self.shared().views.touch();
+        self.count_emoji(&emoji).await;
         Ok(())
     }
 
@@ -1378,7 +1420,9 @@ impl Core {
         let id = s
             .actor
             .run(move |m| {
-                Box::pin(async move { m.send_poll(&chat, &question, &options, multiple).await })
+                Box::pin(async move {
+                    Box::pin(m.send_poll(&chat, &question, &options, multiple)).await
+                })
             })
             .await??;
         self.shared().views.touch();
@@ -1630,11 +1674,22 @@ impl Core {
             .filter(|s| s.pack_id == songbird_app_core::inline::OWN_PACK_ID && s.data.is_some());
         if let Some(sticker) = own {
             let bytes = self.file(author, id, 0).await?;
+            let sound = if sticker.sound.is_some() {
+                self.message_sticker_sound(author, id).await.ok()
+            } else {
+                None
+            };
             let mut ids = Vec::with_capacity(to.len());
             for chat in to {
                 ids.push(
-                    self.send_own_sticker(chat, bytes.clone(), sticker.description.clone())
-                        .await?,
+                    self.send_made_sticker(
+                        chat,
+                        bytes.clone(),
+                        sticker.description.clone(),
+                        sticker.emoji.clone(),
+                        sound.clone(),
+                    )
+                    .await?,
                 );
             }
             return Ok(ids);

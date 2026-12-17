@@ -73,6 +73,18 @@ pub fn dimensions(bytes: &[u8]) -> (u32, u32) {
     }
 }
 
+/// A sticker's emoji as it goes into a message: trimmed, one line, at most 32 bytes
+/// cut on a character.
+#[must_use]
+pub fn first_emoji(raw: &str) -> String {
+    let flat: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+    let mut end = flat.len().min(32);
+    while !flat.is_char_boundary(end) {
+        end -= 1;
+    }
+    flat.get(..end).unwrap_or_default().to_owned()
+}
+
 /// A description as it goes into the text: one line, trimmed, at most [`MAX_DESCRIPTION`] bytes
 /// and never empty.
 #[must_use]

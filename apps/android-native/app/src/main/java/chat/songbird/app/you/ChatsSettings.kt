@@ -155,9 +155,7 @@ fun ChatsSettingsPage() {
                     icon = Icon.Image,
                 )
             }
-            item {
-                SettingToggle("Play sound stickers", "Sound stickers play their sound when you open the chat.", Icon.Volume, default = false, get = { it.soundStickersAutoplay }) { copy(soundStickersAutoplay = it) }
-            }
+            item { SBRow("My stickers", icon = Icon.Smile, subtitle = "Make stickers and share your packs", end = RowEnd.Chevron, onClick = { SettingsIndex.push(SettingsPage.MyStickers) }) }
             item { SBRow("Stickers and packs", icon = Icon.Sticker, subtitle = "Packs you added, and GIF search", end = RowEnd.Chevron, onClick = { SettingsIndex.push(SettingsPage.Packs) }) }
         }
 

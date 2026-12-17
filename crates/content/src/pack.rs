@@ -27,6 +27,8 @@ use crate::attachment;
 pub const MAX_ITEMS: usize = 200;
 /// Largest encoded manifest (it is object 0 and is padded like any attachment).
 pub const MAX_MANIFEST: usize = 64 * 1024;
+/// Longest item description, in bytes (a sticker's own is as long).
+pub const MAX_DESCRIPTION: usize = 256;
 /// The pack key.
 pub const PACK_KEY_LEN: usize = 32;
 /// Domain separation of the per-object keys.
@@ -79,6 +81,13 @@ pub struct Item {
     /// Sounds and animations.
     #[prost(uint32, tag = "9")]
     pub duration_ms: u32,
+    /// What it shows, for screen readers: at most [`MAX_DESCRIPTION`] bytes.
+    #[prost(string, tag = "10")]
+    pub description: String,
+    /// A sound sticker's sound: another item's `object`, whose type is `audio/*`, or
+    /// 0 for none. Screens list only the items no other item names as its sound.
+    #[prost(uint32, tag = "11")]
+    pub sound: u32,
 }
 
 /// The manifest (object 0).
@@ -253,6 +262,19 @@ impl Manifest {
             check(i.size <= 64 << 20, "item.size")?;
             strings(&i.emoji, 8, 32, "item.emoji")?;
             strings(&i.shortcodes, 8, 32, "item.shortcodes")?;
+            check(i.description.len() <= MAX_DESCRIPTION, "item.description")?;
+        }
+        for i in &self.items {
+            if i.sound == 0 {
+                continue;
+            }
+            let sound = self.items.iter().find(|s| s.object == i.sound);
+            check(
+                i.sound != i.object
+                    && i.content_type.starts_with("image/")
+                    && sound.is_some_and(|s| s.content_type.starts_with("audio/") && s.sound == 0),
+                "item.sound",
+            )?;
         }
         Ok(())
     }
@@ -283,6 +305,16 @@ mod tests {
             cover: 1,
             items: (1..=n).map(item).collect(),
         }
+    }
+
+    #[test]
+    fn sound_stickers_name_an_audio_item() {
+        let mut m = manifest(3);
+        m.items[1].content_type = "audio/mp4".into();
+        m.items[0].sound = 2;
+        m.items[2].sound = 2;
+        m.validate().unwrap();
+        assert_eq!(Manifest::open(&m.seal().unwrap()).unwrap(), m);
     }
 
     #[test]
@@ -320,6 +352,21 @@ mod tests {
         let mut m = manifest(2);
         m.cover = 3;
         cases.push((m, "cover"));
+        // A sound must be another item, of audio, with no sound of its own.
+        let mut m = manifest(2);
+        m.items[0].sound = 1;
+        cases.push((m, "item.sound"));
+        let mut m = manifest(2);
+        m.items[0].sound = 3;
+        cases.push((m, "item.sound"));
+        let mut m = manifest(2);
+        m.items[0].sound = 2;
+        cases.push((m, "item.sound"));
+        let mut m = manifest(3);
+        m.items[1].content_type = "audio/mp4".into();
+        m.items[1].sound = 3;
+        m.items[0].sound = 2;
+        cases.push((m, "item.sound"));
         let mut m = manifest(2);
         m.items[0].emoji = vec![String::new()];
         cases.push((m, "item.emoji"));
@@ -329,6 +376,9 @@ mod tests {
         let mut m = manifest(2);
         m.title = "t".repeat(129);
         cases.push((m, "title"));
+        let mut m = manifest(2);
+        m.items[0].description = "d".repeat(MAX_DESCRIPTION + 1);
+        cases.push((m, "item.description"));
         for (m, field) in cases {
             assert_eq!(m.validate(), Err(Error::Invalid(field)));
             let b = m.encode_to_vec();

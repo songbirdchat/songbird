@@ -83,6 +83,7 @@ object SettingsIndex {
         SettingsEntry("Contact us", "help support message ticket bug problem logs", Icon.Send) { push(SettingsPage.ContactUs) },
         SettingsEntry("Account status", "standing limited suspended restricted banned appeal moderation", Icon.ShieldCheck) { push(SettingsPage.Standing) },
         SettingsEntry("Server connection", "server connection connected delivery reconnect endpoint address self-host own server account device id", Icon.Server) { push(SettingsPage.ServerConnection) },
+        SettingsEntry("My stickers", "stickers make create sticker pack favorites share packs", Icon.Smile) { push(SettingsPage.MyStickers) },
         SettingsEntry("Stickers and packs", "stickers packs sticker pack gif gifs emoticons sounds scenes install", Icon.Sticker) { push(SettingsPage.Packs) },
         SettingsEntry("App version and licences", "about version build open source licenses licences credits", Icon.Info) { push(SettingsPage.Licences) },
         SettingsEntry("Family", "plan family seats share plus invite join leave", Icon.Users) { push(SettingsPage.Family) },
@@ -137,6 +138,8 @@ fun SettingsDestination(page: SettingsPage) {
         SettingsPage.Chats -> ChatsSettingsPage()
         SettingsPage.Appearance -> AppearancePage()
         SettingsPage.Packs -> PacksPage()
+        SettingsPage.MyStickers -> chat.songbird.app.chat.MyStickersPage()
+        is SettingsPage.StickerDraft -> chat.songbird.app.chat.DraftPackPage(page.id)
         SettingsPage.Notifications -> NotificationsPage()
         SettingsPage.Ringtone -> TonePage(ring = true)
         SettingsPage.MessageTone -> TonePage(ring = false)

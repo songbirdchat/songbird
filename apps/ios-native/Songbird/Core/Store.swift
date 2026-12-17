@@ -76,6 +76,12 @@ final class Store {
     }
 
     func load() async {
+        // While Plus is free for testers nothing is sold: products aren't asked for,
+        // but a sandbox purchase made before still shows (and can be restored).
+        if TestingFloor.on {
+            await refreshCurrent()
+            return
+        }
         if loading == .loaded, !products.isEmpty { return }
         if !environmentKnown {
             testBuild = await Self.isTestBuild()

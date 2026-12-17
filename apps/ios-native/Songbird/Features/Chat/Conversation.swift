@@ -112,6 +112,9 @@ struct ConversationScreen: View {
     @State private var verified = false
     @State private var askNudge = false
     @State private var reacting: MessageEntry?
+    /// The message held, lifted over the chat.
+    @State private var focus: MessageFocus?
+    @State private var whoReacted: ReactionsOpen?
     /// A group link tapped in a message, asked about before joining.
     @State private var joining: URL?
     @State private var checkingSafety = false
@@ -130,8 +133,18 @@ struct ConversationScreen: View {
     private var model: AppModel { AppModel.shared }
     private var chat: ChatEntry? { model.chat(chatId) }
 
+    /// The chat's bubble colours, and whether its canvas is plain: a wallpaper's wash (with
+    /// the default theme) or a scene covers it.
+    private var ink: BubbleInk {
+        var ink = BubbleInk.of(theme: chat?.theme ?? 0, sb: sb)
+        let theme = Int(chat?.theme ?? 0)
+        let wallpaper = Int(model.settings?.chatWallpaper ?? 0)
+        ink.plain = (wallpaper == 0 || theme != 0) && chat?.scene == nil
+        return ink
+    }
+
     var body: some View {
-        let ink = BubbleInk.of(theme: chat?.theme ?? 0, sb: sb)
+        let ink = self.ink
         let live = model.conversation.chat == chatId ? model.conversation.messages : []
         let all = state.messages(live)
         VStack(spacing: 0) {
@@ -156,7 +169,8 @@ struct ConversationScreen: View {
                 ink: ink,
                 onAction: act,
                 onCallBack: callable ? { call(video: $0) } : nil,
-                onSafety: chat?.kind == .direct ? { checkingSafety = true } : nil
+                onSafety: chat?.kind == .direct ? { checkingSafety = true } : nil,
+                onHold: { hold($0) }
             )
             .environment(\.openURL, OpenURLAction { open($0) })
             .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
@@ -176,6 +190,10 @@ struct ConversationScreen: View {
             try? await model.core?.openChat(chat: chatId, window: 80)
             try? await model.core?.markRead(chat: chatId)
             await state.refreshDetails(group: chat?.isGroup ?? false)
+            // The reaction bar's most-used emoji, including what was sent since.
+            await EmojiStore.shared.refresh()
+            // The emoji's names, for what VoiceOver reads on the reactions.
+            _ = await EmojiStore.shared.catalogue()
             // Opened at a message (Starred messages): scroll to it once the window is in.
             // Opened from its info's Search.
             if Nav.shared.takeSearch(for: chatId) { state.searching = true }
@@ -212,9 +230,31 @@ struct ConversationScreen: View {
         .sheet(item: Binding(get: { info.map { IdentifiedMessage(m: $0) } }, set: { info = $0?.m })) { item in
             MessageInfoSheet(m: item.m, group: chat?.isGroup ?? false)
         }
+        .fullScreenCover(item: $focus) { f in
+            MessageFocusView(focus: f, group: chat?.isGroup ?? false, ink: ink, mayModerate: state.details?.mayModerate ?? false, act: { act($0, f.members) }, close: { present(nil) })
+                .presentationBackground(.clear)
+        }
         .sheet(item: Binding(get: { reacting.map { IdentifiedMessage(m: $0) } }, set: { reacting = $0?.m })) { item in
-            EmojiSheet { e in act(.react(e), [item.m]) }
-                .presentationDetents([.height(360)])
+            // An emoji matches only a reaction without a picture; an emoticon, its picture.
+            let own = item.m.reactions.first(where: \.mine)
+            let mine = own?.picture == nil ? own?.emoji : nil
+            let minePicture = own?.picture
+            ReactionPicker(current: mine, currentPicture: minePicture) { e in
+                act(.react(mine == e ? "" : e), [item.m])
+            } emoticon: { pick in
+                let same = minePicture != nil && EmojiStore.shared.pictureId(of: pick) == minePicture
+                act(same ? .react("") : .reactEmoticon(pick), [item.m])
+            }
+        }
+        .sheet(item: $whoReacted) { open in
+            // The message as it is now, so the sheet follows reactions as they come and go.
+            let current = state.messages(model.conversation.chat == chatId ? model.conversation.messages : []).first { $0.id == open.id }
+            ReactionsSheet(m: current, start: open.tab) {
+                if let current { act(.react(""), [current]) }
+            } openPerson: { account in
+                whoReacted = nil
+                Nav.shared.push(.person(account))
+            }
         }
         .sheet(isPresented: $checkingSafety) {
             SafetyNumberSheet(account: chatId, name: chat?.displayTitle ?? model.name(of: chatId)) { verified = $0.verified }
@@ -437,8 +477,13 @@ struct ConversationScreen: View {
     /// Opens a link tapped in a message: Songbird's own links in the app (a group's
     /// asks first), anything else in the system.
     private func open(_ url: URL) -> OpenURLAction.Result {
-        guard url.scheme == "https", url.host() == "songbird.chat" else { return .systemAction }
         let link = url.absoluteString
+        // A sticker pack's link opens its sheet here, from either form.
+        if PackLink.matches(link) {
+            Nav.shared.sheet = .pack(.link(link))
+            return .handled
+        }
+        guard url.scheme == "https", url.host() == "songbird.chat" else { return .systemAction }
         if link.hasPrefix("https://songbird.chat/g#") {
             joining = url
             return .handled
@@ -452,6 +497,19 @@ struct ConversationScreen: View {
 
     /// Does `action` for a message, or for every message of an album held as one:
     /// `messages` starts with the one the row stands for.
+    /// Lifts a held message: a firm tap, the keyboard away, no slide (it animates itself).
+    private func hold(_ f: MessageFocus) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        present(f)
+    }
+
+    private func present(_ f: MessageFocus?) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { focus = f }
+    }
+
     private func act(_ action: MessageAction, _ messages: [MessageEntry]) {
         guard let m = messages.first else { return }
         switch action {
@@ -476,8 +534,22 @@ struct ConversationScreen: View {
         case .select: state.selecting = true; state.selected = Set(messages.map(\.id))
         case .delete: deleting = messages
         case .react(let emoji):
-            Task { await model.run { try await $0.react(chat: m.chat, author: m.author, id: m.id, emoji: emoji) } }
+            // One reaction each: another replaces it, the same again takes it back.
+            // The core counts it toward Frequently used; the bar reads that again after.
+            Haptic.light()
+            Task {
+                await model.run { try await $0.react(chat: m.chat, author: m.author, id: m.id, emoji: emoji) }
+                await EmojiStore.shared.refresh()
+            }
+        case .reactEmoticon(let pick):
+            // Its picture goes with it, so whoever lacks the pack still sees it.
+            Haptic.light()
+            Task {
+                await model.run { try await $0.reactWithEmoticon(chat: m.chat, author: m.author, id: m.id, pack: pick.pack, object: pick.object) }
+                await EmojiStore.shared.refresh()
+            }
         case .reactMore: reacting = m
+        case .whoReacted(let tab): whoReacted = ReactionsOpen(id: m.id, tab: tab)
         }
     }
 
@@ -525,7 +597,7 @@ extension MessageEntry {
     /// The words a copy takes.
     var copyText: String {
         switch body {
-        case .text(let text, _, _, _, _): text
+        case .text(let text, _, _, _, _, _): text
         case .image(let caption, _, _, _, _, _): caption
         case .video(let caption, _): caption
         case .file(let name, _, _): name
@@ -554,8 +626,12 @@ extension MessageEntry {
 enum MessageAction {
     case reply, copy, forward, star, pin(UInt32), edit, info, select, delete
     case react(String)
-    /// The 48-emoji sheet, to react with one of them.
+    /// An installed emoticon as the reaction.
+    case reactEmoticon(EmoticonPick)
+    /// The emoji panel, to react with any emoji or emoticon.
     case reactMore
+    /// Who reacted, opened on one reaction's tab (`ReactionsSheet.key`).
+    case whoReacted(String)
 }
 
 // MARK: - The list
@@ -576,6 +652,8 @@ struct MessageList: View {
     var onCallBack: ((Bool) -> Void)?
     /// Opens the safety number (direct chats): the encryption notice and key notices lead there.
     var onSafety: (() -> Void)?
+    /// A message held: lifted with its reaction bar and actions (MessageFocusView).
+    var onHold: ((MessageFocus) -> Void)?
     @State private var atBottom = true
     @State private var unseen = 0
     /// Set once the list stands at its end after opening: older pages load only from then.
@@ -714,7 +792,9 @@ struct MessageList: View {
             }
             MessageBubble(item: item, group: group, ink: ink, latestMine: item.id == latestMine || item.album.contains { $0.id == latestMine }, onReply: { onAction(.reply, [$0]) }, onJump: { id in Task { await state.reveal(id) } })
                 .contentShape(Rectangle())
-                .contextMenu(state.selecting || item.m.body == .deleted ? nil : ContextMenu { MessageMenu(m: item.m, album: members.count > 1, group: group, mayModerate: state.details?.mayModerate ?? false) { onAction($0, members) } })
+                .holdToFocus(enabled: !state.selecting && item.m.body != .deleted) { frame in
+                    onHold?(MessageFocus(item: item, members: members, frame: frame, latestMine: item.id == latestMine || item.album.contains { $0.id == latestMine }))
+                }
                 .swipeToReply(enabled: !state.selecting && item.m.body != .deleted) { onAction(.reply, [item.m]) }
         }
         .background(state.highlight == item.id ? sb.highlight.opacity(0.5) : (picked ? sb.accent.opacity(0.5) : .clear))
@@ -825,19 +905,13 @@ struct MessageMenu: View {
     var album = false
     let group: Bool
     let mayModerate: Bool
+    /// Runs an item's own work (the sticker ones): where the held message is lifted, once it's
+    /// put back.
+    var perform: (@escaping () -> Void) -> Void = { $0() }
     let onAction: (MessageAction) -> Void
 
+    // Reacting is the bar above the held message (ReactionBar), not a row here.
     var body: some View {
-        let reactions = AppModel.shared.settings?.defaultReactions ?? ["👍", "❤️", "😂", "😮", "😢", "🙏"]
-        let mine = m.reactions.first(where: \.mine)?.emoji
-        ControlGroup {
-            ForEach(reactions.prefix(6), id: \.self) { emoji in
-                Button(emoji) { onAction(.react(mine == emoji ? "" : emoji)) }
-                    .accessibilityLabel(mine == emoji ? "Remove \(emoji)" : "React with \(emoji)")
-            }
-        }
-        .controlGroupStyle(.palette)
-        Button { onAction(.reactMore) } label: { Label("More reactions", image: Icon.smile.rawValue) }
         Button { onAction(.reply) } label: { Label("Reply", image: Icon.reply.rawValue) }
         if !m.copyText.isEmpty {
             Button { onAction(.copy) } label: { Label("Copy", image: Icon.copy.rawValue) }
@@ -846,6 +920,9 @@ struct MessageMenu: View {
             Button { onAction(.forward) } label: { Label("Forward", image: Icon.forward.rawValue) }
         }
         Button { onAction(.star) } label: { Label(m.starred ? "Unstar" : "Star", image: Icon.star.rawValue) }
+        if m.sticker != nil, !album {
+            StickerMenuItems(m: m, perform: perform)
+        }
         if m.pinned {
             Button { onAction(.pin(0)) } label: { Label("Unpin", image: Icon.pin.rawValue) }
         } else {
@@ -868,9 +945,37 @@ struct MessageMenu: View {
 }
 
 extension View {
+    /// Hold a bubble to lift it with its reaction bar and actions; it hands over where it is.
+    func holdToFocus(enabled: Bool, hold: @escaping (CGRect) -> Void) -> some View {
+        modifier(HoldToFocus(enabled: enabled, hold: hold))
+    }
+
     /// Drag a bubble to the right to reply to it.
     func swipeToReply(enabled: Bool, reply: @escaping () -> Void) -> some View {
         modifier(SwipeToReply(enabled: enabled, reply: reply))
+    }
+}
+
+/// Where a bubble is, kept without redrawing it as the list scrolls.
+@MainActor private final class FrameBox {
+    var frame = CGRect.zero
+}
+
+private struct HoldToFocus: ViewModifier {
+    let enabled: Bool
+    let hold: (CGRect) -> Void
+    @State private var box = FrameBox()
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { box.frame = $0 }
+                // Alongside the list's scrolling: a scroll moves the finger and ends the hold.
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in hold(box.frame) })
+                .accessibilityAction(named: "Show actions") { hold(box.frame) }
+        } else {
+            content
+        }
     }
 }
 

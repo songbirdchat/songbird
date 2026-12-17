@@ -407,6 +407,10 @@ pub struct StickerRef {
     /// What the artwork shows, for screen readers: at most 256 bytes.
     #[prost(string, tag = "6")]
     pub description: String,
+    /// A sound sticker's sound: `audio/mp4`, played when tapped. Apps that predate it
+    /// show the sticker silent.
+    #[prost(message, optional, tag = "7")]
+    pub sound: Option<AttachmentPointer>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -433,6 +437,10 @@ pub struct Reaction {
     pub remove: bool,
     #[prost(uint64, tag = "4")]
     pub counter: u64,
+    #[prost(message, optional, tag = "5")]
+    pub picture: Option<AttachmentPointer>,
+    #[prost(bytes = "vec", tag = "6")]
+    pub picture_sha256: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]

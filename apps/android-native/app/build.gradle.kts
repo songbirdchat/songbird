@@ -103,6 +103,13 @@ dependencies {
     // libwebrtc's Java half, built with the core's native half: calls' audio, cameras
     // and screen capture.
     implementation(files(core.resolve("libs/libwebrtc.jar")))
+    // ML Kit Subject Segmentation: the sticker maker's automatic cut-out of a photo's
+    // subject, run on the device by Google Play services; no picture leaves the phone. Without
+    // Play services (or before its model is fetched) the maker keeps its manual tools.
+    implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+    // Airbnb's Lottie for Compose (Apache-2.0): plays a lone emoji's animation from
+    // Google's Animated Noto Emoji, which the core carries; nothing is fetched.
+    implementation("com.airbnb.android:lottie-compose:6.7.1")
     // BoltFFI's Kotlin bindings run streams and async calls on coroutines.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

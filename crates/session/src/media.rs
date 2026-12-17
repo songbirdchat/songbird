@@ -270,6 +270,44 @@ impl Core {
         bytes: Vec<u8>,
         description: String,
     ) -> Result<[u8; 16], CoreError> {
+        self.send_made_sticker(chat, bytes, description, String::new(), None)
+            .await
+    }
+
+    /// Sends a sticker made on this device (still or animated), standing for `emoji`, with a
+    /// sound beside it if it has one: `sound` an `audio/mp4` of at most 10 s, checked
+    /// and its metadata blanked first.
+    ///
+    /// # Errors
+    /// As [`Core::send_own_sticker`]; [`CoreError::Invalid`] for a sound that isn't one.
+    pub async fn send_made_sticker(
+        &self,
+        chat: [u8; 16],
+        bytes: Vec<u8>,
+        description: String,
+        emoji: String,
+        sound: Option<Vec<u8>>,
+    ) -> Result<[u8; 16], CoreError> {
+        let id = self
+            .queue_sticker(chat, bytes, description, emoji, sound)
+            .await?;
+        self.note_recent_sticker(id).await;
+        Ok(id)
+    }
+
+    /// Puts a sticker with its artwork (and sound) in the media queue, as photos go: kept on
+    /// this device, uploaded and sent by the queue, again after a failure or offline.
+    pub(crate) async fn queue_sticker(
+        &self,
+        chat: [u8; 16],
+        bytes: Vec<u8>,
+        description: String,
+        emoji: String,
+        sound: Option<Vec<u8>>,
+    ) -> Result<[u8; 16], CoreError> {
+        if let Some(s) = &sound {
+            crate::sticker_making::clean_sound(s)?;
+        }
         if songbird_app_core::inline::image_type(&bytes).is_none()
             || bytes.len() > songbird_app_core::inline::MAX_OWN_STICKER
         {
@@ -280,7 +318,9 @@ impl Core {
         let s = self.session()?;
         let id = s
             .actor
-            .with(move |m| m.prepare_own_sticker(&chat, &bytes, &description))
+            .with(move |m| {
+                m.prepare_own_sticker(&chat, &bytes, &description, &emoji, sound.as_deref())
+            })
             .await??;
         self.shared().views.touch();
         self.upload_and_send(vec![id])?;

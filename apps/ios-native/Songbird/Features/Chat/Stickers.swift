@@ -3,138 +3,59 @@ import SongbirdCore
 import SwiftUI
 import UIKit
 
-/// The sticker sheet: the built-in "Songbird friends", installed sticker packs with
-/// their artwork, sound-sticker packs, and GIFs found through Songbird's privacy proxy and sent
-/// as an end-to-end encrypted photo.
+/// The sticker panel: Stickers and GIFs, as WhatsApp's. Emoji come from the
+/// system keyboard. Stickers are the tray (search, Recent, Favorites, added packs, making);
+/// GIFs are found through Songbird's privacy proxy and sent as an end-to-end encrypted photo.
 struct StickerPicker: View {
     let chatId: Data
     let done: () -> Void
-    @State private var gifs = false
+    /// Shown in its own sheet (the composer's): no navigation bar over the segments.
+    var standalone = false
+    /// Opens the sticker maker outside this panel (see `StickerTray.make`).
+    var make: (() -> Void)?
+    /// Puts a tapped emoticon in the message being written; without it, there's no
+    /// Emoticons tab.
+    var insertEmoticon: ((EmoticonPick) -> Void)?
+    @State private var page = Page.stickers
     @Environment(\.sb) private var sb
+
+    enum Page: String { case stickers = "Stickers", emoticons = "Emoticons", gifs = "GIFs" }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Show", selection: $gifs) {
-                Text("Stickers").tag(false)
-                Text("GIFs").tag(true)
+            Picker("Show", selection: $page) {
+                Text("Stickers").tag(Page.stickers)
+                if insertEmoticon != nil { Text("Emoticons").tag(Page.emoticons) }
+                Text("GIFs").tag(Page.gifs)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            if gifs {
-                GifGrid(chatId: chatId, done: done)
-            } else {
-                StickerGrid(chatId: chatId, done: done)
+            .padding(.top, standalone ? 16 : 8)
+            .padding(.bottom, 8)
+            .onChange(of: page) { _, _ in Haptic.selection() }
+            switch page {
+            case .gifs: GifGrid(chatId: chatId, done: done)
+            case .emoticons: EmoticonGrid { insertEmoticon?($0) }
+            case .stickers: StickerTray(chatId: chatId, done: done, make: make)
             }
         }
-        .navigationTitle("Stickers")
+        .background(sb.bg.ignoresSafeArea())
+        .navigationTitle(page.rawValue)
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// Pack artwork, fetched from the core once per sticker while the sheet is open.
-@MainActor @Observable
-final class PackArt {
-    private(set) var images: [String: UIImage] = [:]
-    private var asked: Set<String> = []
-
-    func image(_ pack: Data, _ object: UInt32) -> UIImage? {
-        let key = pack.hex + "/\(object)"
-        if let image = images[key] { return image }
-        guard !asked.contains(key), let core = AppModel.shared.core else { return nil }
-        asked.insert(key)
-        Task {
-            if let data = try? await core.packItem(pack: pack, object: object), let image = UIImage(data: data) {
-                images[key] = image
-            }
-        }
-        return nil
-    }
-}
-
-private struct StickerGrid: View {
-    let chatId: Data
-    let done: () -> Void
-    @State private var packs: [PackInfo] = []
-    @State private var art = PackArt()
-    @Environment(\.sb) private var sb
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                SectionTitle(AppModel.shared.core?.builtinPackName() ?? "Songbird friends")
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(Array((AppModel.shared.core?.builtinStickers() ?? []).enumerated()), id: \.offset) { i, emoji in
-                        Button { send(pack: nil, object: UInt32(i)) } label: {
-                            Text(emoji).font(.system(size: 44)).frame(maxWidth: .infinity, minHeight: 68)
-                        }
-                        .buttonStyle(PressDim())
-                        .accessibilityLabel("Sticker \(emoji)")
-                    }
-                }
-                .padding(.horizontal, 16)
-
-                ForEach(packs.filter { $0.kind == .stickers && !$0.items.isEmpty }, id: \.id) { p in
-                    SectionTitle(p.title)
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(p.items, id: \.object) { item in
-                            Button { send(pack: p.id, object: item.object) } label: {
-                                Group {
-                                    if let image = art.image(p.id, item.object) {
-                                        Image(uiImage: image).resizable().scaledToFit()
-                                    } else {
-                                        Text(item.emoji).font(.system(size: 36))
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 72)
-                            }
-                            .buttonStyle(PressDim())
-                            .accessibilityLabel("Sticker \(item.emoji) from \(p.title)")
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-
-                ForEach(packs.filter { $0.kind == .sounds && !$0.items.isEmpty }, id: \.id) { p in
-                    SectionTitle("\(p.title) · sound stickers")
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(p.items, id: \.object) { item in
-                            Button { send(pack: p.id, object: item.object) } label: {
-                                Text(item.emoji).font(.system(size: 40)).frame(maxWidth: .infinity, minHeight: 64)
-                            }
-                            .buttonStyle(PressDim())
-                            .accessibilityLabel("\(item.emoji), plays a sound")
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-
-                Button("Stickers and packs") {
-                    done()
-                    Nav.shared.push(.settings(.packs))
-                }
-                .buttonStyle(.sb(.ghost, .small))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 16)
-            }
-        }
-        .task { packs = (try? await AppModel.shared.core?.packs()) ?? [] }
-    }
-
-    private func send(pack: Data?, object: UInt32) {
-        let chat = chatId
-        done()
-        Task { await AppModel.shared.run { _ = try await $0.sendSticker(chat: chat, pack: pack, object: object) } }
+        .toolbar(standalone ? .hidden : .automatic, for: .navigationBar)
     }
 }
 
 /// GIFs: trending until something is typed, then a search after a 350 ms pause. A GIF picked
 /// is fetched through the proxy and sent as an encrypted photo.
-private struct GifGrid: View {
-    let chatId: Data
-    let done: () -> Void
+/// GIF search through the privacy proxy: a picked GIF is sent to the chat, or, in the sticker
+/// maker, handed over as a file to make a sticker from.
+struct GifGrid: View {
+    var chatId: Data?
+    var done: () -> Void = {}
+    /// The maker's way: the GIF's file, fetched through the proxy.
+    var picked: ((Data) -> Void)?
+    @State private var fetching = false
     @State private var query = ""
     @State private var gifs: [GifInfo] = []
     @State private var next: UInt32?
@@ -190,6 +111,7 @@ private struct GifGrid: View {
                 }
             }
             .frame(maxHeight: .infinity)
+            .overlay { if fetching { ProgressView().controlSize(.large) } }
 
             Text("Searches go through Songbird's privacy proxy: the GIF provider never sees who you are.")
                 .sbFont(.caption)
@@ -247,7 +169,20 @@ private struct GifGrid: View {
     }
 
     private func pick(_ g: GifInfo) {
-        let chat = chatId
+        if let picked {
+            guard !fetching else { return }
+            fetching = true
+            Task {
+                defer { fetching = false }
+                guard let core = AppModel.shared.core, let data = try? await core.gifFile(path: g.gif) else {
+                    toast("The GIF couldn't be fetched.")
+                    return
+                }
+                picked(data)
+            }
+            return
+        }
+        guard let chat = chatId else { return }
         done()
         toast("Sending GIF…")
         Task {
@@ -272,15 +207,23 @@ struct PacksPage: View {
     @State private var progress = PackProgress(done: 0, total: 0)
     @State private var cancelled = false
     @State private var removing: PackInfo?
-    @State private var art = PackArt()
     @Environment(\.sb) private var sb
 
-    private static let kinds: [(PackKind, String)] = [(.stickers, "Stickers"), (.scene, "Chat scenes"), (.sounds, "Sound stickers"), (.emoticons, "Emoticons")]
+    private static let kinds: [(PackKind, String)] = [(.stickers, "Stickers"), (.scene, "Chat scenes"), (.emoticons, "Emoticons")]
     private var label: String { Self.kinds.first { $0.0 == kind }?.1 ?? "Stickers" }
-    private var ofKind: [PackInfo] { packs.filter { $0.kind == kind } }
+    /// Packs of the chosen kind. Sound packs added before sound stickers moved into the maker
+    /// still work, and are listed with the sticker packs.
+    private var ofKind: [PackInfo] { packs.filter { $0.kind == kind || (kind == .stickers && $0.kind == .sounds) } }
 
     var body: some View {
         SBPage {
+            SectionTitle("Your stickers")
+            SBGroup {
+                NavigationLink { MyStickersPage() } label: {
+                    SBRow(title: "My stickers", subtitle: "Packs you're making and packs you added", end: .chevron, danger: false, action: nil, leading: { IconTile(icon: .sticker) }) { EmptyView() }
+                }
+                .buttonStyle(RowPress())
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(Self.kinds, id: \.1) { k, title in
@@ -345,12 +288,16 @@ struct PacksPage: View {
     }
 
     private func row(_ p: PackInfo, first: Bool, last: Bool) -> some View {
-        SBRow(title: p.title, subtitle: "\(p.author.isEmpty ? "Unknown author" : p.author) · \(p.items.count) items", end: .none, danger: false, action: nil, leading: {
-            Text(p.items.first?.emoji ?? "🧩")
-                .font(.system(size: 22))
-                .frame(width: 40, height: 40)
-                .background(sb.secondary, in: RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
-                .accessibilityHidden(true)
+        SBRow(title: p.title, subtitle: "\(p.author.isEmpty ? "Unknown author" : p.author) · \(p.items.count) \(p.kind == .scene ? (p.items.count == 1 ? "scene" : "scenes") : "items")", end: .none, danger: false, action: nil, leading: {
+            if p.kind == .scene, let first = p.items.first {
+                SceneThumb(pack: p.id, object: first.object, corner: sb.r.small).frame(width: 40, height: 40)
+            } else {
+                Text(p.items.first?.emoji ?? "🧩")
+                    .font(.system(size: 22))
+                    .frame(width: 40, height: 40)
+                    .background(sb.secondary, in: RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
+                    .accessibilityHidden(true)
+            }
         }) {
             HStack(spacing: 2) {
                 IconButton(.chevronUp, "Move \(p.title) up", size: 18) { move(p, up: true) }.disabled(first)
@@ -411,7 +358,7 @@ struct PacksPage: View {
                         ForEach(first.items, id: \.object) { i in
                             item(first, i, size: 52, font: 28)
                                 .background(sb.secondary, in: RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
-                                .accessibilityLabel("Sticker \(i.emoji)")
+                                .accessibilityLabel(first.kind == .scene ? "Scene" : "Sticker \(i.emoji)")
                         }
                     }
                 }
@@ -425,8 +372,10 @@ struct PacksPage: View {
     /// One pack item: its artwork once fetched, else its emoji.
     private func item(_ p: PackInfo, _ i: PackItem?, size: CGFloat, font: CGFloat) -> some View {
         Group {
-            if let i, p.kind != .sounds, let image = art.image(p.id, i.object) {
-                Image(uiImage: image).resizable().scaledToFit().padding(4)
+            if let i, p.kind == .scene {
+                SceneThumb(pack: p.id, object: i.object, corner: 6).padding(2)
+            } else if let i, p.kind != .sounds {
+                StickerArtView(key: .pack(p.id, i.object), emoji: i.emoji).padding(4)
             } else {
                 Text(i?.emoji ?? "🧩").font(.system(size: font))
             }
@@ -478,75 +427,47 @@ struct PacksPage: View {
 
 // MARK: - In the chat
 
-/// A sticker in the chat: an installed pack's artwork as it was sent (its file 0, so
-/// nothing needs installing), with the emoji while it loads or if it can't; a built-in sticker
-/// is its emoji drawn large. A sound sticker has a speaker button, and plays by itself once per
-/// session when "play sound stickers" is on.
-struct StickerBubble: View {
-    let m: MessageEntry
-    let emoji: String
-    /// The artwork's media type: `image/…`, `audio/…`, or empty for a built-in emoji sticker.
-    let art: String
-    /// What it shows, for VoiceOver (a sticker made on a phone has no emoji).
-    var description = ""
-    @State private var image: UIImage?
-    @State private var sound: Data?
-    @Environment(\.sb) private var sb
-
-    private var isSound: Bool { art.lowercased().hasPrefix("audio/") }
-
-    var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(width: 160, height: 160)
-                    .padding(4)
-                    .accessibilityLabel(description.isEmpty ? "Sticker \(emoji)" : "Sticker: \(description)")
-            } else {
-                HStack(alignment: .bottom, spacing: 4) {
-                    Text(emoji).font(.system(size: 96)).padding(4)
-                        .accessibilityLabel(isSound ? "Sound sticker \(emoji)" : "Sticker \(emoji)")
-                    if isSound {
-                        Button { Task { await play() } } label: {
-                            Glyph(.volume, size: 18).foregroundStyle(sb.fg)
-                                .frame(width: 36, height: 36)
-                                .background(.regularMaterial, in: Circle())
-                        }
-                        .buttonStyle(PressDim())
-                        .accessibilityLabel("Play sound")
-                        .padding(.bottom, 8)
-                    }
-                }
-            }
-        }
-        .task(id: m.id) { await load() }
-    }
-
-    private func load() async {
-        guard !art.isEmpty, m.files > 0, !m.removed else { return }
-        if art.lowercased().hasPrefix("image/") {
-            image = await MediaCache.shared.image(FileRef(m))
-        } else if isSound, AppModel.shared.settings?.soundStickersAutoplay == true, StickerSound.shared.firstShowing(m.id) {
-            await play()
-        }
-    }
-
-    private func play() async {
-        if sound == nil { sound = await MediaCache.shared.bytes(FileRef(m)) }
-        guard let sound else { toast("Couldn't play the sound."); return }
-        StickerSound.shared.play(sound)
-    }
+/// Where a sticker's sound comes from.
+enum StickerSoundSource: Hashable {
+    case message(author: Data, id: Data)
+    case saved(StickerRef)
+    case pack(Data, UInt32)
+    case draft(Data, Data)
+    /// Bytes already checked (the maker's).
+    case checked(Data)
 }
 
-/// Sound stickers' playback: one at a time, each heard by itself once per session.
+/// Stickers' sounds: never on their own, only on a tap; once; one at a time; in the
+/// ambient session, so the silent switch mutes them and other audio carries on; and never
+/// during a call or over a voice message.
 @MainActor
-final class StickerSound {
-    static let shared = StickerSound()
+final class StickerSoundPlayer {
+    static let shared = StickerSoundPlayer()
     private var player: AVAudioPlayer?
-    private var heard: Set<Data> = []
+    /// Sounds fetched lately, by their source, so a second tap doesn't ask the core again.
+    private var fetched: [StickerSoundSource: Data] = [:]
 
-    /// True the first time `message` shows this session.
-    func firstShowing(_ message: Data) -> Bool { heard.insert(message).inserted }
+    /// Plays a sticker's sound, fetched (and checked by the core) first.
+    func play(_ source: StickerSoundSource) async {
+        guard AppModel.shared.call == nil, VoicePlayer.shared.playing == nil else { return }
+        if let data = fetched[source] { play(data); return }
+        guard let core = AppModel.shared.core else { return }
+        let data: Data?
+        switch source {
+        case .message(let a, let i): data = try? await core.messageStickerSound(author: a, id: i)
+        case .saved(let r): data = try? await core.savedStickerSound(sticker: r)
+        case .pack(let p, let o): data = try? await core.packStickerSound(pack: p, object: o)
+        case .draft(let d, let s): data = try? await core.draftStickerSound(draft: d, sticker: s)
+        case .checked(let d): data = d
+        }
+        guard let data else { toast("Couldn't play the sound."); return }
+        if fetched.count > 24 { fetched.removeAll() }
+        fetched[source] = data
+        play(data)
+    }
+
+    /// Drops a fetched sound that has changed (a pack being made).
+    func forget(_ source: StickerSoundSource) { fetched[source] = nil }
 
     func play(_ data: Data) {
         // A call or a voice message keeps the audio session as it is.
@@ -555,7 +476,13 @@ final class StickerSound {
         // Mixes with what's playing and follows the silent switch, as a sticker should.
         try? AVAudioSession.sharedInstance().setCategory(.ambient)
         guard let p = try? AVAudioPlayer(data: data) else { toast("Couldn't play the sound."); return }
+        p.numberOfLoops = 0
         p.play()
         player = p
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
     }
 }

@@ -1,7 +1,9 @@
-# Runbook: billing (plans and payments)
+# Billing and plan entitlements
 
-Owner: on-call. Service: `songbird-billing`. Protocol:
-`docs/PROTOCOL.md` §14.4–14.5.
+Use this procedure for `songbird-billing` incidents. Check the provider event,
+the purchase record and the token redemption separately. The [plans and entitlement
+protocol](../PROTOCOL.md#14-plans-entitlements-and-abuse) describes the boundaries
+between these operations.
 
 ## What it does
 
@@ -31,6 +33,16 @@ uid of its own (`billing_uid`).
 | Google notifications answer 401 | The Pub/Sub push subscription's audience or service account differs from `push_audience` / `push_email` | Fix the subscription or the configuration; Pub/Sub retries |
 | Mollie webhooks answer 503 | The database or Mollie | Mollie retries for hours; check the database |
 | Many 429 `cap` | A subscription asking for more tokens than its plan's month allows (2 Plus, 7 Family) | Expected for a reinstalled app that already spent its spare. Support can grant a month (`songbird-admin plans grant`) |
+
+## Free Plus while testing
+
+A deployment whose testers can't buy turns on the testing floor: every account holds Plus through
+a last day. `songbird-admin plans testing on --days N | off | show` (with `--confirm` and the
+audit log, as grants); on the test server, `deploy/dev-vps/deploy.sh … testing-on | testing-off |
+testing`. Services pick it up at their next poll. Turning it off deletes nothing: accounts over
+Free's limits keep what they have and can't add more. `GET /v1/entitlements` carries
+`testing_until` while it holds. Never leave it on in production by accident: `testing` (`show`)
+says whether it is.
 
 ## Rotating the token keys
 

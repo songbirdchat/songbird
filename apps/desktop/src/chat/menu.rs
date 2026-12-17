@@ -12,10 +12,9 @@ use gpui_kit::{
     SharedString, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{ChatKind, Core, CoreError, MessageBody, MessageItem};
+use songbird_session::{ChatKind, Core, CoreError, MessageBody, MessageItem, StickerOrigin};
 
 use super::composer::editable;
-use super::parts::EMOJI;
 use super::rows::{Name, name};
 use super::view::{Conversation, MessageMenu};
 use crate::design::time::now_ms;
@@ -46,6 +45,10 @@ enum Action {
     Info,
     Select,
     Delete,
+    Favorite,
+    Unfavorite,
+    ViewPack,
+    AddToPack,
 }
 
 /// The words a copy of `message` takes: its text, or a photo's or video's caption, or a
@@ -71,6 +74,20 @@ fn forwardable(message: &MessageItem) -> bool {
             | MessageBody::Location { live: Some(_), .. }
             | MessageBody::LocationRequest { .. }
     )
+}
+
+/// Runs a sticker action on the core; when it fails, a toast says the core's own sentence
+/// (a full favorites list, a full pack).
+fn sticker_act<T, Fut>(cx: &mut gpui_kit::App, work: impl FnOnce(Arc<Core>) -> Fut + Send + 'static)
+where
+    T: Send + 'static,
+    Fut: Future<Output = Result<T, CoreError>> + Send + 'static,
+{
+    crate::core::model::send(cx, work, |answer, cx| {
+        if let Err(e) = answer {
+            toast::show(crate::chats::sentence(&e.to_string()), cx);
+        }
+    });
 }
 
 impl Conversation {
@@ -118,6 +135,7 @@ impl Conversation {
         let Some(message) = self.items.iter().find(|m| name(m) == target).cloned() else {
             return;
         };
+        let is_sticker = matches!(message.body, MessageBody::Sticker { .. });
         self.mention = None;
         self.current = Some(target);
         let focus = cx.focus_handle();
@@ -125,10 +143,26 @@ impl Conversation {
         self.menu = Some(MessageMenu {
             at,
             message,
-            all_emoji: false,
             pinning: false,
             focus,
+            sticker: None,
         });
+        // A sticker's favorite and pack rows need to know which sticker it is.
+        if is_sticker {
+            let (author, id) = target;
+            crate::core::model::run(
+                cx,
+                move |core| async move { core.message_sticker(author, id).await },
+                move |this: &mut Self, held, cx| {
+                    if let (Some(menu), Ok(held)) = (&mut this.menu, held)
+                        && name(&menu.message) == target
+                    {
+                        menu.sticker = Some(held);
+                        cx.notify();
+                    }
+                },
+            );
+        }
         cx.notify();
     }
 
@@ -189,6 +223,40 @@ impl Conversation {
             if editable(m) && writes {
                 rows.push((Action::Edit, Icon::Edit, "Edit".to_owned(), false));
             }
+            if let Some(held) = self.menu.as_ref().and_then(|menu| menu.sticker.as_ref()) {
+                rows.push(if held.favorite {
+                    (
+                        Action::Unfavorite,
+                        Icon::Star,
+                        "Remove from Favorites".to_owned(),
+                        false,
+                    )
+                } else {
+                    (
+                        Action::Favorite,
+                        Icon::Star,
+                        "Add to Favorites".to_owned(),
+                        false,
+                    )
+                });
+                // Only a sticker from an older app still names its pack.
+                if held.origin == StickerOrigin::Pack {
+                    rows.push((
+                        Action::ViewPack,
+                        Icon::Layers,
+                        "View pack".to_owned(),
+                        false,
+                    ));
+                }
+                if held.origin != StickerOrigin::Builtin {
+                    rows.push((
+                        Action::AddToPack,
+                        Icon::Plus,
+                        "Add to my pack…".to_owned(),
+                        false,
+                    ));
+                }
+            }
         }
         if m.mine {
             rows.push((Action::Info, Icon::Info, "Message info".to_owned(), false));
@@ -211,6 +279,8 @@ impl Conversation {
             cx.notify();
             return;
         }
+        let at = self.menu.as_ref().map(|menu| menu.at);
+        let held = self.menu.as_ref().and_then(|menu| menu.sticker.clone());
         self.close_menu(window, cx);
         let target = name(&m);
         let (author, id) = target;
@@ -246,31 +316,26 @@ impl Conversation {
             Action::Info => self.message_info(m, window, cx),
             Action::Select => self.start_selecting(Some(target), cx),
             Action::Delete => self.ask_delete(all, window, cx),
+            Action::Favorite => sticker_act(cx, move |core| async move {
+                core.favorite_message_sticker(author, id).await
+            }),
+            Action::Unfavorite => {
+                if let Some(held) = held {
+                    let key = held.key;
+                    sticker_act(
+                        cx,
+                        move |core| async move { core.unfavorite_sticker(key).await },
+                    );
+                }
+            }
+            Action::ViewPack => crate::rich::open_pack_of_message(author, id, window, cx),
+            Action::AddToPack => {
+                if let Some(at) = at {
+                    crate::rich::add_sticker_to_pack_menu(author, id, at, window, cx);
+                }
+            }
             Action::Pin => {}
         }
-    }
-
-    /// Reacts with `emoji`, or takes this account's reaction back when it is that one.
-    fn react(&mut self, emoji: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(m) = self.menu.as_ref().map(|menu| menu.message.clone()) else {
-            return;
-        };
-        self.close_menu(window, cx);
-        let mine = m.reactions.iter().any(|r| r.mine && r.emoji == emoji);
-        let send = if mine {
-            String::new()
-        } else {
-            emoji.to_owned()
-        };
-        let chat = self.chat;
-        let target = name(&m);
-        let (author, id) = target;
-        self.act(
-            Some(target),
-            "Couldn't react to the message",
-            cx,
-            move |core| async move { core.react(chat, author, id, send).await },
-        );
     }
 
     // ---------------------------------------------------------------- the actions
@@ -563,117 +628,67 @@ impl Conversation {
     pub(super) fn message_menu(&mut self, l: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let m = menu.message.clone();
-        let (at, all_emoji, pinning, focus) =
-            (menu.at, menu.all_emoji, menu.pinning, menu.focus.clone());
+        let (at, pinning, focus) = (menu.at, menu.pinning, menu.focus.clone());
         let deleted = matches!(m.body, MessageBody::Deleted);
         let follower = self
             .chat_item(cx)
             .is_some_and(|chat| chat.kind == ChatKind::Channel && !chat.blocked);
         let reacts = !deleted && !pinning && (self.can_send(cx) || follower);
-        let mine_reaction = m.reactions.iter().find(|r| r.mine).map(|r| r.emoji.clone());
-
-        let emoji_button = |i: usize, emoji: String, cx: &mut Context<Self>| {
-            let on = mine_reaction.as_deref() == Some(emoji.as_str());
-            let label = if on {
-                format!("Remove {emoji}")
-            } else {
-                format!("React with {emoji}")
-            };
-            let picked = emoji.clone();
-            div()
-                .id(("react", i))
-                .role(Role::Button)
-                .aria_label(SharedString::from(label))
-                .focusable()
-                .tab_stop(true)
-                .focus_visible(move |s| s.shadow(ring(l)))
-                .cursor_pointer()
-                .size(px(36.))
-                .flex_none()
-                .rounded_full()
+        let reactions = reacts.then(|| {
+            let quick = self.bar_choices(&m, cx);
+            popup(l, 22.)
+                .id("reactions")
+                .role(Role::Group)
+                .aria_label("Reactions")
+                .p_1()
                 .flex()
                 .items_center()
-                .justify_center()
-                .when(on, |el| el.bg(c(l.p.accent)))
-                .hover(move |s| s.bg(c(l.p.accent)))
-                .on_click(cx.listener(move |this, _, window, cx| this.react(&picked, window, cx)))
+                .gap(px(2.))
+                .children(quick.into_iter().enumerate().map(|(i, choice)| {
+                    super::react::choice_button(
+                        SharedString::from(format!("react-{i}")),
+                        &choice,
+                        36.,
+                        26.,
+                        l,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(m) = this.menu.as_ref().map(|menu| menu.message.clone()) else {
+                            return;
+                        };
+                        this.close_menu(window, cx);
+                        this.choose(&m, &choice, cx);
+                    }))
+                }))
                 .child(
                     div()
-                        .text_size(px(22.))
-                        .line_height(px(26.))
-                        .child(SharedString::from(emoji)),
+                        .id("react-more")
+                        .role(Role::Button)
+                        .aria_label("More reactions")
+                        .focusable()
+                        .tab_stop(true)
+                        .focus_visible(move |s| s.shadow(ring(l)))
+                        .cursor_pointer()
+                        .size(px(36.))
+                        .flex_none()
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(c(l.p.secondary))
+                        .hover(move |s| s.bg(c(l.p.accent)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let Some(m) = this.menu.as_ref().map(|menu| menu.message.clone())
+                            else {
+                                return;
+                            };
+                            this.close_menu(window, cx);
+                            this.react_more(&m, window, cx);
+                        }))
+                        .child(icon(Icon::Plus, 18., l.p.foreground)),
                 )
-        };
-
-        let reactions = reacts.then(|| {
-            if all_emoji {
-                popup(l, l.r.card)
-                    .id("reactions")
-                    .role(Role::Group)
-                    .aria_label("Reactions")
-                    .w(px(8. * 36. + 10.))
-                    .p_1()
-                    .flex()
-                    .flex_wrap()
-                    .children(
-                        EMOJI
-                            .iter()
-                            .enumerate()
-                            .map(|(i, e)| emoji_button(100 + i, (*e).to_owned(), cx)),
-                    )
-                    .into_any_element()
-            } else {
-                let quick: Vec<String> = self
-                    .model
-                    .read(cx)
-                    .settings
-                    .default_reactions
-                    .iter()
-                    .take(6)
-                    .cloned()
-                    .collect();
-                popup(l, 22.)
-                    .id("reactions")
-                    .role(Role::Group)
-                    .aria_label("Reactions")
-                    .p_1()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .children(
-                        quick
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, e)| emoji_button(i, e, cx)),
-                    )
-                    .child(
-                        div()
-                            .id("react-more")
-                            .role(Role::Button)
-                            .aria_label("More reactions")
-                            .focusable()
-                            .tab_stop(true)
-                            .focus_visible(move |s| s.shadow(ring(l)))
-                            .cursor_pointer()
-                            .size(px(36.))
-                            .flex_none()
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(c(l.p.secondary))
-                            .hover(move |s| s.bg(c(l.p.accent)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(menu) = &mut this.menu {
-                                    menu.all_emoji = true;
-                                    window.focus(&menu.focus, cx);
-                                }
-                                cx.notify();
-                            }))
-                            .child(icon(Icon::Plus, 18., l.p.foreground)),
-                    )
-                    .into_any_element()
-            }
+                .into_any_element()
         });
 
         let actions = self.actions(&m, pinning, cx);

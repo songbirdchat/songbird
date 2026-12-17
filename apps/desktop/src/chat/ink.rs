@@ -7,6 +7,18 @@ use songbird_session::{Settings, ThemeChoice};
 
 use crate::design::Look;
 
+/// How far a dark chip is lifted from the others' bubble toward white (#18171E to about
+/// #24232C).
+const CHIP_LIFT: f32 = 0.055;
+/// How far this account's dark chip moves from the accent toward the primary.
+const CHIP_YOURS_LIFT: f32 = 0.25;
+/// How far this account's light chip moves from the accent toward the primary.
+const CHIP_YOURS_LIGHT: f32 = 0.12;
+/// A chip's ring, in points.
+const CHIP_RING: f32 = 1.5;
+/// The unread receipt marks' strength in dark.
+const UNREAD_MARK_DARK: f32 = 0.55;
+
 /// The colours one conversation is drawn in.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ink {
@@ -95,6 +107,43 @@ impl Ink {
         }
     }
 
+    /// A reaction chip's fill: in light, the quiet secondary (for this account's, the accent a
+    /// little toward the primary, apart from its own bubble, which is accent-coloured);
+    /// in dark, a lifted fill a step lighter than the others' bubble, and for this account's
+    /// the accent lifted toward the primary so it reads on its own bubble too.
+    pub(super) fn chip(&self, yours: bool, l: Look) -> dt::Rgba {
+        match (l.mode, yours) {
+            (dt::Mode::Light, false) => l.p.secondary,
+            (dt::Mode::Light, true) => mix(l.p.accent, l.p.primary, CHIP_YOURS_LIGHT),
+            (dt::Mode::Dark, false) => mix(self.inc, dt::Rgba(0xFFFF_FFFF), CHIP_LIFT),
+            (dt::Mode::Dark, true) => mix(l.p.accent, l.p.primary, CHIP_YOURS_LIFT),
+        }
+    }
+
+    /// A chip's ring: 1.5 px of the canvas, cutting it from the bubble it sits on; none over a
+    /// wallpaper, where the canvas colour isn't what shows behind it.
+    pub(super) fn chip_ring<E: gpui_kit::Styled>(&self, mut el: E) -> E {
+        if self.wallpaper.is_some() {
+            return el;
+        }
+        let width: gpui_kit::AbsoluteLength = gpui_kit::px(CHIP_RING).into();
+        let style = el.style();
+        style.border_widths.top = Some(width);
+        style.border_widths.right = Some(width);
+        style.border_widths.bottom = Some(width);
+        style.border_widths.left = Some(width);
+        el.border_color(crate::design::c(self.canvas))
+    }
+
+    /// The receipt marks of a message not read yet: in dark, the muted foreground at 55%, so
+    /// they don't glare; in light, the canvas's legible quiet ink.
+    pub(super) fn unread_mark(&self, l: Look) -> dt::Rgba {
+        match l.mode {
+            dt::Mode::Light => self.meta,
+            dt::Mode::Dark => l.p.muted_foreground.opacity(UNREAD_MARK_DARK),
+        }
+    }
+
     /// The colour a sender's name is written in over the canvas: their avatar's hue, quieter,
     /// and stepped until it reads.
     pub(super) fn sender(&self, hue: dt::Rgba, l: Look) -> dt::Rgba {
@@ -176,5 +225,21 @@ mod tests {
         assert!(contrast(legible(weak, paper), paper) >= 4.6);
         let night = dt::Rgba(0x0D0C_12FF);
         assert!(contrast(legible(dt::Rgba(0x3030_38FF), night), night) >= 4.6);
+    }
+}
+
+#[cfg(test)]
+mod chip_tests {
+    use super::*;
+
+    #[test]
+    fn a_dark_chip_is_lifted_to_about_24232c() {
+        let lifted = mix(dt::Rgba(0x1817_1EFF), dt::Rgba(0xFFFF_FFFF), CHIP_LIFT);
+        let [r, g, b, _] = lifted.channels();
+        assert!(
+            (0x22..=0x26).contains(&r) && (0x21..=0x25).contains(&g),
+            "{lifted:?}"
+        );
+        assert!((0x29..=0x2D).contains(&b), "{lifted:?}");
     }
 }

@@ -278,6 +278,7 @@ message StickerRef {
   string emoji = 4;   // at most 32 bytes
   AttachmentPointer data = 5;
   string description = 6; // at most 256 bytes: what the artwork shows, for screen readers
+  AttachmentPointer sound = 7; // a sound sticker's sound, audio/*; only with `data`
 }
 
 message LinkPreview {
@@ -290,9 +291,15 @@ message LinkPreview {
 // Reactions: one per reactor and message. The reactor's highest `counter` wins (PROTOCOL §5.5).
 message Reaction {
   MessageRef target = 1;
-  string emoji = 2;    // at most 32 bytes; empty only with `remove`
+  string emoji = 2;    // at most 32 bytes; empty only with `remove`. With `picture`: its shortcode
+                       // (`:wave:`), which a reader that can't draw the picture shows instead
   bool remove = 3;
   uint64 counter = 4;  // the reactor's own counter, strictly increasing
+  // An emoticon of the reactor's: its picture travels with the reaction, encrypted as
+  // any file is, so the reader needs no pack. A PNG or WebP of at most 64 KiB and 512 x 512.
+  AttachmentPointer picture = 5;
+  bytes picture_sha256 = 6; // 32 bytes with `picture`: the plaintext's SHA-256, the same for
+                            // everyone who reacts with that picture (reactions group by it)
 }
 
 // An edit of the sender's own message (24 hours). The highest `revision` is shown; every
@@ -665,6 +672,8 @@ message PackItem {
   uint32 width = 7;
   uint32 height = 8;
   uint32 duration_ms = 9;
+  string description = 10;       // at most 256 bytes: what it shows, for screen readers
+  uint32 sound = 11;             // a sound sticker's sound: another item's object (audio/*), 0 for none
 }
 
 // Call signalling (PROTOCOL §8). Live ringing goes as an ephemeral frame; an offer to a

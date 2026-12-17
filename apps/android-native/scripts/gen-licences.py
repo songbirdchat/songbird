@@ -9,6 +9,7 @@ Android app links:
   each crate's source;
 - libwebrtc (calls), with the LICENSE.md LiveKit's Android build carries;
 - Lucide's icons (NSH's icons, drawn as vector drawables), with its ISC notice and Feather's MIT;
+- Google's Animated Noto Emoji (CC BY 4.0), repackaged unchanged in the core;
 - every Maven artifact in the app's release runtime classpath (Compose and AndroidX, CameraX,
   ZXing, the UnifiedPush connector, Play Billing and the Play services pieces it brings,
   kotlinx-coroutines, Kotlin's standard library…), resolved by Gradle, with the licence its POM
@@ -45,6 +46,10 @@ def target_dir():
 
 
 WEBRTC = target_dir() / "libwebrtc/android-arm64-release/LICENSE.md"
+
+NOTO = """Animated Noto Emoji © Google, CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+
+Songbird plays these animations when a message is a single emoji. The files are Google's, from fonts.gstatic.com, repackaged unchanged (minified and compressed) inside Songbird's core; nothing is fetched while Songbird runs."""
 
 LUCIDE_PATH = ROOT / "apps/ios-native/scripts/gen-licences.py"
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
@@ -262,6 +267,8 @@ def main():
 
     entries.append({"name": "WebRTC", "version": "libwebrtc, LiveKit's build", "licence": "BSD-3-Clause, and its third-party notices", "texts": [keep(WEBRTC.read_text().strip())]})
     entries.append({"name": "Lucide icons", "version": "", "licence": "ISC, and MIT (Feather)", "texts": [keep(lucide())]})
+    # Animated single emoji: Google's files, inside the core, repackaged unchanged.
+    entries.append({"name": "Animated Noto Emoji", "version": "", "licence": "CC BY 4.0", "texts": [keep(NOTO)]})
     entries.sort(key=lambda e: e["name"].lower())
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps({"components": entries, "texts": texts}, ensure_ascii=False, separators=(",", ":")) + "\n")

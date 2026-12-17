@@ -38,6 +38,11 @@ pub fn standing_banner(window: &Window, cx: &mut App) -> Option<AnyElement> {
     standing::standing_banner(window, cx)
 }
 
+/// The notice over Chats in the last week of free Plus for testers, until dismissed.
+pub fn testing_notice(l: crate::design::Look, cx: &App) -> Option<AnyElement> {
+    testing::notice(l, cx)
+}
+
 /// The plan the account is on, by name ("Free", "Plus", "Family"): the value of You's
 /// Subscription row.
 pub fn plan_name(cx: &mut App) -> &'static str {
@@ -52,3 +57,4 @@ mod manage;
 pub(crate) mod parts;
 mod standing;
 mod subscription;
+mod testing;

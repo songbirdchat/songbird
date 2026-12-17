@@ -25,6 +25,9 @@ use crate::crypto::X25519Pair;
 use crate::session::{Local, Prekeys, Session, Sessions};
 use crate::{Error, Result};
 
+mod emoji_use;
+mod stickers;
+
 /// A call link this device made (PROTOCOL §8.4): the link is its root; the admin token lets
 /// this device skip the lobby, see who waits, and revoke it.
 #[derive(Clone, PartialEq, Eq)]
@@ -62,6 +65,18 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
     key
 }
 
+/// One reaction: who, the emoji (an emoticon's shortcode), and an emoticon's picture hash.
+pub type ReactionRow = ([u8; 16], String, Option<[u8; 32]>);
+
+/// Where an emoticon reaction's picture is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReactionPicture {
+    /// Kept here.
+    Here(Vec<u8>),
+    /// To fetch: the encoded `AttachmentPointer`.
+    Fetch(Vec<u8>),
+}
+
 /// A map tile: zoom, column, row.
 pub type MapTileKey = (u8, u32, u32);
 
@@ -74,8 +89,10 @@ pub struct MapTileRow {
     pub body: Vec<u8>,
 }
 
-/// The schema version this code writes.
-pub const SCHEMA: i64 = 18;
+/// The schema version this code writes. Step 20 brings stickers, emoji and reactions
+/// and repeats steps 16 to 18, so a store from either line of work
+/// ends up whole.
+pub const SCHEMA: i64 = 20;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -739,8 +756,15 @@ impl Store {
         if v < 17 {
             self.migrate_17()?;
         }
-        if v < 18 {
+        if v < 20 {
+            // Every part of this is idempotent: a store that took the sticker steps as 16 to
+            // 19 before main's 16 to 18 gains those too, and main's 18 gains the stickers.
+            self.migrate_16()?;
+            self.migrate_17()?;
             self.migrate_18()?;
+            let tx = db(self.db.transaction())?;
+            db(stickers::migrate_20(&tx))?;
+            db(tx.commit())?;
         }
         Ok(())
     }
@@ -750,7 +774,7 @@ impl Store {
     fn migrate_18(&mut self) -> Result<()> {
         let tx = db(self.db.transaction())?;
         db(tx.execute_batch(
-            "CREATE TABLE audiences (author BLOB NOT NULL, id BLOB NOT NULL, account BLOB NOT NULL,
+            "CREATE TABLE IF NOT EXISTS audiences (author BLOB NOT NULL, id BLOB NOT NULL, account BLOB NOT NULL,
                  PRIMARY KEY (author, id, account));
              PRAGMA user_version = 18;",
         ))?;
@@ -761,9 +785,18 @@ impl Store {
     /// server couldn't explain, per chat.
     fn migrate_17(&mut self) -> Result<()> {
         let tx = db(self.db.transaction())?;
+        let has_sent_as: bool = db(tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = 'sent_as')",
+            [],
+            |r| r.get(0),
+        ))?;
+        if !has_sent_as {
+            db(tx.execute_batch(
+                "ALTER TABLE messages ADD COLUMN sent_as INTEGER NOT NULL DEFAULT 0;",
+            ))?;
+        }
         db(tx.execute_batch(
-            "ALTER TABLE messages ADD COLUMN sent_as INTEGER NOT NULL DEFAULT 0;
-             CREATE TABLE sealed_refusals (chat BLOB PRIMARY KEY, count INTEGER NOT NULL,
+            "CREATE TABLE IF NOT EXISTS sealed_refusals (chat BLOB PRIMARY KEY, count INTEGER NOT NULL,
                  first_ms INTEGER NOT NULL, told_ms INTEGER NOT NULL);
              PRAGMA user_version = 17;",
         ))?;
@@ -775,10 +808,10 @@ impl Store {
     fn migrate_16(&mut self) -> Result<()> {
         let tx = db(self.db.transaction())?;
         db(tx.execute_batch(
-            "CREATE TABLE map_tiles (z INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL,
+            "CREATE TABLE IF NOT EXISTS map_tiles (z INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL,
                  known INTEGER NOT NULL, body BLOB NOT NULL, fetched_ms INTEGER NOT NULL,
                  used_ms INTEGER NOT NULL, PRIMARY KEY (z, x, y));
-             CREATE INDEX map_tiles_used ON map_tiles (used_ms);
+             CREATE INDEX IF NOT EXISTS map_tiles_used ON map_tiles (used_ms);
              PRAGMA user_version = 16;",
         ))?;
         db(tx.commit())
@@ -1436,27 +1469,97 @@ impl Store {
         emoji: &str,
         counter: u64,
     ) -> Result<bool> {
+        self.react_with(author, id, reactor, emoji, counter, None)
+    }
+
+    /// [`Self::react`] with an emoticon: `emoji` is its shortcode and `picture` its
+    /// encoded pointer and plaintext SHA-256 (`None`: a plain emoji).
+    pub fn react_with(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        reactor: &[u8; 16],
+        emoji: &str,
+        counter: u64,
+        picture: Option<(&[u8], &[u8; 32])>,
+    ) -> Result<bool> {
+        let (pointer, sha) = picture.map_or((None, None), |(p, s)| (Some(p), Some(&s[..])));
         let n = db(self.db.execute(
-            "INSERT INTO reactions (author, id, reactor, emoji, counter) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (author, id, reactor) DO UPDATE SET emoji = ?4, counter = ?5 WHERE counter < ?5",
-            params![&author[..], &id[..], &reactor[..], emoji, sql_ms(counter)],
+            "INSERT INTO reactions (author, id, reactor, emoji, counter, picture, picture_sha, seq)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                       (SELECT COALESCE(MAX(seq), 0) + 1 FROM reactions))
+             ON CONFLICT (author, id, reactor) DO UPDATE SET emoji = ?4, counter = ?5,
+               picture = ?6, picture_sha = ?7, seq = excluded.seq WHERE counter < ?5",
+            params![
+                &author[..],
+                &id[..],
+                &reactor[..],
+                emoji,
+                sql_ms(counter),
+                pointer,
+                sha
+            ],
         ))?;
         Ok(n > 0)
     }
 
-    /// A message's reactions: (reactor, emoji), removed ones left out.
-    pub fn reactions(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<([u8; 16], String)>> {
+    /// A message's reactions: (reactor, emoji, an emoticon's picture hash), removed ones left
+    /// out, in the order they arrived here (a changed reaction counts as new).
+    pub fn reactions(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<ReactionRow>> {
         let mut st = db(self.db.prepare(
-            "SELECT reactor, emoji FROM reactions WHERE author = ?1 AND id = ?2 AND emoji != '' ORDER BY counter",
+            "SELECT reactor, emoji, picture_sha FROM reactions
+             WHERE author = ?1 AND id = ?2 AND emoji != '' ORDER BY seq, rowid",
         ))?;
         let rows = db(st.query_map(params![&author[..], &id[..]], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<Vec<u8>>>(2)?,
+            ))
         }))?;
         rows.map(|r| {
-            let (a, e) = db(r)?;
-            Ok((arr16(&a)?, e))
+            let (a, e, sha) = db(r)?;
+            Ok((
+                arr16(&a)?,
+                e,
+                sha.and_then(|s| <[u8; 32]>::try_from(s.as_slice()).ok()),
+            ))
         })
         .collect()
+    }
+
+    /// An emoticon reaction's picture as kept here, or the pointer to fetch it from.
+    pub fn reaction_picture(&self, sha: &[u8; 32]) -> Result<Option<ReactionPicture>> {
+        if let Some(bytes) = db(self
+            .db
+            .query_row(
+                "SELECT bytes FROM reaction_art WHERE sha = ?1",
+                [&sha[..]],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional())?
+        {
+            return Ok(Some(ReactionPicture::Here(bytes)));
+        }
+        Ok(db(self
+            .db
+            .query_row(
+                "SELECT picture FROM reactions WHERE picture_sha = ?1 AND picture IS NOT NULL
+                 ORDER BY counter DESC LIMIT 1",
+                [&sha[..]],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional())?
+        .map(ReactionPicture::Fetch))
+    }
+
+    /// Keeps an emoticon reaction's picture, checked by the caller against its hash.
+    pub fn keep_reaction_picture(&self, sha: &[u8; 32], bytes: &[u8]) -> Result<()> {
+        db(self.db.execute(
+            "INSERT INTO reaction_art (sha, bytes) VALUES (?1, ?2) ON CONFLICT (sha) DO NOTHING",
+            params![&sha[..], bytes],
+        ))
+        .map(|_| ())
     }
 
     /// Keeps `responder`'s answer to event `id` (by `author`) when its counter is newer than
@@ -3235,6 +3338,127 @@ mod tests {
             })
             .unwrap();
         assert_eq!(n, 77);
+    }
+
+    #[test]
+    fn a_store_at_16_gains_the_later_pack_columns() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        s.db.execute_batch(
+            "ALTER TABLE draft_packs DROP COLUMN kind;
+             ALTER TABLE draft_items DROP COLUMN shortcodes;
+             ALTER TABLE draft_items DROP COLUMN width;
+             ALTER TABLE draft_items DROP COLUMN height;
+             ALTER TABLE draft_items DROP COLUMN sound;
+             ALTER TABLE draft_items DROP COLUMN duration_ms;
+             ALTER TABLE saved_stickers DROP COLUMN sound;
+             PRAGMA user_version = 16;",
+        )
+        .unwrap();
+        s.migrate().unwrap();
+        s.migrate().unwrap();
+        let version: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(version, SCHEMA);
+        s.create_draft(
+            &[3; 16],
+            songbird_content::pack::Kind::Emoticons,
+            "Faces",
+            "",
+            1,
+        )
+        .unwrap();
+        let d = s.draft(&[3; 16]).unwrap().unwrap();
+        assert_eq!(d.kind, songbird_content::pack::Kind::Emoticons);
+    }
+
+    #[test]
+    fn a_store_from_the_sticker_steps_gains_main_steps_16_to_18() {
+        // The sticker work numbered its steps 16 to 19 before main's 16 (map tiles), 17
+        // (sealed sends) and 18 (group audiences) were merged; such a store reaches 20 with all.
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        s.db.execute_batch(
+            "DROP TABLE map_tiles;
+             DROP TABLE sealed_refusals;
+             DROP TABLE audiences;
+             ALTER TABLE messages DROP COLUMN sent_as;
+             PRAGMA user_version = 19;",
+        )
+        .unwrap();
+        s.migrate().unwrap();
+        let has = |sql: &str| -> bool { s.db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'audiences')"
+        ));
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'map_tiles')"
+        ));
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sealed_refusals')"
+        ));
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = 'sent_as')"
+        ));
+        let version: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(version, SCHEMA);
+    }
+
+    #[test]
+    fn a_store_from_main_step_18_gains_the_sticker_tables() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        s.db.execute_batch(
+            "DROP TABLE saved_stickers;
+             DROP TABLE draft_items;
+             DROP TABLE draft_packs;
+             DROP TABLE reaction_art;
+             ALTER TABLE packs DROP COLUMN token;
+             PRAGMA user_version = 18;",
+        )
+        .unwrap();
+        s.migrate().unwrap();
+        let has = |sql: &str| -> bool { s.db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        for table in [
+            "saved_stickers",
+            "draft_packs",
+            "draft_items",
+            "reaction_art",
+        ] {
+            assert!(has(&format!(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = '{table}')"
+            )));
+        }
+        assert!(has(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('packs') WHERE name = 'token')"
+        ));
+        let version: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(version, SCHEMA);
+    }
+
+    #[test]
+    fn reactions_come_in_the_order_they_arrived() {
+        let s = Store::memory(&[1; 32]).unwrap();
+        let (author, id) = ([2; 16], [3; 16]);
+        let (ana, bo, cy) = ([4; 16], [5; 16], [6; 16]);
+        // Each reactor's counter is their own: Cy's 1 arrives after Ana's 9.
+        s.react(&author, &id, &ana, "👍", 9).unwrap();
+        s.react(&author, &id, &bo, "❤️", 5).unwrap();
+        s.react(&author, &id, &cy, "👍", 1).unwrap();
+        let order = |s: &Store| -> Vec<[u8; 16]> {
+            s.reactions(&author, &id)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.0)
+                .collect()
+        };
+        assert_eq!(order(&s), vec![ana, bo, cy]);
+        // Ana changing hers makes it the newest; a stale one changes nothing.
+        s.react(&author, &id, &ana, "😂", 10).unwrap();
+        s.react(&author, &id, &bo, "😮", 4).unwrap();
+        assert_eq!(order(&s), vec![bo, cy, ana]);
     }
 
     #[test]

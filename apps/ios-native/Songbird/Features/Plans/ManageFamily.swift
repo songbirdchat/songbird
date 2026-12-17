@@ -137,6 +137,9 @@ struct FamilyPage: View {
         SBPage {
             if manager {
                 managerView
+            } else if TestingFloor.on {
+                SBCard { TestingFloorNote() }.padding(.top, 16)
+                memberView
             } else {
                 EmptyState(icon: .users, title: "Share Plus with your family", message: "With the Family plan, up to 6 people get Plus. Everyone keeps their own private account, and nobody can read anyone else's messages.") {
                     Button("See the Family plan", action: seePlans).buttonStyle(.sb(.primary, .medium))

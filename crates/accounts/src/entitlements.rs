@@ -12,6 +12,10 @@
 //!
 //! A row past its last day is ignored by every reader (they compare with the clock) and deleted
 //! by the worker's sweep, so a stopped worker can never extend an entitlement.
+//!
+//! **The testing floor:** one row `entfloor:v` that lifts every account to at least its
+//! level through its last day, for a test server whose testers can't buy yet. It names no
+//! account; it too lapses by date at every reader, and setting or clearing it bumps `entver`.
 
 use songbird_surreal::Value;
 use songbird_types::AccountId;
@@ -73,7 +77,85 @@ fn ent_row(v: &Value) -> Option<EntRow> {
     })
 }
 
+/// The testing floor: every account holds at least `level` through `last_day`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FloorRow {
+    /// The level (never 0: no floor is no row).
+    pub level: u8,
+    /// The last day it holds (UTC days since the Unix epoch, inclusive).
+    pub last_day: u32,
+}
+
 impl Registry {
+    /// The testing floor, held or lapsed (readers compare its last day with the clock).
+    ///
+    /// # Errors
+    /// [`RegistryError`]; a malformed row as [`RegistryError::Shape`].
+    pub async fn entitlement_floor(&self) -> Result<Option<FloorRow>, RegistryError> {
+        let v = self
+            .db
+            .query1("SELECT level, last FROM entfloor:v;", Vec::new())
+            .await?;
+        rows(v)
+            .first()
+            .map(|r| {
+                let level = r.get("level").and_then(Value::as_i64);
+                let last = r.get("last").and_then(Value::as_i64);
+                match (
+                    level.and_then(|l| u8::try_from(l).ok()),
+                    last.and_then(|d| u32::try_from(d).ok()),
+                ) {
+                    (Some(level), Some(last_day)) if level > 0 => Ok(FloorRow { level, last_day }),
+                    _ => Err(RegistryError::Shape),
+                }
+            })
+            .transpose()
+    }
+
+    /// Sets the testing floor: every account holds at least `level` through `last_day`.
+    ///
+    /// # Errors
+    /// [`RegistryError::Shape`] for level 0 (clear it instead); [`RegistryError`].
+    pub async fn set_entitlement_floor(
+        &self,
+        level: u8,
+        last_day: u32,
+    ) -> Result<(), RegistryError> {
+        if level == 0 {
+            return Err(RegistryError::Shape);
+        }
+        self.db
+            .query(
+                "BEGIN TRANSACTION;
+                 UPSERT entfloor:v SET level = $l, last = $d, at = time::floor(time::now(), 1d) RETURN NONE;
+                 UPSERT entver:v SET version = (version ?? 1) + 1 RETURN NONE;
+                 COMMIT TRANSACTION;",
+                vec![
+                    var("l", int(u64::from(level))),
+                    var("d", int(u64::from(last_day))),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Clears the testing floor: every account is back on its own plan.
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn clear_entitlement_floor(&self) -> Result<(), RegistryError> {
+        self.db
+            .query(
+                "BEGIN TRANSACTION;
+                 DELETE entfloor:v RETURN NONE;
+                 UPSERT entver:v SET version = (version ?? 1) + 1 RETURN NONE;
+                 COMMIT TRANSACTION;",
+                Vec::new(),
+            )
+            .await?;
+        Ok(())
+    }
+
     /// The entitlements version: bumped by every change to `ent`.
     ///
     /// # Errors

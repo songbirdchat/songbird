@@ -1,5 +1,4 @@
-//! Plans, Family seats, support and invites (PROTOCOL §14.3–§14.10,
-//!), carried over from the NSH app's `backend/plans.rs`.
+//! Plans, Family seats, support and invites (PROTOCOL §14.3–§14.10).
 //!
 //! - **The entitlement**: `GET /v1/entitlements` gives the level, its last day and the account's
 //! standing. The core keeps the last one read ([`Core::plan`]); chat themes need Plus.
@@ -87,6 +86,10 @@ pub struct Entitlement {
     /// the server has said.
     #[serde(default)]
     pub linked_devices: u32,
+    /// While the server's testing floor holds, its last UTC day: the plan is free for
+    /// everyone, so the apps say so instead of offering to buy it.
+    #[serde(default)]
+    pub testing_until: Option<u32>,
 }
 
 fn parse_entitlement(v: &Value) -> Entitlement {
@@ -111,6 +114,10 @@ fn parse_entitlement(v: &Value) -> Entitlement {
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(0),
+        testing_until: v
+            .get("testing_until")
+            .and_then(Value::as_u64)
+            .and_then(|d| u32::try_from(d).ok()),
     }
 }
 
@@ -366,8 +373,10 @@ async fn settle(
     let Some(v) = got else {
         return refresh(&s.net, &s.actor, view).await.map(drop);
     };
+    let held = view.get();
     let e = Entitlement {
-        standing: view.get().standing,
+        standing: held.standing,
+        testing_until: held.testing_until,
         ..parse_entitlement(&v)
     };
     view.set(e);
@@ -1287,6 +1296,9 @@ mod tests {
         assert_eq!(e.linked_devices, 10);
         assert_eq!(e.last_day, Some(20_800));
         assert_eq!(e.standing, Standing::Limited);
+        assert_eq!(e.testing_until, None);
+        let e = parse_entitlement(&json!({ "level": "plus", "testing_until": 20_830 }));
+        assert_eq!(e.testing_until, Some(20_830));
         assert_eq!(parse_entitlement(&json!({})), Entitlement::default());
     }
 

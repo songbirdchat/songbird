@@ -129,15 +129,31 @@ pub fn insert_text(chat: [u8; 16], text: &str, window: &mut Window, cx: &mut App
     }
 }
 
+/// Puts emoticon `e` in `chat`'s composer (the tray's Emoticons).
+pub fn insert_emoticon(
+    chat: [u8; 16],
+    e: songbird_session::Emoticon,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for view in views(chat, Some(window.window_handle()), cx)
+        .into_iter()
+        .take(1)
+    {
+        view.update(cx, |view, cx| view.insert_emoticon(&e, window, cx));
+    }
+}
+
 /// A message's menu, open at a point.
 pub(super) struct MessageMenu {
     pub(super) at: Point<Pixels>,
     pub(super) message: MessageItem,
-    /// The 48 emoji show instead of the six quick ones.
-    pub(super) all_emoji: bool,
     /// The menu offers how long to pin for.
     pub(super) pinning: bool,
     pub(super) focus: FocusHandle,
+    /// A sticker message's sticker, once the core said which it is: its favorite and
+    /// pack rows wait for it.
+    pub(super) sticker: Option<songbird_session::MessageSticker>,
 }
 
 /// The search in this chat.
@@ -196,6 +212,10 @@ pub struct Conversation {
     read_pending: bool,
 
     pub(super) names: HashMap<[u8; 16], String>,
+    /// Where each reaction chip drawn last sits (its lower-left corner), by its element id:
+    /// the Reactions popover opens there.
+    pub(super) chip_at:
+        std::rc::Rc<std::cell::RefCell<HashMap<String, gpui_kit::Point<gpui_kit::Pixels>>>>,
     pub(super) usernames: HashMap<[u8; 16], String>,
     pub(super) group: Option<GroupInfo>,
     /// Who is typing, each with the turn of their last sign.
@@ -222,6 +242,14 @@ pub struct Conversation {
     pub(super) typing_said: Option<std::time::Instant>,
     /// The mention being written: where its `@` is, and the choice lit.
     pub(super) mention: Option<(usize, usize)>,
+    /// The emoji and emoticons offered for the `:name` being written.
+    pub(super) suggest: Option<super::suggest::Suggest>,
+    /// The message under the pointer, which shows the reaction bar.
+    pub(super) hovered: Option<[u8; 16]>,
+    /// The emoticon last made an emoji, which Backspace right after takes back.
+    pub(super) converted: Option<super::smileys::Converted>,
+    /// The emoticons put in the composer, by shortcode.
+    pub(super) emoticons: Vec<super::suggest::Put>,
 
     pub(super) selecting: bool,
     pub(super) selected: Vec<Name>,
@@ -354,6 +382,7 @@ impl Conversation {
             latest: Vec::new(),
             older: Vec::new(),
             items: Vec::new(),
+            chip_at: std::rc::Rc::default(),
             notices: Vec::new(),
             changes: Vec::new(),
             calls,
@@ -386,6 +415,10 @@ impl Conversation {
             typing_sent: false,
             typing_said: None,
             mention: None,
+            suggest: None,
+            hovered: None,
+            converted: None,
+            emoticons: Vec::new(),
             selecting: false,
             selected: Vec::new(),
             menu: None,
@@ -1165,7 +1198,15 @@ impl Conversation {
         let mods = keystroke.modifiers;
         let plain = !(mods.control || mods.alt || mods.platform || mods.function);
         let handled = match keystroke.key.as_str() {
+            "up" | "down" | "left" | "right" | "enter" | "tab" | "escape"
+                if plain && !mods.shift && self.suggest.is_some() =>
+            {
+                self.suggest_key(keystroke.key.as_str(), window, cx)
+            }
             "escape" if plain && !mods.shift => self.escape(window, cx),
+            "backspace" if plain && !mods.shift && self.converted.is_some() => {
+                self.undo_smiley(window, cx)
+            }
             "up" | "down" | "enter" | "tab" if plain && !mods.shift && self.mention.is_some() => {
                 self.mention_key(keystroke.key.as_str(), window, cx)
             }
@@ -1354,6 +1395,10 @@ impl Render for Conversation {
                     .children(jump),
             )
             .child(foot);
+        let scene = self
+            .chat_item(cx)
+            .and_then(|chat| chat.state.scene)
+            .and_then(|pack| crate::rich::chat_scene(pack, cx));
         div()
             .id("conversation")
             .track_focus(&self.focus)
@@ -1363,6 +1408,7 @@ impl Render for Conversation {
             .when_some(ink.wallpaper, |el, tint| {
                 el.child(div().absolute().inset_0().bg(c(tint)))
             })
+            .children(scene)
             .drag_over::<ExternalPaths>(|style, _, _, _| style)
             .on_drag_move(cx.listener(
                 |this, event: &gpui_kit::DragMoveEvent<ExternalPaths>, _, cx| {

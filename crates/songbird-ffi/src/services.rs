@@ -280,6 +280,9 @@ pub enum MessageBody {
         link_description: String,
         /// The pictures inside it, in order: each over its description in `text`.
         pictures: Vec<InlinePicture>,
+        /// The text is only a sticker pack's link: draw a pack card that opens the
+        /// pack's sheet ([`SongbirdCore::preview_pack`]).
+        pack_link: Option<String>,
     },
     /// A photo.
     Image {
@@ -483,6 +486,7 @@ impl MessageBody {
         text: String,
         link: Option<core::LinkCard>,
         pictures: Vec<core::InlinePicture>,
+        pack_link: Option<String>,
     ) -> Self {
         let (link_url, link_title, link_description) = match link {
             Some(l) => (Some(l.url), l.title, l.description),
@@ -498,6 +502,7 @@ impl MessageBody {
             link_title,
             link_description,
             pictures,
+            pack_link,
         }
     }
 
@@ -535,7 +540,8 @@ impl From<core::MessageBody> for MessageBody {
                 text,
                 link,
                 pictures,
-            } => Self::text(text, link, pictures),
+                pack,
+            } => Self::text(text, link, pictures, pack),
             B::Image {
                 caption,
                 name,
@@ -622,8 +628,11 @@ impl From<core::MessageBody> for MessageBody {
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reactions {
-    /// The emoji.
+    /// The emoji, or an emoticon's shortcode.
     pub emoji: String,
+    /// An emoticon's picture (32 bytes): draw `reaction_picture` of it, the shortcode
+    /// until it arrives.
+    pub picture: Option<Vec<u8>>,
     /// Who reacted (16 bytes each).
     pub by: Vec<Vec<u8>>,
     /// This account is among them.
@@ -658,6 +667,9 @@ pub struct MessageEntry {
     pub reply_text: String,
     /// Its reactions.
     pub reactions: Vec<Reactions>,
+    /// Everyone who reacted, newest first: the Reactions sheet's "All" (each `by` is oldest
+    /// first).
+    pub reacted: Vec<Vec<u8>>,
     /// Starred.
     pub starred: bool,
     /// Pinned in the chat.
@@ -693,11 +705,13 @@ impl From<core::MessageItem> for MessageEntry {
             reply_author: m.reply_to.as_ref().map(|q| q.author.to_vec()),
             reply_id: m.reply_to.as_ref().map(|q| q.id.to_vec()),
             reply_text: m.reply_to.map(|q| q.text).unwrap_or_default(),
+            reacted: m.reacted.iter().map(|a| a.to_vec()).collect(),
             reactions: m
                 .reactions
                 .into_iter()
                 .map(|r| Reactions {
                     emoji: r.emoji,
+                    picture: r.picture.map(|p| p.to_vec()),
                     by: r.by.iter().map(|a| a.to_vec()).collect(),
                     mine: r.mine,
                 })
@@ -2793,6 +2807,49 @@ impl SongbirdCore {
             id16(&id, "the message")?,
         );
         self.on_core(move |core| async move { core.react(chat, author, id, emoji).await })
+            .await
+    }
+
+    /// Reacts with an installed emoticon: its picture goes with the reaction, so the
+    /// other side needs no pack.
+    pub async fn react_with_emoticon(
+        &self,
+        chat: Vec<u8>,
+        author: Vec<u8>,
+        id: Vec<u8>,
+        pack: Vec<u8>,
+        object: u32,
+    ) -> Result<(), CoreFailure> {
+        let (chat, author, id, pack) = (
+            id16(&chat, "the chat")?,
+            id16(&author, "the author")?,
+            id16(&id, "the message")?,
+            id16(&pack, "the pack")?,
+        );
+        self.on_core(move |core| async move {
+            core.react_with_emoticon(chat, author, id, pack, object)
+                .await
+        })
+        .await
+    }
+
+    /// The `Reactions.picture` an emoticon reaction with `art` carries: whether a reaction is
+    /// a given installed emoticon (`pack_item` bytes).
+    pub fn reaction_picture_id(&self, art: Vec<u8>) -> Vec<u8> {
+        songbird_session::reaction_picture_id(&art).to_vec()
+    }
+
+    /// An emoticon reaction's picture (`Reactions.picture`): kept here, or downloaded once and
+    /// checked against its hash.
+    pub async fn reaction_picture(&self, picture: Vec<u8>) -> Result<Vec<u8>, CoreFailure> {
+        let sha: [u8; 32] =
+            picture
+                .as_slice()
+                .try_into()
+                .map_err(|_| CoreFailure::InvalidArgument {
+                    reason: "the picture must be 32 bytes".into(),
+                })?;
+        self.on_core(move |core| async move { core.reaction_picture(sha).await })
             .await
     }
 

@@ -23,7 +23,7 @@ fn the_default_catalogue_is_the_owners_table_and_valid() {
     assert_eq!(c.plus.limits.devices(), 11, "primary + 10");
     assert_eq!(c.free.limits.file_bytes, 2 << 30);
     assert_eq!(c.plus.limits.file_bytes, 4 << 30);
-    assert_eq!(c.free.limits.vault_bytes, 5 << 30, " vault quota");
+    assert_eq!(c.free.limits.vault_bytes, 5 << 30, "free vault quota");
     assert_eq!(c.plus.limits.vault_bytes, 50 << 30);
     assert_eq!(c.free.limits.packs_per_month, 5);
     assert_eq!(c.plus.limits.packs_per_month, 50);
@@ -99,6 +99,28 @@ fn an_entry_expires_by_date_at_the_reader() {
     assert_eq!(s.len(), 2);
     // Everyone else is Free.
     assert_eq!(s.level(&acct(9), 0), Level::Free);
+}
+
+#[test]
+fn the_testing_floor_lifts_everyone_until_its_day() {
+    let s = Snapshot::from_rows(3, &[row(1, 1, 200)]).with_floor(Some((1, 150)));
+    // Everyone holds Plus through the floor's last day, inclusive, then their own plan.
+    assert_eq!(s.level(&acct(9), 150), Level::Plus);
+    assert_eq!(s.entry(&acct(9), 150).map(|e| e.last_day), Some(150));
+    assert_eq!(s.level(&acct(9), 151), Level::Free, "it lapses by date");
+    // An account's own later plan wins, and stays after the floor.
+    assert_eq!(s.entry(&acct(1), 100).map(|e| e.last_day), Some(200));
+    assert_eq!(s.level(&acct(1), 180), Level::Plus);
+    // A level this build doesn't know, or Free, is no floor.
+    for floor in [(0, 1_000), (9, 1_000)] {
+        let s = Snapshot::from_rows(1, &[]).with_floor(Some(floor));
+        assert_eq!(s.level(&acct(9), 0), Level::Free);
+        assert!(s.floor(0).is_none());
+    }
+    // A stale snapshot can't extend it.
+    let live = Live::from(Snapshot::from_rows(1, &[]).with_floor(Some((1, today() - 1))));
+    assert_eq!(live.level(&acct(9)), Level::Free);
+    assert!(live.floor().is_none());
 }
 
 #[test]

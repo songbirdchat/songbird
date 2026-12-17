@@ -114,10 +114,21 @@ struct Sheet {
     back: Option<FocusHandle>,
 }
 
+/// A popover that is open: a panel beside what opened it, without a scrim.
+struct Popover {
+    at: Point<Pixels>,
+    content: AnyView,
+    label: SharedString,
+    focus: FocusHandle,
+    /// What had the keyboard before the popover opened: it gets it back when it closes.
+    back: Option<FocusHandle>,
+}
+
 /// What floats over one window.
 #[derive(Default)]
 pub struct Layer {
     menu: Option<Menu>,
+    popover: Option<Popover>,
     sheet: Option<Sheet>,
 }
 
@@ -200,10 +211,11 @@ pub fn sheet_wide(
     state(window, cx).update(cx, |layer, cx| {
         // A sheet opened from a menu, or in place of another sheet, gives the keyboard back
         // to what had it before those.
-        let back = match (layer.menu.take(), layer.sheet.take()) {
-            (_, Some(open)) => open.back,
-            (Some(open), None) => open.back,
-            (None, None) => back,
+        let back = match (layer.menu.take(), layer.popover.take(), layer.sheet.take()) {
+            (_, _, Some(open)) => open.back,
+            (_, Some(open), None) => open.back,
+            (Some(open), None, None) => open.back,
+            (None, None, None) => back,
         };
         layer.sheet = Some(Sheet {
             title,
@@ -216,12 +228,60 @@ pub fn sheet_wide(
     });
 }
 
-/// Closes the menu, or else the sheet. Answers whether anything was open.
+/// Opens a popover labelled `label` holding `content` at `at` (where the pointer pressed what
+/// opened it), kept inside the window. A press outside or Esc closes it.
+pub fn popover(
+    at: Point<Pixels>,
+    label: impl Into<SharedString>,
+    content: AnyView,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let back = window.focused(cx);
+    let focus = cx.focus_handle();
+    window.focus(&focus, cx);
+    let label = label.into();
+    state(window, cx).update(cx, |layer, cx| {
+        let back = match (layer.menu.take(), layer.popover.take()) {
+            (_, Some(open)) => open.back,
+            (Some(open), None) => open.back,
+            (None, None) => back,
+        };
+        layer.popover = Some(Popover {
+            at,
+            content,
+            label,
+            focus,
+            back,
+        });
+        cx.notify();
+    });
+}
+
+/// Closes the window's popover (and any menu over it).
+pub fn close_popover(window: &mut Window, cx: &mut App) {
+    let closed = state(window, cx).update(cx, |layer, cx| {
+        let open = layer.popover.take();
+        if open.is_some() {
+            layer.menu = None;
+            cx.notify();
+        }
+        open.map(|p| (p.focus, p.back))
+    });
+    if let Some((focus, back)) = closed {
+        give_back(&focus, back, window, cx);
+    }
+}
+
+/// Closes the menu, or else the popover, or else the sheet. Answers whether anything was open.
 pub fn dismiss(window: &mut Window, cx: &mut App) -> bool {
     let closed = state(window, cx).update(cx, |layer, cx| {
         let closed = match layer.menu.take() {
             Some(menu) => Some((menu.focus, menu.back)),
-            None => layer.sheet.take().map(|sheet| (sheet.focus, sheet.back)),
+            None => match layer.popover.take() {
+                Some(p) => Some((p.focus, p.back)),
+                None => layer.sheet.take().map(|sheet| (sheet.focus, sheet.back)),
+            },
         };
         if closed.is_some() {
             cx.notify();
@@ -269,7 +329,7 @@ fn give_back(closed: &FocusHandle, back: Option<FocusHandle>, window: &mut Windo
 pub fn is_open(window: &Window, cx: &mut App) -> bool {
     let layer = state(window, cx);
     let layer = layer.read(cx);
-    layer.menu.is_some() || layer.sheet.is_some()
+    layer.menu.is_some() || layer.popover.is_some() || layer.sheet.is_some()
 }
 
 /// Asks before something that can't be undone, in the system's own alert: Cancel and
@@ -516,10 +576,46 @@ pub fn layer(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         .with_priority(2)
     });
 
+    let popover = layer.popover.as_ref().map(|p| {
+        let panel = popup(l, l.r.card)
+            .id("popover")
+            .role(Role::Dialog)
+            .aria_label(p.label.clone())
+            .track_focus(&p.focus)
+            .occlude()
+            .on_key_down(|event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    close_popover(window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .on_mouse_down_out(|_, window, cx| {
+                // A press in a menu over the popover is the popover's own.
+                if self::state(window, cx).read(cx).menu.is_none() {
+                    close_popover(window, cx);
+                }
+            })
+            .max_h(viewport.height - px(16.))
+            .overflow_hidden()
+            .py_2()
+            .child(p.content.clone());
+        deferred(
+            anchored()
+                .position(p.at)
+                .snap_to_window_with_margin(px(8.))
+                .child(panel),
+        )
+        .with_priority(1)
+    });
+
     div()
         .absolute()
         .inset_0()
-        .when(sheet.is_none() && menu.is_none(), |el| el.invisible())
+        .when(
+            sheet.is_none() && menu.is_none() && popover.is_none(),
+            |el| el.invisible(),
+        )
         .children(sheet)
+        .children(popover)
         .children(menu)
 }

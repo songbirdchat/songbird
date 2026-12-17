@@ -5,6 +5,10 @@
 //! exactly (`grant`), or removes it (`revoke`); `show` prints what the registry holds. Grants and
 //! revocations need `--confirm <namespace>/<database>` and are audit-logged with the account,
 //! the level and the last day: an operator's change to one account must be attributable.
+//!
+//! `testing on | off | show` is the deployment's testing floor: while on, every account
+//! holds at least Plus through a last day, for testers who can't buy yet. Turning it on or off
+//! needs the same `--confirm` and is audit-logged; it takes effect at the services' next poll.
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::Subcommand;
@@ -53,6 +57,115 @@ pub(crate) enum PlansCmd {
         #[arg(long)]
         account: String,
     },
+    /// The testing floor: every account on a paid level while testers can't buy.
+    #[command(subcommand)]
+    Testing(TestingCmd),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum TestingCmd {
+    /// Lift every account to a level through a last day (UTC). Audit-logged.
+    On {
+        #[command(flatten)]
+        store: store::StoreArgs,
+        #[command(flatten)]
+        guard: audit::Guard,
+        /// The level (`plus`).
+        #[arg(long, default_value = "plus")]
+        level: String,
+        /// For this many days from today, today included.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_DAYS)))]
+        days: u32,
+    },
+    /// Put every account back on its own plan at once: those on Free keep what they have but
+    /// can't add past Free's limits. Audit-logged.
+    Off {
+        #[command(flatten)]
+        store: store::StoreArgs,
+        #[command(flatten)]
+        guard: audit::Guard,
+    },
+    /// Print whether the floor is on, its level and last day.
+    Show {
+        #[command(flatten)]
+        store: store::StoreArgs,
+    },
+}
+
+async fn testing(cmd: TestingCmd) -> Result<()> {
+    match cmd {
+        TestingCmd::On {
+            store,
+            guard,
+            level,
+            days,
+        } => {
+            let level = Level::parse(&level)
+                .filter(|l| *l != Level::Free)
+                .ok_or_else(|| anyhow!("--level must be a paid level (plus)"))?;
+            let last = last_day(songbird_entitlements::today(), days);
+            let entry = guard.begin(
+                "plans testing on",
+                &crate::target(&store),
+                &format!("every account {} through day {last}", level.name()),
+            )?;
+            let r = async {
+                store
+                    .registry()
+                    .await?
+                    .set_entitlement_floor(level.as_u8(), last)
+                    .await
+                    .map_err(anyhow::Error::from)
+            }
+            .await;
+            entry.end(&r, "")?;
+            r?;
+            println!(
+                "testing: every account is {} through day {last} (UTC)",
+                level.name()
+            );
+        }
+        TestingCmd::Off { store, guard } => {
+            let entry = guard.begin(
+                "plans testing off",
+                &crate::target(&store),
+                "every account back on its own plan",
+            )?;
+            let r = async {
+                store
+                    .registry()
+                    .await?
+                    .clear_entitlement_floor()
+                    .await
+                    .map_err(anyhow::Error::from)
+            }
+            .await;
+            entry.end(&r, "")?;
+            r?;
+            println!("testing off: every account is on its own plan");
+        }
+        TestingCmd::Show { store } => {
+            let row = store
+                .registry()
+                .await?
+                .entitlement_floor()
+                .await
+                .context("reading the registry")?;
+            let today = songbird_entitlements::today();
+            match row {
+                None => println!("testing off"),
+                Some(r) => {
+                    let name = Level::from_u8(r.level).map_or("unknown", Level::name);
+                    let state = if r.last_day >= today { "on" } else { "lapsed" };
+                    println!(
+                        "testing {state}: every account {name} through day {} (UTC)",
+                        r.last_day
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn account(s: &str) -> Result<AccountId> {
@@ -133,6 +246,7 @@ pub(crate) fn run(cmd: PlansCmd) -> Result<()> {
                 r?;
                 println!("free");
             }
+            PlansCmd::Testing(cmd) => testing(cmd).await?,
             PlansCmd::Show { store, account: a } => {
                 let id = account(&a)?;
                 let row = store

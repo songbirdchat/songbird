@@ -1,0 +1,16 @@
+[package]
+name = "songbird-emoji"
+description = "Bundled emoji data, search, and animation support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+include = ["src/**", "data/**", "Cargo.toml"]
+
+[dependencies]
+emojis.workspace = true
+flate2.workspace = true
+
+[lints]
+workspace = true

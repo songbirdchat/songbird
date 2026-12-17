@@ -126,7 +126,13 @@ impl AppModel {
             this.profile = v;
         });
         follow(cx, core.plan().changes(), |this, v, _| this.plan = v);
-        follow(cx, core.call().changes(), |this, v, _| this.call = v);
+        follow(cx, core.call().changes(), |this, v, cx| {
+            // A sticker's sound never plays during a call.
+            if v.is_some() && this.call.is_none() {
+                crate::rich::stop_sticker_sound(cx);
+            }
+            this.call = v;
+        });
         follow(cx, core.live_elsewhere().changes(), |this, v, _| {
             this.elsewhere = v
         });

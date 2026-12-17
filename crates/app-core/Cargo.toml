@@ -34,6 +34,9 @@ songbird-types.workspace = true
 # Key transparency on the device: akd's lookup verifier and its protobuf proofs.
 akd.workspace = true
 protobuf.workspace = true
+# Stickers made on the device.
+image.workspace = true
+image-webp.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

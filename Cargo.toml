@@ -32,6 +32,7 @@ members = [
     "crates/aws-lc-ext",
     "crates/design-tokens",
     "crates/session",
+    "crates/emoji",
     "services/delivery",
     "services/api",
     "services/push",
@@ -66,9 +67,18 @@ license = "LicenseRef-Proprietary"
 repository = "https://github.com/songbirdchat/songbird"
 
 [workspace.dependencies]
+# Stickers made on the device: decoding with limits, resizing and lossless WebP, in pure
+# Rust (no libwebp or libpng in the core). The desktop app already used this version. `gif` reads
+# GIFs people turn into animated stickers: the image-rs `gif` and `weezl` crates, pure
+# Rust like the rest.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# Animated stickers: `image` encodes one lossless frame; its own WebP crate also encodes
+# lossy VP8 frames, muxed into an animation here. Already in the tree through `image`.
+image-webp = "=0.2.5"
 songbird-types = { path = "crates/types" }
 songbird-design-tokens = { path = "crates/design-tokens" }
 songbird-session = { path = "crates/session" }
+songbird-emoji = { path = "crates/emoji" }
 songbird-telemetry = { path = "crates/telemetry" }
 songbird-service = { path = "crates/service" }
 songbird-proto = { path = "crates/proto" }
@@ -175,6 +185,9 @@ rusqlite = { version = "=0.37.0", default-features = false, features = ["bundled
 
 # Map tiles import: MBTiles store tiles gzipped; the operator tool inflates them so
 # clients need no inflater. Pure Rust (miniz_oxide). MIT OR Apache-2.0. Tools only.
+# Emoji in text, whole: which emoji a message of only emoji holds (MPL-2.0, the desktop's
+# since).
+emojis = "0.9.1"
 flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
 
 # Test-only
@@ -227,6 +240,11 @@ opt-level = 3
 [profile.dev.package.chacha20]
 opt-level = 3
 [profile.dev.package.poly1305]
+opt-level = 3
+# Stickers: resizing and WebP encoding of 512-pixel frames, dozens per animation.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.image-webp]
 opt-level = 3
 
 # Release with debug info for perf/flamegraphs (cargo xtask bench --profile profiling).

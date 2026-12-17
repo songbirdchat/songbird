@@ -222,12 +222,14 @@ mod tests {
             stored_ms: sent_ms,
             status: songbird_session::Status::Delivered,
             body: MessageBody::Text {
+                pack: None,
                 text: format!("m{id}"),
                 link: None,
                 pictures: Vec::new(),
             },
             reply_to: None,
             reactions: Vec::new(),
+            reacted: Vec::new(),
             starred: true,
             pinned: false,
             forwarded: false,
@@ -265,12 +267,14 @@ mod tests {
     fn a_star_reads_as_one_line() {
         let mut m = star(1, 1, 1);
         m.body = MessageBody::Text {
+            pack: None,
             text: "two\nlines  here".to_owned(),
             link: None,
             pictures: Vec::new(),
         };
         assert_eq!(line(&m), "two lines here");
         m.body = MessageBody::Text {
+            pack: None,
             text: "  ".to_owned(),
             link: None,
             pictures: Vec::new(),

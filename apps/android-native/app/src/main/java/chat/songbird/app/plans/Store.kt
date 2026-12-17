@@ -140,6 +140,12 @@ object PlayStore {
     /** Reads the products and this Google account's subscription. */
     suspend fun load() {
         start()
+        // While Plus is free for testers nothing is sold: no products are asked for.
+        // A purchase already made is still read, so restore and manage keep working.
+        if (Testing.on) {
+            refreshCurrent()
+            return
+        }
         if (loading == Loading.Loaded && products.isNotEmpty()) {
             refreshCurrent()
             return
