@@ -1013,12 +1013,12 @@ mod mac {
         /// and where it was filmed.
         const VIDEO: &[u8] = include_bytes!("fixtures/live-20s.mp4");
 
-        fn scratch(name: &str) -> std::path::PathBuf {
-            let dir = std::env::temp_dir().join(format!("songbird-live-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let path = dir.join(name);
+        /// The fixture copied into a private directory of its own, removed when dropped.
+        fn scratch(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
             std::fs::write(&path, VIDEO).unwrap();
-            path
+            (dir, path)
         }
 
         fn facts(file: &Path) -> (f64, usize, usize) {
@@ -1038,7 +1038,7 @@ mod mac {
 
         #[test]
         fn a_videos_first_frame_is_upright() {
-            let file = scratch("first.mp4");
+            let (_dir, file) = scratch("first.mp4");
             let (w, h, pixels) = first_frame(&file).unwrap();
             assert_eq!((w, h), (180, 320));
             assert_eq!(pixels.len(), 180 * 320 * 4);
@@ -1047,7 +1047,7 @@ mod mac {
 
         #[test]
         fn a_long_video_is_trimmed_to_its_picture_alone() {
-            let from = scratch("long.mp4");
+            let (_dir, from) = scratch("long.mp4");
             let (seconds, video, audio) = facts(&from);
             assert!(seconds > 19.);
             assert_eq!((video, audio), (1, 1));
@@ -1068,7 +1068,7 @@ mod mac {
 
         #[test]
         fn a_video_too_large_even_made_smaller_is_refused() {
-            let from = scratch("large.mp4");
+            let (_dir, from) = scratch("large.mp4");
             let to = from.with_file_name("large-out.mp4");
             let said = trim(&from, &to, 15, 1_000).unwrap_err();
             assert!(said.contains("too large"), "{said}");
@@ -1077,11 +1077,10 @@ mod mac {
 
         #[test]
         fn what_isnt_a_video_is_said() {
-            let dir = std::env::temp_dir().join(format!("songbird-live-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let from = dir.join("not.mp4");
+            let dir = tempfile::tempdir().unwrap();
+            let from = dir.path().join("not.mp4");
             std::fs::write(&from, b"\0\0\0\x18ftypmp42 and nothing else").unwrap();
-            assert!(trim(&from, &dir.join("not-out.mp4"), 15, 12 << 20).is_err());
+            assert!(trim(&from, &dir.path().join("not-out.mp4"), 15, 12 << 20).is_err());
             assert!(first_frame(&from).is_none());
         }
     }
