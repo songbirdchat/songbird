@@ -182,7 +182,7 @@ impl std::fmt::Debug for HistoryArchive {
     }
 }
 
-/// A scene set for both that a notification pass kept for the app (D-0341): the chat, who set
+/// A scene set for both that a notification pass kept for the app (D-0342): the chat, who set
 /// it, and the scene (`None`: taken away).
 pub type DeferredScene = ([u8; 16], [u8; 16], Option<SharedScene>);
 
@@ -3365,7 +3365,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Keeps a scene set for both in `chat` (by `by`; `None`: the scene was taken away) for the
-    /// app to apply when it next runs: a notification pass (D-0341) installs no pack, which
+    /// app to apply when it next runs: a notification pass (D-0342) installs no pack, which
     /// could be a video past its memory. The newest per chat is kept, at most
     /// [`deferred::MAX`] chats.
     ///
@@ -4103,7 +4103,7 @@ fn is_event(row: &MessageRow) -> bool {
     )
 }
 
-/// Scenes set for both that a notification pass took, for the app to apply (D-0341): each a
+/// Scenes set for both that a notification pass took, for the app to apply (D-0342): each a
 /// chat, who set it and the encoded `SceneChange`, newest last.
 mod deferred {
     /// Where they're kept.

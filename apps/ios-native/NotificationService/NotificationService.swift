@@ -1,4 +1,4 @@
-// Songbird's notification service (NT-3; D-0099, D-0238, D-0341, GAP-4).
+// Songbird's notification service (NT-3; D-0099, D-0238, D-0342, GAP-4).
 //
 // Every push is the same constant wake-up (D-0036): it says nothing, not even who it is for.
 // For each one iOS runs this extension, which opens the store it shares with the app (in the
@@ -86,7 +86,7 @@ final class NotificationService: UNNotificationServiceExtension {
     }
 
     /// The store's folder, as the app keeps it (AppModel.dataDir); nil before the app moved it
-    /// there (D-0341), when the extension shows what it did before.
+    /// there (D-0342), when the extension shows what it did before.
     private static func dataDir() -> String? {
         guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.id) else { return nil }
         let dir = group.appendingPathComponent("Songbird", isDirectory: true)

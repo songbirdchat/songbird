@@ -77,7 +77,7 @@ struct Inner {
     /// Where frames are counted (network usage), when they are.
     traffic: Option<Arc<crate::usage::Traffic>>,
     /// Frames handed to the inbox, and connections made: a headless pass waits for this to
-    /// stay still before it closes (D-0341).
+    /// stay still before it closes (D-0342).
     activity: AtomicU64,
 }
 

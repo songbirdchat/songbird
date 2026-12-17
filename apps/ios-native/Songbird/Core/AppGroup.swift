@@ -6,7 +6,7 @@ enum AppGroup {
     static var defaults: UserDefaults? { UserDefaults(suiteName: id) }
 }
 
-/// The app and the notification extension take turns on the store (D-0341): the core's lock
+/// The app and the notification extension take turns on the store (D-0342): the core's lock
 /// keeps them apart; this lets the app, coming back, ask an extension in the middle of its pass
 /// to finish now rather than in a few seconds.
 enum StoreTurns {

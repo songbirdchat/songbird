@@ -200,7 +200,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
-## D-0341 — The iPhone's notification extension opens the message itself (GAP-4)
+## D-0342 — The iPhone's notification extension opens the message itself (GAP-4)
 
 - Date: 2026-12-17
 - Status: built by the agent (the owner's bar: Proton-level care); the owner's phones still to
@@ -1340,7 +1340,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   tries again, so an account is never stranded.
 - Consequences: verified on the iPhone 18 Pro Max: the account and chats moved, and the app no
   longer crashes when it goes to the background. An extension that ever needs the store must go
-  through the app, not the file. (Superseded by D-0341: the store is in the group again, and the
+  through the app, not the file. (Superseded by D-0342: the store is in the group again, and the
   app stops its core before it can be suspended.)
 
 ## D-0313 — The test server runs the whole stack

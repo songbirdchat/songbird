@@ -1,4 +1,4 @@
-//! The notification extension's pass (D-0341, GAP-4): a put-away iPhone's app has stopped its
+//! The notification extension's pass (D-0342, GAP-4): a put-away iPhone's app has stopped its
 //! core, a message comes, and the extension's headless core opens the store the app left,
 //! takes the message, sends the Delivered receipt and says the notice, then stops, letting the
 //! store go. Here through `NotificationPass`, as the extension calls it, on a store the app's
@@ -118,7 +118,7 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
     assert_eq!(busy.notices, []);
     assert!(busy.released);
 
-    // Ben puts the phone away: the app stops its core, closing the store (D-0341).
+    // Ben puts the phone away: the app stops its core, closing the store (D-0342).
     ben.stop().await;
     let sent = ana
         .core

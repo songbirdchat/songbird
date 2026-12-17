@@ -1,4 +1,4 @@
-//! One core at a time on a data directory, across processes (D-0341).
+//! One core at a time on a data directory, across processes (D-0342).
 //!
 //! On iOS the app and its notification extension share the store in the app group's container.
 //! Each runs its own core, with its own view of the ratchets, the sequence numbers and the

@@ -1,7 +1,7 @@
-# GAP-4 — the iPhone's notification extension opens the message itself (D-0341)
+# GAP-4 — the iPhone's notification extension opens the message itself (D-0342)
 
 Branch `ios-notify-decrypt`, on top of `native-owner-fixes` (PR #99, D-0340's queued receipts).
-Nothing pushed; the owner decides.
+Its PR targets `native-owner-fixes` and moves to main once PR #99 merges.
 
 ## What changed
 

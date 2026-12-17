@@ -56,7 +56,7 @@ pub enum Failure {
     /// The account's messages couldn't be opened (no detail: it could carry content).
     #[error("the messages on this device couldn't be opened")]
     Store,
-    /// The store's lock across processes (D-0341): another process has it, for longer than a
+    /// The store's lock across processes (D-0342): another process has it, for longer than a
     /// headless core waits, or it couldn't be taken.
     #[error("{0}")]
     Lock(#[from] crate::storelock::LockError),
@@ -121,7 +121,7 @@ pub struct Config {
     pub endpoint: Endpoint,
     /// Joins call rooms; `None` in a process without a screen.
     pub media: Option<Arc<dyn CallMedia>>,
-    /// A core for one short pass with no screen (iOS's notification extension, D-0341): it
+    /// A core for one short pass with no screen (iOS's notification extension, D-0342): it
     /// takes what waits, sends its receipts and says the notices, and does nothing else. No
     /// presence, no records sync, no publishing, no scheduled jobs, no downloads, no profile
     /// fetches; it waits only briefly for the store's lock.
@@ -212,7 +212,7 @@ pub(crate) struct Shared {
     /// A one-pass core with no screen ([`Config::headless`]).
     pub(crate) headless: bool,
     /// The store's lock across processes, from before the vault is read until the core stops;
-    /// the actor's thread holds it too, until the store is closed (D-0341).
+    /// the actor's thread holds it too, until the store is closed (D-0342).
     store_lock: Mutex<Option<Arc<crate::storelock::StoreLock>>>,
     /// What a headless core's pass shows, kept from its start (`pass.rs`).
     pub(crate) collected: Option<Arc<crate::pass::Collected>>,
@@ -254,7 +254,7 @@ pub(crate) struct Shared {
 /// `Application` and the services on Android, at `main` on desktop) and keeps it for the life
 /// of the process; a window is never needed.
 pub struct Core {
-    /// Taken by [`Core::stop`] (any handle may stop the core, D-0341).
+    /// Taken by [`Core::stop`] (any handle may stop the core, D-0342).
     runtime: Mutex<Option<Runtime>>,
     shared: Arc<Shared>,
     platform: Arc<dyn Platform>,
@@ -278,7 +278,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(3);
 /// What [`Core::stop`] lets the connection's clean close take.
 const STOP_CLOSE: Duration = Duration::from_secs(1);
 /// How long a headless core waits for the store's lock: the app lets go as it's put away, and
-/// a pass that finds the app running yields to it (D-0341).
+/// a pass that finds the app running yields to it (D-0342).
 const HEADLESS_PATIENCE: Duration = Duration::from_secs(3);
 /// Events a slow reader may fall behind by before it is told it lagged.
 const EVENTS: usize = 256;
@@ -650,7 +650,7 @@ impl Core {
 
     /// Stops the core: the call ends, the connection closes, the runtime's work gets
     /// [`STOP_GRACE`] to finish, the messenger ends after the job it is running, closing the
-    /// store, and the store's lock is released (D-0341); readers see [`Lifecycle::Stopped`].
+    /// store, and the store's lock is released (D-0342); readers see [`Lifecycle::Stopped`].
     /// Blocks until then (at most a few seconds): call it from a thread that may wait, never
     /// from the core's own. Other handles to the core find it stopped.
     ///
@@ -787,12 +787,12 @@ impl Drop for Core {
 
 /// Asks the platform for the vault key, opens the vault and, with an account, its session.
 async fn open(shared: &Arc<Shared>, platform: Arc<dyn Platform>) -> Result<(), Failure> {
-    // A headless pass never makes anything (D-0341): with no vault here yet, there is no
+    // A headless pass never makes anything (D-0342): with no vault here yet, there is no
     // account to take messages for, and the app makes the folder, the lock's file and the vault.
     if shared.headless && !shared.data_dir.join(crate::vault::FILE).is_file() {
         return Ok(());
     }
-    // The store's lock first, before the vault is read (D-0341): the app waits for an
+    // The store's lock first, before the vault is read (D-0342): the app waits for an
     // extension's pass to end; a headless core yields to the app.
     let patience = shared.headless.then_some(HEADLESS_PATIENCE);
     let lock = crate::storelock::StoreLock::take(&shared.data_dir, patience).await?;
@@ -896,7 +896,7 @@ pub(crate) async fn open_session(
     // A send that leaves a message waiting says so here; the outbox is then tried again while
     // connected (D-0322).
     let (waiting, told) = tokio::sync::mpsc::unbounded_channel::<u32>();
-    // The actor's thread holds the store's lock until the store is closed (D-0341).
+    // The actor's thread holds the store's lock until the store is closed (D-0342).
     let lock = shared
         .store_lock
         .lock()
@@ -1018,7 +1018,7 @@ pub(crate) async fn open_session(
         records: Arc::clone(&records),
     });
     // Publishing goes first in the actor's queue, before anything the connection starts.
-    // A headless pass publishes nothing: the app does, at its next start (D-0341).
+    // A headless pass publishes nothing: the app does, at its next start (D-0342).
     if vault.get(item::PUBLISHED).is_none() && !shared.headless {
         let identity_seed = vault.get_array::<32>(item::IDENTITY_SEED);
         let recovered = vault.get(item::RECOVERED).is_some();
@@ -1274,7 +1274,7 @@ pub(crate) async fn keep_recovered(
 #[derive(Clone)]
 struct CoreInbox {
     actor: Actor,
-    /// A headless pass (D-0341): nothing goes out on connecting; the app sends it.
+    /// A headless pass (D-0342): nothing goes out on connecting; the app sends it.
     headless: bool,
     calls: Calls,
     events: broadcast::Sender<CoreEvent>,
@@ -1371,7 +1371,7 @@ impl Inbox for CoreInbox {
         // reused (D-0332).
         crate::http::end_bursts(&self.bursts);
         if self.headless {
-            // A notification pass (D-0341): only the delivered receipts an earlier run left
+            // A notification pass (D-0342): only the delivered receipts an earlier run left
             // waiting go out. No keys refilled, no outbox, no uploads, no sync: the app does
             // those when it next runs.
             return Box::pin(async move {

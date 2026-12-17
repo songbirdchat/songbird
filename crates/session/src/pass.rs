@@ -1,4 +1,4 @@
-//! The notification extension's pass (D-0341, GAP-4).
+//! The notification extension's pass (D-0342, GAP-4).
 //!
 //! A push says nothing (D-0036): it only wakes the phone. On iOS the notification extension
 //! then starts a headless core ([`crate::Config::headless`]) on the store it shares with the app,
@@ -139,7 +139,7 @@ fn newest_per_chat(all: Vec<Notice>) -> Vec<Notice> {
 }
 
 impl Core {
-    /// Runs the notification extension's pass on a headless core (D-0341): waits for the store,
+    /// Runs the notification extension's pass on a headless core (D-0342): waits for the store,
     /// takes what waits on the server until it has been quiet for a moment, closes the
     /// connection cleanly, and answers the notices with their photos. Ends early, keeping what
     /// was taken, when `cut` turns `true` (the app wants the store, or time is running out) or

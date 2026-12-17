@@ -101,7 +101,7 @@ final class AppModel {
 
     /// Starts the core once; later calls do nothing. After the app handed the store to the
     /// notification extension (`park`), starts it again: the screens stay meanwhile, and the
-    /// extension is asked to finish its pass at once (D-0341).
+    /// extension is asked to finish its pass at once (D-0342).
     func start() {
         guard core == nil, startFailure == nil, resuming == nil else { return }
         guard parked else {
@@ -239,7 +239,7 @@ final class AppModel {
                 let ended = m.call != nil && u.call == nil
                 m.call = u.call
                 // A call answered or rung in the background kept the core running: once it ends,
-                // the app hands the store over again so the next message pushes (D-0340, D-0341).
+                // the app hands the store over again so the next message pushes (D-0340, D-0342).
                 if ended { m.wentAwayIfAway() }
                 CallCenter.shared.observe(u.call)
                 CallVideo.shared.observe(u.call)
@@ -406,13 +406,13 @@ final class AppModel {
 
     @ObservationIgnored private var away: UIBackgroundTaskIdentifier = .invalid
     /// The core was stopped as the app was put away; the store is the notification
-    /// extension's to take until the app comes back (D-0341).
+    /// extension's to take until the app comes back (D-0342).
     @ObservationIgnored private(set) var parked = false
 
     /// Put away: a moment later the core stops, closing the delivery connection (its last ACK
     /// sent) and the store. The server then wakes this iPhone with a push for what comes next,
     /// and the notification extension opens the store to show who wrote and what (D-0327,
-    /// D-0341). iOS freezes the app, and kills one frozen holding a lock on a file in the app
+    /// D-0342). iOS freezes the app, and kills one frozen holding a lock on a file in the app
     /// group's container (the store's), so it never keeps the core while suspended. The moment
     /// lets what's in flight go out. A call or a live location keeps the app running, and its
     /// core with it; when either ends away, this runs again.
@@ -595,7 +595,7 @@ final class AppModel {
     // MARK: - Configuration
 
     /// The store's folder: `Songbird/` in the app group's container, which the notification
-    /// extension shares (D-0341), never backed up to iCloud (D-0314). The app and the extension
+    /// extension shares (D-0342), never backed up to iCloud (D-0314). The app and the extension
     /// take turns on it under the core's lock; the app stops its core before iOS suspends it
     /// (`park`), since iOS kills an app frozen holding a lock on a file there (0xdead10cc).
     static func dataDir() throws -> URL {

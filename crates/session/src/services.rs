@@ -84,7 +84,7 @@ pub(crate) async fn start(
     }
     views.touch();
     if shared.headless {
-        // A headless pass (D-0341): its notices and calls only. No views kept current, no
+        // A headless pass (D-0342): its notices and calls only. No views kept current, no
         // records sync and no presence (the phone isn't "online" for a pass).
         watch_calls(shared, actor, records, &views);
         return;
@@ -172,7 +172,7 @@ pub(crate) async fn start(
 }
 
 /// The scene packs this account's records name, on a device that lacks them (D-0340), and
-/// the scenes set for both that a notification pass kept for the app (D-0341).
+/// the scenes set for both that a notification pass kept for the app (D-0342).
 fn adopt_scenes(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, views: &Arc<Views>) {
     let weak_actor = actor.downgrade();
     let weak_records = Arc::downgrade(records);
@@ -249,9 +249,9 @@ fn watch_calls(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, view
 /// What the inbox does besides storing and passing events on.
 #[derive(Clone)]
 pub(crate) struct Hooks {
-    /// A headless pass (D-0341): no downloads and no profile fetches; the app does those.
+    /// A headless pass (D-0342): no downloads and no profile fetches; the app does those.
     pub(crate) headless: bool,
-    /// A headless pass's notices, kept as they are decided (D-0341).
+    /// A headless pass's notices, kept as they are decided (D-0342).
     pub(crate) collected: Option<Arc<crate::pass::Collected>>,
     /// Where the history from the main phone waits while it is read (D-0326).
     pub(crate) history_dir: std::path::PathBuf,
@@ -406,7 +406,7 @@ impl Hooks {
                 );
                 if self.headless {
                     // A notification pass installs no pack (a live scene's video could pass its
-                    // memory): the app applies it when it next runs (D-0341).
+                    // memory): the app applies it when it next runs (D-0342).
                     tokio::spawn(async move {
                         let kept = actor
                             .with(move |m| m.defer_scene(&chat, &by, scene.as_ref()))
@@ -443,7 +443,7 @@ impl Hooks {
                 self.events.clone(),
                 r.clone(),
             );
-            // A pass waits for every notice being decided before it ends (D-0341).
+            // A pass waits for every notice being decided before it ends (D-0342).
             let deciding = self
                 .collected
                 .as_ref()

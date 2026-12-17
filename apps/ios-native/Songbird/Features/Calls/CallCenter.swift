@@ -548,7 +548,7 @@ extension CallCenter: PKPushRegistryDelegate {
     private func ring(_ completion: @escaping () -> Void) {
         let model = AppModel.shared
         // The core runs until the call comes (starting again if the app had handed the store
-        // to the notification extension, D-0341), and then as long as the call is on.
+        // to the notification extension, D-0342), and then as long as the call is on.
         model.hold()
         try? model.core?.reconnect()
         // Already ringing here: that is the call the push is for.
@@ -579,7 +579,7 @@ extension CallCenter: PKPushRegistryDelegate {
         Task {
             try? await Task.sleep(for: Self.offerWait)
             // The call came (it keeps the core), or never did: either way the hold ends, and
-            // away with no call the store goes back to the extension (D-0340, D-0341).
+            // away with no call the store goes back to the extension (D-0340, D-0342).
             defer { AppModel.shared.letGo() }
             guard let p = pending, p.uuid == uuid else { return }
             pending = nil

@@ -1,7 +1,7 @@
 # Songbird for iPhone and iPad (D-0190): SwiftUI over the Rust core. xcodegen writes the Xcode
 # project from this file (the project itself is never committed):
 #   scripts/build-core.sh ios && (cd apps/ios-native && xcodegen) && open apps/ios-native/Songbird.xcodeproj
-# The NotificationService extension lives here (it runs the core, D-0341); NotifyRules compiles
+# The NotificationService extension lives here (it runs the core, D-0342); NotifyRules compiles
 # from apps/ios as it is (the NSH app's build uses the same files); ScreenShare's copy lives here.
 name: Songbird
 options:
@@ -19,9 +19,9 @@ settings:
     # for these two; scripts/build-core.sh).
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     # The Keychain group the app and the notification extension share the vault key in
-    # (KeychainVault, D-0341): the app's own id, which a key the app made before is in already.
+    # (KeychainVault, D-0342): the app's own id, which a key the app made before is in already.
     SONGBIRD_KEYCHAIN_GROUP: $(AppIdentifierPrefix)chat.songbird.app
-    # The core, for the app and the notification extension (D-0341): the C module and the static
+    # The core, for the app and the notification extension (D-0342): the C module and the static
     # library for the SDK being built (each target links it in its own OTHER_LDFLAGS; the
     # screen-share extension doesn't). Call media (libwebrtc, D-0194) brings Objective-C categories (-ObjC) and the system frameworks
     # webrtc-sys names for iOS, which a static library can't carry itself.
@@ -161,7 +161,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Songbird
-  # The notification service (NT-3, D-0099, D-0341): every push is the same constant wake-up
+  # The notification service (NT-3, D-0099, D-0342): every push is the same constant wake-up
   # (D-0036). The extension opens the store it shares with the app with a headless core, takes
   # what waits, sends the receipts and shows what the core's notice rules decided; the app's
   # mirrored preferences (NotifyRules) only for a push it can't open. Swift 5 mode, as the core's

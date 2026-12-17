@@ -47,7 +47,7 @@ impl WeakActor {
 #[derive(Debug)]
 pub struct ActorThread {
     thread: Option<JoinHandle<()>>,
-    /// Ends the thread after the job running now, whatever handles remain (D-0341).
+    /// Ends the thread after the job running now, whatever handles remain (D-0342).
     close: Option<oneshot::Sender<()>>,
     /// Said by the thread once the messenger, its store and what it holds are dropped.
     ended: std::sync::mpsc::Receiver<()>,
@@ -116,7 +116,7 @@ impl Actor {
     }
 
     /// [`Self::spawn`], the thread holding `keep` until the messenger is dropped: the store's
-    /// lock across processes (D-0341), released only once the store is closed.
+    /// lock across processes (D-0342), released only once the store is closed.
     ///
     /// # Errors
     /// `SpawnError`: no thread, or `open` failed (its error).

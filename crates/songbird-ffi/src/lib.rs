@@ -1489,7 +1489,7 @@ impl SongbirdCore {
             .take();
         if let Some(core) = core {
             // Stopped whatever other handles remain (commands still running find it stopped):
-            // the store is closed and its lock let go before this returns (D-0341), so the app
+            // the store is closed and its lock let go before this returns (D-0342), so the app
             // can be suspended, or the notification extension take its turn.
             core.stop();
             // The streams' feeders ended with the runtime; the last state is said here.

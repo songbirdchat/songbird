@@ -1,4 +1,4 @@
-//! The notification extension's pass for iOS (D-0341, GAP-4): [`NotificationPass`] starts a
+//! The notification extension's pass for iOS (D-0342, GAP-4): [`NotificationPass`] starts a
 //! headless core on the store the extension shares with the app, takes what waits, and stops
 //! the core again (closing the store and letting its lock go) before it answers. The extension
 //! never holds a core: one call, and the store is closed when it returns.

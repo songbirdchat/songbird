@@ -8,7 +8,7 @@ import Security
 ///
 /// It lives in the access group named after the app (`<team>.chat.songbird.app`), which an
 /// item the app made before it had other groups is in already; the notification extension
-/// lists the same group, so it reads the key to open the store too (D-0341). Only the app makes
+/// lists the same group, so it reads the key to open the store too (D-0342). Only the app makes
 /// a key (`creates`): an extension finding none leaves the store alone.
 final class KeychainVault: PlatformHost {
     private let creates: Bool
