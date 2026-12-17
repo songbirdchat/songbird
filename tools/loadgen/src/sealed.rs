@@ -172,9 +172,11 @@ async fn seed(a: &SeedArgs) -> anyhow::Result<()> {
         });
     }
     let mut out = String::new();
+    let mut seeded = 0_u64;
     while let Some(r) = tasks.join_next().await {
         let line = r??;
         let _ = write!(out, "{line}");
+        seeded += 1;
     }
     let path = a.out.join("sealed-seeds.txt");
     std::fs::write(&path, out).context("write seeds")?;
@@ -184,8 +186,7 @@ async fn seed(a: &SeedArgs) -> anyhow::Result<()> {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     }
     println!(
-        "seeded {} accounts in {:.1} s -> {}",
-        a.accounts,
+        "seeded {seeded} in {:.1} s -> {}",
         t.elapsed().as_secs_f64(),
         path.display()
     );
