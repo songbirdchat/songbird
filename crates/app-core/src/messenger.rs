@@ -182,6 +182,10 @@ impl std::fmt::Debug for HistoryArchive {
     }
 }
 
+/// A scene set for both that a notification pass kept for the app (D-0341): the chat, who set
+/// it, and the scene (`None`: taken away).
+pub type DeferredScene = ([u8; 16], [u8; 16], Option<SharedScene>);
+
 /// A 1:1 chat's scene, set for both people (D-0340): picture `object` of a Scene pack, framed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SharedScene {
@@ -3360,6 +3364,55 @@ impl<N: Net> Messenger<N> {
         self.store.pins(chat, now_ms())
     }
 
+    /// Keeps a scene set for both in `chat` (by `by`; `None`: the scene was taken away) for the
+    /// app to apply when it next runs: a notification pass (D-0341) installs no pack, which
+    /// could be a video past its memory. The newest per chat is kept, at most
+    /// [`deferred::MAX`] chats.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn defer_scene(
+        &self,
+        chat: &[u8; 16],
+        by: &[u8; 16],
+        scene: Option<&SharedScene>,
+    ) -> Result<()> {
+        let mut kept = deferred::decode(
+            self.store
+                .secret(deferred::KEY)?
+                .as_ref()
+                .map(|v| v.as_slice()),
+        );
+        kept.retain(|(c, _, _)| c != chat);
+        kept.push((*chat, *by, SharedScene::change(scene).encode_to_vec()));
+        if kept.len() > deferred::MAX {
+            let over = kept.len() - deferred::MAX;
+            kept.drain(..over);
+        }
+        self.store
+            .put_secret(deferred::KEY, &deferred::encode(&kept))
+    }
+
+    /// Takes the scenes [`Self::defer_scene`] kept, oldest first, clearing them: a chat, who
+    /// set it, and the scene (`None`: taken away).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn take_deferred_scenes(&self) -> Result<Vec<DeferredScene>> {
+        let Some(bytes) = self.store.secret(deferred::KEY)? else {
+            return Ok(Vec::new());
+        };
+        let kept = deferred::decode(Some(bytes.as_slice()));
+        self.store.put_secret(deferred::KEY, &[])?;
+        Ok(kept
+            .into_iter()
+            .filter_map(|(chat, by, change)| {
+                let change = schema::SceneChange::decode(change.as_slice()).ok()?;
+                Some((chat, by, SharedScene::of(&change)))
+            })
+            .collect())
+    }
+
     /// Keeps a delivered receipt for `id` (by `author`) to send with [`Self::flush_receipts`]:
     /// stored with the message, so one that fails to go (offline, suspended, a stale device
     /// list) goes later instead of never (D-0340).
@@ -4048,6 +4101,82 @@ fn is_event(row: &MessageRow) -> bool {
             ..
         })))
     )
+}
+
+/// Scenes set for both that a notification pass took, for the app to apply (D-0341): each a
+/// chat, who set it and the encoded `SceneChange`, newest last.
+mod deferred {
+    /// Where they're kept.
+    pub(super) const KEY: &str = "core.deferred_scenes";
+    /// The most chats kept.
+    pub(super) const MAX: usize = 64;
+    /// The largest encoded change read back (a pack id and key, a picture and its frame).
+    const MAX_CHANGE: usize = 256;
+
+    pub(super) type Kept = Vec<([u8; 16], [u8; 16], Vec<u8>)>;
+
+    pub(super) fn encode(kept: &[([u8; 16], [u8; 16], Vec<u8>)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (chat, by, change) in kept {
+            let Ok(len) = u16::try_from(change.len()) else {
+                continue;
+            };
+            out.extend_from_slice(chat);
+            out.extend_from_slice(by);
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(change);
+        }
+        out
+    }
+
+    /// What [`encode`] wrote; a damaged tail is dropped, never read past.
+    pub(super) fn decode(bytes: Option<&[u8]>) -> Kept {
+        let mut rest = bytes.unwrap_or_default();
+        let mut kept = Kept::new();
+        while kept.len() < MAX {
+            let Some((head, tail)) = rest.split_at_checked(34) else {
+                break;
+            };
+            let (chat, by_len) = head.split_at(16);
+            let (by, len) = by_len.split_at(16);
+            let Ok(len) = <[u8; 2]>::try_from(len) else {
+                break;
+            };
+            let len = usize::from(u16::from_le_bytes(len));
+            if len > MAX_CHANGE {
+                break;
+            }
+            let Some((change, after)) = tail.split_at_checked(len) else {
+                break;
+            };
+            let (Ok(chat), Ok(by)) = (chat.try_into(), by.try_into()) else {
+                break;
+            };
+            kept.push((chat, by, change.to_vec()));
+            rest = after;
+        }
+        kept
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn deferred_scenes_round_trip_and_a_damaged_tail_is_dropped() {
+            let kept: Kept = vec![
+                ([1; 16], [2; 16], vec![9, 9]),
+                ([3; 16], [4; 16], Vec::new()),
+            ];
+            let bytes = encode(&kept);
+            assert_eq!(decode(Some(&bytes)), kept);
+            assert_eq!(decode(Some(&bytes[..bytes.len() - 1])), kept[..1]);
+            assert_eq!(decode(None), Kept::new());
+            let mut huge = bytes[..34].to_vec();
+            huge[32..34].copy_from_slice(&u16::MAX.to_le_bytes());
+            assert_eq!(decode(Some(&huge)), Kept::new());
+        }
+    }
 }
 
 /// Delivered receipts waiting to go, kept in the store (D-0340): each an author and a message

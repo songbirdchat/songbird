@@ -200,6 +200,100 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0341 — The iPhone's notification extension opens the message itself (GAP-4)
+
+- Date: 2026-12-17
+- Status: built by the agent (the owner's bar: Proton-level care); the owner's phones still to
+  verify it (APNs on a device, `docs/reports/GAP-4-ios-notify.md`). Supersedes D-0314's "the store
+  lives outside the app group".
+- Decided by: agent
+- Context: a push says nothing (D-0036). Since D-0327 a put-away iPhone goes offline, so a
+  message wakes it with a push, but the extension could only say "Songbird / New message", and
+  nothing on the phone took the message: D-0340 queues the Delivered receipt, yet a frozen app
+  can't send it. Taking the message means opening the store from a second process. D-0314 moved
+  the store out of the app group because iOS kills an app suspended holding a lock on a file in a
+  shared container (`0xdead10cc`), and SQLCipher in WAL mode holds one while open. An unfinished
+  attempt of 2026-12-12 (never merged) was reviewed and taken as the starting point.
+- Options considered:
+  - The extension asks the app. Rejected: the app is frozen or not running when the push comes;
+    that's the case to cover.
+  - Both processes open the store at once (SQLCipher's plaintext header lets iOS's SQLite
+    exemption apply). Rejected: each core holds the ratchets, sequence numbers and outbox in
+    memory; SQLite would keep the file sound while the two overwrote each other's state (a
+    ratchet stepped twice, a message lost).
+  - A second, smaller store for the extension. Rejected: a message's keys are the session's own;
+    two copies of a ratchet diverge.
+  - **One core at a time on one store, in the app group, taking turns under a lock across the
+    processes; the app stops its core before it can be suspended.** Chosen.
+- Decision:
+  - **The store** (vault, SQLCipher store, WAL) lives in `Songbird/` in the app group's
+    container, excluded from backups. An install's store moves there from Application Support
+    once, as one rename, before the core opens it; if that fails the old place stays in use and
+    the next launch tries again (the extension then shows "New message" as before).
+  - **The lock** (`crates/session/src/storelock.rs`): an exclusive `flock` on `songbird.lock`
+    beside the store, taken before the vault is read and released only after the store is closed
+    (the messenger's thread holds it to its end; `Core::stop` ends that thread after the job
+    running and waits for it). The system drops it with a process that dies, so a killed
+    extension or app never strands the store. The app's core waits for it as long as it takes; a
+    headless core waits 3 s, then yields. It also keeps a second core in one process off a store
+    an earlier one hasn't closed.
+  - **One delivery connection per device**: only the core holding the lock connects, so the
+    app's and the extension's never fight over the device's session (invariant 4).
+  - **The app hands the store over when put away**: 2 s after going to the background (D-0327's
+    grace), the app stops its core (the connection closes cleanly with its last ACK, then the
+    store) and only then ends its background task, so it is never frozen holding the lock. A
+    call, a live location, a ring waiting for its call (PushKit) or a backup (scheduled or "Back
+    up now") holds the core; when the last ends away, it hands the store over. Coming back, the
+    app starts its core again once the old one has closed, and tells an extension mid-pass to
+    finish now (a Darwin notification).
+  - **The pass** (`crates/session/src/pass.rs`, songbird-ffi `NotificationPass`): a core started
+    with `Config::headless` takes the lock, connects as the device, sends the Delivered receipts
+    an earlier run left queued (D-0340), stores what waits, and lets the app's own notice rules
+    decide each notice (`notify.rs`: hidden content, the app lock, a locked chat, muted and
+    archived chats). It ends when nothing has come for 0.8 s after connecting, at its budget
+    (20 s of iOS's 30) or when cut; waits for the notices being decided; sends the receipts for
+    what came; closes the connection cleanly; fetches the photos of the senders it may name; and
+    stops, releasing the store, before the extension shows anything. A headless core makes
+    nothing where the app kept no vault, and starts no presence, records sync, publishing,
+    scheduled jobs, profile fetches, downloads, outbox or key refill. A scene set for both that
+    it takes is kept for the app to install (`defer_scene`): a live scene's video could pass the
+    extension's memory.
+  - **What shows**: each notice is a communication notification drawn as the app draws it (the
+    sender's photo; a group's photo with the sender's on its corner), only when the core named
+    the sender. With more than one, the push's own notice carries the oldest, quietly, and the
+    rest are added after it, the newest ringing. With nothing to show (a muted chat, or the app
+    took the message first) the push can't be dropped without Apple's filtering entitlement: it
+    shows quietly what its slot already showed, or the generic text. When the pass can't run (the
+    app has the store, no account, no network) the mirrored preferences decide, as before.
+  - **The vault key** stays in the Keychain item it was in, now named by its access group
+    (`<team>.chat.songbird.app`, the app's own id, which held it already); the extension lists
+    the same group and never makes a key.
+  - **A read chat takes its notices back** on iOS, read here or on another device, whenever the
+    chat list changes (a missed call stays).
+  - The extension links the core without `-ObjC`, so libwebrtc's Objective-C isn't loaded into it.
+  - Logs: the extension logs counts, times and memory only; a failure's reason stays private in
+    the system log (invariant 6).
+- Security: nothing new reaches the server or Apple. The server sees one more short connection
+  by the device, as a reconnect. On the phone, the store is readable by Songbird's own signed
+  extension, through the same two keys as before. THREAT_MODEL §3.29 has the rows.
+- Evidence: `storelock` tests (two open file descriptions; a child process holding the lock,
+  then killed); `a_headless_core_makes_nothing_where_the_app_kept_no_vault`,
+  `a_headless_core_yields_while_the_app_has_the_store_and_gets_it_once_stopped`,
+  `the_app_waits_for_a_pass_to_let_go` (`core.rs`); `pass` tests; `deferred_scenes_round_trip_…`
+  (app-core); `a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered`
+  (`crates/songbird-ffi/tests/notification_pass.rs`, on the compose stack: written and compiled,
+  not yet seen green, because the shared stack's Iggy was saturated by other runs that night and
+  the untouched `receipts` test failed the same way; run it on a quiet stack before merging). The
+  iOS app and the extension build for the simulator and the device (Debug, unsigned).
+- Consequences: a message to a put-away or locked iPhone should show who wrote, what and their
+  photo, and the sender see Delivered within seconds of the push, Songbird not opened: the
+  owner's phones verify it (the list in the report). Coming back to the app starts its core
+  again (a moment; the screens stay). Known limits: a call offer a pass happens to take shows as
+  an "Incoming call" notice, not CallKit's ring; a muted chat's push still shows a quiet notice
+  until Apple grants the filtering entitlement (an owner request); a pass killed by iOS
+  mid-way leaves what it stored, and what it didn't acknowledge comes again to the next core
+  (stored once). Android is unchanged: the push wakes the app's own core there (D-0328).
+
 ## D-0340 — Chat scenes for both or for one, live scenes, and backups that can be stopped
 
 - Date: 2026-12-16
@@ -1247,7 +1341,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   tries again, so an account is never stranded.
 - Consequences: verified on the iPhone 18 Pro Max: the account and chats moved, and the app no
   longer crashes when it goes to the background. An extension that ever needs the store must go
-  through the app, not the file.
+  through the app, not the file. (Superseded by D-0341: the store is in the group again, and the
+  app stops its core before it can be suspended.)
 
 ## D-0313 — The test server runs the whole stack
 

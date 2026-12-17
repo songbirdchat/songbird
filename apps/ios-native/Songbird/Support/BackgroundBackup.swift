@@ -41,8 +41,14 @@ enum BackgroundBackup {
             guard !finished else { return }
             finished = true
             schedule()
+            // Still away: the core stops again, handing the store back to the notification
+            // extension (D-0341).
+            AppModel.shared.letGo()
             task.setTaskCompleted(success: ok)
         }
+        // The core runs for the backup, starting again if the app had handed the store to the
+        // notification extension (D-0341).
+        AppModel.shared.hold()
         let work = Task { finish(await backUpIfDue()) }
         task.expirationHandler = {
             MainActor.assumeIsolated {
@@ -60,6 +66,9 @@ enum BackgroundBackup {
     /// run cleanly if that time runs out, rather than freezing it with the app.
     static func backUpNow() async throws {
         guard let core = AppModel.shared.core else { return }
+        // Put away mid-way, the core keeps the store until the backup ends (D-0341).
+        AppModel.shared.hold()
+        defer { AppModel.shared.letGo() }
         if granted == .invalid {
             granted = UIApplication.shared.beginBackgroundTask(withName: "Back up") {
                 MainActor.assumeIsolated {
@@ -84,8 +93,9 @@ enum BackgroundBackup {
     /// `true` when there was nothing to do or the backup went through.
     private static func backUpIfDue() async -> Bool {
         let model = AppModel.shared
-        // A background launch opens the core now; it takes a moment to be ready.
-        for _ in 0..<60 where model.state == .starting {
+        // A background launch, or a core starting again after the app handed the store over
+        // (D-0341), takes a moment to be ready.
+        for _ in 0..<60 where model.core == nil || model.state == .starting {
             try? await Task.sleep(for: .seconds(1))
         }
         guard model.state == .ready, model.onboarded, let core = model.core,

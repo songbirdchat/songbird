@@ -56,6 +56,10 @@ pub enum Failure {
     /// The account's messages couldn't be opened (no detail: it could carry content).
     #[error("the messages on this device couldn't be opened")]
     Store,
+    /// The store's lock across processes (D-0341): another process has it, for longer than a
+    /// headless core waits, or it couldn't be taken.
+    #[error("{0}")]
+    Lock(#[from] crate::storelock::LockError),
 }
 
 /// Why the core couldn't start.
@@ -108,6 +112,7 @@ pub enum CoreError {
 }
 
 /// What the app hands the core at start.
+#[derive(Clone)]
 pub struct Config {
     /// Where the core keeps the vault and the store (the app's private data directory; on iOS
     /// the app group's container, which the notification extension shares).
@@ -116,6 +121,11 @@ pub struct Config {
     pub endpoint: Endpoint,
     /// Joins call rooms; `None` in a process without a screen.
     pub media: Option<Arc<dyn CallMedia>>,
+    /// A core for one short pass with no screen (iOS's notification extension, D-0341): it
+    /// takes what waits, sends its receipts and says the notices, and does nothing else. No
+    /// presence, no records sync, no publishing, no scheduled jobs, no downloads, no profile
+    /// fetches; it waits only briefly for the store's lock.
+    pub headless: bool,
 }
 
 impl fmt::Debug for Config {
@@ -123,6 +133,7 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("endpoint", &self.endpoint.api)
             .field("media", &self.media.is_some())
+            .field("headless", &self.headless)
             .finish_non_exhaustive()
     }
 }
@@ -198,6 +209,13 @@ pub(crate) struct Session {
 pub(crate) struct Shared {
     pub(crate) handle: Handle,
     data_dir: PathBuf,
+    /// A one-pass core with no screen ([`Config::headless`]).
+    pub(crate) headless: bool,
+    /// The store's lock across processes, from before the vault is read until the core stops;
+    /// the actor's thread holds it too, until the store is closed (D-0341).
+    store_lock: Mutex<Option<Arc<crate::storelock::StoreLock>>>,
+    /// What a headless core's pass shows, kept from its start (`pass.rs`).
+    pub(crate) collected: Option<Arc<crate::pass::Collected>>,
     endpoint: Endpoint,
     media: Option<Arc<dyn CallMedia>>,
     lifecycle: Arc<Observable<Lifecycle>>,
@@ -236,7 +254,8 @@ pub(crate) struct Shared {
 /// `Application` and the services on Android, at `main` on desktop) and keeps it for the life
 /// of the process; a window is never needed.
 pub struct Core {
-    runtime: Option<Runtime>,
+    /// Taken by [`Core::stop`] (any handle may stop the core, D-0341).
+    runtime: Mutex<Option<Runtime>>,
     shared: Arc<Shared>,
     platform: Arc<dyn Platform>,
 }
@@ -253,6 +272,14 @@ impl fmt::Debug for Core {
 const WORKERS: usize = 2;
 /// How long [`Core::stop`] lets running work finish.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long [`Core::stop`] waits for the store to close, after the runtime stopped (the job
+/// running then ends at once: its network work went with the runtime).
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
+/// What [`Core::stop`] lets the connection's clean close take.
+const STOP_CLOSE: Duration = Duration::from_secs(1);
+/// How long a headless core waits for the store's lock: the app lets go as it's put away, and
+/// a pass that finds the app running yields to it (D-0341).
+const HEADLESS_PATIENCE: Duration = Duration::from_secs(3);
 /// Events a slow reader may fall behind by before it is told it lagged.
 const EVENTS: usize = 256;
 
@@ -276,6 +303,11 @@ impl Core {
         let shared = Arc::new(Shared {
             handle: runtime.handle().clone(),
             data_dir: config.data_dir,
+            headless: config.headless,
+            store_lock: Mutex::new(None),
+            collected: config
+                .headless
+                .then(|| Arc::new(crate::pass::Collected::default())),
             endpoint: config.endpoint,
             media: config.media,
             lifecycle: Arc::new(Observable::new(Lifecycle::Starting)),
@@ -315,7 +347,7 @@ impl Core {
             });
         }
         Ok(Self {
-            runtime: Some(runtime),
+            runtime: Mutex::new(Some(runtime)),
             shared,
             platform,
         })
@@ -357,16 +389,11 @@ impl Core {
         &self.platform
     }
 
-    /// A handle to the core's runtime, for work started from outside it.
-    ///
-    /// # Panics
-    /// Never: the runtime lives until the core is stopped, which consumes it.
+    /// A handle to the core's runtime, for work started from outside it (after
+    /// [`Self::stop`], work spawned on it never runs).
     #[must_use]
     pub fn handle(&self) -> Handle {
-        match &self.runtime {
-            Some(runtime) => runtime.handle().clone(),
-            None => unreachable!("the runtime lives until stop() consumes the core"),
-        }
+        self.shared.handle.clone()
     }
 
     /// Runs `work` on the core's threads.
@@ -621,13 +648,50 @@ impl Core {
 
     // ------------------------------------------------------------------ stopping
 
-    /// Stops the core: the call ends, the connection closes, the messenger finishes its queued
-    /// work and closes the store; readers see [`Lifecycle::Stopped`].
-    pub fn stop(mut self) {
-        self.shut_down();
-        if let Some(runtime) = self.runtime.take() {
+    /// Stops the core: the call ends, the connection closes, the runtime's work gets
+    /// [`STOP_GRACE`] to finish, the messenger ends after the job it is running, closing the
+    /// store, and the store's lock is released (D-0341); readers see [`Lifecycle::Stopped`].
+    /// Blocks until then (at most a few seconds): call it from a thread that may wait, never
+    /// from the core's own. Other handles to the core find it stopped.
+    ///
+    /// Answers whether the store was closed and its lock released; `false` when the messenger's
+    /// job didn't end in time (it releases them when it does).
+    pub fn stop(&self) -> bool {
+        // The connection closes cleanly first, its last ACK sent, while the runtime still runs
+        // its client: nothing stored here comes again. Not from inside a runtime, where it
+        // can't be waited for (the connection then just closes).
+        if Handle::try_current().is_err()
+            && let Some(s) = self.shared.current_session()
+            && self
+                .runtime
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+        {
+            let delivery = s.delivery.clone();
+            self.shared
+                .handle
+                .block_on(async move { delivery.close_cleanly(STOP_CLOSE).await });
+        }
+        let thread = self.shut_down();
+        let runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(runtime) = runtime {
             runtime.shutdown_timeout(STOP_GRACE);
         }
+        let closed = thread.is_none_or(|t| t.close(CLOSE_WAIT));
+        if !closed {
+            log::warn!("the store didn't close in time; it closes when its last job ends");
+        }
+        self.shared
+            .store_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        closed
     }
 
     /// Erases the account from this device (it was deleted, or this linked device logs itself
@@ -642,8 +706,8 @@ impl Core {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(s) = session {
-            if let Some(rt) = &self.runtime {
-                let _rt = rt.enter();
+            {
+                let _rt = self.shared.handle.enter();
                 s.calls.stop();
                 s.delivery.stop();
             }
@@ -665,7 +729,9 @@ impl Core {
         Ok(())
     }
 
-    fn shut_down(&self) {
+    /// Marks the core stopped and ends the session's call and connection; answers the
+    /// messenger's thread, for the caller to close once the runtime's work is gone.
+    fn shut_down(&self) -> Option<ActorThread> {
         self.shared.lifecycle.set(Lifecycle::Stopped);
         let session = self
             .shared
@@ -673,36 +739,47 @@ impl Core {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(s) = session {
-            if let Some(rt) = &self.runtime {
-                let _rt = rt.enter();
+        let thread = session.and_then(|s| {
+            if self
+                .runtime
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+            {
+                let _rt = self.shared.handle.enter();
                 s.calls.stop();
                 s.delivery.stop();
             }
-            let thread = s
-                .thread
+            s.thread
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            // The thread ends once every handle to the actor is gone; work still holding one
-            // (the runtime's tasks) goes with the runtime, so it isn't waited for here.
-            drop(s);
-            drop(thread);
-        }
+                .take()
+        });
         self.shared.link.set(Link::Off);
+        thread
     }
 }
 
 impl Drop for Core {
     fn drop(&mut self) {
-        if self.runtime.is_some() {
-            self.shut_down();
-        }
-        if let Some(runtime) = self.runtime.take() {
-            // Dropping a runtime may happen on one of its own threads or in async code;
-            // shutting down in the background is safe from anywhere.
+        let runtime = self
+            .runtime
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(runtime) = runtime {
+            // The thread ends once every handle to the actor is gone; work still holding one
+            // (the runtime's tasks) goes with the runtime. Dropping a runtime may happen on one
+            // of its own threads or in async code: shutting down in the background is safe
+            // from anywhere. Only `stop` waits for the store to close.
+            drop(self.shut_down());
             runtime.shutdown_background();
         }
+        self.shared
+            .store_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 }
 
@@ -710,6 +787,22 @@ impl Drop for Core {
 
 /// Asks the platform for the vault key, opens the vault and, with an account, its session.
 async fn open(shared: &Arc<Shared>, platform: Arc<dyn Platform>) -> Result<(), Failure> {
+    // A headless pass never makes anything (D-0341): with no vault here yet, there is no
+    // account to take messages for, and the app makes the folder, the lock's file and the vault.
+    if shared.headless && !shared.data_dir.join(crate::vault::FILE).is_file() {
+        return Ok(());
+    }
+    // The store's lock first, before the vault is read (D-0341): the app waits for an
+    // extension's pass to end; a headless core yields to the app.
+    let patience = shared.headless.then_some(HEADLESS_PATIENCE);
+    let lock = crate::storelock::StoreLock::take(&shared.data_dir, patience).await?;
+    if shared.lifecycle.get() != Lifecycle::Starting {
+        return Ok(()); // stopped while waiting: the lock goes with this task
+    }
+    *shared
+        .store_lock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(lock));
     let key: VaultKey = tokio::task::spawn_blocking(move || platform.vault_key())
         .await
         .map_err(|join| PlatformError::Unavailable(join.to_string()))??;
@@ -803,8 +896,14 @@ pub(crate) async fn open_session(
     // A send that leaves a message waiting says so here; the outbox is then tried again while
     // connected (D-0322).
     let (waiting, told) = tokio::sync::mpsc::unbounded_channel::<u32>();
+    // The actor's thread holds the store's lock until the store is closed (D-0341).
+    let lock = shared
+        .store_lock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let (actor, thread) = tokio::task::spawn_blocking(move || {
-        Actor::spawn(move || {
+        Actor::spawn_holding(lock, move || {
             let store = Store::open(&path, &store_key)?;
             let mut messenger = match store.local()? {
                 // A store another account left (never this one's): refused, not overwritten.
@@ -905,7 +1004,7 @@ pub(crate) async fn open_session(
         &actor,
         &net,
         &records,
-        primary && storage_key.is_none(),
+        primary && storage_key.is_none() && !shared.headless,
     )
     .await;
     crate::backup::load(&actor, &shared.views.backup).await;
@@ -919,7 +1018,8 @@ pub(crate) async fn open_session(
         records: Arc::clone(&records),
     });
     // Publishing goes first in the actor's queue, before anything the connection starts.
-    if vault.get(item::PUBLISHED).is_none() {
+    // A headless pass publishes nothing: the app does, at its next start (D-0341).
+    if vault.get(item::PUBLISHED).is_none() && !shared.headless {
         let identity_seed = vault.get_array::<32>(item::IDENTITY_SEED);
         let recovered = vault.get(item::RECOVERED).is_some();
         let shared2 = Arc::clone(shared);
@@ -931,7 +1031,7 @@ pub(crate) async fn open_session(
     }
     // The names this account's devices gave themselves, and this one's, told to them if it
     // changed (D-0319).
-    {
+    if !shared.headless {
         let calls = calls.clone();
         shared.handle.spawn(async move {
             calls.load_names().await;
@@ -944,7 +1044,10 @@ pub(crate) async fn open_session(
         events: shared.events.clone(),
         bursts: Arc::clone(&shared.bursts),
         receipts: Arc::default(),
+        headless: shared.headless,
         hooks: crate::services::Hooks {
+            headless: shared.headless,
+            collected: shared.collected.clone(),
             history_dir: shared.data_dir().to_path_buf(),
             views: Arc::clone(&shared.views),
             records,
@@ -959,10 +1062,12 @@ pub(crate) async fn open_session(
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(session);
     shared.account.set(Some(account));
-    crate::backup::schedule(shared);
-    crate::plans::schedule(shared);
-    crate::supervision::schedule(shared);
-    crate::crash::schedule(shared);
+    if !shared.headless {
+        crate::backup::schedule(shared);
+        crate::plans::schedule(shared);
+        crate::supervision::schedule(shared);
+        crate::crash::schedule(shared);
+    }
     Ok(())
 }
 
@@ -1169,6 +1274,8 @@ pub(crate) async fn keep_recovered(
 #[derive(Clone)]
 struct CoreInbox {
     actor: Actor,
+    /// A headless pass (D-0341): nothing goes out on connecting; the app sends it.
+    headless: bool,
     calls: Calls,
     events: broadcast::Sender<CoreEvent>,
     hooks: crate::services::Hooks,
@@ -1263,6 +1370,22 @@ impl Inbox for CoreInbox {
         // Connected again, maybe on another network: a burst connection from before isn't
         // reused (D-0332).
         crate::http::end_bursts(&self.bursts);
+        if self.headless {
+            // A notification pass (D-0341): only the delivered receipts an earlier run left
+            // waiting go out. No keys refilled, no outbox, no uploads, no sync: the app does
+            // those when it next runs.
+            return Box::pin(async move {
+                let _ = actor
+                    .run(|m| {
+                        Box::pin(async move {
+                            if let Err(e) = m.flush_receipts().await {
+                                log::info!("delivered receipts wait to go again: {e}");
+                            }
+                        })
+                    })
+                    .await;
+            });
+        }
         Box::pin(async move {
             hooks.connected();
             let _ = actor
@@ -1389,14 +1512,19 @@ mod tests {
             data_dir: dir.to_owned(),
             endpoint: Endpoint::public("songbird.chat"),
             media: None,
+            headless: false,
         }
     }
 
     /// The first lifecycle state after `Starting`, or `None` after 5 s.
     fn settled(core: &Core) -> Option<Lifecycle> {
+        settled_within(core, Duration::from_secs(5))
+    }
+
+    fn settled_within(core: &Core, wait: Duration) -> Option<Lifecycle> {
         let mut changes = core.lifecycle().changes();
         core.handle().block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::timeout(wait, async {
                 loop {
                     match changes.next().await {
                         Some(Lifecycle::Starting) => {}
@@ -1478,6 +1606,73 @@ mod tests {
             .block_on(core.spawn(async { std::thread::current().name().map(str::to_owned) }))
             .unwrap();
         assert_eq!(name.as_deref(), Some("songbird-core"));
+    }
+
+    /// A vault under `key` in `dir`, as the app leaves one (an empty vault is never written).
+    fn vault_in(dir: &std::path::Path, key: [u8; 32]) {
+        Vault::open(dir, &VaultKey::new(key))
+            .unwrap()
+            .put_all(&[("test", &[1])])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_headless_core_makes_nothing_where_the_app_kept_no_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("Songbird");
+        let mut c = config(&store);
+        c.headless = true;
+        let keys = keychain(Ok([6; 32]));
+        let platform: Arc<dyn Platform> = keys.clone();
+        let pass = Core::start(platform, c).unwrap();
+        assert_eq!(settled(&pass), Some(Lifecycle::Ready));
+        assert_eq!(pass.session().err(), Some(CoreError::NoAccount));
+        assert!(pass.stop());
+        assert!(!store.exists(), "no folder, lock file or vault made");
+        assert_eq!(
+            keys.asked.load(Ordering::SeqCst),
+            0,
+            "the key isn't even asked for"
+        );
+    }
+
+    #[test]
+    fn a_headless_core_yields_while_the_app_has_the_store_and_gets_it_once_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        vault_in(dir.path(), [4; 32]);
+        let app = Core::start(keychain(Ok([4; 32])), config(dir.path())).unwrap();
+        assert_eq!(settled(&app), Some(Lifecycle::Ready));
+        let mut c = config(dir.path());
+        c.headless = true;
+        let pass = Core::start(keychain(Ok([4; 32])), c.clone()).unwrap();
+        assert_eq!(
+            settled_within(&pass, Duration::from_secs(10)),
+            Some(Lifecycle::Failed(Failure::Lock(
+                crate::storelock::LockError::Busy
+            )))
+        );
+        assert!(pass.stop());
+        // Stopping releases the store at once: the next pass has it.
+        assert!(app.stop());
+        let pass = Core::start(keychain(Ok([4; 32])), c).unwrap();
+        assert_eq!(settled(&pass), Some(Lifecycle::Ready));
+        assert!(pass.stop());
+    }
+
+    #[test]
+    fn the_app_waits_for_a_pass_to_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        vault_in(dir.path(), [5; 32]);
+        let mut c = config(dir.path());
+        c.headless = true;
+        let pass = Core::start(keychain(Ok([5; 32])), c).unwrap();
+        assert_eq!(settled(&pass), Some(Lifecycle::Ready));
+        let app = Core::start(keychain(Ok([5; 32])), config(dir.path())).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(app.lifecycle().get(), Lifecycle::Starting);
+        assert!(pass.stop());
+        assert_eq!(settled(&app), Some(Lifecycle::Ready));
+        assert!(app.stop());
     }
 
     #[test]

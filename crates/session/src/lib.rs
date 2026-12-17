@@ -43,6 +43,7 @@ mod notify;
 mod observable;
 mod onboarding;
 mod outbox;
+mod pass;
 mod plans;
 mod platform;
 mod prefs;
@@ -56,6 +57,7 @@ mod security;
 mod services;
 mod settings;
 mod stickers;
+mod storelock;
 mod supervision;
 mod tls;
 mod tokens;
@@ -114,6 +116,7 @@ pub use crate::media::{MAX_ALBUM, MAX_FILE, OutgoingFile, blurhash_of_pixels, bl
 pub use crate::notify::{Notice, NoticeKind, PRIVATE_TITLE};
 pub use crate::observable::{Changes, Observable};
 pub use crate::onboarding::{Found, InviteAllowance, check_username};
+pub use crate::pass::{Pass, PassError, PassNotice};
 pub use crate::plans::{
     Entitlement, FamilySeat, Interval, InviteCode, MAX_SEATS, PlanChoice, PlanLevel, Standing,
     StoreProof, Subscription, Ticket, TicketKind, TicketMessage,
@@ -135,6 +138,7 @@ pub use crate::settings::{
 pub use crate::stickers::{
     BUILTIN_PACK_NAME, BUILTIN_STICKERS, Gif, GifPage, MAX_GIF_QUERY, PackInfo, PackItem, PackKind,
 };
+pub use crate::storelock::LockError;
 pub use crate::supervision::{
     APPROVAL_TRIES, CHILD_AGES, ChildCode, ChildContact, ContactApproval, FirstPolicy,
     MAX_CHILD_NAME_CHARS, MyRules, NEEDS_APPROVAL, ParentalRules, PendingContact, RevealedRules,

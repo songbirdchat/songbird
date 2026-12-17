@@ -5,16 +5,33 @@ import Security
 /// The core's vault key on iOS: 32 random bytes in the Keychain, readable after the phone's
 /// first unlock (so a push can wake the core on a locked phone), on this device only: never
 /// synced to iCloud Keychain, never in a backup restored elsewhere.
+///
+/// It lives in the access group named after the app (`<team>.chat.songbird.app`), which an
+/// item the app made before it had other groups is in already; the notification extension
+/// lists the same group, so it reads the key to open the store too (D-0341). Only the app makes
+/// a key (`creates`): an extension finding none leaves the store alone.
 final class KeychainVault: PlatformHost {
-    private let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "chat.songbird.vault",
-        kSecAttrAccount as String: "vault-key",
-    ]
+    private let creates: Bool
+    private let query: [String: Any]
+
+    init(creates: Bool = true) {
+        self.creates = creates
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "chat.songbird.vault",
+            kSecAttrAccount as String: "vault-key",
+        ]
+        if let group = Bundle.main.object(forInfoDictionaryKey: "SongbirdKeychainGroup") as? String, !group.isEmpty {
+            q[kSecAttrAccessGroup as String] = group
+        }
+        query = q
+    }
 
     func vaultKey() -> KeyAnswer {
         do {
-            return KeyAnswer(key: try load() ?? create(), reason: "")
+            if let key = try load() { return KeyAnswer(key: key, reason: "") }
+            guard creates else { return KeyAnswer(key: Data(), reason: "no vault key on this device yet") }
+            return KeyAnswer(key: try create(), reason: "")
         } catch {
             return KeyAnswer(key: Data(), reason: String(describing: error))
         }
