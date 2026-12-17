@@ -1,4 +1,4 @@
-//! A sticker's sound (D-0334).
+//! A sticker's sound (D-0345).
 //!
 //! A sound sticker is a still or animated sticker with a short sound beside it: AAC in an MP4
 //! container (`audio/mp4`, what both phones already record voice messages in and every screen

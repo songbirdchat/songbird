@@ -85,11 +85,11 @@ pub struct PackItem {
     pub content_type: String,
     /// What it shows, for screen readers (empty when the pack gives none).
     pub description: String,
-    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0334).
+    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0345).
     pub duration_ms: u32,
     /// A sound sticker's sound: another object of the pack (fetch it as any item), or 0.
     pub sound: u32,
-    /// An emoticon's shortcodes, as `:name:` (D-0336).
+    /// An emoticon's shortcodes, as `:name:` (D-0347).
     pub shortcodes: Vec<String>,
 }
 
@@ -206,7 +206,7 @@ pub struct SavedSticker {
     pub content_type: String,
     /// Its artwork is on this device ([`SongbirdCore::saved_sticker_art`] fetches it otherwise).
     pub has_art: bool,
-    /// It has a sound ([`SongbirdCore::saved_sticker_sound`]) (D-0334).
+    /// It has a sound ([`SongbirdCore::saved_sticker_sound`]) (D-0345).
     pub has_sound: bool,
 }
 
@@ -234,11 +234,11 @@ pub struct DraftSticker {
     pub emoji: Vec<String>,
     /// What it shows, for screen readers.
     pub description: String,
-    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0334).
+    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0345).
     pub duration_ms: u32,
     /// It has a sound ([`SongbirdCore::draft_sticker_sound`]).
     pub has_sound: bool,
-    /// An emoticon's shortcodes, as `:name:` (D-0336).
+    /// An emoticon's shortcodes, as `:name:` (D-0347).
     pub shortcodes: Vec<String>,
     /// A scene's pixels (0 for stickers and emoticons).
     pub width: u32,
@@ -252,7 +252,7 @@ pub struct DraftSticker {
 pub struct DraftPack {
     /// Its id on this device (16 bytes).
     pub id: Vec<u8>,
-    /// Stickers, a chat scene or emoticons (D-0336).
+    /// Stickers, a chat scene or emoticons (D-0347).
     pub kind: PackKind,
     pub title: String,
     /// Who made it, as they wish to be named (empty: nobody named).
@@ -366,11 +366,11 @@ pub struct MessageStickerInfo {
     pub origin: StickerOrigin,
     /// It is in favorites.
     pub favorite: bool,
-    /// It has a sound ([`SongbirdCore::message_sticker_sound`]) (D-0334).
+    /// It has a sound ([`SongbirdCore::message_sticker_sound`]) (D-0345).
     pub has_sound: bool,
 }
 
-/// One frame the maker extracted from a video or Live Photo, cut out on the device (D-0334).
+/// One frame the maker extracted from a video or Live Photo, cut out on the device (D-0345).
 #[data]
 #[derive(Clone, PartialEq, Eq)]
 pub struct StickerFrame {
@@ -433,7 +433,7 @@ impl From<StickerPlayback> for core::StickerPlayback {
     }
 }
 
-/// Motion given to a still sticker: each loops and starts at rest (D-0334).
+/// Motion given to a still sticker: each loops and starts at rest (D-0345).
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StickerMotion {
@@ -503,7 +503,7 @@ impl std::fmt::Debug for StickerSound {
     }
 }
 
-/// A picker group, in order (D-0338).
+/// A picker group, in order (D-0349).
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmojiGroup {
@@ -535,7 +535,7 @@ impl From<core::emoji::catalogue::Group> for EmojiGroup {
     }
 }
 
-/// A skin tone (D-0338).
+/// A skin tone (D-0349).
 #[data]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmojiTone {
@@ -574,7 +574,7 @@ impl From<core::emoji::catalogue::Tone> for EmojiTone {
     }
 }
 
-/// One emoji of the picker's list (D-0338).
+/// One emoji of the picker's list (D-0349).
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmojiEntry {
@@ -603,7 +603,7 @@ impl From<core::emoji::catalogue::Entry> for EmojiEntry {
     }
 }
 
-/// An installed emoticon a composer can offer (D-0336).
+/// An installed emoticon a composer can offer (D-0347).
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Emoticon {
@@ -674,7 +674,7 @@ pub struct GifPage {
 #[export]
 impl SongbirdCore {
     /// Every emoji in the picker's order, named in `language` (the system's BCP 47 tag, like
-    /// `ro-RO`; English when it isn't built in). Built in: nothing is fetched (D-0338).
+    /// `ro-RO`; English when it isn't built in). Built in: nothing is fetched (D-0349).
     pub fn emoji_catalogue(&self, language: String) -> Vec<EmojiEntry> {
         core::emoji::catalogue::catalogue(&language)
             .into_iter()
@@ -730,7 +730,7 @@ impl SongbirdCore {
     }
 
     /// The animation for a message that is exactly `text`, one emoji, as Lottie JSON
-    /// (Google's Animated Noto Emoji, inside the app: nothing is fetched, D-0337). Play it once
+    /// (Google's Animated Noto Emoji, inside the app: nothing is fetched, D-0348). Play it once
     /// when it arrives or is sent and again on a tap; rest, and with Reduce Motion or Low Power
     /// stay, on its first frame. `None`: draw the emoji still.
     pub fn animated_emoji(&self, text: String) -> Option<Vec<u8>> {
@@ -881,7 +881,7 @@ impl SongbirdCore {
             .map(|id| id.to_vec())
     }
 
-    /// What the sticker tray shows now (D-0333).
+    /// What the sticker tray shows now (D-0344).
     pub fn sticker_shelf(&self) -> StickerShelf {
         self.core()
             .map(|c| StickerShelf::from(c.sticker_shelf().get()))
@@ -1039,7 +1039,7 @@ impl SongbirdCore {
     }
 
     /// Makes frames the maker extracted from a video or Live Photo (each cut out on the device)
-    /// into an animated sticker (D-0334): at most 60 frames of one size up to 1024 pixels a
+    /// into an animated sticker (D-0345): at most 60 frames of one size up to 1024 pixels a
     /// side; the core trims, fits, keeps at most 15 frames a second and 10 s, and encodes a
     /// 512 × 512 animated WebP of at most 512 KiB.
     pub async fn make_animated_sticker(
@@ -1222,7 +1222,7 @@ impl SongbirdCore {
             .await
     }
 
-    /// Starts a pack of `kind`: stickers, a chat scene or emoticons (D-0336). Returns its id.
+    /// Starts a pack of `kind`: stickers, a chat scene or emoticons (D-0347). Returns its id.
     pub async fn create_draft_of(
         &self,
         kind: PackKind,

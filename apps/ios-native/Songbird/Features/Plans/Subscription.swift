@@ -45,7 +45,7 @@ enum PlanCatalog {
     }
 }
 
-/// The server's testing floor (D-0335): while it holds, every account is on Plus until a day,
+/// The server's testing floor (D-0346): while it holds, every account is on Plus until a day,
 /// and nothing is offered for sale. It ends by itself when the server clears it.
 @MainActor enum TestingFloor {
     /// Its last UTC day, while it holds (and the plan is Plus).

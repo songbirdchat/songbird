@@ -9,7 +9,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import Vision
 
-// What the sticker maker reads and writes besides a still picture (D-0334): a clip's frames
+// What the sticker maker reads and writes besides a still picture (D-0345): a clip's frames
 // (a video, a Live Photo's video, a GIF, an animated WebP or APNG), the subject cut out of every
 // frame, and sounds (a clip's own audio, a recording, a built-in one) trimmed and written as AAC
 // in MP4 for the core to check. Everything happens on this phone; temporary files are private
@@ -696,7 +696,7 @@ extension UTType {
 
 // MARK: - Importing several
 
-/// Files added to a pack being made, several at once (D-0334): a PNG, WebP or GIF is made a
+/// Files added to a pack being made, several at once (D-0345): a PNG, WebP or GIF is made a
 /// sticker as it is by the core (animated when it moves); any other photo (JPEG, HEIC) is cut
 /// out of its background on this phone first. Each gets 🙂, to change later.
 @MainActor

@@ -1,4 +1,4 @@
-# Stickers as easy as WhatsApp's (D-0333)
+# Stickers as easy as WhatsApp's (D-0344)
 
 The owner asked (2026-12-14) for stickers that are as easy to keep, find, make and share as
 WhatsApp's, on iOS, Android and the desktop, with the best design across all of them.
@@ -117,7 +117,7 @@ The account's record store (PROTOCOL §10) gets:
 - Drafts stay on the device that made them; published packs sync like any added pack.
 - Recents stay on each device.
 
-### 7. Privacy (the D-0333 bar)
+### 7. Privacy (the D-0344 bar)
 
 - The server sees a pack's ID, object count and padded sizes, and when it was last fetched,
   exactly as before; never who made it, its title or its stickers.
@@ -132,5 +132,5 @@ The account's record store (PROTOCOL §10) gets:
 
 - Importing `.songbirdpack` files and packs from other apps (share sheet, file type), and the
   helper library for sticker apps.
-- ~~Animated stickers made on the device.~~ Done with sound stickers and imports: D-0334.
+- ~~Animated stickers made on the device.~~ Done with sound stickers and imports: D-0345.
 - A catalog of public packs.

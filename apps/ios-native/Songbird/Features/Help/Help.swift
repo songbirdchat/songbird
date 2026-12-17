@@ -429,7 +429,7 @@ struct LicencesPage: View {
             if query.isEmpty {
                 SectionTitle("Also in the app")
                 SBGroup {
-                    // D-0337: the animated emoji the core carries, and the player that draws them.
+                    // D-0348: the animated emoji the core carries, and the player that draws them.
                     Link(destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!) {
                         SBRow("Animated Noto Emoji", subtitle: "© Google, CC BY 4.0, repackaged unchanged", end: .chevron)
                     }

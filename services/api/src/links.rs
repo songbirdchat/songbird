@@ -1,4 +1,4 @@
-//! What the bare domain serves so pack links (`https://<domain>/pack#…`, D-0333) open the app:
+//! What the bare domain serves so pack links (`https://<domain>/pack#…`, D-0344) open the app:
 //! Apple's and Google's association files, and a page for a phone without Songbird.
 //!
 //! The pack's key is in the link's fragment, which a browser never sends: this page learns only

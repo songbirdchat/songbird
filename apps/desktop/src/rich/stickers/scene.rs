@@ -1,4 +1,4 @@
-//! A chat's scene behind its messages (MSG-13, D-0336): the scene pack's first artwork, filling
+//! A chat's scene behind its messages (MSG-13, D-0347): the scene pack's first artwork, filling
 //! the conversation, faint enough that the messages over it stay readable.
 
 use std::collections::HashMap;

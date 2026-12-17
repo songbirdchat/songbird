@@ -58,7 +58,7 @@ import chat.songbird.design.sbStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// Emoticons in messages (D-0336): chosen in the tray, or found by typing a colon and two letters
+// Emoticons in messages (D-0347): chosen in the tray, or found by typing a colon and two letters
 // or more (a space cancels). The field holds the name, `:wave:`, as typed; when the message is
 // sent each name of an installed emoticon becomes U+FFFC and the picture itself (D-0323), so the
 // other person needs no pack and learns nothing of it.
@@ -205,7 +205,7 @@ internal fun EmoticonTray(packs: List<PackInfo>, done: () -> Unit, modifier: Mod
     }
 }
 
-// MARK: - Reacting with emoticons (D-0339)
+// MARK: - Reacting with emoticons (D-0350)
 
 /** One installed emoticon: its pack, its item and the name it goes by (`:wave:`). */
 internal class InstalledEmoticon(val pack: ByteArray, val obj: UInt, val code: String, val description: String)

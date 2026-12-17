@@ -76,15 +76,15 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-
 # The system's language, for a place search's answers in it (D-0318). Already in the tree
 # under GPUI.
 sys-locale = "0.3"
-# A WhatsApp `.wastickers` pack or a zip of stickers, read in the pack maker (D-0334). Already
+# A WhatsApp `.wastickers` pack or a zip of stickers, read in the pack maker (D-0345). Already
 # in the tree (LiveKit's build helper); stored and Deflate entries only, Deflate through flate2's
 # Rust backend that the tree already runs. Entries are read bounded, never written to disk.
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
-# Text on a sticker in the maker (D-0334's text layers on the desktop): the layers are written
+# Text on a sticker in the maker (D-0345's text layers on the desktop): the layers are written
 # as SVG and drawn with the system's fonts, the same for the preview and every frame of the
 # sticker. Already in the tree under GPUI, with these features (pure Rust: usvg, tiny-skia).
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
-# Animated single emoji (D-0337): Linebender's velato (Apache-2.0 OR MIT, pure Rust) reads the
+# Animated single emoji (D-0348): Linebender's velato (Apache-2.0 OR MIT, pure Rust) reads the
 # core's Lottie, without its vello (GPU) renderer; the desktop draws velato's shapes with
 # tiny-skia (already in the tree under resvg) on the CPU into frames GPUI shows. kurbo and
 # peniko are velato's own geometry and paint types, at its versions.

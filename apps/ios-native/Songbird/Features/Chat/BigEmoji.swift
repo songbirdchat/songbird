@@ -2,8 +2,8 @@ import Lottie
 import SongbirdCore
 import SwiftUI
 
-// A message of only emoji, drawn large without a bubble (D-0336), and a single emoji that
-// Google's Animated Noto Emoji has, played with Lottie (D-0337). The animations are in the
+// A message of only emoji, drawn large without a bubble (D-0347), and a single emoji that
+// Google's Animated Noto Emoji has, played with Lottie (D-0348). The animations are in the
 // core: nothing is fetched, so no server learns which emoji arrived.
 
 @MainActor

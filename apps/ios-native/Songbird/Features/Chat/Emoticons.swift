@@ -2,7 +2,7 @@ import SongbirdCore
 import SwiftUI
 import UIKit
 
-// Emoticons in the composer (D-0336): picked from the tray's Emoticons tab, or suggested as
+// Emoticons in the composer (D-0347): picked from the tray's Emoticons tab, or suggested as
 // `:wa…` is typed. Each goes into the text as a picture, as a Genmoji does, and is sent as a
 // picture inside the text (U+FFFC over its shortcode): the other person needs no pack.
 

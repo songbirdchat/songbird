@@ -32,7 +32,7 @@ use crate::shell::nav;
 
 /// A bubble's corner, and the corner where it joins the next of its run.
 const JOINED: f32 = 6.;
-/// An emoticon reaction's picture in its chip, the size of the chips' emoji (D-0339).
+/// An emoticon reaction's picture in its chip, the size of the chips' emoji (D-0350).
 const CHIP_PICTURE: f32 = 16.;
 /// How many chips' places are kept for the Reactions popover before they are all let go.
 const CHIPS_KEPT: usize = 512;
@@ -803,7 +803,7 @@ impl Conversation {
         };
         // A sticker, and a photo, video or album with nothing beside it (no caption, quote,
         // "Forwarded" or marks), shows as the picture alone (D-0317): no plate around it.
-        // A message of one to three emoji has no plate either (D-0337).
+        // A message of one to three emoji has no plate either (D-0348).
         let big = !deleted
             && matches!(&m.body, MessageBody::Text { text, link: None, .. } if words::big_emoji(text).is_some());
         let bare = (is_rich || big)
@@ -997,7 +997,7 @@ impl Conversation {
                     .collect();
                 let who = super::reactions::who_reacted(&names);
                 let kind = super::reactions::Kind::of(reaction);
-                // An emoticon (D-0339) draws its picture; its shortcode until it comes.
+                // An emoticon (D-0350) draws its picture; its shortcode until it comes.
                 let picture = reaction
                     .picture
                     .and_then(|sha| crate::rich::reaction_picture(sha, CHIP_PICTURE, cx));

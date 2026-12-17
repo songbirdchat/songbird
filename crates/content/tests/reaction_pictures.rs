@@ -1,4 +1,4 @@
-//! A reaction with an emoticon of the reactor's (D-0339): its picture is checked as strictly as
+//! A reaction with an emoticon of the reactor's (D-0350): its picture is checked as strictly as
 //! any file, and a plain reaction carries none.
 
 use songbird_content::schema::{

@@ -2,12 +2,12 @@ import AVFoundation
 import SongbirdCore
 import SwiftUI
 
-/// Where a sticker's sound comes from (D-0334).
+/// Where a sticker's sound comes from (D-0345).
 enum SoundChoice: Hashable {
     case none, original, record, builtIn
 }
 
-/// A sticker's sound (D-0334): none, the clip's own audio, a recording (hold, at most 5 s) or
+/// A sticker's sound (D-0345): none, the clip's own audio, a recording (hold, at most 5 s) or
 /// one of Songbird's sounds; then trimmed on its waveform. What's kept is checked by the core,
 /// and only the checked bytes are ever played.
 struct MakerSoundStep: View {

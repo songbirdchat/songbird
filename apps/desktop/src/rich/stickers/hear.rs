@@ -1,4 +1,4 @@
-//! A sound sticker's sound, played as the owner decided (D-0334): only when someone clicks it,
+//! A sound sticker's sound, played as the owner decided (D-0345): only when someone clicks it,
 //! once, one at a time (a new one stops the one before), and never during a call. Nothing
 //! plays by itself.
 //!

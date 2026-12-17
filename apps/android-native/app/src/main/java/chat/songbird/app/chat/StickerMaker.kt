@@ -161,7 +161,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-// The sticker maker (D-0333): a photo's subject cut out on the phone (ML Kit through Play
+// The sticker maker (D-0344): a photo's subject cut out on the phone (ML Kit through Play
 // services, or by hand), erased and restored with a brush, cropped to a shape, outlined like a
 // die-cut sticker, with text and emoji on top. Done draws it at 1024 px, the core makes the
 // exact 512 x 512 WebP that would be sent, and it goes to a pack being made or to the chat.
@@ -242,7 +242,7 @@ private enum class Look(val title: String) {
     }
 }
 
-/** The motion presets the core draws (D-0334), named as people know them. */
+/** The motion presets the core draws (D-0345), named as people know them. */
 private val motions = listOf(
     StickerMotion.BOUNCE to "Bounce", StickerMotion.WIGGLE to "Wiggle", StickerMotion.PULSE to "Pulse", StickerMotion.SPIN to "Spin",
     StickerMotion.SHAKE to "Shake", StickerMotion.FLOAT to "Float", StickerMotion.POP to "Pop", StickerMotion.JELLY to "Jelly",
@@ -748,7 +748,7 @@ private suspend fun segment(client: com.google.mlkit.vision.segmentation.subject
 
 /**
  * A picture with its background taken away, on the phone (ML Kit, as the maker's cut-out): the
- * emoticon maker's optional step (D-0336). Null when nothing stands out, or Play services can't
+ * emoticon maker's optional step (D-0347). Null when nothing stands out, or Play services can't
  * do it here yet.
  */
 internal suspend fun cutOutPicture(src: Bitmap): Bitmap? {

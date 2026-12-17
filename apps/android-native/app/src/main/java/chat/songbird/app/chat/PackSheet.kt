@@ -104,7 +104,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// A sticker pack's sheet (D-0333): opened from a link, a sticker in a chat, a pack card or My
+// A sticker pack's sheet (D-0344): opened from a link, a sticker in a chat, a pack card or My
 // stickers. The core fetches the pack without an account and keeps nothing until Add.
 
 private sealed interface PackLoad {
@@ -406,7 +406,7 @@ private object PackCards {
 }
 
 /**
- * A message that is only a pack link (D-0333): the pack's cover, title and count, and View, which
+ * A message that is only a pack link (D-0344): the pack's cover, title and count, and View, which
  * opens its sheet. The card's details are fetched the first time it's drawn; a skeleton shows
  * meanwhile, and "Sticker pack" quietly if the pack can't be had.
  */
@@ -469,7 +469,7 @@ internal fun PackCardBubble(link: String, ink: Color, modifier: Modifier = Modif
 /** Copies a pack link: marked sensitive (its key is in it). */
 internal fun copyPackLink(link: String) = copySecret(link, "Link copied")
 
-/** What a pack is called, by kind (D-0336). */
+/** What a pack is called, by kind (D-0347). */
 internal fun kindName(kind: PackKind): String = when (kind) {
     PackKind.SCENE -> "Chat scene"
     PackKind.EMOTICONS -> "Emoticon pack"

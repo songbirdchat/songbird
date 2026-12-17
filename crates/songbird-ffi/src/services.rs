@@ -268,7 +268,7 @@ pub enum MessageBody {
         link_description: String,
         /// The pictures inside it (D-0323), in order: each over its description in `text`.
         pictures: Vec<InlinePicture>,
-        /// The text is only a sticker pack's link (D-0333): draw a pack card that opens the
+        /// The text is only a sticker pack's link (D-0344): draw a pack card that opens the
         /// pack's sheet ([`SongbirdCore::preview_pack`]).
         pack_link: Option<String>,
     },
@@ -618,7 +618,7 @@ impl From<core::MessageBody> for MessageBody {
 pub struct Reactions {
     /// The emoji, or an emoticon's shortcode.
     pub emoji: String,
-    /// An emoticon's picture (32 bytes; D-0339): draw `reaction_picture` of it, the shortcode
+    /// An emoticon's picture (32 bytes; D-0350): draw `reaction_picture` of it, the shortcode
     /// until it arrives.
     pub picture: Option<Vec<u8>>,
     /// Who reacted (16 bytes each).
@@ -2774,7 +2774,7 @@ impl SongbirdCore {
             .await
     }
 
-    /// Reacts with an installed emoticon (D-0339): its picture goes with the reaction, so the
+    /// Reacts with an installed emoticon (D-0350): its picture goes with the reaction, so the
     /// other side needs no pack.
     pub async fn react_with_emoticon(
         &self,

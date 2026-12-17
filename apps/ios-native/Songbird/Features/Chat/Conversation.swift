@@ -468,7 +468,7 @@ struct ConversationScreen: View {
     /// asks first), anything else in the system.
     private func open(_ url: URL) -> OpenURLAction.Result {
         let link = url.absoluteString
-        // A sticker pack's link opens its sheet here, from either form (D-0333).
+        // A sticker pack's link opens its sheet here, from either form (D-0344).
         if PackLink.matches(link) {
             Nav.shared.sheet = .pack(.link(link))
             return .handled
@@ -616,9 +616,9 @@ extension MessageEntry {
 enum MessageAction {
     case reply, copy, forward, star, pin(UInt32), edit, info, select, delete
     case react(String)
-    /// An installed emoticon as the reaction (D-0339).
+    /// An installed emoticon as the reaction (D-0350).
     case reactEmoticon(EmoticonPick)
-    /// The emoji panel, to react with any emoji or emoticon (D-0338).
+    /// The emoji panel, to react with any emoji or emoticon (D-0349).
     case reactMore
     /// Who reacted, opened on one reaction's tab (`ReactionsSheet.key`).
     case whoReacted(String)

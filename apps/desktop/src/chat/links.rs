@@ -1,6 +1,6 @@
 //! Links in messages (MSG-2): a Songbird link opens in the app (a call link joins its call
 //! after asking, a group link asks to join, a username link opens the chat, a sticker pack link
-//! opens its sheet, D-0333); any other opens in the browser.
+//! opens its sheet, D-0344); any other opens in the browser.
 
 use gpui_kit::{App, Window};
 use songbird_session::{CoreError, Found};

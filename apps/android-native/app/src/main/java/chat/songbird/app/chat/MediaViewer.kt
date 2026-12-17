@@ -97,11 +97,11 @@ sealed interface MessageAction {
     data object Select : MessageAction
     data object Delete : MessageAction
     data class React(val emoji: String) : MessageAction
-    /** React with an installed emoticon (D-0339). */
+    /** React with an installed emoticon (D-0350). */
     class ReactEmoticon(val pack: ByteArray, val obj: UInt) : MessageAction
     /** The emoji sheet, to react with any of them (MSG-20). */
     data object ReactMore : MessageAction
-    /** A sticker into favorites (`on`) or out of them (D-0333). */
+    /** A sticker into favorites (`on`) or out of them (D-0344). */
     data class FavoriteSticker(val on: Boolean) : MessageAction
     /** The pack an older app's sticker names. */
     data object ViewPack : MessageAction
@@ -273,7 +273,7 @@ private fun ViewerHost(initial: List<ViewerItem>, start: Int, browse: Boolean, o
                             if (actions != null) BarAction(Icon.Reply, "Reply") { onDismiss(); actions(MessageAction.Reply, listOf(m)) }
                             BarAction(Icon.Forward, "Forward") { forwarding = m }
                             BarAction(Icon.Star, if (m.starred) "Unstar" else "Star") { star(m) }
-                            // A photo made into a sticker (D-0333), as Save allows: not in locked or
+                            // A photo made into a sticker (D-0344), as Save allows: not in locked or
                             // disappearing chats.
                             if (!current.video) BarAction(Icon.Sticker, "Sticker", enabled = blocked == null) {
                                 val ref = current.ref

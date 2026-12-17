@@ -94,7 +94,7 @@ object PlanCatalog {
 }
 
 /**
- * The testing floor (D-0335): while the server holds it, every account has Plus until its last
+ * The testing floor (D-0346): while the server holds it, every account has Plus until its last
  * day, and the app says so instead of offering to buy it. Cleared by the server, the plans
  * come back by themselves.
  */

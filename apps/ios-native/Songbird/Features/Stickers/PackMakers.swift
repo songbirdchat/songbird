@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import Vision
 
-// The makers for chat scenes and emoticons (D-0336). A pack being made has a kind; each kind
+// The makers for chat scenes and emoticons (D-0347). A pack being made has a kind; each kind
 // has its own page. Pictures are read and prepared on this phone; the core checks, scales and
 // encodes them, and nothing leaves the phone until the pack is shared.
 

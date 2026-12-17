@@ -13,7 +13,7 @@ struct TrayItem: Identifiable {
     /// Kept in favorites or recents (sent from there).
     let saved: Bool
     let allEmoji: [String]
-    /// A sticker with a sound beside its artwork (D-0334).
+    /// A sticker with a sound beside its artwork (D-0345).
     let hasSound: Bool
 
     var id: String { ref.key }
@@ -77,7 +77,7 @@ enum TrayTab: Hashable {
     case pack(Data)
 }
 
-/// The sticker tray (D-0333): search, Recent, Favorites, each added pack, then + (make a
+/// The sticker tray (D-0344): search, Recent, Favorites, each added pack, then + (make a
 /// sticker) and My stickers. Swipe between pages; tap a sticker to send it, hold it for its
 /// peek and what can be done with it.
 struct StickerTray: View {

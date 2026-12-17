@@ -262,7 +262,7 @@ struct MessageContent: View {
     @ViewBuilder private var content: some View {
         switch m.body {
         case .text(_, _, _, _, _, let packLink?) where !packLink.isEmpty:
-            // Only a sticker pack's link: its card, opening the pack's sheet (D-0333).
+            // Only a sticker pack's link: its card, opening the pack's sheet (D-0344).
             PackLinkCard(link: packLink, ink: ink).padding(4)
         case .text(let text, let linkUrl, let linkTitle, let linkDescription, let pictures, _):
             VStack(alignment: .leading, spacing: 6) {

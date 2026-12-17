@@ -200,13 +200,13 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
-## D-0339 — Reacting with your own emoticons
+## D-0350 — Reacting with your own emoticons
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "we should be able to react with custom emoticons too")
 - Decided by: owner (the feature) and agent (the format)
-- Context: emoticons (D-0336) could go in text but not in reactions. The person reacted to may
-  not have the pack, and a pack is shared only by its link (D-0333).
+- Context: emoticons (D-0347) could go in text but not in reactions. The person reacted to may
+  not have the pack, and a pack is shared only by its link (D-0344).
 - Decision:
   - **What travels:** as an emoticon in text does, the picture travels with the reaction.
     - `Reaction.picture` is an `AttachmentPointer`: the emoticon encrypted and uploaded like any
@@ -237,7 +237,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     matches (then read from here), a wrong hash is refused, and an emoji replaces it.
 - Consequences: an emoticon reaction is a small upload (at most 64 KiB) per reaction.
 
-## D-0338 — One emoji list in the core, searched in 44 languages, and our own reaction panel
+## D-0349 — One emoji list in the core, searched in 44 languages, and our own reaction panel
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "we need the best experience for users"; for the
@@ -252,7 +252,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     language.
 - Decision:
   - **The emoji:** the core's `songbird-emoji` crate holds the one list: every emoji of Unicode
-    Emoji 18, in Unicode's order and groups, with skin tones, from the `emojis` crate (D-0337).
+    Emoji 18, in Unicode's order and groups, with skin tones, from the `emojis` crate (D-0348).
   - **Names and search words:** from Unicode CLDR 49, built in for 44 languages
     (`crates/emoji/data/cldr-words.pack`, 2.0 MB, made by `scripts/emoji-words.py`; Unicode
     License v3).
@@ -286,7 +286,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   - Android's `emoji.tsv` and the apps' own recents go away.
   - Updating CLDR or Unicode is one script run, recorded here.
 
-## D-0337 — Animated single emoji from Google's Animated Noto Emoji, bundled whole
+## D-0348 — Animated single emoji from Google's Animated Noto Emoji, bundled whole
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "Yes, add them")
@@ -343,7 +343,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Consequences: the apps grow by about 10.6 MB. The set doesn't change unless someone reruns the
   script and records it here.
 
-## D-0336 — Chat scenes and emoticons made on the device; emoji like WhatsApp's
+## D-0347 — Chat scenes and emoticons made on the device; emoji like WhatsApp's
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: build the makers "for both"; "choose the best UI/UX
@@ -355,7 +355,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   on the desktop, emoticons typed as text, a + in the reaction bar, and animated single emoji.
 - Decisions:
   - **Packs being made have a kind** (stickers, scene, emoticons; sounds go with stickers,
-    D-0334). Each kind takes only its own art and words, and publishes as any pack does.
+    D-0345). Each kind takes only its own art and words, and publishes as any pack does.
   - **Scenes:** 1 to 10 photos per pack. Each photo is decoded within bounds and turned upright
     (EXIF orientation applied, then dropped; stickers gain the same). It is scaled down to at most
     2560 × 1440, laid over white and encoded as a lossy WebP of at most 1 MiB (lower quality,
@@ -365,7 +365,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     to 8 shortcodes, kept as `:name:` (2 to 30 of a–z, 0–9, `_ - +`), unique in its pack. Found
     by what follows a typed `:` (names starting with it first, at most 24). An emoticon goes
     inside a text as a picture of its own (D-0323): the other person needs no pack and learns
-    nothing about it, as a sticker travels alone (D-0333).
+    nothing about it, as a sticker travels alone (D-0344).
   - **Typed emoticons** (`:-)`, `:)`, `;)`, `:D`, `<3`, …) become emoji on the desktop. They are
     converted when the next space or punctuation is typed, never inside a word, a code span or a
     link, and Backspace right after brings the text back. "Replace text with emoji" is on by
@@ -390,9 +390,9 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   `scenes_and_emoticons_are_made_shared_and_used` on the compose stack (refusals by kind, a
   scene published, added and chosen; emoticons named, renamed, refused when taken, found by
   prefix, sent in a text and read by someone without the pack).
-- Consequences: animated single emoji follow in D-0337.
+- Consequences: animated single emoji follow in D-0348.
 
-## D-0335 — Free Plus for everyone while testers can't buy
+## D-0346 — Free Plus for everyone while testers can't buy
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "let everything be available for TestFlight builds …
@@ -430,7 +430,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   by itself on its day. When the company and agreement exist, run `testing-off` and test buying
   in the sandbox (D-0321).
 
-## D-0334 — Animated and sound stickers, made on the device
+## D-0345 — Animated and sound stickers, made on the device
 
 - Date: 2026-12-15
 - Status: accepted (owner, 2026-12-15: "ok go with your calls"; "sound stickers … should fall
@@ -439,7 +439,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Context: the owner asked for animated stickers, sound stickers and both together, made in the
   sticker maker from a video, a Live Photo or a GIF with the background cut out, with "any option
   they have" in the popular WhatsApp makers (WhatsApp's own maker, Sticker.ly, Animated Sticker
-  Maker). D-0333 made still stickers only.
+  Maker). D-0344 made still stickers only.
 - Options considered and decisions:
   - **Format.** WhatsApp's: 512 × 512 animated WebP, at most 512 KiB, 10 s, 60 frames, 15 fps;
     frame delays clamped to 20–5000 ms (0–10 ms read as 100 ms, as browsers do). Lottie/TGS
@@ -449,7 +449,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     `sticker_motion` into VP8X/ANIM/ANMF (whole frames, no blending, looping). A ladder tries
     lossless, then lossy at falling quality and every 2nd, 3rd, 4th frame until it fits.
     libwebp was rejected (C, CVE-2023-4863 was in exactly this decoder); leaving the platforms to
-    encode was rejected for the reason D-0333 gives. **Dependencies:** `image-webp = "=0.2.5"`
+    encode was rejected for the reason D-0344 gives. **Dependencies:** `image-webp = "=0.2.5"`
     (already in the tree under `image`, now named for its encoder) and the `image` crate's `gif`
     feature (`gif` and `weezl`, pure Rust) to import GIFs. APNG is read by `image`'s PNG decoder.
     The desktop adds `zip = "9.9.0"` (stored and Deflate entries only, through flate2's Rust
@@ -495,7 +495,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   attribution before launch (the dev key goes through `deploy/dev-vps`, never the repository).
   Open: whether Chat scenes and Emoticon packs stay (nothing in the apps can make them).
 
-## D-0333 — Stickers as easy as WhatsApp's: favorites, recents, packs made on the phone
+## D-0344 — Stickers as easy as WhatsApp's: favorites, recents, packs made on the phone
 
 - Date: 2026-12-15
 - Status: accepted

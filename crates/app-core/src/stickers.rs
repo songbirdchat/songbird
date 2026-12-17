@@ -1,4 +1,4 @@
-//! Favorites, recents and packs being made (D-0333).
+//! Favorites, recents and packs being made (D-0344).
 //!
 //! - **A sticker's identity** ([`StickerKey`]) is its pack and object number; a sticker of no
 //!   pack (made on a phone, D-0323) has the all-zero pack and is told apart by its artwork's
@@ -33,7 +33,7 @@ pub const MAX_STICKER_EMOJI: usize = 3;
 pub const MAX_EMOJI_BYTES: usize = 32;
 /// The longest pack title or author, in bytes (the format's bound).
 pub const MAX_TITLE: usize = 128;
-/// The most backgrounds in a chat scene made here (D-0336).
+/// The most backgrounds in a chat scene made here (D-0347).
 pub const MAX_DRAFT_SCENES: usize = 10;
 /// The most emoticons in a pack made here (the format holds 200 objects).
 pub const MAX_DRAFT_EMOTICONS: usize = 150;
@@ -135,7 +135,7 @@ pub struct Saved {
     /// Whether its artwork is on this device (a favorite synced from another device may wait
     /// for its artwork).
     pub has_art: bool,
-    /// Whether it has a sound kept on this device (D-0334).
+    /// Whether it has a sound kept on this device (D-0345).
     pub has_sound: bool,
     /// When it was saved or last sent (this device's clock).
     pub at_ms: u64,
@@ -176,9 +176,9 @@ pub struct DraftItem {
     pub emoji: Vec<String>,
     /// What it shows, for screen readers.
     pub description: String,
-    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0334).
+    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0345).
     pub duration_ms: u32,
-    /// It has a sound (D-0334).
+    /// It has a sound (D-0345).
     pub has_sound: bool,
     /// An emoticon's shortcodes, as `:name:` (1 to [`MAX_SHORTCODES`]; none for the others).
     pub shortcodes: Vec<String>,
@@ -212,7 +212,7 @@ impl std::fmt::Debug for Published {
 pub struct Draft {
     /// Its id on this device (not the pack ID it gets when published).
     pub id: [u8; 16],
-    /// What it is: stickers, a chat scene or emoticons (D-0336).
+    /// What it is: stickers, a chat scene or emoticons (D-0347).
     pub kind: songbird_content::pack::Kind,
     /// Its title.
     pub title: String,
@@ -387,7 +387,7 @@ fn seal_pack(
     let mut items = Vec::with_capacity(art.len());
     let mut assets = Vec::with_capacity(art.len());
     let mut cover = 1;
-    // Stickers are objects 1 to n, in order; their sounds follow (D-0334).
+    // Stickers are objects 1 to n, in order; their sounds follow (D-0345).
     let mut next_sound = draft.items.len() + 1;
     let mut sounds = Vec::new();
     for (i, (item, (bytes, sound))) in draft.items.iter().zip(art).enumerate() {

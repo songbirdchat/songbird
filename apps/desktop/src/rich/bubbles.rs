@@ -82,7 +82,7 @@ pub fn body(
     let ink = ink(message, l);
     Some(match &message.body {
         // A text that is only a pack link draws as the pack's card, or as the link it is when
-        // the pack can't be fetched (D-0333).
+        // the pack can't be fetched (D-0344).
         MessageBody::Text {
             pack: Some(link), ..
         } => super::stickers::card::card(message, link, ink, l, cx)?,
@@ -858,7 +858,7 @@ fn file_card(
         .into_any_element()
 }
 
-/// Pressing a sticker in a chat (D-0333): one that still names its pack (sent by an older
+/// Pressing a sticker in a chat (D-0344): one that still names its pack (sent by an older
 /// app) opens the pack's sheet; one of no pack shows large, with Add to Favorites; a built-in
 /// one is an emoji, and does nothing.
 pub fn open_sticker(message: &MessageItem, window: &mut Window, cx: &mut App) {
@@ -886,7 +886,7 @@ pub fn open_sticker(message: &MessageItem, window: &mut Window, cx: &mut App) {
     );
 }
 
-/// A sticker (MSG-38, D-0334): its artwork, still or animated, or its emoji drawn large. A
+/// A sticker (MSG-38, D-0345): its artwork, still or animated, or its emoji drawn large. A
 /// sound sticker wears a speaker and plays its sound on a click, never by itself; an
 /// animation plays again on a hover or click; a still, silent one with artwork opens on a
 /// press ([`open_sticker`]).

@@ -164,7 +164,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     /** Images pasted into the field, shown before they're sent. */
     var pasted by remember { mutableStateOf<List<chat.songbird.core.FileToSend>?>(null) }
     var choosingEmoji by remember { mutableStateOf(false) }
-    /** Emoticons a typed `:name` brings up, and those put in this message (D-0336). */
+    /** Emoticons a typed `:name` brings up, and those put in this message (D-0347). */
     var emoticonsFound by remember { mutableStateOf<List<chat.songbird.core.Emoticon>>(emptyList()) }
     val chosenEmoticons = remember(Id.of(chatId)) { HashMap<String, chat.songbird.core.Emoticon>() }
     var preview by remember { mutableStateOf<LinkPreview?>(null) }
@@ -224,7 +224,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         val known = HashMap(chosenEmoticons)
         chosenEmoticons.clear()
         AppModel.scope.launch {
-            // Each emoticon's name becomes its picture inside the text (D-0336, D-0323).
+            // Each emoticon's name becomes its picture inside the text (D-0347, D-0323).
             val pictures = AppModel.core?.let { withEmoticons(it, body, known) }
             val id = if (pictures != null) AppModel.ask { it.sendTextWithPictures(chatId, pictures.first, pictures.second, to?.author, to?.id) }
             else AppModel.ask { it.sendText(chatId, body, to?.author, to?.id) }

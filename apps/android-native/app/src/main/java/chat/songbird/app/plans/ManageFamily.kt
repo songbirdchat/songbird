@@ -338,7 +338,7 @@ fun FamilyPage() {
             )
         } else {
             if (Testing.on) {
-                // Nothing to buy while testing (D-0335): everyone already has Plus.
+                // Nothing to buy while testing (D-0346): everyone already has Plus.
                 EmptyState(
                     Icon.Users,
                     "Share Plus with your family",

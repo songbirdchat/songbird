@@ -77,7 +77,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Songbird's own emoji panel (D-0338), the same on every app: the list, its names in the
+// Songbird's own emoji panel (D-0349), the same on every app: the list, its names in the
 // phone's language, search, skin tones and "Frequently used" all come from the core; nothing is
 // fetched. Emoji this phone's font can't draw are left out.
 
@@ -176,7 +176,7 @@ internal object EmojiUse {
  * bottom. [chosen] is marked (the person's own reaction: picking it again takes it away).
  * [chosenPicture] is set when that reaction is an emoticon. [keepOpen] leaves the panel up after a pick, for writing several into a message. With
  * [pickEmoticon], the installed emoticons come after "Frequently used", and search finds them
- * by name first (D-0339).
+ * by name first (D-0350).
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

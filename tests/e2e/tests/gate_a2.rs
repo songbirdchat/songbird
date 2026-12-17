@@ -3123,7 +3123,7 @@ async fn sticker_packs_install_from_a_link_and_stickers_travel() {
         &assets[1][..]
     );
     // A sticker from it reaches Alice with its image, though she installed nothing; it goes
-    // alone (D-0333): neither the pack's id nor its key travels, so one sticker never opens
+    // alone (D-0344): neither the pack's id nor its key travels, so one sticker never opens
     // the rest of the pack.
     let id = bob
         .core

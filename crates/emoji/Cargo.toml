@@ -1,6 +1,6 @@
 [package]
 name = "songbird-emoji"
-description = "Emoji the apps draw alike (D-0337): Google's Animated Noto Emoji, bundled whole, for a message that is one emoji, and how many emoji a message of only emoji holds."
+description = "Emoji the apps draw alike (D-0348): Google's Animated Noto Emoji, bundled whole, for a message that is one emoji, and how many emoji a message of only emoji holds."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

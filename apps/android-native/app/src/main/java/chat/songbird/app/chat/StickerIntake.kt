@@ -82,7 +82,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-// What the sticker maker starts from (D-0334): a photo; a video, trimmed to a few seconds and
+// What the sticker maker starts from (D-0345): a photo; a video, trimmed to a few seconds and
 // read as frames on the phone; or a GIF, APNG or animated WebP, which the core reads (it never
 // reaches a platform decoder). Telegram's .tgs (Lottie) can't be drawn without a Lottie
 // renderer, which the app doesn't carry; WebM goes the video way.

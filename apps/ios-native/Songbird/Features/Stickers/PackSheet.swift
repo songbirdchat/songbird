@@ -1,7 +1,7 @@
 import SongbirdCore
 import SwiftUI
 
-/// A pack's sheet (D-0333): opened from a sticker, a pack link or a pack card. It fetches the
+/// A pack's sheet (D-0344): opened from a sticker, a pack link or a pack card. It fetches the
 /// pack without keeping anything until Add, and shows its cover, title, author and stickers,
 /// with Add (or Remove), Share and Send to chat; Edit for a pack this account made.
 struct PackSheet: View {
@@ -443,7 +443,7 @@ final class PackCards {
     }
 }
 
-/// A message whose text is only a pack link (D-0333): the pack's cover, title and size, with
+/// A message whose text is only a pack link (D-0344): the pack's cover, title and size, with
 /// View, opening its sheet. A skeleton while the pack comes; "Sticker pack" if it can't.
 struct PackLinkCard: View {
     let link: String

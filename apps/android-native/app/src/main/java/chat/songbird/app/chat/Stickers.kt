@@ -120,7 +120,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 internal fun StickerPicker(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Modifier) {
-    // 0 stickers, 1 GIFs, 2 emoticons (D-0336).
+    // 0 stickers, 1 GIFs, 2 emoticons (D-0347).
     var page by remember { mutableStateOf(0) }
     val t = sb
     val emoticons = AppModel.stickerShelf.packs.filter { it.kind == PackKind.EMOTICONS && it.items.isNotEmpty() }
@@ -499,7 +499,7 @@ private fun PackItemArt(p: PackInfo, i: PackItem?, size: Int, font: Int, art: Pa
  * A sticker in the chat (MSG-38): an installed pack's artwork as it was sent (its file 0, so
  * nothing needs installing), with the emoji while it loads or if it can't; a built-in sticker is
  * its emoji drawn large. A sound sticker shows a speaker and plays on a tap, never by itself
- * (D-0334).
+ * (D-0345).
  */
 @Composable
 fun StickerBubble(m: MessageEntry, emoji: String, art: String, modifier: Modifier = Modifier, description: String = "") {
@@ -507,13 +507,13 @@ fun StickerBubble(m: MessageEntry, emoji: String, art: String, modifier: Modifie
     val context = LocalContext.current
     val isSound = art.lowercase().startsWith("audio/")
     val hasArt = art.lowercase().startsWith("image/") && m.files > 0u && !m.removed
-    // A made sticker's sound is the message's second file (D-0334).
+    // A made sticker's sound is the message's second file (D-0345).
     val sound = if (hasArt && m.files > 1u) SoundKey.message(m) else null
     val scope = rememberCoroutineScope()
 
     // Tapped: a sound sticker plays its sound (and its animation again). Otherwise a pack
     // sticker from an older app opens its pack, one sent alone shows large, to keep, and a
-    // built-in one is an emoji and does nothing (D-0333). Sounds never play by themselves.
+    // built-in one is an emoji and does nothing (D-0344). Sounds never play by themselves.
     val open = if (sound == null) Modifier.clickable(role = Role.Button, onClickLabel = "Show sticker") { scope.launch { stickerTapped(m) } }
     else Modifier.semantics { customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction("Play sound") { scope.launch { StickerSounds.play(context, sound) }; true }) }
     if (hasArt) {

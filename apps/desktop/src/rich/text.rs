@@ -45,7 +45,7 @@ impl Words {
     }
 }
 
-/// The app's own form of a sticker pack link, which reads as a link too (D-0333).
+/// The app's own form of a sticker pack link, which reads as a link too (D-0344).
 const APP_PACK_LINK: &str = "songbird://pack#";
 
 fn is_edge(ch: Option<char>) -> bool {

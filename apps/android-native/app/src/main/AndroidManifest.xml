@@ -91,7 +91,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="songbird.chat" />
             </intent-filter>
-            <!-- Sticker pack links (D-0333) open the pack's sheet without asking which app, once
+            <!-- Sticker pack links (D-0344) open the pack's sheet without asking which app, once
                  songbird.chat serves /.well-known/assetlinks.json naming this app's signing key
                  (an owner step); until then Android offers Songbird beside the browser. -->
             <intent-filter android:autoVerify="true">
@@ -101,12 +101,12 @@
                 <data android:scheme="https" android:host="songbird.chat" android:pathPrefix="/pack" />
             </intent-filter>
         </activity>
-        <!-- The sticker maker's subject cut-out (D-0333): Play services fetches ML Kit's on-device
+        <!-- The sticker maker's subject cut-out (D-0344): Play services fetches ML Kit's on-device
              model with the app, so the first cut-out doesn't wait for it. Pictures never leave
              the phone. -->
         <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="subject_segment" />
 
-        <!-- "Make a sticker" in the share sheet (D-0334): a picture, GIF or video opens the sticker
+        <!-- "Make a sticker" in the share sheet (D-0345): a picture, GIF or video opens the sticker
              maker; several pictures, or a .wastickers/.zip pack file, become a pack being made.
              Always on, whichever icon is chosen. Nothing is read until the app is unlocked. -->
         <activity-alias

@@ -1,8 +1,8 @@
 //! What this computer knows about emoji.
 //!
-//! - **Replace text with emoji** (D-0336): whether typed emoticons become emoji, kept in one
+//! - **Replace text with emoji** (D-0347): whether typed emoticons become emoji, kept in one
 //!   small file beside the store. Nothing of it is a record or leaves the computer.
-//! - The **skin tone** and the **emoji used most** belong to the core (D-0338), which counts
+//! - The **skin tone** and the **emoji used most** belong to the core (D-0349), which counts
 //!   reactions and sent texts by itself. The app keeps the last answer here so drawing never
 //!   waits, and asks again when a picker opens, a message is hovered or a reaction is given.
 //! - The **list** of emoji and its search are the core's too, named in the system's language.

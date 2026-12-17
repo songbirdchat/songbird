@@ -192,7 +192,7 @@ fun ConversationScreen(chatId: ByteArray) {
             MessageAction.Info -> info = m
             MessageAction.Select -> { state.selecting = true; state.selected = messages.map { MessageItem.keyOf(it) }.toSet() }
             MessageAction.Delete -> deleting = messages
-            // One reaction each: another changes it, the same one again takes it away (D-0336).
+            // One reaction each: another changes it, the same one again takes it away (D-0347).
             is MessageAction.React -> {
                 if (action.emoji.isEmpty()) Feel.light(actView)
                 AppModel.launch { it.react(m.chat, m.author, m.id, action.emoji) }

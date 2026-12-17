@@ -1,4 +1,4 @@
-//! Stickers kept on this device (D-0333): favorites and recents with their artwork, and the
+//! Stickers kept on this device (D-0344): favorites and recents with their artwork, and the
 //! packs being made (drafts) with each sticker in them.
 
 use rusqlite::{OptionalExtension, params};
@@ -202,7 +202,7 @@ impl Store {
         .map(|_| ())
     }
 
-    /// Gives every saved copy of a sticker its sound (D-0334).
+    /// Gives every saved copy of a sticker its sound (D-0345).
     ///
     /// # Errors
     /// [`Error::Malformed`] for a sound over [`crate::sticker_sound::MAX_SOUND`]; the store's.
@@ -242,7 +242,7 @@ impl Store {
         .map(|_| ())
     }
 
-    /// Starts a pack being made, of `kind` (stickers, a scene, emoticons; D-0336).
+    /// Starts a pack being made, of `kind` (stickers, a scene, emoticons; D-0347).
     pub fn create_draft(
         &self,
         id: &[u8; 16],
@@ -449,7 +449,7 @@ impl Store {
         Ok(b.map(Zeroizing::new))
     }
 
-    /// Gives a sticker in a pack being made a sound, or takes it away (`None`) (D-0334).
+    /// Gives a sticker in a pack being made a sound, or takes it away (`None`) (D-0345).
     ///
     /// # Errors
     /// [`Error::Malformed`] for a sound over [`crate::sticker_sound::MAX_SOUND`]; the store's.
@@ -631,7 +631,7 @@ impl Store {
     }
 }
 
-/// The sticker tables (D-0333): favorites and recents, and packs being made. Safe to run again.
+/// The sticker tables (D-0344): favorites and recents, and packs being made. Safe to run again.
 const STICKER_TABLES: &str = "
     CREATE TABLE IF NOT EXISTS saved_stickers (list INTEGER NOT NULL, pack BLOB NOT NULL, object INTEGER NOT NULL,
         art BLOB NOT NULL, pack_key BLOB NOT NULL, emoji TEXT NOT NULL, description TEXT NOT NULL,
@@ -647,7 +647,7 @@ const STICKER_TABLES: &str = "
         PRIMARY KEY (draft, item));
 ";
 
-/// Step 19: stickers, emoji and reactions (D-0333 to D-0339), each part only when missing, so
+/// Step 19: stickers, emoji and reactions (D-0344 to D-0350), each part only when missing, so
 /// a store that took these as steps 16 to 18 on their own line of work is unharmed.
 pub(super) fn migrate_19(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     let has_token: bool = tx.query_row(
@@ -675,15 +675,15 @@ fn add_missing_columns(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
         ("saved_stickers", "sound", "BLOB"),
         ("draft_items", "sound", "BLOB"),
         ("draft_items", "duration_ms", "INTEGER NOT NULL DEFAULT 0"),
-        // Scene and emoticon packs (D-0336).
+        // Scene and emoticon packs (D-0347).
         ("draft_packs", "kind", "INTEGER NOT NULL DEFAULT 1"),
         ("draft_items", "shortcodes", "TEXT NOT NULL DEFAULT ''"),
         ("draft_items", "width", "INTEGER NOT NULL DEFAULT 0"),
         ("draft_items", "height", "INTEGER NOT NULL DEFAULT 0"),
-        // Emoticon reactions (D-0339).
+        // Emoticon reactions (D-0350).
         ("reactions", "picture", "BLOB"),
         ("reactions", "picture_sha", "BLOB"),
-        // The order reactions arrived here in, across reactors (D-0339).
+        // The order reactions arrived here in, across reactors (D-0350).
         ("reactions", "seq", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         let has: bool = tx.query_row(

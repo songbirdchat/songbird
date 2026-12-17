@@ -1,4 +1,4 @@
-//! The sticker and GIF picker (MSG-57, D-0333), a sheet over the conversation, as WhatsApp's:
+//! The sticker and GIF picker (MSG-57, D-0344), a sheet over the conversation, as WhatsApp's:
 //! emoji come from the system (`emoji.rs`).
 //!
 //! - **Stickers**: the tray (`stickers/tray.rs`): search, Recent, Favorites and the added

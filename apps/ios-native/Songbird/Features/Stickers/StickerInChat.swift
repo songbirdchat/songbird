@@ -86,7 +86,7 @@ struct StickerMenuItems: View {
     }
 }
 
-/// A sticker in the chat (MSG-38, D-0334): its artwork as it was sent, with the emoji while it
+/// A sticker in the chat (MSG-38, D-0345): its artwork as it was sent, with the emoji while it
 /// loads or if it can't; a built-in sticker is its emoji drawn large. An animated one plays a
 /// few loops as it shows; a tap plays it again, and plays its sound once if it has one (never
 /// by itself). A still one without sound shows large on a tap, with Add to Favorites and Add to

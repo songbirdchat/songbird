@@ -72,7 +72,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 
-// Animated and sound stickers on screen (D-0334). Every animated WebP is checked by the core
+// Animated and sound stickers on screen (D-0345). Every animated WebP is checked by the core
 // before any platform decoder sees it; a file it refuses shows the sticker's emoji. An animation
 // plays about three loops when it shows, then rests on its first frame; a tap plays it again.
 // With animations off (Settings, or Battery Saver) only the first frame shows. Sounds never play

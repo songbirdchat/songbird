@@ -1,4 +1,4 @@
-//! Animated stickers (D-0334).
+//! Animated stickers (D-0345).
 //!
 //! Every animated sticker is a [`SIDE`] × [`SIDE`] animated WebP of at most [`MAX_ANIMATED`]
 //! bytes, made here from one of three sources:

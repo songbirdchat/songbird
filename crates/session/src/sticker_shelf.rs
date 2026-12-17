@@ -1,4 +1,4 @@
-//! Favorites, recents, pack previews and packs made on the device (D-0333).
+//! Favorites, recents, pack previews and packs made on the device (D-0344).
 //!
 //! - **The shelf** ([`StickerShelf`]) is everything the sticker tray shows: favorites, recents,
 //!   the installed packs and the packs being made. It is an observable the screens follow, so a
@@ -59,7 +59,7 @@ pub struct SavedSticker {
     pub content_type: String,
     /// Its artwork is on this device ([`Core::saved_sticker_art`] fetches it otherwise).
     pub has_art: bool,
-    /// It has a sound ([`Core::saved_sticker_sound`]) (D-0334).
+    /// It has a sound ([`Core::saved_sticker_sound`]) (D-0345).
     pub has_sound: bool,
 }
 
@@ -86,11 +86,11 @@ pub struct DraftSticker {
     pub emoji: Vec<String>,
     /// What it shows, for screen readers.
     pub description: String,
-    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0334).
+    /// An animated sticker's loop, in milliseconds; 0 for a still one (D-0345).
     pub duration_ms: u32,
     /// It has a sound ([`Core::draft_sticker_sound`]).
     pub has_sound: bool,
-    /// An emoticon's shortcodes, as `:name:` (D-0336).
+    /// An emoticon's shortcodes, as `:name:` (D-0347).
     pub shortcodes: Vec<String>,
     /// A scene's pixels (0 for stickers and emoticons, which are square).
     pub width: u32,
@@ -103,7 +103,7 @@ pub struct DraftSticker {
 pub struct DraftInfo {
     /// Its id on this device.
     pub id: [u8; 16],
-    /// What it is: stickers, a chat scene or emoticons (D-0336).
+    /// What it is: stickers, a chat scene or emoticons (D-0347).
     pub kind: crate::stickers::PackKind,
     /// Its title.
     pub title: String,
@@ -196,7 +196,7 @@ pub struct MessageSticker {
     pub origin: StickerOrigin,
     /// It is in favorites.
     pub favorite: bool,
-    /// It has a sound: the message's file 1 ([`Core::message_sticker_sound`]) (D-0334).
+    /// It has a sound: the message's file 1 ([`Core::message_sticker_sound`]) (D-0345).
     pub has_sound: bool,
 }
 
@@ -1018,7 +1018,7 @@ impl Core {
             ))
     }
 
-    /// A saved sticker's sound (D-0334), when it has one: kept here, else from its installed
+    /// A saved sticker's sound (D-0345), when it has one: kept here, else from its installed
     /// pack.
     ///
     /// # Errors
@@ -1040,7 +1040,7 @@ impl Core {
         Err(CoreError::Invalid("that sticker has no sound"))
     }
 
-    /// The sound of a sticker message (D-0334), checked before anything plays it.
+    /// The sound of a sticker message (D-0345), checked before anything plays it.
     ///
     /// # Errors
     /// [`CoreError::Invalid`] for a message with no sticker sound, or one that isn't sound.
@@ -1059,7 +1059,7 @@ impl Core {
             .map_err(|_| CoreError::Invalid("that sticker's sound can't be played"))
     }
 
-    /// The sound of a sticker in an added pack (D-0334).
+    /// The sound of a sticker in an added pack (D-0345).
     ///
     /// # Errors
     /// [`CoreError::Invalid`] for a sticker with no sound, or a pack not added.
@@ -1108,7 +1108,7 @@ impl Core {
                     .await
             }
             Origin::Pack => {
-                // It goes alone (D-0333), through the media queue like any sticker made here.
+                // It goes alone (D-0344), through the media queue like any sticker made here.
                 let art = self.saved_sticker_art(key).await?;
                 let sound = self.saved_sticker_sound(key).await.ok();
                 let id = self
@@ -1258,11 +1258,11 @@ impl Core {
             .await
     }
 
-    /// Starts a pack of `kind`: stickers, a chat scene or emoticons (D-0336).
+    /// Starts a pack of `kind`: stickers, a chat scene or emoticons (D-0347).
     ///
     /// # Errors
     /// As [`Core::create_draft`]; [`CoreError::Invalid`] for a kind not made here (sounds go
-    /// with stickers, D-0334).
+    /// with stickers, D-0345).
     pub async fn create_draft_of(
         &self,
         kind: crate::stickers::PackKind,

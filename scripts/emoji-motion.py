@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds crates/emoji/data/noto-animated.pack from Google's Animated Noto Emoji (D-0337).
+"""Builds crates/emoji/data/noto-animated.pack from Google's Animated Noto Emoji (D-0348).
 
 Run it only to update the set; the app never fetches an emoji (no server learns which emoji
 someone received). It downloads the index and every animation once, checks each parses, keeps

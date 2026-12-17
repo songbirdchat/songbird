@@ -75,7 +75,7 @@ pub struct Shelf {
     previews: Arts<([u8; 16], u32)>,
     packs: Arts<([u8; 16], u32)>,
     messages: Arts<([u8; 16], [u8; 16])>,
-    /// Emoticon reactions' pictures, by their hash (D-0339).
+    /// Emoticon reactions' pictures, by their hash (D-0350).
     reactions: Arts<[u8; 32]>,
     cards: HashMap<String, Card>,
     pending: Option<Pending>,
@@ -191,7 +191,7 @@ impl Shelf {
         )
     }
 
-    /// An emoticon reaction's picture (D-0339), kept or fetched once by the core and checked
+    /// An emoticon reaction's picture (D-0350), kept or fetched once by the core and checked
     /// against `sha`; `None` while it comes, or when it couldn't.
     pub fn reaction_art(&mut self, sha: [u8; 32], cx: &mut Context<Self>) -> Option<Sticker> {
         if self.reactions.len() >= REACTIONS_KEPT && !self.reactions.contains_key(&sha) {

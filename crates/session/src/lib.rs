@@ -160,7 +160,7 @@ pub use songbird_app_core::messenger::Received;
 pub use songbird_app_core::stickers::StickerKey;
 pub use songbird_app_core::store::SentAs;
 pub use songbird_app_core::store::{ChatRow, MessageRow, ReceiptTimes, Status};
-/// Emoji the apps draw alike: one emoji's animation, and messages of only emoji (D-0337).
+/// Emoji the apps draw alike: one emoji's animation, and messages of only emoji (D-0348).
 pub use songbird_emoji as emoji;
 /// A member's role in a group.
 pub use songbird_groups::roles::Role;

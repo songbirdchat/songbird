@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds crates/emoji/data/cldr-words.pack: each language's emoji names and search words from
-Unicode CLDR (D-0338), so emoji search works in the phone's language with nothing fetched.
+Unicode CLDR (D-0349), so emoji search works in the phone's language with nothing fetched.
 
 Run it only to update CLDR (pin a new CLDR below and record it). Layout:
 

@@ -34,7 +34,7 @@ songbird-types.workspace = true
 # Key transparency on the device (D-0168): akd's lookup verifier and its protobuf proofs.
 akd.workspace = true
 protobuf.workspace = true
-# Stickers made on the device (D-0333).
+# Stickers made on the device (D-0344).
 image.workspace = true
 image-webp.workspace = true
 

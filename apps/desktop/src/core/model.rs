@@ -128,7 +128,7 @@ impl AppModel {
         });
         follow(cx, core.plan().changes(), |this, v, _| this.plan = v);
         follow(cx, core.call().changes(), |this, v, cx| {
-            // A sticker's sound never plays during a call (D-0334).
+            // A sticker's sound never plays during a call (D-0345).
             if v.is_some() && this.call.is_none() {
                 crate::rich::stop_sticker_sound(cx);
             }

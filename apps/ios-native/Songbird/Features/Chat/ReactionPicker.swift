@@ -3,7 +3,7 @@ import SongbirdCore
 import SwiftUI
 import UIKit
 
-// Reacting with any emoji (D-0338): our own panel, the same on iPhone, Android and desktop.
+// Reacting with any emoji (D-0349): our own panel, the same on iPhone, Android and desktop.
 // A half-height sheet: search, the skin tone, then Frequently used and the nine groups under a
 // group bar. The catalogue, its names in the phone's language, search, tones and what's used
 // most all come from the core, built in: nothing is fetched.
@@ -63,7 +63,7 @@ import UIKit
 
     /// Each installed emoticon's picture id (what `Reactions.picture` carries), by pack and item.
     @ObservationIgnored private var pictureIds: [String: Data] = [:]
-    /// The installed emoticons by picture id, to match a reaction (D-0339).
+    /// The installed emoticons by picture id, to match a reaction (D-0350).
     private(set) var emoticonsByPicture: [Data: EmoticonPick] = [:]
 
     private static func key(_ pick: EmoticonPick) -> String { "\(pick.pack.base64EncodedString()):\(pick.object)" }

@@ -400,7 +400,7 @@ pub struct StickerRef {
     /// What the artwork shows, for screen readers (D-0323): at most 256 bytes.
     #[prost(string, tag = "6")]
     pub description: String,
-    /// A sound sticker's sound (D-0334): `audio/mp4`, played when tapped. Apps that predate it
+    /// A sound sticker's sound (D-0345): `audio/mp4`, played when tapped. Apps that predate it
     /// show the sticker silent.
     #[prost(message, optional, tag = "7")]
     pub sound: Option<AttachmentPointer>,

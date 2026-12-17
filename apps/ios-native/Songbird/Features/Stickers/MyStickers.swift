@@ -3,7 +3,7 @@ import SongbirdCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// My stickers (D-0333): packs being made, packs added (drag to reorder, remove, share, delete
+/// My stickers (D-0344): packs being made, packs added (drag to reorder, remove, share, delete
 /// one's own from Songbird), and opening a pack from its link.
 struct MyStickersPage: View {
     /// The chat the tray was opened in, for sending from a pack being made.

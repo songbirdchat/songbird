@@ -1,7 +1,7 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// "Make a sticker" in the share sheet (D-0334): a picture, GIF or video shared from another
+/// "Make a sticker" in the share sheet (D-0345): a picture, GIF or video shared from another
 /// app is copied, as it is, into the app group's private folder, and Songbird opens on its
 /// sticker maker with it. Nothing is read, decoded or sent here; the app takes the file and
 /// removes it.

@@ -1,4 +1,4 @@
-//! The emoji picker (D-0336, D-0338), on every system, over the core's one list of emoji
+//! The emoji picker (D-0347, D-0349), on every system, over the core's one list of emoji
 //! (names and search words in the system's language and English, accents ignored):
 //!
 //! - For the **composer**, a sheet: search, group tabs, the grid, then a preview of the emoji
@@ -109,7 +109,7 @@ impl Shape {
     }
 }
 
-/// An installed emoticon (D-0336), offered as a reaction (D-0339).
+/// An installed emoticon (D-0347), offered as a reaction (D-0350).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Emoticon {
     pub pack: [u8; 16],
@@ -921,7 +921,7 @@ fn offered_emoticons(shape: Shape, cx: &mut App) -> Vec<Emoticon> {
     }
 }
 
-/// Reacts to message `target` with installed emoticon (`pack`, `object`) (D-0339); when this
+/// Reacts to message `target` with installed emoticon (`pack`, `object`) (D-0350); when this
 /// account's reaction is already that picture, takes it back instead.
 pub fn react_with_emoticon(
     chat: [u8; 16],

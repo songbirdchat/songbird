@@ -1,4 +1,4 @@
-//! Turning a picture into a sticker (D-0333).
+//! Turning a picture into a sticker (D-0344).
 //!
 //! A sticker is made on the device that chose the picture: the screens hand over what their
 //! editor drew (a PNG, a WebP or a JPEG), and [`normalize`] decodes it with every size bounded

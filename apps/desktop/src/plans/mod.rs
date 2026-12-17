@@ -38,7 +38,7 @@ pub fn standing_banner(window: &Window, cx: &mut App) -> Option<AnyElement> {
     standing::standing_banner(window, cx)
 }
 
-/// The notice over Chats in the last week of free Plus for testers (D-0335), until dismissed.
+/// The notice over Chats in the last week of free Plus for testers (D-0346), until dismissed.
 pub fn testing_notice(l: crate::design::Look, cx: &App) -> Option<AnyElement> {
     testing::notice(l, cx)
 }

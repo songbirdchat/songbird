@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 import Vision
 
-// The sticker maker's engine (D-0333): the subject lifted with Vision on the device, the mask
+// The sticker maker's engine (D-0344): the subject lifted with Vision on the device, the mask
 // the brush edits, crops, the die-cut outline and shadow, and the final render. Nothing here
 // touches the network or keeps a file.
 
@@ -243,7 +243,7 @@ struct Overlay: Identifiable, Equatable {
     var center = CGPoint(x: 0.5, y: 0.78)
     var scale: CGFloat = 1
     var rotation: Double = 0
-    /// How it moves in an animated sticker (D-0334).
+    /// How it moves in an animated sticker (D-0345).
     var motion = TextMotion.none
 
     init(text: String, emoji: Bool) {

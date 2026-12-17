@@ -482,7 +482,7 @@ struct MediaViewer: View {
     @State private var shareURL: URL?
     @State private var forwarding: MessageEntry?
     @State private var deleting: ViewerItem?
-    /// A photo being made into a sticker (D-0333), with its chat.
+    /// A photo being made into a sticker (D-0344), with its chat.
     @State private var making: MakerSeed?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.messageActions) private var actions

@@ -1,4 +1,4 @@
-//! Making animated and sound stickers (D-0334).
+//! Making animated and sound stickers (D-0345).
 //!
 //! The screens do what needs the platform: they pull frames out of a video or Live Photo and
 //! cut the subject out of each on the device, record a sound or take a video's, and trim it.

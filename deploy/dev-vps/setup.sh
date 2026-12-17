@@ -411,7 +411,7 @@ http:
       service: songbird-livekit
       tls: { certResolver: letsencrypt }
       observability: { accessLogs: false }
-    # The bare domain answers only what pack links need (D-0333): Apple's and Google's
+    # The bare domain answers only what pack links need (D-0344): Apple's and Google's
     # association files and the page for a phone without Songbird, all from the api.
     songbird-links:
       rule: >-

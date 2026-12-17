@@ -68,9 +68,9 @@ pub struct PackSticker {
     pub description: String,
     /// An animation's length, in milliseconds (0 for a still sticker).
     pub duration_ms: u32,
-    /// A sound sticker's sound: another object of the pack, or 0 (D-0334).
+    /// A sound sticker's sound: another object of the pack, or 0 (D-0345).
     pub sound: u32,
-    /// An emoticon's shortcodes (D-0336).
+    /// An emoticon's shortcodes (D-0347).
     pub shortcodes: Vec<String>,
 }
 
@@ -467,7 +467,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Sends a sticker on its own: its artwork attached, its emoji and description, and no
-    /// pack (D-0333, owner, 2026-12-15). Whoever gets it can keep it in favorites but can't open
+    /// pack (D-0344, owner, 2026-12-15). Whoever gets it can keep it in favorites but can't open
     /// the pack it came from: one sticker never hands over the rest of a pack, some of which
     /// its owner may never send that person. A pack reaches people only through its link.
     pub async fn send_sticker_alone(
@@ -586,7 +586,7 @@ pub struct HeldSticker {
     pub has_art: bool,
     /// Its artwork's media type (empty with none).
     pub content_type: String,
-    /// It has a sound: the message's file 1 (D-0334).
+    /// It has a sound: the message's file 1 (D-0345).
     pub has_sound: bool,
 }
 

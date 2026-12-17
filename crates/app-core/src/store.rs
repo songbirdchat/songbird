@@ -67,7 +67,7 @@ fn viewed_key(author: &[u8; 16], id: &[u8; 16]) -> String {
 /// One reaction: who, the emoji (an emoticon's shortcode), and an emoticon's picture hash.
 pub type ReactionRow = ([u8; 16], String, Option<[u8; 32]>);
 
-/// Where an emoticon reaction's picture is (D-0339).
+/// Where an emoticon reaction's picture is (D-0350).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReactionPicture {
     /// Kept here.
@@ -89,7 +89,7 @@ pub struct MapTileRow {
 }
 
 /// The schema version this code writes. Step 19 brings stickers, emoji and reactions
-/// (D-0333 to D-0339) and repeats steps 16 and 17, so a store from either line of work
+/// (D-0344 to D-0350) and repeats steps 16 and 17, so a store from either line of work
 /// ends up whole.
 pub const SCHEMA: i64 = 19;
 
@@ -1453,7 +1453,7 @@ impl Store {
         self.react_with(author, id, reactor, emoji, counter, None)
     }
 
-    /// [`Self::react`] with an emoticon (D-0339): `emoji` is its shortcode and `picture` its
+    /// [`Self::react`] with an emoticon (D-0350): `emoji` is its shortcode and `picture` its
     /// encoded pointer and plaintext SHA-256 (`None`: a plain emoji).
     pub fn react_with(
         &self,
@@ -1509,7 +1509,7 @@ impl Store {
         .collect()
     }
 
-    /// An emoticon reaction's picture as kept here (D-0339), or the pointer to fetch it from.
+    /// An emoticon reaction's picture as kept here (D-0350), or the pointer to fetch it from.
     pub fn reaction_picture(&self, sha: &[u8; 32]) -> Result<Option<ReactionPicture>> {
         if let Some(bytes) = db(self
             .db

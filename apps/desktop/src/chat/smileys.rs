@@ -1,4 +1,4 @@
-//! Typed emoticons become emoji on the desktop (D-0336): `:)` turns into 🙂 when the next space
+//! Typed emoticons become emoji on the desktop (D-0347): `:)` turns into 🙂 when the next space
 //! or punctuation is typed, as WhatsApp for Windows and Slack do. Never inside a word, a code
 //! span, a code block or a link; Backspace right after brings the typed text back. Phones leave
 //! this to the system keyboard. Preferences → Chats → "Replace text with emoji" turns it off.

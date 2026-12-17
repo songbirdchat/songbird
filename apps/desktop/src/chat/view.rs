@@ -129,7 +129,7 @@ pub fn insert_text(chat: [u8; 16], text: &str, window: &mut Window, cx: &mut App
     }
 }
 
-/// Puts emoticon `e` in `chat`'s composer (the tray's Emoticons, D-0336).
+/// Puts emoticon `e` in `chat`'s composer (the tray's Emoticons, D-0347).
 pub fn insert_emoticon(
     chat: [u8; 16],
     e: songbird_session::Emoticon,
@@ -151,7 +151,7 @@ pub(super) struct MessageMenu {
     /// The menu offers how long to pin for.
     pub(super) pinning: bool,
     pub(super) focus: FocusHandle,
-    /// A sticker message's sticker, once the core said which it is (D-0333): its favorite and
+    /// A sticker message's sticker, once the core said which it is (D-0344): its favorite and
     /// pack rows wait for it.
     pub(super) sticker: Option<songbird_session::MessageSticker>,
 }
@@ -242,7 +242,7 @@ pub struct Conversation {
     pub(super) typing_said: Option<std::time::Instant>,
     /// The mention being written: where its `@` is, and the choice lit.
     pub(super) mention: Option<(usize, usize)>,
-    /// The emoji and emoticons offered for the `:name` being written (D-0336).
+    /// The emoji and emoticons offered for the `:name` being written (D-0347).
     pub(super) suggest: Option<super::suggest::Suggest>,
     /// The message under the pointer, which shows the reaction bar.
     pub(super) hovered: Option<[u8; 16]>,

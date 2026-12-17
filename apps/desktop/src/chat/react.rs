@@ -1,4 +1,4 @@
-//! Reacting to a message from the pointer (D-0336): hovering a message shows a bar beside it,
+//! Reacting to a message from the pointer (D-0347): hovering a message shows a bar beside it,
 //! the six quick reactions (Preferences → Chats), up to three emoji this device uses most, a
 //! **+** that opens the whole emoji picker for a reaction, and the message's actions. One
 //! reaction a person: another changes it, the same one again takes it back.

@@ -1,4 +1,4 @@
-//! Art for chat scenes and emoticons made on the device (D-0336).
+//! Art for chat scenes and emoticons made on the device (D-0347).
 //!
 //! As for stickers ([`crate::sticker_art`]), the picture a screen hands over is decoded with
 //! every size bounded and encoded again, so nothing of the original file travels:

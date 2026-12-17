@@ -58,7 +58,7 @@ final class AppModel {
     private(set) var presence: PresenceChoice = .online
     /// The contacts' presence as their apps last said.
     private(set) var contactPresence: [Data: ContactPresence] = [:]
-    /// The sticker tray: favorites, recents, added packs and packs being made (D-0333).
+    /// The sticker tray: favorites, recents, added packs and packs being made (D-0344).
     private(set) var shelf = StickerShelf(favorites: [], recent: [], packs: [], drafts: [])
 
     /// Who is typing, by chat (the account, for direct chats; the group's id): each person in

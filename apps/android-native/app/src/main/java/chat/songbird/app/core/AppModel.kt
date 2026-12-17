@@ -130,7 +130,7 @@ object AppModel {
     var backup by mutableStateOf<BackupState?>(null); private set
     var transfer by mutableStateOf<TransferStage?>(null); private set
     var plan by mutableStateOf<PlanInfo?>(null); private set
-    /** The sticker tray (D-0333): favorites, recents, added packs and packs being made. */
+    /** The sticker tray (D-0344): favorites, recents, added packs and packs being made. */
     var stickerShelf by mutableStateOf(chat.songbird.core.StickerShelf(emptyList(), emptyList(), emptyList(), emptyList())); private set
     /** What the last run left of a crash went to the core (once a process). */
     private var crashesHandedOver = false

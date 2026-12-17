@@ -1,4 +1,4 @@
-//! The emoji this device has used, and its skin tone (D-0338): the pickers' and reaction
+//! The emoji this device has used, and its skin tone (D-0349): the pickers' and reaction
 //! bar's "frequently used", kept on this device only, never synced or sent.
 
 use rusqlite::params;

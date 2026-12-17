@@ -1327,7 +1327,7 @@ impl<N: Net> Messenger<N> {
         let (mut p, _) = crate::attachments::encrypt(&bytes, &meta)?;
         p.key.clear();
         p.digest.clear();
-        // A sound sticker's sound (D-0334): checked and blanked, file 1 beside the artwork.
+        // A sound sticker's sound (D-0345): checked and blanked, file 1 beside the artwork.
         let sound = sound.map(crate::sticker_sound::clean).transpose()?;
         let sound_pointer = match &sound {
             None => None,
@@ -1614,7 +1614,7 @@ impl<N: Net> Messenger<N> {
         self.send_event(chat, data_message::Kind::Reaction(r)).await
     }
 
-    /// Reacts with an emoticon (D-0339): `art` (a PNG or WebP of at most 64 KiB and 512 x 512)
+    /// Reacts with an emoticon (D-0350): `art` (a PNG or WebP of at most 64 KiB and 512 x 512)
     /// goes with the reaction, encrypted as any file, so whoever reads it needs no pack. Its
     /// shortcode stands in wherever the picture can't show.
     pub async fn react_emoticon(
@@ -2758,7 +2758,7 @@ impl<N: Net> Messenger<N> {
         } else {
             r.emoji.clone()
         };
-        // An emoticon's picture (D-0339), fetched when it is first shown.
+        // An emoticon's picture (D-0350), fetched when it is first shown.
         let picture = match (
             &r.picture,
             <[u8; 32]>::try_from(r.picture_sha256.as_slice()),
@@ -3747,7 +3747,7 @@ pub fn files_of(m: &schema::Message) -> Vec<&schema::AttachmentPointer> {
     if !m.attachments.is_empty() {
         m.attachments.iter().collect()
     } else if let Some(s) = m.sticker.as_ref().filter(|s| s.data.is_some()) {
-        // The artwork, then a sound sticker's sound (D-0334).
+        // The artwork, then a sound sticker's sound (D-0345).
         s.data.iter().chain(s.sound.as_ref()).collect()
     } else {
         m.inline_files.iter().collect()

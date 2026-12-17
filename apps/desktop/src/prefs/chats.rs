@@ -4,7 +4,7 @@
 //!
 //! Who acts on each: the conversation draws the wallpaper and reads "Enter is send", the
 //! core keeps archived chats archived, and asks the app to save received media, which the
-//! media area writes to the Pictures folder. My stickers (D-0333) has its own page: the packs
+//! media area writes to the Pictures folder. My stickers (D-0344) has its own page: the packs
 //! added and the packs being made.
 
 use std::path::{Path, PathBuf};

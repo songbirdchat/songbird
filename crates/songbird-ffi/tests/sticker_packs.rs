@@ -1,4 +1,4 @@
-//! Sticker packs made on a phone (D-0333), between real cores on the compose stack:
+//! Sticker packs made on a phone (D-0344), between real cores on the compose stack:
 //!
 //! - making a pack: pictures made into 512 × 512 stickers, what can't go refused, the order and
 //!   the cover kept, publishing;
@@ -7,7 +7,7 @@
 //! - favorites and recents: from a message, from an added pack, built-in and no-pack stickers;
 //!   sending them back;
 //! - the account's desktop gets the added packs and the favorites through the synced records;
-//! - chat scenes and emoticon packs made on a phone (D-0336): an emoticon goes inside a text
+//! - chat scenes and emoticon packs made on a phone (D-0347): an emoticon goes inside a text
 //!   as a picture of its own;
 //! - an edited pack is a new version (the old link still opens for what was sent); deleting it
 //!   from the server stops new people adding it.
@@ -361,7 +361,7 @@ async fn packs_are_made_shared_added_favorited_and_synced() {
         "read from the added pack"
     );
 
-    // --- Ana sends a sticker of her pack: it goes alone (D-0333). Ben sees it and can keep it,
+    // --- Ana sends a sticker of her pack: it goes alone (D-0344). Ben sees it and can keep it,
     // but the message names no pack, so it can't open the pack it came from.
     let sticker = ana
         .core
@@ -556,7 +556,7 @@ async fn packs_are_made_shared_added_favorited_and_synced() {
     assert!(shelf.packs.iter().any(|p| p.id == v2.id));
 }
 
-/// Animated and sound stickers (D-0334): made from a clip, a sound checked and blanked, sent on
+/// Animated and sound stickers (D-0345): made from a clip, a sound checked and blanked, sent on
 /// its own and through a pack; the receiver gets the animation and the sound, and keeps both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn animated_and_sound_stickers_travel_whole() {
@@ -753,7 +753,7 @@ fn photo(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// Chat scenes and emoticons made on a phone (D-0336): each kind takes only its own art and
+/// Chat scenes and emoticons made on a phone (D-0347): each kind takes only its own art and
 /// words; a scene is shared and chosen for a chat; an emoticon is found by its shortcode and
 /// goes inside a text as a picture the other person sees without the pack.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -933,7 +933,7 @@ async fn scenes_and_emoticons_are_made_shared_and_used() {
         ben.core.file(a.id, id, pictures[0].file).await.unwrap(),
         ana.core.file(a.id, id, pictures[0].file).await.unwrap()
     );
-    // An emoticon as a reaction (D-0339): its picture goes with it, so Ben sees it without the
+    // An emoticon as a reaction (D-0350): its picture goes with it, so Ben sees it without the
     // pack, and can't react with one he hasn't got.
     let refused = ben
         .core
@@ -990,7 +990,7 @@ async fn scenes_and_emoticons_are_made_shared_and_used() {
     })
     .await;
 
-    // The picker's own state (D-0338): what was sent and reacted with counts by itself.
+    // The picker's own state (D-0349): what was sent and reacted with counts by itself.
     assert_eq!(
         ben.core.frequent_emoji(8).await.unwrap(),
         Vec::<String>::new()

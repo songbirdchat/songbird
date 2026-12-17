@@ -1,4 +1,4 @@
-//! A sticker's 1 to 3 emoji, typed into a field (D-0333): the system's emoji panel or the
+//! A sticker's 1 to 3 emoji, typed into a field (D-0344): the system's emoji panel or the
 //! keyboard puts them in, each becomes a chip, and anything that isn't an emoji is dropped.
 
 /// The most emoji a sticker stands for.

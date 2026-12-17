@@ -537,7 +537,7 @@ private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageActio
         return
     }
     // The quick six, then yours when it's none of them, then up to three used lately, then +
-    // for every emoji (D-0336). Yours is marked, as WhatsApp does; tapping it takes it away.
+    // for every emoji (D-0347). Yours is marked, as WhatsApp does; tapping it takes it away.
     val quick = quickReactions()
     val myReaction = m.reactions.firstOrNull { it.mine }
     LaunchedEffect(Unit) { EmojiCatalogue.load(); EmojiUse.refresh() }
@@ -576,7 +576,7 @@ private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageActio
     }
     HorizontalDivider(color = t.border, thickness = 0.5.dp)
     if (m.body is chat.songbird.core.MessageBody.Sticker && !album) {
-        // The sticker's own actions (D-0333), once the core says where it comes from.
+        // The sticker's own actions (D-0344), once the core says where it comes from.
         var info by remember { mutableStateOf<chat.songbird.core.MessageStickerInfo?>(null) }
         LaunchedEffect(Unit) { info = runCatching { AppModel.core?.messageSticker(m.author, m.id) }.getOrNull() }
         info?.let { i ->
@@ -1030,7 +1030,7 @@ private suspend fun sceneArtwork(scene: ByteArray?): Bitmap? {
     val core = AppModel.core ?: return null
     scene ?: return null
     val pack = runCatching { core.packs() }.getOrNull()?.firstOrNull { it.id.contentEquals(scene) && it.kind == PackKind.SCENE } ?: return null
-    // The pack's cover (D-0336), else its first picture.
+    // The pack's cover (D-0347), else its first picture.
     val first = pack.items.firstOrNull { it.`object` == pack.cover } ?: pack.items.firstOrNull() ?: return null
     val data = runCatching { core.packItem(scene, first.`object`) }.getOrNull() ?: return null
     return withContext(Dispatchers.Default) { chat.songbird.app.media.MediaCache.decode(data, 1600) }

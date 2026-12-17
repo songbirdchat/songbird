@@ -345,7 +345,7 @@ impl Render for SubscriptionPage {
             );
         }
         // A plan paid for on this computer is changed in Manage subscription, not bought twice;
-        // while Plus is free for testers (D-0335), nothing is sold.
+        // while Plus is free for testers (D-0346), nothing is sold.
         let testing = super::testing::until(cx);
         let can_buy = !paying_here && buying.is_none() && testing.is_none();
         if let Some(day) = testing {
