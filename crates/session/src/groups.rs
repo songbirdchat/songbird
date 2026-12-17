@@ -104,6 +104,9 @@ pub struct GroupInfo {
     /// This account may pin messages and delete other people's for everyone (moderators and
     /// above, fixed by the protocol).
     pub may_moderate: bool,
+    /// Its members send each other delivered and read receipts: groups of up to 32 people,
+    /// never channels (D-0341).
+    pub receipts: bool,
 }
 
 /// A line of the group's change log.
@@ -374,6 +377,7 @@ impl Core {
                     may_edit: roles.may_edit_info(&my),
                     may_manage_links: roles.may_manage_links(&my),
                     may_moderate: roles.may_delete_others(&my),
+                    receipts: m.group_sends_receipts(&gid),
                     members,
                 })
             })
