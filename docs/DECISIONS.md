@@ -355,6 +355,67 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   mid-way leaves what it stored, and what it didn't acknowledge comes again to the next core
   (stored once). Android is unchanged: the push wakes the app's own core there (D-0328).
 
+## D-0341 — Group receipts travel inside the group, sealed to the author
+
+- Date: 2026-12-17
+- Status: built by the agent at the owner's request ("sent never becomes delivered when the
+  other app is closed", 2026-12-16), after D-0340 fixed direct chats. The owner's phones still
+  to try it. Report: `docs/reports/group-receipts-2026-12-17.md`.
+- Decided by: agent, under the owner's bar (no worse than Signal; less metadata than Signal)
+- Context:
+  - Groups sent no receipts at all. A group message was saved without one; a group's read
+    receipt was addressed to the group's id as if it were an account, and failed. Group ticks
+    stayed at one, and Message info listed everyone under "Not delivered yet".
+  - Signal and WhatsApp send a group member's receipts pairwise to the message's author;
+    WhatsApp shows two ticks once every member has it, blue once every member read it, and
+    "Read by" and "Delivered to" in Message info (faq.whatsapp.com/665923838265756).
+  - Pairwise receipts name the author to the server: a sealed group message fans out, and
+    seconds later every member's receipt converges on one account. Brigham and Hopper show the
+    attack on Signal's sealed-sender groups ("No safety in numbers", arXiv 2305.09799).
+    D-0331 hides which member writes to a group; pairwise receipts would undo it for every
+    message that gets them.
+- Options considered:
+  - **Pairwise to the author, sealed (Signal).** Cheapest (one receipt per author device),
+    and the server learns who wrote each message. Rejected.
+  - **Pairwise, delayed and jittered.** Still converges on the author; a quiet group gives it
+    away within a few messages. Rejected.
+  - **Into the group, in the clear to members.** The server learns nothing new, but any member's
+    modified app would read who read what, including members whose read receipts are off.
+  - **Into the group, each author's part sealed to their devices.** Chosen.
+- Decision:
+  1. **A member's receipts are one group message** (`GroupReceipt`, content field 19): sent
+     sealed under the group access key (D-0331), silent (no wake-up), through the group like any
+     message. The server sees a group message from some member, never whose messages it answers.
+  2. **Each author's part is sealed to that author's devices in the group**: a one-time X25519
+     key per message; per device `HKDF(X25519(ephemeral, device identity key), "songbird.v1/
+     group-receipt" | group | sender | device | ephemeral)` and ChaCha20-Poly1305. The sender
+     comes from MLS, and the key is bound to it, so one member can't pass another's part off as
+     theirs. Other members see that a receipt went, which they could learn by posting anything
+     themselves.
+  3. **Kept until sent** (as D-0340): queued in the store as the message is saved, read or
+     played; sent 250 ms after a delivery (a backlog's go together, one message per group),
+     on connecting and each minute. A network failure keeps them; a group this device left
+     drops them.
+  4. **Ticks wait for the audience**: the members when it was sent (`audiences`, store schema
+     18), less anyone who has left; nobody who joined later. Two ticks once each has a device
+     that saved it; blue once each read it.
+  5. **Groups of up to 32 people only.** Every receipt fans out to every member device: in a
+     group of n people with d devices each, a message's delivered receipts are about
+     (n − 1)·d·n·d envelopes against (n − 1)·d·d pairwise, n times more. For 8 people on 1.5
+     devices that is 126 against 16; for 32 people, about 2,200 against 70. Above 32 people,
+     and in channels, none are sent (`songbird_groups::tiers` no longer asks large groups'
+     primaries for delivered receipts). Message info says so; the tick stays at one.
+  6. A 1:1 receipt now moves only a message in the sender's own chat.
+- Consequences:
+  - PROTOCOL §5.6 and §6.10's tiers; THREAT_MODEL §3.18.
+  - `GroupInfo.receipts` (and the FFI's `GroupDetails.receipts`) tells the apps whether a group
+    sends receipts.
+  - Group receipt traffic is n times pairwise. Revisit the 32-person bound with load numbers
+    from testers; pairwise receipts for large groups remain possible if the owner accepts that
+    the server then learns who wrote.
+  - Receipts have no forward secrecy against a later theft of the author device's identity key
+    (static-ephemeral). They carry message ids and times only.
+
 ## D-0340 — Chat scenes for both or for one, live scenes, and backups that can be stopped
 
 - Date: 2026-12-16

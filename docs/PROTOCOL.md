@@ -1147,7 +1147,7 @@ order or repeats (property tests: `crates/content/tests/convergence.rs`).
 
 ### 5.6 Receipts and message status
 
-Decision D-0060 (M2).
+Decisions D-0060 (M2), D-0340 (kept until sent), D-0341 (groups).
 
 | Status | Meaning | Produced by |
 | --- | --- | --- |
@@ -1161,18 +1161,32 @@ Decision D-0060 (M2).
 - **Receipts are content** (`ReceiptMessage`), end-to-end encrypted, so the server can neither
   fake nor hide them. They travel through the mailbox (never the ephemeral lane), so an offline
   sender gets its ticks later. Every device that saves a message sends a delivered receipt.
-- **Only to the author.** A receipt goes to every device of the message's author, never to the
-  rest of a group.
+- **Only to the author.** In a 1:1 chat a receipt goes to every device of the message's author.
+  In a group (D-0341) it goes **into the group** as one `GroupReceipt` (an MLS application
+  message, sealed under the group access key and `SILENT`), so the server never sees receipts
+  converge on whoever wrote; inside, each author's `GroupReceiptBatch` (at most one receipt per
+  kind, listing message IDs) is sealed to each of that author's devices in the group:
+  `ChaCha20-Poly1305(key, nonce 0)` with `key = HKDF-SHA256(salt "", X25519(ephemeral, device
+  identity key), "songbird.v1/group-receipt" | group | sender account | device | ephemeral)`,
+  a new ephemeral per message. The receiver takes the sender from MLS, opens only its own part,
+  and applies only to its account's messages in that group. At most 256 parts and 256
+  receipts per message.
+- **Kept until sent** (D-0340): delivered receipts, and every receipt in a group, are queued in
+  the device's store as the message is saved (or read, or played) and sent shortly after,
+  on connecting, and each minute; one that fails to go waits for the next.
 - **Forward only.** The status is computed from each recipient's greatest receipt (delivered <
   read < played), so it never moves back, whatever order receipts arrive in. A receipt also lifts
   a message the app had marked failed, since it proves the server stored it.
-- **Groups ("Message info").** The audience is the members when the message was sent:
+- **Groups ("Message info").** The audience is the members when the message was sent (the
+  sender keeps it):
   - members who left since are no longer waited for, and members who joined later are not
     counted;
   - two ticks when every remaining audience member has a device that received it, and read when
     every one of them read it.
-- **Batching.** The recipient's app gathers receipts per (chat, author, kind) for 1 second, or 10
-  seconds in groups above 32 members, then sends one receipt:
+- **Groups above 32 people and channels send no receipts** (D-0341): each would reach every
+  member device. Their messages keep one tick.
+- **Batching.** The recipient's app gathers receipts per (chat, author, kind) for 1 second, then
+  sends one receipt (in a group, one `GroupReceipt` for everything waiting):
   - delivered and played receipts list message IDs, at most 512 per receipt;
   - a read receipt says "up to here" (`up_to`), so opening a chat with 200 unread messages from
     one author sends one receipt;
@@ -1796,8 +1810,8 @@ one, by their own links.
 
   | Tier | People | Delivered receipts | Read receipts | Window |
   | --- | --- | --- | --- | --- |
-  | Small group | up to 32 | every device | if enabled | 1 s |
-  | Large group | 33 and more | the primary device only | if enabled | 10 s |
+  | Small group | up to 32 | every device, into the group (D-0341) | if enabled | 1 s |
+  | Large group | 33 and more | none | none | — |
   | Channel | any | none | none | — |
 
 ### 6.11 Server-proposed removals (D-0075)
