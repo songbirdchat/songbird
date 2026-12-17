@@ -2018,6 +2018,10 @@ async fn group_members_write_sealed_and_a_wrong_key_hash_heals() {
         panic!("a group message")
     };
     assert_eq!((m.author, m.id), (bob.account, id));
+    // Alice's receipt for it (D-0341) went out before she took Bob's commit, so the server may
+    // have sent it identified and Alice committed again: both take what's waiting first.
+    assert!(no_message(&mut alice).await);
+    assert!(no_message(&mut bob).await);
     // Sealed again.
     let id = bob.core.send_group_text(&gid, "Healed").await.unwrap();
     assert_eq!(bob.core.net().sealed_groups.load(SeqCst), b0 + 1);
