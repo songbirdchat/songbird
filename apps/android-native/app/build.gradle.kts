@@ -21,7 +21,7 @@ android {
         targetSdk = 36
         // Raised for every build testers get (docs/RUNBOOKS/android-testers.md): Android
         // installs an update only over a lower versionCode signed by the same key.
-        versionCode = 3
+        versionCode = 4
         versionName = "0.1.0"
         ndk { abiFilters += "arm64-v8a" }
     }
