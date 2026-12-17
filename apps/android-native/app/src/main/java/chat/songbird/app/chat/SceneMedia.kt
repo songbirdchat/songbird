@@ -51,7 +51,7 @@ internal sealed interface SceneArt {
 
 /** A frame that shows the whole picture: centred, filling the screen, at the app's strength. */
 internal fun defaultSceneFrame(): SceneFrame =
-    runCatching { AppModel.core?.defaultSceneFrame() }.getOrNull() ?: SceneFrame(500.toUShort(), 500.toUShort(), 100.toUShort(), 0.toUByte())
+    runCatching { AppModel.core?.defaultSceneFrame() }.getOrNull() ?: SceneFrame(500.toUShort(), 500.toUShort(), 100.toUShort(), 0.toUShort())
 
 /** How strongly a scene shows when its frame says 0, in percent. */
 internal fun defaultSceneStrength(): Int =
