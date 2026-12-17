@@ -1,4 +1,4 @@
-//! identity final gate, GDPR part, against the real stores (SurrealDB, `RustFS`,
+//! Account export and deletion with persistent storage (SurrealDB, `RustFS`,
 //! `valkey-hot`, `valkey-jobs`): an account with data in every identity store is exported, then
 //! deleted through `api` and the worker's job, and every store is inspected; inactivity warns
 //! twice and then deletes. Runs when the compose stack is configured, like `background_jobs`.
@@ -19,7 +19,7 @@ use std::time::Duration;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use bytes::Bytes;
 use songbird_accounts::devices::{ListEntry, StoredPasskey};
-use songbird_accounts::{Db, KeysUpdate, NewAccount, Registry, push_index};
+use songbird_accounts::{Db, KeysUpdate, NewAccount, Registry, UsernameClaim, push_index};
 use songbird_api::client::ApiClient;
 use songbird_api::{ApiMetrics, App};
 use songbird_delivery::{DeliveryMetrics, Directory, Shared};
@@ -261,7 +261,15 @@ async fn an_account_is_exported_then_deleted_from_every_identity_store() {
     )
     .await
     .unwrap();
-    r.set_username(&a, &[0x55; 32]).await.unwrap();
+    r.set_username(
+        &a,
+        &UsernameClaim {
+            stored: [0x55; 32],
+            hash: [0x55; 32],
+        },
+    )
+    .await
+    .unwrap();
     r.put_username_link(&a, &[0x66; 16], b"link").await.unwrap();
     let job = Job::new(Work::DeleteDevices { account: a }).unwrap();
     let entry = ListEntry {
@@ -475,7 +483,7 @@ async fn inactivity_warns_a_month_and_a_week_before_then_deletes() {
     let recent = |a: AccountId| async move {
         r.db()
             .query1(
-                "RETURN account:[$a].last_seen > time::now() - 1h;",
+                "RETURN account:[$a].last_seen = time::floor(time::now(), 1d);",
                 vec![(
                     "a".to_owned(),
                     Value::Bytes(Bytes::copy_from_slice(a.as_bytes())),

@@ -1,12 +1,12 @@
 //! The delivery connection (`crates/client`), authenticated with this device's key and
-//! reconnecting with the client's backoff. Carried over from the NSH app's `backend/ws.rs`.
+//! reconnecting with the client's backoff.
 //!
 //! Envelopes are end-to-end ciphertext: the [`Inbox`] (the `Messenger`, through its actor)
 //! decrypts and stores each one, in order, and only then is it acknowledged. One that couldn't
 //! be stored stays on the server and comes again: the connection is made again once, quietly,
 //! [`RETRY_WAITING`] later.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -76,6 +76,9 @@ struct Inner {
     retry_due: AtomicBool,
     /// Where frames are counted (network usage), when they are.
     traffic: Option<Arc<crate::usage::Traffic>>,
+    /// Frames handed to the inbox, and connections made: a headless pass waits for this to
+    /// stay still before it closes.
+    activity: AtomicU64,
 }
 
 /// The delivery connection. Cheap to clone.
@@ -136,6 +139,7 @@ impl Delivery {
                 waiting: AtomicU32::new(0),
                 retry_due: AtomicBool::new(false),
                 traffic: None,
+                activity: AtomicU64::new(0),
             }),
         }
     }
@@ -210,8 +214,8 @@ impl Delivery {
             cfg.tls = Some(route.tls.clone());
             cfg.proxy = Some(route);
         } else if ep.delivery_tls() {
-            // TLS 1.3 to anything but this machine: the device signs the TLS exporter
-            //, so delivery itself terminates it.
+            // TLS 1.3 to anything but this machine: the device signs the TLS exporter,
+            // so delivery itself terminates it.
             cfg.tls = Some(crate::tls::client_tls(ep)?);
         }
         cfg.new_device_grace = NEW_DEVICE_GRACE;
@@ -265,6 +269,7 @@ impl Delivery {
         inbox: Arc<dyn Inbox>,
     ) {
         while let Some(event) = events.recv().await {
+            self.inner.activity.fetch_add(1, Ordering::SeqCst);
             match event {
                 Event::Connected { .. } => {
                     self.inner.link.set(Link::Connected);
@@ -348,6 +353,49 @@ impl Delivery {
     pub fn go_offline(&self) {
         self.disconnect();
         self.inner.link.set(Link::Off);
+    }
+
+    /// How much has come in so far (frames handed to the inbox, connections made): unchanged
+    /// for a while, the server has nothing more waiting.
+    pub(crate) fn activity(&self) -> u64 {
+        self.inner.activity.load(Ordering::SeqCst)
+    }
+
+    /// Closes the connection cleanly, waiting (up to `wait`) for the client to send its last
+    /// coalesced ACK and the close frame, so nothing stored here is delivered again; then off,
+    /// as [`Self::go_offline`]. For a core about to stop, whose runtime would drop the client's
+    /// task before it wrote them.
+    pub(crate) async fn close_cleanly(&self, wait: Duration) {
+        let reader = self
+            .inner
+            .reader
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(r) = reader {
+            r.abort();
+            // Its handle to the client goes with it.
+            let _ = r.await;
+        }
+        let client = self
+            .inner
+            .client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.inner.link.set(Link::Off);
+        let Some(client) = client else {
+            return;
+        };
+        match Arc::try_unwrap(client) {
+            Ok(client) => {
+                if tokio::time::timeout(wait, client.close()).await.is_err() {
+                    log::info!("delivery: the close didn't finish in time");
+                }
+            }
+            // A send holds it: dropping the last handle closes it the same way, unwaited.
+            Err(client) => drop(client),
+        }
     }
 
     /// Stops for good: closes the connection and forgets the device.

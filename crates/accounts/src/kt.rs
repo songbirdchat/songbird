@@ -13,6 +13,26 @@ use songbird_types::AccountId;
 
 use crate::{Registry, RegistryError, bytes, id16, id32, int, rows, var};
 
+/// Domain separation of [`username_commitment`].
+const USERNAME_COMMITMENT_CONTEXT: &[u8] = b"songbird.v1/kt-username\0";
+
+/// What the directory records for a username:
+/// `HMAC-SHA256(salt, "songbird.v1/kt-username\0" || hash)` under the account's salt. The server
+/// computes it while a claim is in hand and stores only it, never the hash: a client that knows
+/// the username and gets the salt from a lookup recomputes it, and a copy of the database can
+/// test a guessed username against one account at a time, not against all of them at once.
+#[must_use]
+pub fn username_commitment(salt: &[u8; 32], hash: &[u8; 32]) -> [u8; 32] {
+    use aws_lc_rs::hmac;
+    let k = hmac::Key::new(hmac::HMAC_SHA256, salt);
+    let mut ctx = hmac::Context::with_key(&k);
+    ctx.update(USERNAME_COMMITMENT_CONTEXT);
+    ctx.update(hash);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(ctx.sign().as_ref());
+    out
+}
+
 /// What a directory entry records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KtKind {
@@ -20,7 +40,7 @@ pub enum KtKind {
     Identity,
     /// The signed device list (value: its SHA-256).
     DeviceList,
-    /// The username hash (value: the hash; 32 zero bytes once released).
+    /// The username (value: its [`username_commitment`]; 32 zero bytes once released).
     Username,
 }
 
@@ -62,7 +82,7 @@ impl Registry {
         let v = self
             .db
             .query1(
-                "SELECT meta::id(id)[0] AS a, identity, dlist, username, kt_gen AS g, kt_salt AS s,
+                "SELECT meta::id(id)[0] AS a, identity, dlist, kt_u, kt_gen AS g, kt_salt AS s,
                    kt_v1, kt_v2, kt_v3 FROM account
                    WHERE (kt_gen ?? 0) > (kt_logged ?? 0) AND deleting = false LIMIT $n;",
                 vec![var("n", int(u64::try_from(limit).unwrap_or(u64::MAX)))],
@@ -79,18 +99,9 @@ impl Registry {
             let salt = if let Some(s) = r.get("s").and_then(id32) {
                 s
             } else {
-                // Stored first, so nothing is ever published under a salt that was then lost.
-                let mut s = [0u8; 32];
-                getrandom::fill(&mut s).map_err(|_| RegistryError::Shape)?;
-                let set = self
-                    .db
-                    .query(
-                        "UPDATE account:[$a] SET kt_salt = kt_salt ?? $s RETURN NONE;
-                         RETURN account:[$a].kt_salt;",
-                        vec![var("a", bytes(&a)), var("s", bytes(&s))],
-                    )
-                    .await?;
-                set.last().and_then(id32).ok_or(RegistryError::Shape)?
+                self.kt_salt_or_make(&a)
+                    .await?
+                    .ok_or(RegistryError::Shape)?
             };
             let hash_of = |f: &str| r.get(f).and_then(|b| b.as_bytes()).map(|b| sha256(b));
             let stored = |k: KtKind| r.get(k.field()).and_then(id32);
@@ -101,7 +112,7 @@ impl Registry {
             if let Some(h) = hash_of("dlist") {
                 values.push((KtKind::DeviceList, h));
             }
-            match (r.get("username").and_then(id32), stored(KtKind::Username)) {
+            match (r.get("kt_u").and_then(id32), stored(KtKind::Username)) {
                 (Some(u), _) => values.push((KtKind::Username, u)),
                 (None, Some(_)) => values.push((KtKind::Username, [0; 32])),
                 (None, None) => {}
@@ -146,6 +157,30 @@ impl Registry {
             )
             .await?;
         Ok(())
+    }
+
+    /// The account's salt, made and stored first if it has none, so nothing is ever published
+    /// under a salt that was then lost. `None` for an account being deleted or gone: its salt
+    /// is never made again (its entries stay unlinkable).
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub(crate) async fn kt_salt_or_make(
+        &self,
+        account: &[u8; 16],
+    ) -> Result<Option<[u8; 32]>, RegistryError> {
+        let mut s = [0u8; 32];
+        getrandom::fill(&mut s).map_err(|_| RegistryError::Shape)?;
+        let set = self
+            .db
+            .query(
+                "UPDATE account:[$a] SET kt_salt = kt_salt ?? $s WHERE deleting = false
+                   RETURN NONE;
+                 SELECT VALUE kt_salt FROM ONLY account:[$a] WHERE deleting = false;",
+                vec![var("a", bytes(account)), var("s", bytes(&s))],
+            )
+            .await?;
+        Ok(set.last().and_then(id32))
     }
 
     /// The salt an account's published values are keyed with (none until something was

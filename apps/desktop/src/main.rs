@@ -25,6 +25,7 @@ fn main() {
             data_dir,
             endpoint: config::endpoint(),
             media: Some(Arc::clone(&media) as Arc<dyn CallMedia>),
+            headless: false,
         },
     ) {
         Ok(core) => Arc::new(core),

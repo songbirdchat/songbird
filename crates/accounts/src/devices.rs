@@ -737,7 +737,7 @@ impl Registry {
                 "RETURN account:[$a].pin != NONE;
                  RETURN account:[$a].pin_tries ?? 0;
                  RETURN IF account:[$a].pin_lock > time::now() { true } ELSE { false };
-                 SELECT VALUE cid FROM passkey WHERE account = $a ORDER BY at;",
+                 SELECT VALUE cid FROM passkey WHERE account = $a ORDER BY at, cid;",
                 vec![var("a", bytes(account.as_bytes()))],
             )
             .await?;

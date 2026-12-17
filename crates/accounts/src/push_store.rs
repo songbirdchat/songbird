@@ -22,7 +22,9 @@ use crate::{Db, Registry, RegistryError, bytes, first_int, rows, var};
 const SCHEMA: &str = "
 DEFINE TABLE IF NOT EXISTS push_token SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS sealed ON push_token TYPE bytes;
-DEFINE FIELD IF NOT EXISTS at ON push_token TYPE datetime;
+-- No time: a registration's time would show when the app last started.
+REMOVE FIELD IF EXISTS at ON push_token;
+UPDATE push_token UNSET at WHERE at != NONE RETURN NONE;
 ";
 
 /// Rows moved per round by [`PushStore::move_from_registry`].
@@ -70,7 +72,7 @@ impl PushStore {
     pub async fn put(&self, index: &[u8; 32], sealed: &[u8]) -> Result<(), RegistryError> {
         self.db
             .query(
-                "UPSERT push_token:[$p] SET sealed = $s, at = time::now() RETURN NONE;",
+                "UPSERT push_token:[$p] SET sealed = $s RETURN NONE;",
                 vec![var("p", bytes(index)), var("s", bytes(sealed))],
             )
             .await?;
@@ -204,8 +206,7 @@ impl PushStore {
                 // `api` instances moving at once neither fail nor overwrite each other.
                 self.db
                     .query(
-                        "UPSERT push_token:[$p] SET sealed = sealed ?? $s, at = at ?? time::now()
-                           RETURN NONE;",
+                        "UPSERT push_token:[$p] SET sealed = sealed ?? $s RETURN NONE;",
                         vec![var("p", bytes(&p)), var("s", bytes(sealed))],
                     )
                     .await?;

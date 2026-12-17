@@ -1,0 +1,521 @@
+# Every field the server's databases define, table by table.
+#
+# `cargo xtask ci` (the `server-fields` step) reads every `DEFINE FIELD` in the schemas below and
+# fails when the code and this file disagree:
+#
+# - a field defined in a schema but not listed here, or listed here but no longer defined;
+# - a table whose `rows` are not found in `docs/THREAT_MODEL.md` §1 ("What the server may see"),
+#   or a table with neither `rows` nor `operational`;
+# - a time (`datetime`) field missing from `day` and `exact`, a `day` field whose definition does
+#   not floor every write to the UTC day (`VALUE time::floor($value, 1d)`), or an `exact` field
+#   that does.
+#
+# So a new field needs a line here, which names the §1 row that allows it, and a new §1 row needs
+# the owner. `rows` are exact text from the first column of a §1
+# row. `operational` marks a table that holds no data about anyone (versions, counters of the
+# service itself), with the reason.
+
+[[table]]
+name = "account"
+schema = "crates/accounts/src/lib.rs"
+rows = [
+    "Account identity public key (Ed25519), with the account's creation time",
+    "Username, stored as `k·hash`",
+    "Username key verifier",
+    "Per account: the signed device list",
+    "Two-step PIN verifier",
+    "Per account: the encrypted profile and its version",
+    "Key transparency directory",
+    "Per account: last use",
+    "Per account: whether it refuses message requests",
+    "**Discoverable by username**",
+    "**Group adds from contacts only**",
+    "**Parental supervision of a child account**",
+    "**The account record store**",
+]
+fields = [
+    "at", "deleting", "identity", "invites", "username", "ukey", "dlist", "dlist_v", "dgen", "pin",
+    "pin_tries", "pin_lock", "profile", "profile_v", "uak", "uak_open", "avatar", "kt_gen",
+    "kt_logged", "kt_salt", "kt_u", "kt_v1", "kt_v2", "kt_v3", "last_seen", "inactive_months",
+    "inact_warned", "requests_off", "st_v", "st_m", "hidden", "grp_contacts", "sv_requests",
+    "sv_hidden", "sv_groups", "grp_approval",
+]
+day = ["at", "last_seen"]
+exact = ["pin_lock"]
+
+[[table]]
+name = "attachment"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Attachment record: random 32-byte object ID"]
+fields = ["size", "left", "expires"]
+exact = ["expires"]
+
+[[table]]
+name = "avatar"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per account: the encrypted profile and its version"]
+fields = ["account", "at", "replaced_at"]
+exact = ["at", "replaced_at"]
+
+[[table]]
+name = "block"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Block rows: per (blocker, blocked) pair"]
+fields = ["owner", "at"]
+exact = ["at"]
+
+[[table]]
+name = "blockctr"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Block rows: per (blocker, blocked) pair"]
+fields = ["n"]
+
+[[table]]
+name = "bsig"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Risk signals**"]
+fields = ["tag", "day", "n", "until"]
+
+[[table]]
+name = "call_link"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Call links**"]
+fields = ["room", "admin", "media", "lobby", "expires"]
+exact = ["expires"]
+
+[[table]]
+name = "cmty"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per community (`cmty`, `cmty_grp`)"]
+fields = ["ann", "meta", "meta_v"]
+
+[[table]]
+name = "cmty_grp"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per community (`cmty`, `cmty_grp`)"]
+fields = ["cmty", "ann"]
+
+[[table]]
+name = "device"
+schema = "crates/accounts/src/lib.rs"
+rows = [
+    "Device ID",
+    "Device authentication public key (Ed25519)",
+    "Device-to-account mapping",
+    "Per device: its identity key (X25519)",
+    "Per device: its MLS KeyPackages",
+    "Per device, the references (`KeyPackageRef`)",
+    "Per account: the signed device list",
+]
+fields = [
+    "ik", "spk", "lrk", "mlslr", "mlslr_exp", "mlslr_ref", "account", "key", "disabled", "at",
+    "prim", "pending", "lconf",
+]
+day = ["at"]
+exact = ["mlslr_exp"]
+
+[[table]]
+name = "directory"
+schema = "crates/accounts/src/lib.rs"
+operational = "One row: the version of the device directory every node follows."
+fields = ["version"]
+
+[[table]]
+name = "ent"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Entitlements**"]
+fields = ["level", "last", "source", "at"]
+day = ["at"]
+
+[[table]]
+name = "entver"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Entitlements**"]
+fields = ["version"]
+
+[[table]]
+name = "fam"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Family mailboxes**"]
+fields = ["mgmt", "seen"]
+
+[[table]]
+name = "fam_slot"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Family mailboxes**"]
+fields = ["fam", "auth", "sealed"]
+
+[[table]]
+name = "gavatar"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per MLS group: the current photo's random ID"]
+fields = ["grp", "at", "replaced_at"]
+# `at` is written and never read.
+exact = ["at", "replaced_at"]
+
+[[table]]
+name = "grp"
+schema = "crates/accounts/src/lib.rs"
+rows = [
+    "Per MLS group (`grp`)",
+    "Per MLS group, in its context (part of the group state above)",
+    "Per MLS group: the encrypted metadata",
+    "Per MLS group: the current photo's random ID",
+    "Per MLS group: the SHA-256 of the group access key",
+]
+fields = ["epoch", "state", "roster", "last", "rev", "meta", "meta_v", "devs", "avatar", "access"]
+
+[[table]]
+name = "grp_fanout"
+schema = "crates/accounts/src/lib.rs"
+rows = ["A commit's pending fan-out (`grp_fanout`)"]
+fields = ["body", "at"]
+exact = ["at"]
+
+[[table]]
+name = "grp_link"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per MLS group, its invite links (`grp_link`)"]
+fields = ["grp", "sha", "max", "uses", "approval", "expires"]
+exact = ["expires"]
+
+[[table]]
+name = "grp_log"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per MLS group: change-log entries (`grp_log`)"]
+fields = ["entry", "at", "grp"]
+exact = ["at"]
+
+[[table]]
+name = "grp_prune"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Prune marks (`grp_prune`)"]
+fields = ["n", "at", "gone"]
+exact = ["at"]
+
+[[table]]
+name = "grp_req"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per MLS group, its pending join requests (`grp_req`)"]
+fields = ["at", "grp", "acct"]
+exact = ["at"]
+
+[[table]]
+name = "invite"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Invite code: SHA-256 of the code, uses left and expiry"]
+fields = ["uses", "expires"]
+exact = ["expires"]
+
+[[table]]
+name = "legal"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Legal request counts**"]
+fields = ["n"]
+
+[[table]]
+name = "ltoken"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Link token: SHA-256 of a random 32-byte token", "**Recovery and hand-over tokens**"]
+fields = ["account", "device", "expires", "kind"]
+exact = ["expires"]
+
+[[table]]
+name = "mlskp"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per device: its MLS KeyPackages"]
+fields = ["device", "blob", "expires"]
+exact = ["expires"]
+
+[[table]]
+name = "mlskp_used"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per device, the references (`KeyPackageRef`)"]
+fields = ["device", "expires"]
+exact = ["expires"]
+
+[[table]]
+name = "org"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Teams tables, reserved and empty**"]
+fields = ["at", "policy", "pv"]
+exact = ["at"]
+
+[[table]]
+name = "org_admin"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Teams tables, reserved and empty**"]
+fields = ["org", "account"]
+
+[[table]]
+name = "org_device"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Teams tables, reserved and empty**"]
+fields = ["org", "device"]
+
+[[table]]
+name = "org_member"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Teams tables, reserved and empty**"]
+fields = ["org", "account"]
+
+[[table]]
+name = "otkem"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per device: its identity key (X25519)"]
+fields = ["device", "blob"]
+
+[[table]]
+name = "otpk"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Per device: its identity key (X25519)"]
+fields = ["device", "blob"]
+
+[[table]]
+name = "outbox"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Jobs in `valkey-jobs`"]
+fields = ["job", "at"]
+exact = ["at"]
+
+[[table]]
+name = "pack"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Packs**"]
+fields = ["objects", "sizes", "device", "token", "done", "created", "used", "puts"]
+exact = ["created", "used"]
+
+[[table]]
+name = "passkey"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Passkeys: credential ID"]
+fields = ["account", "cid", "key", "count", "at"]
+day = ["at"]
+
+[[table]]
+name = "pin"
+schema = "crates/accounts/src/lib.rs"
+operational = "Configuration fingerprints every node must share (`Registry::pin_fingerprint`)."
+fields = ["v"]
+
+[[table]]
+name = "push_token"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Push registration (APNs, FCM or Web Push token / endpoint)"]
+fields = ["sealed"]
+
+[[table]]
+name = "report"
+schema = "crates/accounts/src/lib.rs"
+rows = ["A report's minimal content, **sealed to the offline moderation key**"]
+fields = ["sealed", "at", "expires"]
+exact = ["at", "expires"]
+
+[[table]]
+name = "rsig"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Risk signals**"]
+fields = ["tag", "day", "n", "until"]
+
+[[table]]
+name = "sobj"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Storage objects**"]
+fields = ["account"]
+
+[[table]]
+name = "srec"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**The account record store**"]
+fields = ["account", "blob", "size"]
+
+[[table]]
+name = "standing"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Standings**"]
+fields = ["kind", "until", "reason", "source", "at"]
+exact = ["at"]
+
+[[table]]
+name = "store"
+schema = "crates/accounts/src/lib.rs"
+operational = "One row: the record store's schema generation."
+fields = ["generation"]
+
+[[table]]
+name = "superv"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Parental supervision of a child account**"]
+fields = ["pkey", "pv", "flags", "policy", "unlink_at"]
+exact = ["unlink_at"]
+
+[[table]]
+name = "ticket"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Support tickets**"]
+fields = ["kind", "bearer", "reply", "account", "priority", "touched", "msgs"]
+
+[[table]]
+name = "ticket_msg"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Support tickets**"]
+fields = ["ticket", "from", "sealed", "day"]
+
+[[table]]
+name = "tnull"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Redeemed token nullifiers**"]
+fields = ["until"]
+
+[[table]]
+name = "ulink"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Username link: a random 16-byte handle"]
+fields = ["account", "blob"]
+
+[[table]]
+name = "upload_grant"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Attachment record: random 32-byte object ID", "**Resumable uploads**"]
+fields = ["device", "size", "fetches", "expires", "deadline", "upload", "sent"]
+exact = ["expires", "deadline"]
+
+[[table]]
+name = "username"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Username, stored as `k·hash`"]
+fields = ["account", "held_until", "kv"]
+exact = ["held_until"]
+
+[[table]]
+name = "vault"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Backup vaults**"]
+fields = ["access", "epoch", "gen", "man", "mbytes", "bytes", "chunks", "level", "pass", "seen"]
+
+[[table]]
+name = "vault_gone"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Turned-off vaults awaiting deletion"]
+fields = ["vault", "at"]
+exact = ["at"]
+
+[[table]]
+name = "vchunk"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Backup vaults**"]
+fields = ["vault", "name", "size"]
+
+[[table]]
+name = "vcreate"
+schema = "crates/accounts/src/lib.rs"
+rows = ["**Vault tokens issued per account**"]
+fields = ["n", "until"]
+
+# ---------------------------------------------------------------- the push store's database
+
+[[table]]
+name = "push_token"
+schema = "crates/accounts/src/push_store.rs"
+rows = ["**Push registrations in a database of their own**"]
+fields = ["sealed"]
+
+# ---------------------------------------------------------------- the mailbox
+
+[[table]]
+name = "ackctr"
+schema = "crates/mailbox/src/surreal.rs"
+rows = ["Per-device counters: last `seq` allocated, last `seq` acknowledged"]
+fields = ["n"]
+
+[[table]]
+name = "body"
+schema = "crates/mailbox/src/surreal.rs"
+rows = ["Shared group/channel bodies (ciphertext)"]
+fields = ["env", "refs", "at"]
+exact = ["at"]
+
+[[table]]
+name = "idem"
+schema = "crates/mailbox/src/surreal.rs"
+rows = ["Keyed hash (HMAC-SHA256, server secret) of a send's idempotency key"]
+fields = ["stored", "at"]
+exact = ["at"]
+
+[[table]]
+name = "mailbox"
+schema = "crates/mailbox/src/surreal.rs"
+rows = [
+    "Recipient device ID, `seq`, envelope size and store time per stored envelope",
+    "Envelope ciphertext",
+    "Per stored envelope of a send with the disappearing hint",
+]
+fields = ["env", "body", "at", "exp"]
+exact = ["at", "exp"]
+
+[[table]]
+name = "meta"
+schema = "crates/mailbox/src/surreal.rs"
+operational = "One row: the mailbox schema's generation."
+fields = ["generation"]
+
+[[table]]
+name = "mls_group"
+schema = "crates/mailbox/src/surreal.rs"
+rows = ["MLS group ID (16 opaque client-chosen bytes) and its current epoch"]
+fields = ["epoch"]
+
+[[table]]
+name = "seqctr"
+schema = "crates/mailbox/src/surreal.rs"
+rows = ["Per-device counters: last `seq` allocated, last `seq` acknowledged"]
+fields = ["last", "prev"]
+
+# ---------------------------------------------------------------- the key transparency directory
+
+[[table]]
+name = "akdhead"
+schema = "crates/akd/src/store.rs"
+rows = ["Key transparency directory"]
+fields = ["epoch"]
+
+[[table]]
+name = "akdrec"
+schema = "crates/akd/src/store.rs"
+rows = ["Key transparency directory"]
+fields = ["rec"]
+
+[[table]]
+name = "akdroot"
+schema = "crates/akd/src/store.rs"
+rows = ["Key transparency directory"]
+fields = ["root"]
+
+[[table]]
+name = "akdval"
+schema = "crates/akd/src/store.rs"
+rows = ["Key transparency directory"]
+fields = ["label", "epoch", "rec"]
+
+# ---------------------------------------------------------------- billing's database
+
+[[table]]
+name = "notif"
+schema = "services/billing/src/store.rs"
+rows = ["**Billing's database**"]
+fields = ["until"]
+
+[[table]]
+name = "sub"
+schema = "services/billing/src/store.rs"
+rows = ["**Billing's database**"]
+fields = [
+    "provider", "plan", "paid", "revoked", "renews", "stamp", "interval", "mcust", "msub", "at",
+]
+exact = ["at"]
+
+[[table]]
+name = "subtok"
+schema = "services/billing/src/store.rs"
+rows = ["**Billing's database**"]
+fields = ["n", "until"]

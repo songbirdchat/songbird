@@ -1069,6 +1069,7 @@ dependencies = [
  "fiat-crypto 0.3.0",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -5374,6 +5375,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -6901,7 +6903,9 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "serde",
  "songbird-telemetry",
+ "toml",
 ]
 
 [[package]]

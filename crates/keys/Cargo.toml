@@ -1,6 +1,6 @@
 [package]
 name = "songbird-keys"
-description = "Songbird identity key material: Ed25519 public keys that are canonical and of prime order; usernames as a Ristretto hash with a proof (libsignal's scheme, implemented from its specification). XEdDSA and the PQXDH key formats are handled separately."
+description = "Identity keys, username proofs, signature verification, and key serialization"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,9 +9,12 @@ license.workspace = true
 
 [dependencies]
 aws-lc-rs.workspace = true
-curve25519-dalek.workspace = true
+# `zeroize`: the server's username store key is wiped when dropped. zeroize is already
+# in the workspace; the feature adds no crate.
+curve25519-dalek = { workspace = true, features = ["zeroize"] }
 serde_json.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 hex.workspace = true

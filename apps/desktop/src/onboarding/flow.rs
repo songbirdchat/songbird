@@ -842,6 +842,9 @@ pub fn failed(failure: &Failure, window: &mut Window, cx: &mut App) -> AnyElemen
         Failure::Store => {
             "The messages on this device couldn't be opened. Close Songbird and open it again; if it stays, link this device again."
         }
+        Failure::Lock(_) => {
+            "Songbird couldn't take its messages folder for itself. Check that the folder can be written to, close Songbird and open it again."
+        }
     };
     div()
         .id("core-failed")

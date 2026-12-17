@@ -62,6 +62,24 @@ enum Notices {
         }
     }
 
+    /// Takes away what a read chat left in Notification Center: once a chat has nothing unread,
+    /// here or on another of the account's devices, its notices go, and the plain ones that
+    /// name no chat ("New message") go once nothing is unread anywhere. A missed call stays
+    /// until it's dealt with in Calls. Runs whenever the chat list changes.
+    static func clearRead(_ chats: [ChatEntry]) {
+        let read = Set(chats.filter { $0.unread == 0 && !$0.markedUnread }.map { $0.id.hex })
+        let nothingUnread = chats.allSatisfy { $0.unread == 0 && !$0.markedUnread }
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let gone = delivered.filter { shown in
+                let content = shown.request.content
+                guard let chat = content.userInfo["chat"] as? String else { return nothingUnread }
+                return read.contains(chat) && content.interruptionLevel != .timeSensitive
+            }.map(\.request.identifier)
+            if !gone.isEmpty { center.removeDeliveredNotifications(withIdentifiers: gone) }
+        }
+    }
+
     /// The notice as a communication notification: the sender's photo leads it, and in a group
     /// the group's photo with the sender's on its corner, the group named above who wrote. Only
     /// when the core named the sender (never with the content hidden); nil when iOS won't have
