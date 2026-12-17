@@ -200,6 +200,68 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0343 — Live scenes on the desktop: the system's player under GPUI, trimmed like an iPhone
+
+- Date: 2026-12-17
+- Status: built by the agent for macOS; Windows and Linux proposed below, not built.
+- Decided by: agent
+- Context: D-0340 made live scenes (short muted looping videos, 12 MiB and 15 s at most), but
+  the desktop drew a still with "plays on your phones", and sent a picked video as it was: up
+  to 12 MiB with its sound and metadata (where it was filmed among it), where the phones trim
+  it to the picture of its first 15 s. The desktop ships on macOS, Windows and Linux (D-0190);
+  GPUI has no video.
+- Options considered:
+  - Decoding: a bundled decoder (FFmpeg: LGPL or GPL, about 20 MB, H.264 and HEVC patent
+    licensing falls on whoever ships it; openh264: H.264 only, and Cisco's patent cover only
+    for Cisco's own binaries), all software decoding on the CPU, in-process, of videos other
+    people send; or each system's framework (AVFoundation, Media Foundation, GStreamer), which
+    decodes in hardware where it can, carries the system's codec licences and is already on
+    the computer.
+  - Drawing, on macOS: every frame as a GPUI image (a copy and a texture upload per frame,
+    and the whole window redrawn 30 times a second); GPUI's `paint_surface` (no copy, but
+    still a redraw per frame, and no opacity or rounded corners); or GPUI's native view, an
+    `NSView` under the window's content, where `AVPlayerLayer` plays and Core Animation
+    composites with no work from the app.
+  - Trimming: the first 15 s (as both phones) or a chosen 15 s; re-encoded (iOS) or copied
+    (Android).
+- Evidence: gpui-fast 0.1.20 (`window/native_view.rs`): native views on macOS only, hidden
+  whenever the element isn't painted, under everything painted after them, opaque to element
+  opacity. On an Apple-silicon Mac (macOS 27.2), AVFoundation's own tests here: a 20 s
+  rotated video with sound, a place and a title became 15 s of picture alone, upright, its
+  sound, place and title gone; one too large even at 540p is refused. In the running app
+  (development driver, `scene <file>`): a 40 s 1080p video with sound became an 8.4 MiB
+  scene, set and shown in the chat; with the screen locked the player stayed paused (the
+  window counts as covered); the trimmed copy was this account's alone and gone at the next
+  launch. Seeing it move needs an unlocked screen: the owner's check.
+- Decision:
+  1. **macOS plays live scenes with AVFoundation in a native view**: `AVQueuePlayer` with
+     `AVPlayerLooper`, muted, not keeping the display awake, in an `AVPlayerLayer` placed by
+     the scene's frame inside a layer-backed `NSView` whose background is the chat's canvas
+     (with its wallpaper tint) and whose video layer's opacity is the scene's strength. It
+     plays only while shown: paused when GPUI hides the view (another chat or page), when the
+     window is covered or minimised, and it is never made under Reduce Motion (the app's or
+     the system's) or Low Power Mode, which show the first frame as a still (both watched, so
+     a change redraws at once). The view takes neither mouse nor keyboard.
+  2. **A video from the computer is trimmed as on an iPhone**: AVFoundation's export of the
+     picture of its first 15 s as H.264 MPEG-4, with no sound and no metadata, at 1080p, or
+     720p or 540p when that is what fits in 12 MiB. Its first frame is the still and gives
+     its size; the framing editor plays it and frames it like a picture.
+  3. **Windows and Linux** keep the theme behind a live scene and don't make one (a video is
+     refused rather than sent with its sound and metadata) until their players are built.
+     Proposed: Media Foundation's source reader (Windows) and GStreamer's `decodebin` into an
+     `appsink` (Linux, the library dynamically linked), both scaling to the shown size in
+     BGRA; frames paced on a thread and drawn as GPUI images, redrawing only that window at
+     30 fps at most and pausing when a redraw doesn't paint the scene; trimmed by copying the
+     picture track's first 15 s, as Android does.
+  4. The video's file is written for the player among the files written for the system
+     (`opened/scenes`, readable by this account only), which the next launch removes.
+- Consequences:
+  - On macOS a live scene costs what it costs on an iPhone: hardware decoding and the
+    system's compositing; the window isn't redrawn while it plays. While a native view shows,
+    GPUI's Metal layer isn't opaque, which costs the window server a little.
+  - A live scene from someone else reaches AVFoundation's decoder, as on the phones.
+  - Windows and Linux players are the open part, with the cost of a redraw per frame there.
+
 ## D-0341 — Group receipts travel inside the group, sealed to the author
 
 - Date: 2026-12-17
@@ -7176,7 +7238,6 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   the server's code rather than a running server. Revisit: the A1 gate (design, IA, brand, usability
   tests), the native modules NSH lacks (`apps/ui/DESKTOP_GAPS.md`), and libsignal's licence for app-core
   (D-0047).
-
 
 ## D-0091 — Prompt 7: the security review's fixes
 
