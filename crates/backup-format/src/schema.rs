@@ -208,6 +208,29 @@ pub struct Contact {
     pub identity_key: Vec<u8>,
     #[prost(bool, tag = "7")]
     pub verified: bool,
+    /// The key they shared to open their profile (32 bytes), or empty (D-0340).
+    #[prost(bytes = "vec", tag = "8")]
+    pub profile_key: Vec<u8>,
+    /// Their profile's name as this device last opened it.
+    #[prost(string, tag = "9")]
+    pub profile_name: String,
+    /// The username typed to reach them.
+    #[prost(string, tag = "10")]
+    pub username: String,
+    /// Their photo's object (32 bytes), or empty.
+    #[prost(bytes = "vec", tag = "11")]
+    pub avatar_id: Vec<u8>,
+    /// Their photo's key (32 bytes), or empty.
+    #[prost(bytes = "vec", tag = "12")]
+    pub avatar_key: Vec<u8>,
+}
+
+impl Drop for Contact {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        self.profile_key.zeroize();
+        self.avatar_key.zeroize();
+    }
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]

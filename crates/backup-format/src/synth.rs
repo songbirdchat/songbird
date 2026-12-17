@@ -182,6 +182,12 @@ pub fn write_edited<S: ChunkSink>(
                 buddy_groups: vec!["Friends".into()],
                 identity_key: g.bytes(32),
                 verified: g.next_u64().is_multiple_of(2),
+                // Empty, as the published vectors were made before these fields (D-0340).
+                profile_key: Vec::new(),
+                profile_name: String::new(),
+                username: String::new(),
+                avatar_id: Vec::new(),
+                avatar_key: Vec::new(),
             }),
         )?;
     }

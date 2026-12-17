@@ -10,6 +10,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import chat.songbird.app.core.AppModel
+import chat.songbird.core.CoreFailure
 import chat.songbird.core.LockAfter
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
@@ -71,8 +72,15 @@ object Shield {
     /** The core is ready: lock if the lock is on. */
     fun coreReady() {
         if (!checking) return
+        // No account yet (a first launch, a reinstall before restoring): no lock, and nothing to
+        // ask the core, which would only answer "no account" in a toast on the welcome screen.
+        val core = AppModel.core
+        if (core == null || runCatching { core.account() }.getOrNull() == null) {
+            checking = false
+            return
+        }
         AppModel.scope.launch {
-            val status = AppModel.ask { it.appLockStatus() }
+            val status = try { core.appLockStatus() } catch (e: CoreFailure) { null }
             // Unreadable: go by the synced setting, so a failure never opens a locked app.
             if (status?.on ?: (AppModel.settings?.appLock ?: false)) lock()
             checking = false

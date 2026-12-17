@@ -103,6 +103,12 @@ message Contact {
   repeated string buddy_groups = 5;
   bytes identity_key = 6;  // the contact's verified account identity key, if verified
   bool verified = 7;
+  // What shows them by name on a restored or linked device (D-0340).
+  bytes profile_key = 8;   // 32 bytes: the key they shared to open their profile, or empty
+  string profile_name = 9; // their profile's name as last opened
+  string username = 10;    // the username typed to reach them
+  bytes avatar_id = 11;    // their photo's object, or empty
+  bytes avatar_key = 12;   // their photo's key, or empty
 }
 
 // Enough to rejoin a group (§6): never its MLS secrets.

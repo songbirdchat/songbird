@@ -61,7 +61,7 @@ struct ChatListPage: View {
                         .swipeActions(edge: .trailing) {
                             Button { ChatActions.toggleArchive(chat) } label: { Label("Unarchive", image: Icon.archive.rawValue) }.tint(sb.primary)
                         }
-                        .contextMenu { ChatMenuItems(chat: chat, deleting: $deleting) }
+                        .background(ChatPreviewMenu(chat: chat, delete: { deleting = chat }))
                 }
             }
         }

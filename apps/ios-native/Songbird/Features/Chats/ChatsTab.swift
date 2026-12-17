@@ -193,11 +193,8 @@ struct ChatsTab: View {
                 }
                 .tint(sb.link)
             }
-            .contextMenu {
-                ChatMenuItems(chat: chat, deleting: $deleting)
-            } preview: {
-                ChatPeek(chatId: chat.id)
-            }
+            // Long press: the chat's preview and menu; a tap on the preview opens it (D-0340).
+            .background(ChatPreviewMenu(chat: chat, delete: { deleting = chat }))
     }
 
     // MARK: - Filter row

@@ -1058,6 +1058,7 @@ the chat's disappearing timer the sender applied. Exactly one kind:
 | `PollVote`, `PollClose`, `Rsvp` | §5.5 |
 | `Pin` | Pin for 24 hours, 7 days or 30 days, or unpin; at most 3 pinned per chat, the newest winning (§5.5). |
 | `TimerChange` | The chat's disappearing timer: off, or 5 s to 4 weeks. |
+| `SceneChange` | A 1:1 chat's scene set for both people (D-0340): a Scene pack's id and key, the picture (1 to 200) and its frame (focus 0 to 1000 each way, zoom 100 to 500 %, strength 0 or 5 to 100 %); all empty takes it away. Group chats and senders the receiver hasn't accepted are ignored; the receiver can go back to their own. |
 | `Nudge` | A nudge (Prompt 9). |
 | `CallEvent` | A call's outcome in the chat (Prompt 7). |
 | `GroupUpdate` | A group or channel system message written by a client from what changed (Prompt 5 orders the changes themselves). |

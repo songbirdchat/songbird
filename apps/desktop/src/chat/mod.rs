@@ -65,6 +65,7 @@ mod links;
 mod menu;
 mod parts;
 mod rows;
+pub mod scene;
 mod sheets;
 mod view;
 mod words;
