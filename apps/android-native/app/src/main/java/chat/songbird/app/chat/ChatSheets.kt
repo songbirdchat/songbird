@@ -285,7 +285,7 @@ fun ForwardPicker(messages: List<MessageEntry>, done: () -> Unit) {
 /**
  * Message info: the message on the chat's own canvas, then when it was sent and who it
  * reached, read or played, each with its time ("Earlier" when the receipt came without one). In a
- * group, the members it hasn't reached yet too.
+ * group, the members it hasn't reached yet too; a group too large for receipts says so.
  */
 @Composable
 fun MessageInfoSheet(m: MessageEntry, group: Boolean, onDismiss: () -> Unit) {
@@ -293,13 +293,17 @@ fun MessageInfoSheet(m: MessageEntry, group: Boolean, onDismiss: () -> Unit) {
     val ink = BubbleInk.of(AppModel.chat(m.chat)?.theme ?: 0u, t)
     var receipts by remember { mutableStateOf<List<Receipt>>(emptyList()) }
     var members by remember { mutableStateOf<List<GroupMember>>(emptyList()) }
+    var groupReceipts by remember { mutableStateOf(true) }
     var loaded by remember { mutableStateOf(false) }
     var sentAs by remember { mutableStateOf(SentAs.UNKNOWN) }
     LaunchedEffect(Unit) {
         val core = AppModel.core
         receipts = runCatching { core?.receipts(m.author, m.id) }.getOrNull() ?: emptyList()
         sentAs = runCatching { core?.sentAs(m.author, m.id) }.getOrNull() ?: SentAs.UNKNOWN
-        if (group) members = runCatching { core?.groupInfo(m.chat)?.members }.getOrNull() ?: emptyList()
+        if (group) runCatching { core?.groupInfo(m.chat) }.getOrNull()?.let {
+            members = it.members
+            groupReceipts = it.receipts
+        }
         loaded = true
     }
     SBSheet(onDismiss = onDismiss) {
@@ -313,7 +317,7 @@ fun MessageInfoSheet(m: MessageEntry, group: Boolean, onDismiss: () -> Unit) {
             }
             HorizontalDivider(thickness = 0.5.dp, color = t.border)
             if (loaded) {
-                if (group) GroupReceipts(m, receipts, members) else DirectReceipts(m, receipts, sentAs)
+                if (group) GroupReceipts(m, receipts, members, groupReceipts) else DirectReceipts(m, receipts, sentAs)
                 SenderRow(m, sentAs)
             }
         }
@@ -400,7 +404,7 @@ private fun DirectReceipts(m: MessageEntry, receipts: List<Receipt>, sentAs: Sen
 
 /** A group: Sent, then Played by, Read by, Delivered to and Not delivered yet, each with a time. */
 @Composable
-private fun GroupReceipts(m: MessageEntry, receipts: List<Receipt>, members: List<GroupMember>) {
+private fun GroupReceipts(m: MessageEntry, receipts: List<Receipt>, members: List<GroupMember>, sendsReceipts: Boolean) {
     val played = receipts.mapNotNull { r -> r.playedMs?.let { r.account to Times.sentAt(it) } }
     // Playing a voice note reads it.
     val read = receipts.filter { it.readMs != null || it.playedMs != null }.map { it.account to (infoTime(it.readMs, true) ?: "Earlier") }
@@ -408,6 +412,11 @@ private fun GroupReceipts(m: MessageEntry, receipts: List<Receipt>, members: Lis
     val waiting = members.filter { mem -> !mem.me && receipts.none { it.account.contentEquals(mem.account) } }.sortedBy { it.name.lowercase() }
     Column(Modifier.padding(top = 16.dp)) {
         SBGroup(58.dp) { item { SBRow("Sent", end = RowEnd.Value(if (m.status == MessageStatus.SENDING) "Not yet" else Times.sentAt(m.sentMs)), leading = { InfoMark(Tick.Sent) }) } }
+        // Large groups and channels send none: each would reach every member's devices.
+        if (!sendsReceipts) {
+            Footnote(NO_GROUP_RECEIPTS, Modifier.padding(top = 8.dp))
+            return@Column
+        }
         if (played.isNotEmpty()) {
             SectionTitle("Played by")
             InfoPeople(played)
@@ -428,6 +437,9 @@ private fun GroupReceipts(m: MessageEntry, receipts: List<Receipt>, members: Lis
         }
     }
 }
+
+/** Why a large group's or a channel's Message info lists nobody. */
+internal const val NO_GROUP_RECEIPTS = "Groups of more than 32 people and channels don't send receipts."
 
 @Composable
 private fun InfoPeople(list: List<Pair<ByteArray, String>>) {

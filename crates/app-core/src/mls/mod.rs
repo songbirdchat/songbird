@@ -8,6 +8,7 @@
 pub mod client;
 pub mod crypto;
 pub mod links;
+mod receipts;
 mod rejoin;
 
 /// A member's role in a group (§6.6).

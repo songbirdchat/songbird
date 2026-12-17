@@ -258,15 +258,20 @@ impl Render for Forward {
 // ---------------------------------------------------------------- message info
 
 /// Message info: when this account's message was sent, who it reached, read or played, and
-/// whether the server was told who sent it.
+/// whether the server was told who sent it. A group too large for receipts says so
 struct Info {
     message: MessageItem,
     group: bool,
+    /// The group's members send each other receipts.
+    group_receipts: bool,
     members: Vec<Member>,
     names: HashMap<[u8; 16], String>,
     receipts: Option<Vec<ReceiptTimes>>,
     sent_as: SentAs,
 }
+
+/// Why a large group's or a channel's Message info lists nobody.
+const NO_GROUP_RECEIPTS: &str = "Groups of more than 32 people and channels don't send receipts.";
 
 /// Why a sent message went as it did, in words; `None` when there's nothing to say.
 fn sent_as_words(how: SentAs) -> Option<&'static str> {
@@ -327,9 +332,23 @@ pub(super) fn info(
                 cx.notify();
             },
         );
+        if group {
+            let gid = message.chat;
+            run(
+                cx,
+                move |core| async move { core.group_info(gid).await },
+                |this: &mut Info, read: Result<songbird_session::GroupInfo, CoreError>, cx| {
+                    if let Ok(info) = read {
+                        this.group_receipts = info.receipts;
+                        cx.notify();
+                    }
+                },
+            );
+        }
         Info {
             message,
             group,
+            group_receipts: true,
             members,
             names,
             receipts: None,
@@ -431,6 +450,10 @@ impl Render for Info {
             16.,
             l,
         )));
+        // Large groups and channels send none: each would reach every member's devices.
+        if !self.group_receipts {
+            return self.sender(body.child(footnote(NO_GROUP_RECEIPTS, l)), l);
+        }
         let person = |id: &str,
                       account: [u8; 16],
                       name: String,

@@ -1356,7 +1356,8 @@ async fn a_group_message_whose_answer_was_lost_is_not_doubled() {
         alice.core.store.message(&me, &id).unwrap().unwrap().status,
         Status::Sent
     );
-    assert!(quiet(&mut bob).await, "no second copy");
+    // (Bob's own delivered receipt still comes back to him, as any sealed group send does.)
+    assert!(no_message(&mut bob).await, "no second copy");
 }
 
 /// A message deleted while it waits is never sent: not a photo still to upload, not a group
@@ -1938,6 +1939,14 @@ async fn pump_app(p: &mut Person) -> Received {
     loop {
         let r = pump(p).await;
         // `Nothing`: a sealed group message reaches its own sender's device too, which drops it
+        // A group's receipts arrive among its messages: these tests read the
+        // messages, and `group_receipts` in the ffi crate's stack tests reads the ticks.
+        if let Received::Status { id, .. } = &r
+            && let Some(m) = p.core.store.message(&p.account, id).unwrap()
+            && p.core.is_group(&m.chat)
+        {
+            continue;
+        }
         if r != Received::System && r != Received::Nothing {
             return r;
         }
@@ -1992,9 +2001,10 @@ async fn group_members_write_sealed_and_a_wrong_key_hash_heals() {
     alice.core.net().poison_access.store(true, SeqCst);
     alice.core.create_link(&gid, false).await.unwrap();
     assert!(!alice.core.net().poison_access.load(SeqCst), "it went");
-    // Bob drops his own copy of "Sealed back", then takes the commit (no event of its own).
+    // Bob drops his own copy of "Sealed back", reads Alice's receipt for it, then takes
+    // the commit (no event of its own).
     assert_eq!(pump(&mut bob).await, Received::Nothing);
-    let _ = pump(&mut bob).await;
+    while matches!(pump(&mut bob).await, Received::Status { .. }) {}
     let id = bob
         .core
         .send_group_text(&gid, "Refused sealed")
@@ -2007,6 +2017,10 @@ async fn group_members_write_sealed_and_a_wrong_key_hash_heals() {
         panic!("a group message")
     };
     assert_eq!((m.author, m.id), (bob.account, id));
+    // Alice's receipt for it went out before she took Bob's commit, so the server may
+    // have sent it identified and Alice committed again: both take what's waiting first.
+    assert!(no_message(&mut alice).await);
+    assert!(no_message(&mut bob).await);
     // Sealed again.
     let id = bob.core.send_group_text(&gid, "Healed").await.unwrap();
     assert_eq!(bob.core.net().sealed_groups.load(SeqCst), b0 + 1);
@@ -2016,7 +2030,12 @@ async fn group_members_write_sealed_and_a_wrong_key_hash_heals() {
             break;
         }
     }
-    assert_eq!(server(), s0 + 1 + u64::try_from(b0).unwrap() + 1);
+    // Every sealed send reached the server: the messages, and the members' receipts.
+    let sealed = |p: &Person| u64::try_from(p.core.net().sealed_groups.load(SeqCst)).unwrap();
+    assert_eq!(
+        server(),
+        s0 + sealed(&alice) - u64::try_from(a0).unwrap() + sealed(&bob)
+    );
 }
 
 /// end to end: typing goes sealed, 1:1 under the contact's access key and in a group

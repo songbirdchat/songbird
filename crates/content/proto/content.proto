@@ -48,6 +48,7 @@ message Content {
     ProfileChanged profile_changed = 16; // fetch my profile again (PROTOCOL §10.4)
     Presence presence = 17;    // sealed, never stored (PROTOCOL §10.5)
     Attention attention = 18;  // the attention class, never stored (PROTOCOL §10.5)
+    GroupReceipt group_receipt = 19; // a group's receipts, inside the group
   }
 }
 
@@ -441,7 +442,7 @@ message ChatPolicy {
 // Receipts and typing
 
 // Delivered, read and played receipts travel through the mailbox to every device of the
-// message's author, never to the whole group.
+// message's author. In a group they travel inside a `GroupReceipt`.
 message ReceiptMessage {
   enum Kind {
     KIND_UNSPECIFIED = 0;
@@ -454,6 +455,29 @@ message ReceiptMessage {
   repeated bytes message_ids = 3;  // at most 512, 16 bytes each: the author's messages
   // 16 bytes or empty: also every earlier message of the author's in this chat ("up to here").
   bytes up_to = 4;
+}
+
+// A group member's receipts (PROTOCOL §5.6): one MLS message to the whole group, so
+// the server sees a group message from some member and never whose messages were answered.
+// Each author's receipts are sealed to that author's devices in the group: the other members
+// see only that a receipt went.
+message GroupReceipt {
+  bytes group_id = 1;              // 16 bytes
+  bytes ephemeral = 2;             // the sender's one-time X25519 key, 32 bytes
+  repeated SealedReceipts parts = 3; // at most 256
+}
+
+// One device's part: `ChaCha20-Poly1305(key, nonce = 0, GroupReceiptBatch)` with
+// `key = HKDF-SHA256(salt = "", ikm = X25519(ephemeral, device identity key),
+// info = "songbird.v1/group-receipt" | group | sender account | device | ephemeral)`.
+message SealedReceipts {
+  bytes device = 1;                // 16 bytes: a device of the author's
+  bytes sealed = 2;                // at most 32 KiB
+}
+
+// What a part opens to: at most 3 receipts (delivered, read, played), each without `group_id`.
+message GroupReceiptBatch {
+  repeated ReceiptMessage receipts = 1;
 }
 
 // Ephemeral lane only (PROTOCOL §3.7): never stored.

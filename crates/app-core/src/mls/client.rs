@@ -21,7 +21,7 @@ use openmls::prelude::tls_codec::Deserialize as _;
 use openmls::prelude::*;
 use prost::Message as _;
 use songbird_content::schema::{
-    Content, DataMessage, Text, content::Body, data_message, group_update,
+    Content, DataMessage, Text, content::Body, data_message, group_update, receipt_message,
 };
 use songbird_groups::roles::{Policy, ROLES_EXTENSION, Roles};
 use songbird_groups::wire::Bundle;
@@ -61,7 +61,7 @@ pub(crate) fn group_access_key<C: OpenMlsCrypto>(
 }
 
 /// Whether `group` is a channel (its policy's flag, §6.10).
-fn is_channel(group: &MlsGroup) -> bool {
+pub(crate) fn is_channel(group: &MlsGroup) -> bool {
     songbird_groups::ds::roles_in(group.extensions())
         .is_ok_and(|r| r.policy.flags & songbird_groups::roles::FLAG_CHANNEL != 0)
 }
@@ -826,6 +826,11 @@ impl<N: Net> Messenger<N> {
             )?;
             row.text = preview.into();
             self.store.insert_message(&row, false)?;
+            // Who it went to: its ticks wait for them, not for anyone who joins later.
+            if let Some(accounts) = self.group_accounts(gid)? {
+                self.store
+                    .set_audience(&self.local.account, &id, &accounts)?;
+            }
         }
         let entry = crate::store::GroupOutboxEntry {
             message: id,
@@ -922,6 +927,24 @@ impl<N: Net> Messenger<N> {
 
     /// Sends any content to a group (a call signal): one MLS message, not stored as a message.
     pub(crate) async fn send_group_body(&mut self, gid: &[u8; 16], content: Content) -> Result<()> {
+        self.send_group_hinted(gid, content, false).await
+    }
+
+    /// Sends content no member need see at once (receipts): no offline device is woken.
+    pub(crate) async fn send_group_silent(
+        &mut self,
+        gid: &[u8; 16],
+        content: Content,
+    ) -> Result<()> {
+        self.send_group_hinted(gid, content, true).await
+    }
+
+    async fn send_group_hinted(
+        &mut self,
+        gid: &[u8; 16],
+        content: Content,
+        silent: bool,
+    ) -> Result<()> {
         let (padded, _) = songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
         let mut payload = Zeroizing::new(Vec::with_capacity(16 + padded.len()));
         payload.extend_from_slice(&self.local.account);
@@ -933,6 +956,7 @@ impl<N: Net> Messenger<N> {
         self.save_mls()?;
         let hints = SendHints {
             group: Some(*gid),
+            silent,
             ..SendHints::default()
         };
         let (status, how) = self
@@ -1585,6 +1609,8 @@ impl<N: Net> Messenger<N> {
                 // Who is who now, while this device may still ask (a later commit removing a
                 // member is checked from it).
                 self.warm_accounts(&gid, &group).await;
+                // Someone who left is no longer waited for.
+                self.settle_group(&gid)?;
                 if let Some(account) = own_device {
                     // A member's new device: the same person, no line in the chat. This
                     // account's own devices hand it what it can't read from the tree.
@@ -1647,12 +1673,12 @@ impl<N: Net> Messenger<N> {
                 if !listed {
                     return Ok(Received::Nothing);
                 }
-                // Only those the group's roles let send (announcement groups, channels).
-                if let Ok(roles) = songbird_groups::ds::roles_in(group.extensions())
-                    && !roles.may_send(&AccountId::from_bytes(account))
-                {
-                    return Ok(Received::Nothing);
-                }
+                // Only those the group's roles let send (announcement groups, channels) write;
+                // every member answers with receipts.
+                let may_send = songbird_groups::ds::roles_in(group.extensions())
+                    .map_or(true, |roles| {
+                        roles.may_send(&AccountId::from_bytes(account))
+                    });
                 let account = &account;
                 if self.store.is_blocked(account)? {
                     return Ok(Received::Nothing);
@@ -1661,6 +1687,12 @@ impl<N: Net> Messenger<N> {
                     dropped!("a group message whose content doesn't open");
                     return Ok(Received::Nothing);
                 };
+                if let Some(Body::GroupReceipt(g)) = &opened.content.body {
+                    return self.apply_group_receipt(&gid, account, g).await;
+                }
+                if !may_send {
+                    return Ok(Received::Nothing);
+                }
                 // The sender's profile key, shared with the group (§5.10): their name here too.
                 if let Some(pk) = opened.profile_key
                     && *account != self.local.account
@@ -1760,6 +1792,13 @@ impl<N: Net> Messenger<N> {
                 }
                 let row = data_row(&content, data, gid, *account, Status::Delivered)?;
                 if self.store.insert_message(&row, true)? {
+                    // Its delivered receipt goes into the group soon, with any others.
+                    self.queue_group_receipt(
+                        &gid,
+                        account,
+                        &row.id,
+                        receipt_message::Kind::Delivered,
+                    )?;
                     // What reporting it needs, exactly as received: a group's shared body may be
                     // reported by any member (§5.14).
                     if let (Some(st), Some(fk)) = (stamp, opened.franking_key) {

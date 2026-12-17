@@ -1407,6 +1407,7 @@ mod tests {
             may_edit: true,
             may_manage_links: true,
             may_moderate: true,
+            receipts: true,
         }
     }
 
