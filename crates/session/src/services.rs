@@ -63,6 +63,17 @@ pub(crate) async fn apply_synced(
     views.touch();
 }
 
+/// The main phone records its profile key and profile when none is recorded yet (the account's
+/// first start, or one from before they were synced); a linked device waits for the sync.
+async fn share_profile_once(actor: &Actor, records: &Records, views: &Views) {
+    if records.get(profile::RECORD_PROFILE_KEY).is_none() {
+        profile::share_key(actor, records).await;
+    }
+    if records.get(profile::RECORD_PROFILE).is_none() {
+        profile::share(records, &views.profile.get());
+    }
+}
+
 /// Loads the views for a session that just opened and starts what keeps them current.
 pub(crate) async fn start(
     shared: &Arc<Shared>,
@@ -83,15 +94,8 @@ pub(crate) async fn start(
     crate::calls_log::load(actor, &views.calls).await;
     crate::sticker_shelf::adopt(actor, records).await;
     crate::sticker_shelf::reload(actor, records, &views.stickers).await;
-    // The main phone records its profile key and profile when none is recorded yet (the account's
-    // first start, or one from before they were synced); a linked device waits for the sync.
     if primary {
-        if records.get(profile::RECORD_PROFILE_KEY).is_none() {
-            profile::share_key(actor, records).await;
-        }
-        if records.get(profile::RECORD_PROFILE).is_none() {
-            profile::share(records, &views.profile.get());
-        }
+        share_profile_once(actor, records, &views).await;
     }
     if !shared.headless {
         adopt_scenes(shared, actor, records, &views);
