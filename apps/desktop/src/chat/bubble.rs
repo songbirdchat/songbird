@@ -32,6 +32,10 @@ use crate::shell::nav;
 
 /// A bubble's corner, and the corner where it joins the next of its run.
 const JOINED: f32 = 6.;
+/// An emoticon reaction's picture in its chip, the size of the chips' emoji (D-0350).
+const CHIP_PICTURE: f32 = 16.;
+/// How many chips' places are kept for the Reactions popover before they are all let go.
+const CHIPS_KEPT: usize = 512;
 
 impl Conversation {
     /// The row at `index` of the list.
@@ -728,12 +732,16 @@ impl Conversation {
                         "This message was deleted"
                     })
                     .into_any_element(),
+                MessageBody::Text { text, link, .. }
+                    if link.is_none()
+                        && let Some(moving) =
+                            crate::rich::animated_emoji(text, m.id, m.sent_ms, on, window, cx) =>
+                {
+                    moving
+                }
                 MessageBody::Text { text, link, .. } => {
-                    let (size, height) = if words::emoji_only(text) {
-                        (32., 40.)
-                    } else {
-                        (dt::font::BODY_DESKTOP, 20.)
-                    };
+                    let (size, height) =
+                        words::big_emoji(text).unwrap_or((dt::font::BODY_DESKTOP, 20.));
                     let key = SharedString::from(format!("words-{hex}"));
                     div()
                         .flex()
@@ -827,19 +835,26 @@ impl Conversation {
         };
         // A sticker, and a photo, video or album with nothing beside it (no caption, quote,
         // "Forwarded" or marks), shows as the picture alone (D-0317): no plate around it.
-        let bare = is_rich
+        // A message of one to three emoji has no plate either (D-0348).
+        let big = !deleted
+            && matches!(&m.body, MessageBody::Text { text, link: None, .. } if words::big_emoji(text).is_some());
+        let bare = (is_rich || big)
             && marks.is_none()
             && forwarded.is_none()
             && quote.is_none()
             && match &m.body {
                 MessageBody::Sticker { .. } => true,
+                MessageBody::Text { .. } => big,
                 MessageBody::Image { caption, .. } | MessageBody::Video { caption, .. } => {
                     caption.trim().is_empty()
                 }
                 _ => false,
             };
         bubble = if bare {
-            let sticker = matches!(m.body, MessageBody::Sticker { .. });
+            let sticker = matches!(
+                m.body,
+                MessageBody::Sticker { .. } | MessageBody::Text { .. }
+            );
             bubble
                 .bg(gpui_kit::transparent_black())
                 .rounded(px(16.))
@@ -873,36 +888,12 @@ impl Conversation {
         };
 
         // Around the bubble: the "Message actions" button on hover, the chips on its edge.
-        let actions = (!selecting && !deleted).then(|| {
-            let mut button = div()
-                .id(SharedString::from(format!("actions-{hex}")))
-                .role(Role::Button)
-                .aria_label("Message actions")
-                .absolute()
-                .top(px(4.))
-                .size(px(24.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(c(l.p.popover))
-                .border_1()
-                .border_color(c(l.p.border))
-                .cursor_pointer()
-                .opacity(0.)
-                .group_hover("message", |s| s.opacity(1.))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_menu(target, event.position(), window, cx);
-                }))
-                .child(icon(Icon::ChevronDown, 14., l.p.foreground));
-            button = if mine {
-                button.left(px(-30.))
-            } else {
-                button.right(px(-30.))
-            };
-            button
-        });
+        let actions = (!selecting && !deleted && self.hovered == Some(m.id))
+            .then(|| self.hover_bar(m, mine, l, cx));
+        // The chips' hints name who reacted.
+        for who in m.reactions.iter().flat_map(|r| r.by.iter()) {
+            self.learn_name(*who, cx);
+        }
         let chips = (!m.reactions.is_empty() && !deleted).then(|| self.chips(m, &hex, ink, l, cx));
         let status = (line.receipt && !deleted).then(|| self.status(m, &hex, ink, l, cx));
         let sender = (group && !mine && !channel && line.first).then(|| {
@@ -942,6 +933,19 @@ impl Conversation {
         let mut outer: Stateful<Div> = outer
             .id(SharedString::from(format!("message-{hex}")))
             .group("message")
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let id = target.1;
+                if *hovered {
+                    if this.hovered.is_none() {
+                        // The bar's extra reactions follow what was sent or reacted lately.
+                        crate::rich::refresh_emoji(cx);
+                    }
+                    this.hovered = Some(id);
+                } else if this.hovered == Some(id) {
+                    this.hovered = None;
+                }
+                cx.notify();
+            }))
             .role(Role::ListItem)
             .aria_label(SharedString::from(spoken))
             .track_focus(&focus)
@@ -995,7 +999,7 @@ impl Conversation {
     /// account's reaction.
     fn chips(&self, m: &MessageItem, hex: &str, ink: Ink, l: Look, cx: &mut Context<Self>) -> Div {
         let target = name(m);
-        let chat = self.chat;
+        let me = self.model.read(cx).me();
         div()
             .relative()
             .mt(px(-8.))
@@ -1004,46 +1008,76 @@ impl Conversation {
             .flex_wrap()
             .gap(px(4.))
             .children(m.reactions.iter().enumerate().map(|(i, reaction)| {
-                let emoji = reaction.emoji.clone();
                 let count = reaction.by.len();
                 let theirs = reaction.mine;
-                let label = match (count, theirs) {
-                    (1, true) => format!("{emoji}, your reaction"),
-                    (1, false) => format!("{emoji}, 1 reaction"),
-                    (n, true) => format!("{emoji}, {n} reactions, yours too"),
-                    (n, false) => format!("{emoji}, {n} reactions"),
-                };
+                let label = super::reactions::chip_label(
+                    &super::reactions::reaction_name(reaction),
+                    count,
+                    theirs,
+                );
+                // Who, as the hint says it: "You" first, then the newest (the core's order).
+                let names: Vec<String> = me
+                    .filter(|me| reaction.by.contains(me))
+                    .into_iter()
+                    .chain(
+                        m.reacted
+                            .iter()
+                            .copied()
+                            .filter(|w| Some(*w) != me && reaction.by.contains(w)),
+                    )
+                    .map(|who| self.author_name(who, cx))
+                    .collect();
+                let who = super::reactions::who_reacted(&names);
+                let kind = super::reactions::Kind::of(reaction);
+                // An emoticon (D-0350) draws its picture; its shortcode until it comes.
+                let picture = reaction
+                    .picture
+                    .and_then(|sha| crate::rich::reaction_picture(sha, CHIP_PICTURE, cx));
+                let key = format!("chip-{hex}-{i}");
+                let corner = std::rc::Rc::clone(&self.chip_at);
+                let kept = key.clone();
+                let here = gpui_kit::canvas(
+                    move |bounds, _, _| {
+                        let mut at = corner.borrow_mut();
+                        if at.len() > CHIPS_KEPT && !at.contains_key(&kept) {
+                            at.clear();
+                        }
+                        at.insert(kept.clone(), bounds.bottom_left());
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0();
+                let opened = key.clone();
                 div()
-                    .id(SharedString::from(format!("chip-{hex}-{i}")))
+                    .id(SharedString::from(key))
                     .role(Role::Button)
                     .aria_label(SharedString::from(label))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .relative()
+                    .tooltip(move |_, cx| hint(who.clone(), cx))
+                    .tooltip_show_delay(super::reactions::WHO_DELAY)
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        let send = if theirs { String::new() } else { emoji.clone() };
-                        let (author, id) = target;
-                        this.act(
-                            Some(target),
-                            "Couldn't react to the message",
-                            cx,
-                            move |core| async move { core.react(chat, author, id, send).await },
-                        );
+                        let at = this.chip_corner(&opened, event.position());
+                        this.open_reactions(target, kind.clone(), at, window, cx);
                     }))
+                    .child(here)
                     .h(px(24.))
                     .px(px(7.))
                     .flex()
                     .items_center()
                     .gap(px(3.))
                     .rounded_full()
-                    .border_2()
-                    .border_color(c(ink.canvas))
-                    .bg(c(if theirs { l.p.accent } else { l.p.secondary }))
-                    .child(
+                    .map(|el| ink.chip_ring(el))
+                    .bg(c(ink.chip(theirs, l)))
+                    .child(picture.unwrap_or_else(|| {
                         div()
                             .text_size(px(13.))
                             .line_height(px(16.))
-                            .child(SharedString::from(reaction.emoji.clone())),
-                    )
+                            .child(SharedString::from(reaction.emoji.clone()))
+                            .into_any_element()
+                    }))
                     .when(count > 1, |el| {
                         el.child(
                             text(
@@ -1074,7 +1108,7 @@ impl Conversation {
             .gap_1()
             .pt(px(3.))
             .pr(px(2.))
-            .child(receipt_mark(m.status, ink.meta, l))
+            .child(receipt_mark(m.status, ink.unread_mark(l), l))
             .child(text(
                 words,
                 11.,

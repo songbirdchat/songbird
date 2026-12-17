@@ -22,6 +22,7 @@ pub fn install(cx: &mut App) {
         cx,
     );
     crate::rich::on_insert(view::insert_text, cx);
+    crate::rich::on_insert_emoticon(view::insert_emoticon, cx);
 }
 
 /// `text` as it reads, without its emphasis markers (a chat list's preview).
@@ -65,8 +66,12 @@ mod links;
 pub mod live;
 mod menu;
 mod parts;
+mod react;
+mod reactions;
 mod rows;
 pub mod scene;
 mod sheets;
+mod smileys;
+mod suggest;
 mod view;
 mod words;

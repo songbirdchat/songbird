@@ -93,6 +93,29 @@ object PlanCatalog {
     }
 }
 
+/**
+ * The testing floor (D-0346): while the server holds it, every account has Plus until its last
+ * day, and the app says so instead of offering to buy it. Cleared by the server, the plans
+ * come back by themselves.
+ */
+object Testing {
+    /** The floor's last UTC day, while it holds. */
+    val until: UInt? get() = AppModel.plan?.testingUntil
+
+    val on: Boolean get() = until != null
+
+    /** "Plus is free while Songbird is in testing", with its end date. */
+    val line: String get() = "Plus is free while Songbird is in testing"
+
+    val untilLine: String? get() = until?.let { "until ${PlanCatalog.date(it)}" }
+
+    /** Today, as a UTC day number. */
+    private fun today(): Long = System.currentTimeMillis() / 86_400_000L
+
+    /** The last 7 days before the floor ends. */
+    val endingSoon: Boolean get() = until?.let { it.toLong() - today() in 0L..7L } == true
+}
+
 /** The account's plan in a word, for the You tab's row: "Free", "Plus" or "Family". */
 object PlanName {
     val current: String
@@ -120,7 +143,20 @@ fun SubscriptionPage() {
     AreaPage("Subscription") {
         CurrentCard(Modifier.padding(top = 16.dp))
 
-        if (store.loading == PlayStore.Loading.Unavailable) {
+        val testing = Testing.until
+        if (testing != null) {
+            // Nothing to buy while testing: the card above says why, and this is what Plus has.
+            if (Testing.endingSoon) {
+                Banner(Tone.Info, "Free Plus for testers ends on ${PlanCatalog.date(testing)}.", Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), icon = Icon.Info)
+            }
+            SectionTitle("Plus")
+            SBCard {
+                Text(PlanCatalog.plus.tagline, style = sbStyle(SBText.Small), color = sb.mutedFg)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PlanCatalog.plus.includes.forEach { Bullet(Icon.Check, it) }
+                }
+            }
+        } else if (store.loading == PlayStore.Loading.Unavailable) {
             Banner(
                 Tone.Info,
                 (store.problem ?: "Google Play isn't selling Songbird's plans here right now.") + " Everything that keeps you safe stays free.",
@@ -139,14 +175,16 @@ fun SubscriptionPage() {
                 Modifier.padding(horizontal = 16.dp),
             )
         }
-        Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PlanCard(PlanKind.PLUS, every)
-            PlanCard(PlanKind.FAMILY, every)
-        }
-        val month = store.priceLine(PlayStore.Item.PlusMonth)
-        val year = store.priceLine(PlayStore.Item.PlusYear)
-        if (month != null && year != null) {
-            Footnote("Plus is $month, or $year. Prices are Google Play's, in your currency.")
+        if (testing == null) {
+            Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                PlanCard(PlanKind.PLUS, every)
+                PlanCard(PlanKind.FAMILY, every)
+            }
+            val month = store.priceLine(PlayStore.Item.PlusMonth)
+            val year = store.priceLine(PlayStore.Item.PlusYear)
+            if (month != null && year != null) {
+                Footnote("Plus is $month, or $year. Prices are Google Play's, in your currency.")
+            }
         }
 
         AlwaysFree(Modifier.padding(top = 20.dp))
@@ -208,6 +246,8 @@ private fun CurrentCard(modifier: Modifier = Modifier) {
 
 private fun currentLine(): String {
     val store = PlayStore
+    // A plan someone pays for says so; otherwise, while testing, why it's Plus.
+    if (Testing.on && store.current == null) return "${Testing.line}, ${Testing.untilLine}."
     if (AppModel.plan?.tier != PlanTier.PLUS) return "Everything you need to talk privately. Plus adds a few extras."
     val end = AppModel.plan?.lastDay?.let(PlanCatalog::date) ?: return "Thank you for supporting Songbird."
     val item = store.current
@@ -321,7 +361,7 @@ fun PaywallSheet(feature: String, onDismiss: () -> Unit) {
     val store = PlayStore
     var every by rememberSaveable { mutableStateOf(PayEvery.YEAR) }
     val activity = LocalContext.current.activity()
-    LaunchedEffect(Unit) { store.load() }
+    LaunchedEffect(Unit) { if (!Testing.on) store.load() }
     SBSheet(onDismiss) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("$feature are part of Plus", style = sbStyle(SBText.Heading, FontWeight.Bold), color = t.fg, modifier = Modifier.semantics { heading() })
@@ -329,8 +369,11 @@ fun PaywallSheet(feature: String, onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 PlanCatalog.plus.includes.forEach { Bullet(Icon.Check, it) }
             }
-            val unavailable = store.loading == PlayStore.Loading.Unavailable
-            if (unavailable) {
+            val testing = Testing.on
+            val unavailable = testing || store.loading == PlayStore.Loading.Unavailable
+            if (testing) {
+                Text("${Testing.line}, ${Testing.untilLine}.", style = sbStyle(SBText.Small), color = t.mutedFg)
+            } else if (unavailable) {
                 Text(store.problem ?: "Google Play isn't selling Songbird's plans here right now.", style = sbStyle(SBText.Small), color = t.mutedFg)
             } else {
                 Segmented(

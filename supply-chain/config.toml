@@ -262,6 +262,11 @@ criteria = "safe-to-deploy"
 version = "1.12.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.byteorder-lite]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; byte reading under image and image-webp"
+
 [[exemptions.cc]]
 version = "1.11.1"
 criteria = "safe-to-deploy"
@@ -307,6 +312,11 @@ criteria = "safe-to-deploy"
 version = "0.3.0"
 criteria = "safe-to-deploy"
 notes = "D-0068: in the server build (postcard, group state); audit backlog"
+
+[[exemptions.color_quant]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+notes = "D-0345: the image crate's gif feature, pure Rust, reads GIFs people turn into animated stickers in songbird-app-core; app only, never built for a service; palette quantisation under gif"
 
 [[exemptions.colorchoice]]
 version = "1.0.5"
@@ -520,6 +530,11 @@ version = "0.6.1"
 criteria = "safe-to-deploy"
 notes = "D-0068: OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
+[[exemptions.emojis]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "D-0348, D-0349: the emojis crate (MPL-2.0, allowed per crate in deny.toml), the one emoji list in songbird-emoji for the phones and the desktop; compile-time tables only; app only, never built for a service"
+
 [[exemptions.enumset]]
 version = "1.1.15"
 criteria = "safe-to-deploy"
@@ -553,6 +568,11 @@ criteria = "safe-to-deploy"
 [[exemptions.fastrand]]
 version = "2.5.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.fdeflate]]
+version = "0.3.7"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; PNG inflate under png"
 
 [[exemptions.ff]]
 version = "0.13.1"
@@ -604,6 +624,11 @@ notes = "D-0068: OpenMLS optional backend or test-harness dependency (cargo-vet 
 [[exemptions.ghash]]
 version = "0.6.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.gif]]
+version = "0.14.2"
+criteria = "safe-to-deploy"
+notes = "D-0345: the image crate's gif feature, pure Rust, reads GIFs people turn into animated stickers in songbird-app-core; app only, never built for a service"
 
 [[exemptions.glob]]
 version = "0.3.4"
@@ -734,6 +759,16 @@ criteria = "safe-to-deploy"
 [[exemptions.iggy_common]]
 version = "0.12.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.image]]
+version = "0.25.10"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service"
+
+[[exemptions.image-webp]]
+version = "0.2.5"
+criteria = "safe-to-deploy"
+notes = "D-0345: image-webp, image's own pure-Rust WebP codec, encodes animated stickers' lossless and lossy frames in songbird-app-core (libwebp rejected: C, CVE-2023-4863); app only, never built for a service"
 
 [[exemptions.inout]]
 version = "0.1.4"
@@ -988,6 +1023,11 @@ version = "0.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.miniz_oxide]]
+version = "0.8.9"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; PNG inflate under png (the maps tool keeps 0.9.1)"
+
+[[exemptions.miniz_oxide]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
 notes = "D-0142, D-0185: gzip decoding of OpenStreetMap tiles in songbird-maps-import, an operator-run tool; never built for a service or the app"
@@ -1006,6 +1046,11 @@ notes = "D-0068: OpenMLS optional backend or test-harness dependency (cargo-vet 
 version = "0.2.4"
 criteria = "safe-to-deploy"
 notes = "D-0068: OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+
+[[exemptions.moxcms]]
+version = "0.8.2"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; colour profiles under image"
 
 [[exemptions.multimap]]
 version = "0.10.1"
@@ -1129,6 +1174,16 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.phf]]
+version = "0.13.1"
+criteria = "safe-to-deploy"
+notes = "D-0348, D-0349: the emojis crate (MPL-2.0, allowed per crate in deny.toml), the one emoji list in songbird-emoji for the phones and the desktop; compile-time tables only; app only, never built for a service; perfect-hash tables under emojis"
+
+[[exemptions.phf_shared]]
+version = "0.13.1"
+criteria = "safe-to-deploy"
+notes = "D-0348, D-0349: the emojis crate (MPL-2.0, allowed per crate in deny.toml), the one emoji list in songbird-emoji for the phones and the desktop; compile-time tables only; app only, never built for a service; perfect-hash tables under emojis"
+
 [[exemptions.pin-project]]
 version = "1.1.13"
 criteria = "safe-to-deploy"
@@ -1145,6 +1200,11 @@ criteria = "safe-to-deploy"
 version = "0.11.0"
 criteria = "safe-to-deploy"
 notes = "D-0068: OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+
+[[exemptions.png]]
+version = "0.18.1"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; the PNG codec"
 
 [[exemptions.poly1305]]
 version = "0.8.0"
@@ -1257,9 +1317,19 @@ criteria = "safe-to-deploy"
 version = "3.7.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.pxfm]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; maths under moxcms"
+
 [[exemptions.quanta]]
 version = "0.13.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.quick-error]]
+version = "2.0.1"
+criteria = "safe-to-deploy"
+notes = "D-0345: image-webp, image's own pure-Rust WebP codec, encodes animated stickers' lossless and lossy frames in songbird-app-core (libwebp rejected: C, CVE-2023-4863); app only, never built for a service; error-type macros under image-webp, no unsafe code"
 
 [[exemptions.quinn]]
 version = "0.11.12"
@@ -1741,6 +1811,11 @@ criteria = "safe-to-deploy"
 version = "1.0.12"
 criteria = "safe-to-deploy"
 
+[[exemptions.weezl]]
+version = "0.1.12"
+criteria = "safe-to-deploy"
+notes = "D-0345: the image crate's gif feature, pure Rust, reads GIFs people turn into animated stickers in songbird-app-core; app only, never built for a service; LZW decoding under gif"
+
 [[exemptions.which]]
 version = "4.3.0"
 criteria = "safe-to-deploy"
@@ -1840,3 +1915,18 @@ criteria = "safe-to-deploy"
 [[exemptions.zerovec-derive]]
 version = "0.11.7"
 criteria = "safe-to-deploy"
+
+[[exemptions.zlib-rs]]
+version = "0.6.9"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; an optional backend of png that Songbird leaves off (cargo-vet resolves all features)"
+
+[[exemptions.zune-core]]
+version = "0.5.4"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; under the JPEG decoder"
+
+[[exemptions.zune-jpeg]]
+version = "0.5.15"
+criteria = "safe-to-deploy"
+notes = "D-0344, D-0286: the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; the JPEG decoder"

@@ -27,6 +27,7 @@ mod conversation;
 mod core;
 mod crash;
 mod delivery;
+mod emoji_use;
 mod endpoint;
 mod groups;
 mod help;
@@ -43,6 +44,7 @@ mod notify;
 mod observable;
 mod onboarding;
 mod outbox;
+mod pack_making;
 mod pass;
 mod plans;
 mod platform;
@@ -56,6 +58,8 @@ mod scenes;
 mod security;
 mod services;
 mod settings;
+mod sticker_making;
+mod sticker_shelf;
 mod stickers;
 mod storelock;
 mod supervision;
@@ -116,6 +120,7 @@ pub use crate::media::{MAX_ALBUM, MAX_FILE, OutgoingFile, blurhash_of_pixels, bl
 pub use crate::notify::{Notice, NoticeKind, PRIVATE_TITLE};
 pub use crate::observable::{Changes, Observable};
 pub use crate::onboarding::{Found, InviteAllowance, check_username};
+pub use crate::pack_making::{Emoticon, MAX_EMOTICON_MATCHES, reaction_picture_id};
 pub use crate::pass::{Pass, PassError, PassNotice};
 pub use crate::plans::{
     Entitlement, FamilySeat, Interval, InviteCode, MAX_SEATS, PlanChoice, PlanLevel, Standing,
@@ -135,6 +140,14 @@ pub use crate::settings::{
     Audience, Broadcast, Disappear, LockAfter, MESSAGE_TONES, RINGTONES, Settings, ThemeChoice,
     valid_link,
 };
+pub use crate::sticker_making::{
+    Frame as StickerFrame, MadeSticker, Motion as StickerMotion, Playback as StickerPlayback,
+    StickerAnimation, StickerSound, sticker_animation, sticker_frames,
+};
+pub use crate::sticker_shelf::{
+    DEFAULT_EMOJI, DraftInfo, DraftSticker, MessageSticker, PackCard, PackPreview, SavedSticker,
+    StickerOrigin, StickerShelf,
+};
 pub use crate::stickers::{
     BUILTIN_PACK_NAME, BUILTIN_STICKERS, Gif, GifPage, MAX_GIF_QUERY, PackInfo, PackItem, PackKind,
 };
@@ -153,7 +166,10 @@ pub use songbird_app_core::calls::HELLO_TOPIC;
 /// A picture inside a text, to send (D-0323).
 pub use songbird_app_core::inline::Picture as OutgoingPicture;
 pub use songbird_app_core::messenger::Received;
+pub use songbird_app_core::stickers::StickerKey;
 pub use songbird_app_core::store::SentAs;
 pub use songbird_app_core::store::{ChatRow, MessageRow, ReceiptTimes, Status};
+/// Emoji the apps draw alike: one emoji's animation, and messages of only emoji (D-0348).
+pub use songbird_emoji as emoji;
 /// A member's role in a group.
 pub use songbird_groups::roles::Role;

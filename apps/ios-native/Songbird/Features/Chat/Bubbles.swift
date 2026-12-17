@@ -11,6 +11,9 @@ struct BubbleInk {
     let inText: Color
     let canvas: Color
     let meta: Color
+    /// Whether the canvas is all that's behind the messages: no wallpaper wash, no scene. Only
+    /// then can a ring in its colour pass for a gap.
+    var plain = true
 
     @MainActor static func of(theme: UInt8, sb: SBTheme) -> BubbleInk {
         if let t = sb.chatTheme(Int(theme)) {
@@ -172,7 +175,7 @@ struct MessageBubble: View {
             }
             if !m.reactions.isEmpty {
                 // Half the chip over the bubble's bottom edge, from its text edge (NSH).
-                ReactionChips(m: m, canvas: ink.canvas)
+                ReactionChips(m: m, canvas: ink.canvas, plain: ink.plain)
                     .padding(m.mine ? .trailing : .leading, 10 + (group && !m.mine ? 36 : 0))
                     .padding(.top, -14)
             }
@@ -189,10 +192,14 @@ struct MessageBubble: View {
     /// corners, as iMessage and Telegram draw them, not inside a frame of the bubble's colour.
     private var isBare: Bool {
         if case .sticker = m.body { return true }
+        if bigEmoji != nil, m.replyId == nil, !m.forwarded, !marked { return true }
         return m.isVisual && m.copyText.isEmpty && m.replyId == nil && !m.forwarded && !marked
     }
 
     private var marked: Bool { m.starred || m.pinned || (m.edited && m.body != .deleted) }
+
+    /// A text of 1 to 3 emoji and nothing else: how many (drawn large, without a bubble).
+    private var bigEmoji: Int? { MessageContent.emojiCount(m) }
     private var fill: Color { m.mine ? ink.outFill : ink.inFill }
     private var textInk: Color { m.mine ? ink.outText : ink.inText }
 }
@@ -254,22 +261,29 @@ struct MessageContent: View {
 
     @ViewBuilder private var content: some View {
         switch m.body {
-        case .text(let text, let linkUrl, let linkTitle, let linkDescription, let pictures):
+        case .text(_, _, _, _, _, let packLink?) where !packLink.isEmpty:
+            // Only a sticker pack's link: its card, opening the pack's sheet (D-0344).
+            PackLinkCard(link: packLink, ink: ink).padding(4)
+        case .text(let text, let linkUrl, let linkTitle, let linkDescription, let pictures, _):
             VStack(alignment: .leading, spacing: 6) {
                 if let linkUrl, !linkUrl.isEmpty, !(linkTitle.isEmpty && linkDescription.isEmpty) {
                     LinkCard(url: linkUrl, title: linkTitle, description: linkDescription, ink: ink)
                         .padding(.horizontal, 4)
                         .padding(.top, 4)
                 }
+                if bare, let n = Self.emojiCount(m) {
+                    BigEmojiView(m: m, text: text, count: n)
+                } else {
                 Group {
                     if pictures.isEmpty {
-                        RichText(text: text, ink: ink, big: isEmojiOnly(text))
+                        RichText(text: text, ink: ink, big: Self.emojiCount(m) != nil)
                     } else {
                         PictureText(m: m, text: text, pictures: pictures, ink: ink)
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9.5)
+                }
             }
         case .image(let caption, let name, let width, let height, let gif, let blurhash):
             VStack(alignment: .leading, spacing: 0) {
@@ -349,11 +363,14 @@ extension MessageEntry {
     }
 }
 
-/// Only emoji, three at most: drawn large.
-func isEmojiOnly(_ s: String) -> Bool {
-    let t = s.trimmingCharacters(in: .whitespaces)
-    guard !t.isEmpty, t.count <= 3 else { return false }
-    return t.allSatisfy { $0.unicodeScalars.first?.properties.isEmojiPresentation == true || ($0.unicodeScalars.count > 1 && $0.unicodeScalars.first?.properties.isEmoji == true) }
+extension MessageContent {
+    /// A plain text of 1 to 3 emoji and nothing else (no pictures, link or pack): how many.
+    @MainActor static func emojiCount(_ m: MessageEntry) -> Int? {
+        guard case .text(let text, let url, _, _, let pictures, let pack) = m.body, pictures.isEmpty,
+              (url ?? "").isEmpty, (pack ?? "").isEmpty else { return nil }
+        let n = BigEmoji.count(text)
+        return (1 ... 3).contains(n) ? n : nil
+    }
 }
 
 /// A message's text: links tappable (opened only on tap, through the system), mentions marked,
@@ -730,41 +747,103 @@ struct ExportPicker: UIViewControllerRepresentable {
     }
 }
 
-/// The reactions under a bubble: each emoji with how many, the user's own marked.
+/// The reactions under a bubble: each emoji with how many, the user's own marked. A tap shows
+/// who reacted, on that reaction's tab; reacting is the message's long press (bar and +).
 struct ReactionChips: View {
     let m: MessageEntry
-    /// The chat's background: each chip is ringed in it, so it reads as lifted off the bubble.
+    /// The chat's background: each chip is ringed in it, a gap between chip and bubble edge.
     let canvas: Color
+    /// Whether nothing covers the canvas. Over a wallpaper or scene a dark ring reads as a
+    /// black outline, so in dark a hairline stands in; a light ring passes on a light wash.
+    let plain: Bool
     /// The reactions there when the bubble first showed: any other is new, and pops in.
     @State private var seen: Set<String>?
+    @Environment(\.messageActions) private var actions
     @Environment(\.sb) private var sb
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let others = Self.lifted(sb.p.bubbleIn.color, 0.06, scheme) ?? sb.card
+        let yours = Self.lifted(sb.p.bubbleOut.color, 0.12, scheme) ?? sb.accent
+        let ring: Color? = plain || scheme == .light ? canvas : nil
         HStack(spacing: 4) {
             ForEach(m.reactions, id: \.emoji) { r in
+                let n = r.by.count
                 Button {
-                    Task { await AppModel.shared.run { [m] in try await $0.react(chat: m.chat, author: m.author, id: m.id, emoji: r.mine ? "" : r.emoji) } }
+                    actions?(.whoReacted(ReactionsSheet.key(r)), [m])
                 } label: {
                     HStack(spacing: 3) {
-                        Text(r.emoji).font(.system(size: 13))
-                        if r.by.count > 1 {
-                            Text("\(r.by.count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                        ReactionGlyph(emoji: r.emoji, picture: r.picture)
+                        if n > 1 {
+                            Text("\(n)").font(.system(size: 11, weight: .medium)).monospacedDigit()
                                 .foregroundStyle(r.mine ? sb.onAccent : sb.mutedFg)
                         }
                     }
                     .padding(.horizontal, 7)
                     .frame(height: 24)
-                    .background(r.mine ? sb.accent : sb.card, in: Capsule())
-                    .overlay(Capsule().strokeBorder(canvas, lineWidth: 2))
+                    .background(r.mine ? yours : others, in: Capsule())
+                    // A gap in the canvas's colour; else a hairline, as round a picture without
+                    // a bubble, so a chip in the bubble's own tint stays seen.
+                    .overlay { Capsule().strokeBorder(ring ?? sb.border, lineWidth: ring == nil ? 0.5 : 1.5) }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(r.mine ? "\(r.emoji) \(r.by.count), including you" : "\(r.emoji) \(r.by.count)")
-                .accessibilityHint(r.mine ? "Removes your reaction" : "Adds this reaction")
+                .accessibilityLabel("\(ReactionsSheet.name(r)), \(n) \(n == 1 ? "reaction" : "reactions")\(r.mine ? ", including yours" : "")")
+                .accessibilityHint("Double-tap to see who reacted.")
                 .popIn(seen.map { !$0.contains(r.emoji) } ?? false)
-                .bounce(on: r.by.count)
+                .bounce(on: n)
             }
         }
         .onAppear { if seen == nil { seen = Set(m.reactions.map(\.emoji)) } }
+    }
+
+    /// In dark, a chip's fill a step lighter than the bubbles, so it reads as lifted rather than
+    /// as a hole; nil in light, where the card and accent already do.
+    private static func lifted(_ color: Color, _ amount: Double, _ scheme: ColorScheme) -> Color? {
+        guard scheme == .dark else { return nil }
+        let traits = UITraitCollection(userInterfaceStyle: .dark)
+        return Legible.RGB(color, traits).mixed(with: Legible.RGB(r: 1, g: 1, b: 1), amount).color
+    }
+}
+
+/// A reaction as a chip draws it: the emoji, or an emoticon's picture (its shortcode until the
+/// picture is here, or if it can't be had).
+struct ReactionGlyph: View {
+    let emoji: String
+    let picture: Data?
+    var size: CGFloat = 13
+    @State private var art = ReactionArt.shared
+
+    var body: some View {
+        if let picture {
+            Group {
+                if let image = art.images[picture] {
+                    Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
+                        .frame(width: size * 1.35, height: size * 1.35)
+                } else {
+                    Text(":\(Shortcode.bare(emoji)):").font(.system(size: size - 2, weight: .medium)).lineLimit(1)
+                }
+            }
+            .task(id: picture) { await art.load(picture) }
+        } else {
+            Text(emoji).font(.system(size: size))
+        }
+    }
+}
+
+/// Emoticon reactions' pictures, by their hash: each fetched once (the core keeps it, and
+/// checks size, dimensions and hash) and decoded here on the device.
+@MainActor @Observable final class ReactionArt {
+    static let shared = ReactionArt()
+    private(set) var images: [Data: UIImage] = [:]
+    @ObservationIgnored private var loading: Set<Data> = []
+
+    func load(_ hash: Data) async {
+        guard images[hash] == nil, !loading.contains(hash), let core = AppModel.shared.core else { return }
+        loading.insert(hash)
+        defer { loading.remove(hash) }
+        guard let bytes = try? await core.reactionPicture(picture: hash) else { return }
+        let image = await Task.detached(priority: .userInitiated) { UIImage(data: bytes)?.preparingForDisplay() }.value
+        if let image { images[hash] = image }
     }
 }
 
@@ -823,38 +902,54 @@ struct StatusLine: View {
 
 /// Signal-style receipt circles, as NSH draws them (not WhatsApp's ticks): a faint ring while
 /// sending, a ring with a check once sent, two overlapping rings once delivered, both filled in
-/// the chat theme's bubble colour once read or played. The front circle sits in a ring of the
-/// chat's canvas, so two filled circles read as a pair; only it carries the check.
+/// the chat theme's bubble colour once read or played. The front circle is cut out of the back
+/// one, so two filled circles read as a pair; only it carries the check. Unread circles are
+/// clear inside: over a wallpaper or scene a canvas-coloured fill showed as dark dots.
 struct ReceiptMark: View {
     let status: MessageStatus
     let ink: BubbleInk
     @Environment(\.sb) private var sb
+    @Environment(\.colorScheme) private var scheme
 
     private static let side: CGFloat = 12
     private static let overlap: CGFloat = 5
-    private static let cut: CGFloat = 1.5
+    private static let cut: CGFloat = 1
 
     var body: some View {
-        HStack(spacing: 0) {
-            if pair {
+        if pair {
+            // The front circle is cut out of the back one, a gap of `cut` round it: clear,
+            // so it holds over a wallpaper or scene as on the plain canvas.
+            let front = Self.side - Self.overlap
+            ZStack(alignment: .leading) {
                 circle(check: false)
+                    .mask {
+                        Rectangle()
+                            .overlay(alignment: .leading) {
+                                Circle()
+                                    .frame(width: Self.side + 2 * Self.cut, height: Self.side + 2 * Self.cut)
+                                    .offset(x: front - Self.cut)
+                                    .blendMode(.destinationOut)
+                            }
+                            .compositingGroup()
+                    }
                 circle(check: true)
-                    .padding(Self.cut)
-                    .background(ink.canvas, in: Circle())
-                    .padding(.leading, -Self.overlap - Self.cut)
-            } else {
-                circle(check: status != .sending)
+                    .offset(x: front)
             }
+            .frame(width: front + Self.side + Self.cut, height: Self.side + 2 * Self.cut, alignment: .leading)
+        } else {
+            circle(check: status != .sending)
         }
     }
 
     private var read: Bool { status == .read || status == .played }
+    /// An unread ring: the muted ink, softened in dark, where at full strength it glares.
+    private var outline: Color { scheme == .dark ? sb.mutedFg.opacity(0.55) : sb.mutedFg }
     private var pair: Bool { status == .delivered || read }
 
     private func circle(check: Bool) -> some View {
         Circle()
-            .fill(read ? ink.outFill : ink.canvas)
-            .overlay { Circle().strokeBorder(read ? ink.outFill : sb.mutedFg, lineWidth: 1) }
+            .fill(read ? ink.outFill : .clear)
+            .overlay { Circle().strokeBorder(read ? ink.outFill : outline, lineWidth: 1) }
             .overlay {
                 if check {
                     Glyph(.check, size: 8).foregroundStyle(read ? ink.outText : sb.mutedFg)
@@ -871,7 +966,7 @@ struct ReceiptMark: View {
 enum Resend {
     static func message(_ m: MessageEntry) async {
         switch m.body {
-        case .text(let text, _, _, _, _):
+        case .text(let text, _, _, _, _, _):
             let ok = await AppModel.shared.run {
                 _ = try await $0.sendText(chat: m.chat, text: text, replyAuthor: m.replyAuthor, replyId: m.replyId)
                 try await $0.deleteForMe(author: m.author, id: m.id)

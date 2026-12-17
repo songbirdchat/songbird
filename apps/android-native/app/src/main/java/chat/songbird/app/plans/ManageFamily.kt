@@ -337,7 +337,15 @@ fun FamilyPage() {
                 enabled = list.size + 1 < 6,
             )
         } else {
-            EmptyState(
+            if (Testing.on) {
+                // Nothing to buy while testing (D-0346): everyone already has Plus.
+                EmptyState(
+                    Icon.Users,
+                    "Share Plus with your family",
+                    "${Testing.line}, ${Testing.untilLine}. Everyone has it, so there's no family to set up yet.",
+                    Modifier.padding(top = 16.dp),
+                )
+            } else EmptyState(
                 Icon.Users,
                 "Share Plus with your family",
                 "With the Family plan, up to 6 people get Plus. Everyone keeps their own private account, and nobody can read anyone else's messages.",

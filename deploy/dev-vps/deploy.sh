@@ -3,11 +3,16 @@
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <public-ipv4>     # build, configure, start
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> invite       # mint one invite code
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> status       # containers and readiness
+# Free Plus for testers who can't buy yet (D-0346); takes effect within a minute, no restart:
+#   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> testing-on [days, default 90]
+#   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> testing-off  # asks you to type OFF
+#   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> testing      # on or off, until when
 # Images are built on the server from this checkout (no registry). Secrets are made on the server
 # and never leave it. Push providers' credentials are the exception, sent only when given:
 #   SONGBIRD_APNS_KEY=<.p8> SONGBIRD_APNS_KEY_ID=… SONGBIRD_APNS_TEAM_ID=… [SONGBIRD_APNS_BUNDLE_ID=chat.songbird.app]
 #   [SONGBIRD_APNS_SANDBOX=true]   SONGBIRD_FCM_SERVICE_ACCOUNT=<.json>
 # and the App Store Server API's In-App Purchase key, for billing alone (optional, D-0321):
+#   SONGBIRD_GIPHY_KEY=<file holding the GIPHY API key>
 #   SONGBIRD_APPLE_IAP_KEY=<SubscriptionKey_….p8> SONGBIRD_APPLE_IAP_KEY_ID=… SONGBIRD_APPLE_IAP_ISSUER_ID=…
 # Maps and places (D-0318), after the first `up`, each once and then about yearly:
 #   deploy/dev-vps/deploy.sh <ssh-target> <domain> <ip> maps <archive.pmtiles on the server>
@@ -33,6 +38,25 @@ invite)
   r "set -a; . $remote/secrets/env; set +a; $compose run --rm -e SURREAL_PASS admin \
      invites create --addr surrealdb:8000 --host surrealdb --count 1 \
      --confirm songbird/songbird --audit-log /var/lib/songbird-admin/audit.jsonl"
+  exit 0 ;;
+testing|testing-on|testing-off)
+  case "$cmd" in
+  testing) args="show" ;;
+  testing-on)
+    days=${5:-90}
+    [[ "$days" =~ ^[0-9]+$ ]] && (( days >= 1 && days <= 800 )) || { echo "days: 1 to 800" >&2; exit 2; }
+    args="on --days $days --confirm songbird/songbird --audit-log /var/lib/songbird-admin/audit.jsonl" ;;
+  testing-off)
+    echo "Every account goes back to its own plan: testers on Free keep what they have but can't"
+    echo "add past Free's limits, and the apps offer Plus for sale again."
+    read -r -p "Type OFF to confirm: " answer
+    [ "$answer" = OFF ] || { echo "Nothing changed." >&2; exit 1; }
+    args="off --confirm songbird/songbird --audit-log /var/lib/songbird-admin/audit.jsonl" ;;
+  esac
+  r "docker image inspect songbird-admin:dev >/dev/null 2>&1 || (cd $remote/src && DOCKER_BUILDKIT=1 \
+     docker build -q -f deploy/docker/Dockerfile --build-arg BIN=songbird-admin -t songbird-admin:dev . >/dev/null)"
+  r "set -a; . $remote/secrets/env; set +a; $compose run --rm -e SURREAL_PASS admin \
+     plans testing $args --addr surrealdb:8000 --host surrealdb"
   exit 0 ;;
 status)
   r "$compose --profile places ps --format 'table {{.Name}}\t{{.Status}}'"
@@ -110,6 +134,12 @@ if [ -n "${SONGBIRD_APNS_KEY:-}${SONGBIRD_FCM_SERVICE_ACCOUNT:-}" ]; then
   fi
 fi
 
+# GIF search (D-0082): the GIPHY API key (an "API" key, not "SDK"), in a file, into the api's
+# secrets. Without it the api answers 503 and the apps hide the GIF tab.
+if [ -n "${SONGBIRD_GIPHY_KEY:-}" ]; then
+  tr -d ' \r\n' < "$SONGBIRD_GIPHY_KEY" | r "umask 077; cat > $remote/secrets/giphy-key"
+  echo "  GIPHY key"
+fi
 if [ -n "${SONGBIRD_APPLE_IAP_KEY:-}" ]; then
   echo "== the App Store Server API key (billing)"
   : "${SONGBIRD_APPLE_IAP_KEY_ID:?with SONGBIRD_APPLE_IAP_KEY}" "${SONGBIRD_APPLE_IAP_ISSUER_ID:?with SONGBIRD_APPLE_IAP_KEY}"

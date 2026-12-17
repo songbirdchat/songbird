@@ -51,6 +51,8 @@ struct ChatsTab: View {
     @State private var results: [SearchResult] = []
     /// The announcement dismissed on this device (SH-10): its id.
     @AppStorage(AnnouncementCard.key) private var dismissedAnnouncement = ""
+    /// The testing floor's end date whose notice was dismissed here (D-0346).
+    @AppStorage("testing.endNoticeSeen") private var testingNoticeSeen = ""
     @Environment(\.sb) private var sb
 
     private var model: AppModel { AppModel.shared }
@@ -89,6 +91,12 @@ struct ChatsTab: View {
             }
             if query.trimmingCharacters(in: .whitespaces).isEmpty {
                 capsule
+                if TestingFloor.endingSoon, testingNoticeSeen != TestingFloor.noticeKey, let until = TestingFloor.until {
+                    TestingEndsCard(day: until) { withAnimation(.easeIn(duration: 0.15)) { testingNoticeSeen = TestingFloor.noticeKey } }
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
                 if dismissedAnnouncement != AnnouncementCard.id {
                     AnnouncementCard { withAnimation(.easeIn(duration: 0.15)) { dismissedAnnouncement = AnnouncementCard.id } }
                         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
@@ -412,6 +420,37 @@ struct AnnouncementCard: View {
                     .foregroundStyle(sb.fg)
                     .accessibilityAddTraits(.isHeader)
                 Text("Link your computer from You → Linked devices. Your messages stay end\u{2011}to\u{2011}end encrypted on every device.")
+                    .sbFont(.small)
+                    .foregroundStyle(sb.mutedFg)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            IconButton(.close, "Dismiss", size: 18, tint: sb.mutedFg, action: dismiss)
+                .padding(.top, -10)
+                .padding(.trailing, -10)
+        }
+        .padding(16)
+        .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
+    }
+}
+
+/// The one-time notice that free Plus for testers ends within a week (D-0346). Dismissed, it
+/// doesn't return for that date.
+struct TestingEndsCard: View {
+    let day: UInt32
+    let dismiss: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            IconTile(icon: .feather)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Free Plus for testers ends on \(PlanCatalog.date(day: day))")
+                    .sbFont(.body, .semibold)
+                    .foregroundStyle(sb.fg)
+                    .accessibilityAddTraits(.isHeader)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("After that you're on Free, with every security feature. Thank you for testing Songbird.")
                     .sbFont(.small)
                     .foregroundStyle(sb.mutedFg)
                     .fixedSize(horizontal: false, vertical: true)

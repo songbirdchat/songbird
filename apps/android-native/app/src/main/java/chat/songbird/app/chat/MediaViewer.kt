@@ -97,8 +97,16 @@ sealed interface MessageAction {
     data object Select : MessageAction
     data object Delete : MessageAction
     data class React(val emoji: String) : MessageAction
+    /** React with an installed emoticon (D-0350). */
+    class ReactEmoticon(val pack: ByteArray, val obj: UInt) : MessageAction
     /** The emoji sheet, to react with any of them (MSG-20). */
     data object ReactMore : MessageAction
+    /** A sticker into favorites (`on`) or out of them (D-0344). */
+    data class FavoriteSticker(val on: Boolean) : MessageAction
+    /** The pack an older app's sticker names. */
+    data object ViewPack : MessageAction
+    /** A sticker into a pack being made. */
+    data object AddToMyPack : MessageAction
 }
 
 /**
@@ -265,6 +273,16 @@ private fun ViewerHost(initial: List<ViewerItem>, start: Int, browse: Boolean, o
                             if (actions != null) BarAction(Icon.Reply, "Reply") { onDismiss(); actions(MessageAction.Reply, listOf(m)) }
                             BarAction(Icon.Forward, "Forward") { forwarding = m }
                             BarAction(Icon.Star, if (m.starred) "Unstar" else "Star") { star(m) }
+                            // A photo made into a sticker (D-0344), as Save allows: not in locked or
+                            // disappearing chats.
+                            if (!current.video) BarAction(Icon.Sticker, "Sticker", enabled = blocked == null) {
+                                val ref = current.ref
+                                scope.launch {
+                                    val bytes = MediaCache.bytes(ref) ?: run { toast("Couldn't download it. Try again."); return@launch }
+                                    onDismiss()
+                                    StickerUi.maker = MakerRequest(chat = m.chat, picture = bytes)
+                                }
+                            }
                             BarAction(Icon.Download, "Save", enabled = blocked == null) { trySave(current) }
                             BarAction(Icon.Trash, "Delete") { deleting = current }
                         }

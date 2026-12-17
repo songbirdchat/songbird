@@ -92,6 +92,7 @@ fn vectors() -> Vec<(&'static str, Content)> {
         emoji: "\u{1F44D}".into(),
         remove: false,
         counter: 7,
+        ..Default::default()
     }));
     vec![
         (
@@ -335,6 +336,7 @@ fn vectors() -> Vec<(&'static str, Content)> {
                 emoji: String::new(),
                 remove: true,
                 counter: 8,
+                ..Default::default()
             })),
         ),
         (
@@ -639,6 +641,7 @@ fn reaction_bytes() -> Vec<u8> {
         emoji: "\u{1F44D}".into(),
         remove: false,
         counter: 7,
+        ..Default::default()
     }))
     .encode_to_vec()
 }

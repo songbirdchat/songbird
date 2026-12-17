@@ -241,6 +241,8 @@ pub(crate) struct Shared {
     pub(crate) transfer: Mutex<crate::backup::Transfer>,
     /// The sticker pack being installed, if any: its progress and its Cancel (MSG-94).
     pub(crate) pack_install: Mutex<Option<Arc<songbird_app_core::packs::InstallProgress>>>,
+    /// Packs fetched for their sheets (D-0344).
+    pub(crate) pack_previews: crate::sticker_shelf::Previews,
     /// The backup going on, to stop when the platform takes its time away (`backup.rs`).
     pub(crate) backup_run: Mutex<Option<tokio::task::AbortHandle>>,
     /// Bytes this device moved and hasn't kept in the store yet (`usage.rs`).
@@ -324,6 +326,7 @@ impl Core {
             previews: crate::preview::Cache::default(),
             transfer: Mutex::new(crate::backup::Transfer::default()),
             pack_install: Mutex::new(None),
+            pack_previews: crate::sticker_shelf::Previews::default(),
             backup_run: Mutex::new(None),
             traffic: Arc::default(),
             bursts: Arc::default(),

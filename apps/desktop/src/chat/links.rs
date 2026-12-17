@@ -1,6 +1,6 @@
 //! Links in messages (MSG-2): a Songbird link opens in the app (a call link joins its call
-//! after asking, a group link asks to join, a username link opens the chat); any other opens
-//! in the browser.
+//! after asking, a group link asks to join, a username link opens the chat, a sticker pack link
+//! opens its sheet, D-0344); any other opens in the browser.
 
 use gpui_kit::{App, Window};
 use songbird_session::{CoreError, Found};
@@ -16,7 +16,9 @@ const USER: &str = "https://songbird.chat/u#";
 /// Opens `url`.
 pub(super) fn open(url: &str, window: &mut Window, cx: &mut App) {
     let url = url.trim().to_owned();
-    if url.starts_with(CALL) {
+    if crate::rich::is_pack_link(&url) {
+        crate::rich::open_pack_link(&url, window, cx);
+    } else if url.starts_with(CALL) {
         crate::calls::open_link(&url, window, cx);
     } else if url.starts_with(GROUP) {
         overlay::ask_first(
