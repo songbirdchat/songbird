@@ -124,6 +124,8 @@ tray-icon = { version = "0.28.0", default-features = false }
 [dev-dependencies]
 # The test peer's own runtime and its `select!`.
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
+# The live-scene tests' fixtures, in private directories (not a shared, guessable /tmp path).
+tempfile = "3.27.0"
 
 # The gate's check on Windows reads UI Automation from another process, as NVDA does
 # (`cargo run --example uia_check`).

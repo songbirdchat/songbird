@@ -9493,6 +9493,7 @@ dependencies = [
  "songbird-session",
  "symphonia",
  "sys-locale",
+ "tempfile",
  "tokio",
  "tray-icon",
  "velato",
