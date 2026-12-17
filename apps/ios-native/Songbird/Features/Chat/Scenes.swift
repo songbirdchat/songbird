@@ -715,7 +715,7 @@ struct SceneEditor: View {
     /// The frame with the slider's strength.
     private var framed: SceneFrame {
         var f = frame
-        f.strength = UInt8(min(100, max(5, strength.rounded())))
+        f.strength = UInt16(min(100, max(5, strength.rounded())))
         return f
     }
 

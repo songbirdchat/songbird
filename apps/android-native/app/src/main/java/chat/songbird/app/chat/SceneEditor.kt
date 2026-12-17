@@ -241,7 +241,7 @@ internal fun SceneEditor(
         x.roundToInt().coerceIn(0, 1000).toUShort(),
         y.roundToInt().coerceIn(0, 1000).toUShort(),
         zoom.roundToInt().coerceIn(100, 500).toUShort(),
-        strength.coerceIn(5, 100).toUByte(),
+        strength.coerceIn(5, 100).toUShort(),
     )
     val shown = frame()
 

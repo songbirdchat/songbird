@@ -64,6 +64,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.ChatActions
 import chat.songbird.app.core.Id
@@ -358,8 +360,10 @@ fun ChatScenePage(chatId: ByteArray, onBack: () -> Unit) {
 
     val e = edit
     if (e != null && chat != null) {
-        SceneEditor(chat, e.art, e.start, e.strength, onCancel = { close() }, onSet = { f, both -> set(e, f, both) })
-        return
+        // Full screen over the tab bar too, as the chat will show the scene.
+        Dialog({ close() }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            SceneEditor(chat, e.art, e.start, e.strength, onCancel = { close() }, onSet = { f, both -> set(e, f, both) })
+        }
     }
 
     InfoScaffold("Chat scene", onBack = onBack) {

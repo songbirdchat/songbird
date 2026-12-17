@@ -96,8 +96,11 @@ pub struct SceneFrame {
     pub y: u16,
     /// Zoom past filling the screen, in percent (100 to 500).
     pub zoom: u16,
-    /// How strongly it shows, in percent (5 to 100); 0 for the app's default.
-    pub strength: u8,
+    /// How strongly it shows, in percent (5 to 100); 0 for the app's default. A `u16` though
+    /// it fits a byte: BoltFFI writes a record of plain numbers as its memory, padding
+    /// included, but the bindings read it field by field, so a padded `SceneFrame` inside
+    /// `ChatEntry` shifted every field after it and crashed the iOS app.
+    pub strength: u16,
 }
 
 impl From<core::SceneFrame> for SceneFrame {
@@ -106,7 +109,7 @@ impl From<core::SceneFrame> for SceneFrame {
             x: f.x,
             y: f.y,
             zoom: f.zoom,
-            strength: f.strength,
+            strength: f.strength.into(),
         }
     }
 }
@@ -117,7 +120,7 @@ impl From<SceneFrame> for core::SceneFrame {
             x: f.x,
             y: f.y,
             zoom: f.zoom,
-            strength: f.strength,
+            strength: u8::try_from(f.strength.min(100)).unwrap_or(100),
         }
     }
 }
@@ -418,5 +421,32 @@ impl SongbirdCore {
     pub async fn gif_file(&self, path: String) -> Result<Vec<u8>, CoreFailure> {
         self.on_core(|core| async move { core.gif_file(path).await })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use boltffi::__private::wire::WireEncode;
+
+    use super::SceneFrame;
+
+    /// The bindings read a `SceneFrame` field by field; BoltFFI writes its memory. They agree
+    /// only while the record has no padding, which this keeps true.
+    #[test]
+    fn a_scene_frame_is_written_as_the_bindings_read_it() {
+        let frame = SceneFrame {
+            x: 0x0102,
+            y: 0x0304,
+            zoom: 0x0506,
+            strength: 0x0708,
+        };
+        let mut buf = [0_u8; 16];
+        let written = frame.encode_to(&mut buf);
+        assert_eq!(written, frame.wire_size());
+        assert_eq!(
+            buf.get(..written),
+            Some(&[2, 1, 4, 3, 6, 5, 8, 7][..]),
+            "x, y, zoom and strength, little-endian, nothing between"
+        );
     }
 }
