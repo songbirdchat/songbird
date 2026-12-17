@@ -3367,7 +3367,7 @@ impl<N: Net> Messenger<N> {
     /// Keeps a scene set for both in `chat` (by `by`; `None`: the scene was taken away) for the
     /// app to apply when it next runs: a notification pass (D-0342) installs no pack, which
     /// could be a video past its memory. The newest per chat is kept, at most
-    /// [`deferred::MAX`] chats.
+    /// 64 chats.
     ///
     /// # Errors
     /// The store's.

@@ -38,7 +38,7 @@ const MAX_NOTICES: usize = 16;
 /// What a pass found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pass {
-    /// The notices, oldest first: at most one per chat (the newest), at most [`MAX_NOTICES`].
+    /// The notices, oldest first: at most one per chat (the newest), at most 16 chats.
     pub notices: Vec<PassNotice>,
     /// This account (a group's notice names it among the recipients).
     pub me: [u8; 16],

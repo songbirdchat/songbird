@@ -649,7 +649,7 @@ impl Core {
     // ------------------------------------------------------------------ stopping
 
     /// Stops the core: the call ends, the connection closes, the runtime's work gets
-    /// [`STOP_GRACE`] to finish, the messenger ends after the job it is running, closing the
+    /// two seconds to finish, the messenger ends after the job it is running, closing the
     /// store, and the store's lock is released (D-0342); readers see [`Lifecycle::Stopped`].
     /// Blocks until then (at most a few seconds): call it from a thread that may wait, never
     /// from the core's own. Other handles to the core find it stopped.

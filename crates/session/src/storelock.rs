@@ -135,6 +135,8 @@ mod tests {
     fn the_lock_holds_across_processes_until_the_holder_dies() {
         use std::io::BufRead as _;
         let dir = tempfile::tempdir().unwrap();
+        // The test binary runs itself again as the child; nothing trusts the path beyond that.
+        // nosemgrep: rust.lang.security.current-exe.current-exe
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
