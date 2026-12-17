@@ -281,9 +281,8 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   `a_headless_core_yields_while_the_app_has_the_store_and_gets_it_once_stopped`,
   `the_app_waits_for_a_pass_to_let_go` (`core.rs`); `pass` tests; `deferred_scenes_round_trip_…`
   (app-core); `a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered`
-  (`crates/songbird-ffi/tests/notification_pass.rs`, on the compose stack: written and compiled,
-  not yet seen green, because the shared stack's Iggy was saturated by other runs that night and
-  the untouched `receipts` test failed the same way; run it on a quiet stack before merging). The
+  (`crates/songbird-ffi/tests/notification_pass.rs`, on the compose stack, green on 2026-12-17
+  once no other run held the shared Iggy; 22 s). The
   iOS app and the extension build for the simulator and the device (Debug, unsigned).
 - Consequences: a message to a put-away or locked iPhone should show who wrote, what and their
   photo, and the sender see Delivered within seconds of the push, Songbird not opened: the

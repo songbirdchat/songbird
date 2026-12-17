@@ -34,11 +34,10 @@ Nothing pushed; the owner decides.
 | `deferred_scenes_round_trip_and_a_damaged_tail_is_dropped` | `crates/app-core/src/messenger.rs` | the scenes kept for the app |
 | `a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered` | `crates/songbird-ffi/tests/notification_pass.rs` (compose stack) | busy while the app runs; a pass names the sender and text; the sender sees Delivered; hidden content names no one; the app then has each message once and nothing comes again |
 
-All but the last pass (`cargo test -p songbird-session -p songbird-app-core --lib`: 161 and 76;
-clippy pedantic and fmt clean, songbird-ffi included). The last compiles but hasn't run green
-yet: on 2026-12-17 the shared compose Iggy was saturated by other sessions' stack runs (sends
-answered 503, "iggy error 58"), and the untouched `receipts` stack test failed the same way. Run
-it on a quiet stack before merging:
+All pass: `cargo test -p songbird-session -p songbird-app-core --lib` (161 and 76); clippy
+pedantic and fmt clean, songbird-ffi included; the stack test green on 2026-12-17 (22 s) once no
+other session's run held the shared Iggy (while one did, sends answered 503 and the untouched
+`receipts` test failed the same way). To run it again:
 
 ```
 cd crates/songbird-ffi && cargo test --test notification_pass
