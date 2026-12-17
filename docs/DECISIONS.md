@@ -212,6 +212,44 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0351 — A send that meets a device with no keys yet waits and goes shortly
+
+- Date: 2026-12-17
+- Status: accepted
+- Decided by: agent
+- Context: a newly linked device is `Linked` before it has published its keys: its core
+  publishes them first thing after the link, a second or two later. A 1:1 message or delivered
+  receipt to the account in that gap met the changed list (a 409), fetched it, got no bundle
+  for the new device, and failed to encrypt with `NoSession`. The message stayed in the outbox,
+  but `send_text` returned the error, so the app showed a failed send because a contact had just
+  linked a desktop. A receipt waited for the next minute's tick (D-0340). Two stack tests failed
+  intermittently on this window (`receipts.rs`, and `linking.rs` at the message Ben sends "right
+  as it linked").
+- Options considered: catching `NoSession` (it also means a session that can't send, a
+  permanent fault, so too broad); leaving out the keyless device (the server refuses a send
+  that misses a listed device, as it must, or the device would silently miss the message);
+  a separate error for "a listed device has no bundle", waited out like a network failure.
+- Evidence: `gate_a2::a_send_meeting_a_device_with_no_keys_yet_waits_and_goes` (a laptop
+  linked without keys: Alice's message waits as Sending and goes to both of Bob's devices once
+  it publishes; Bob's receipt for Alice waits for her keyless laptop and then arrives); the
+  `linking.rs` and `receipts.rs` stack tests.
+- Decision:
+  1. `ensure_sessions` answers the new `Error::KeysPending` when the server holds no bundle for
+     a device the verified list names. A session that can't send stays `NoSession`, and the
+     server's 404 (no device of the account has keys) is unchanged.
+  2. A message that meets it stays in the outbox, still Sending, and the send returns its id,
+     as for a network failure. The outbox is told to try again in 1 s (`KEYS_RETRY_MS`).
+  3. Delivered receipts that meet it stay queued and ask for the same retry. The session's
+     outbox loop (D-0322) now also sends the receipts waiting, and keeps going while either
+     waits.
+  4. The retry is bounded by that loop: its wait doubles on each try that still waits, up to
+     two minutes, and only while connected; offline, the next connect tries again.
+- Consequences: no failed send, and no minute-long receipt, when a contact links a device.
+  A linked device that never publishes keys (its app quit mid-link and never started again)
+  holds its account's 1:1 messages as Sending, tried every two minutes, until it publishes at
+  its next start or the owner removes it from the list. That is the same as a send the
+  server keeps refusing; revisit if testers meet it.
+
 ## D-0350 — Reacting with your own emoticons
 
 - Date: 2026-12-15

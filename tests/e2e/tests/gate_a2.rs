@@ -3412,9 +3412,136 @@ async fn a_new_device_joins_its_accounts_groups() {
     ));
 }
 
+/// A device linked moments ago hasn't published its keys yet: a message to its account waits in
+/// the outbox and goes once it has, instead of failing, and so does a delivered receipt (D-0351).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_meeting_a_device_with_no_keys_yet_waits_and_goes() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let Some((app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    let told_alice = Arc::new(AtomicU32::new(0));
+    let told_bob = Arc::new(AtomicU32::new(0));
+    for (p, told) in [(&mut alice, &told_alice), (&mut bob, &told_bob)] {
+        let told = Arc::clone(told);
+        p.core
+            .on_outbox_waiting(move |ms| told.store(ms, Ordering::SeqCst));
+    }
+    let hello = alice.core.send_text(&bob.account, "hello").await.unwrap();
+    let Received::Message(m) = pump(&mut bob).await else {
+        panic!("a message")
+    };
+    assert_eq!(m.id, hello);
+    let _ = pump(&mut alice).await; // the receipt
+
+    // Bob links a laptop that hasn't published its keys; Alice already sees it in his list.
+    let (mut laptop, _) = link_device_keyed(&app, &mut bob, &[], false).await;
+    assert_eq!(
+        alice
+            .core
+            .devices_of(&bob.account, true)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let id = alice
+        .core
+        .send_text(&bob.account, "right as it linked")
+        .await
+        .expect("a send that waits, not an error");
+    let row = alice.core.store.message(&alice.account, &id).unwrap();
+    assert_eq!(row.unwrap().status, Status::Sending);
+    assert!(alice.core.outbox_waits().unwrap());
+    assert!(
+        told_alice.load(Ordering::SeqCst) > 0,
+        "the outbox is told to try again"
+    );
+
+    // The laptop publishes; the outbox's next try sends it to both of Bob's devices. (The
+    // delivery server's copy of the directory follows the registry about every second.)
+    laptop.core.publish_keys(true).await.unwrap();
+    laptop.core.publish_key_packages(5, true).await.unwrap();
+    for _ in 0..50 {
+        alice.core.flush_queued().await.unwrap();
+        if !alice.core.outbox_waits().unwrap() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!alice.core.outbox_waits().unwrap(), "the message went");
+    for p in [&mut bob, &mut laptop] {
+        // Past the notices of Bob's changed devices.
+        while !matches!(pump(p).await, Received::Message(m) if m.id == id) {}
+    }
+
+    // Now Alice links a laptop with no keys yet. Bob's receipt for her next message waits for
+    // it and goes once it has published, without the next tick.
+    let (mut hers, _) = link_device_keyed(&app, &mut alice, &[], false).await;
+    assert_eq!(
+        bob.core
+            .devices_of(&alice.account, true)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let id = alice
+        .core
+        .send_text(&bob.account, "and again")
+        .await
+        .unwrap();
+    // Taken without `pump`, which sends the receipts as it goes.
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), bob.events.recv())
+            .await
+            .expect("an event within 10 s")
+            .unwrap();
+        if let Event::Deliver { seq, envelope } = ev {
+            let r = bob.core.receive(&envelope).await.unwrap();
+            bob.core.net().ws.ack(seq).await.unwrap();
+            if matches!(r, Received::Message(m) if m.id == id) {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        bob.core.flush_receipts().await,
+        Err(songbird_app_core::Error::KeysPending)
+    );
+    assert!(bob.core.receipts_waiting().unwrap(), "kept, not dropped");
+    assert!(told_bob.load(Ordering::SeqCst) > 0, "tried again shortly");
+    hers.core.publish_keys(true).await.unwrap();
+    hers.core.publish_key_packages(5, true).await.unwrap();
+    for _ in 0..50 {
+        if bob.core.flush_receipts().await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!bob.core.receipts_waiting().unwrap(), "the receipt went");
+    while pump(&mut alice).await
+        != (Received::Status {
+            id,
+            status: Status::Delivered,
+        })
+    {}
+}
+
 /// Links a new device to `owner`'s account and signs a list naming every enabled device but
 /// `without`.
 async fn link_device(app: &App, owner: &mut Person, without: &[DeviceId]) -> (Person, DeviceId) {
+    link_device_keyed(app, owner, without, true).await
+}
+
+/// [`link_device`], the new device publishing its keys only if `publish` (else it is the moment
+/// between its link and its first publish).
+async fn link_device_keyed(
+    app: &App,
+    owner: &mut Person,
+    without: &[DeviceId],
+    publish: bool,
+) -> (Person, DeviceId) {
     let device = DeviceId::random().unwrap();
     let (_, auth_seed) = DeviceKey::generate(device).unwrap();
     let auth = DeviceKey::from_seed(device, &auth_seed).unwrap();
@@ -3459,15 +3586,17 @@ async fn link_device(app: &App, owner: &mut Person, without: &[DeviceId]) -> (Pe
         auth_seed,
     };
     let (api, ws) = (owner.core.net().addr, owner.core.net().ws_addr);
-    (linked(r, identity, api, ws).await, device)
+    (linked(r, identity, api, ws, publish).await, device)
 }
 
-/// A device linked to an existing account: its own keys, no new account.
+/// A device linked to an existing account: its own keys (published if `publish`), no new
+/// account.
 async fn linked(
     r: Registered,
     identity: X25519Pair,
     api: std::net::SocketAddr,
     ws: std::net::SocketAddr,
+    publish: bool,
 ) -> Person {
     let mut c = ClientConfig::new(ws.to_string(), SERVER_NAME);
     c.backoff.initial = Duration::from_millis(20);
@@ -3512,8 +3641,10 @@ async fn linked(
         Some(songbird_send_system_public()),
     )
     .unwrap();
-    core.publish_keys(true).await.unwrap();
-    core.publish_key_packages(5, true).await.unwrap();
+    if publish {
+        core.publish_keys(true).await.unwrap();
+        core.publish_key_packages(5, true).await.unwrap();
+    }
     Person {
         account: *r.n.account.as_bytes(),
         account_key: r.account_key,

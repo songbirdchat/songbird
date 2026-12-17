@@ -57,9 +57,9 @@ async fn a_receipt_reaches_a_sender_whose_devices_changed() {
     let (accepted, linked) = tokio::join!(desk.core.accept_link(), ben.core.link_device(code));
     linked.unwrap();
     assert!(matches!(accepted.unwrap(), LinkStep::Linked(_)));
-    // Linked answers before the desktop has published its keys. Until it has, nothing can be
-    // sealed to it: Ana's receipt would fail with no session and wait for her next tick (60 s),
-    // a different case from the one this test is about (a changed list, a 409).
+    // Linked answers before the desktop has published its keys. Until it has, Ana's receipt
+    // waits for them (D-0351, tested in `gate_a2`), a different case from the one this test is
+    // about: a changed list, a 409.
     desk.event(30, |e| (*e == CoreEvent::Published).then_some(()))
         .await;
 
