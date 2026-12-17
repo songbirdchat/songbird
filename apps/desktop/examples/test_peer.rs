@@ -143,6 +143,7 @@ async fn run() {
             data_dir: dir.join("data"),
             endpoint,
             media: Some(Arc::clone(&media) as Arc<dyn CallMedia>),
+            headless: false,
         },
     )
     .unwrap();

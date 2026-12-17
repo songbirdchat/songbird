@@ -43,17 +43,51 @@ impl WeakActor {
     }
 }
 
-/// The actor's thread, joined on [`ActorThread::join`].
+/// The actor's thread, joined on [`ActorThread::join`] or ended by [`ActorThread::close`].
 #[derive(Debug)]
-pub struct ActorThread(Option<JoinHandle<()>>);
+pub struct ActorThread {
+    thread: Option<JoinHandle<()>>,
+    /// Ends the thread after the job running now, whatever handles remain (D-0342).
+    close: Option<oneshot::Sender<()>>,
+    /// Said by the thread once the messenger, its store and what it holds are dropped.
+    ended: std::sync::mpsc::Receiver<()>,
+}
 
 impl ActorThread {
     /// Waits for the thread to end: after every [`Actor`] handle is gone and the queued jobs
     /// ran. The messenger (and its store) is dropped on its own thread before this returns.
     pub fn join(mut self) {
-        if let Some(t) = self.0.take() {
+        if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+
+    /// Ends the thread once the job running now finishes, even while handles remain (they
+    /// answer [`Stopped`] from then on), and waits up to `wait` for the messenger, the store and
+    /// what the thread holds (the store's lock) to be dropped. `false`: still running after
+    /// `wait` (a job that didn't end); it drops them when it does.
+    pub fn close(mut self, wait: std::time::Duration) -> bool {
+        if let Some(close) = self.close.take() {
+            let _ = close.send(());
+        }
+        // A closed channel says the same as a message: the thread is gone.
+        let ended = !matches!(
+            self.ended.recv_timeout(wait),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        if ended && let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        ended
+    }
+}
+
+/// Tells [`ActorThread::close`] the thread let go of everything, as it ends.
+struct Ended(std::sync::mpsc::SyncSender<()>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(());
     }
 }
 
@@ -78,11 +112,32 @@ impl Actor {
         E: Send + 'static,
         F: FnOnce() -> Result<Core, E> + Send + 'static,
     {
+        Self::spawn_holding((), open)
+    }
+
+    /// [`Self::spawn`], the thread holding `keep` until the messenger is dropped: the store's
+    /// lock across processes (D-0342), released only once the store is closed.
+    ///
+    /// # Errors
+    /// `SpawnError`: no thread, or `open` failed (its error).
+    pub fn spawn_holding<K, E, F>(keep: K, open: F) -> Result<(Self, ActorThread), SpawnError<E>>
+    where
+        K: Send + 'static,
+        E: Send + 'static,
+        F: FnOnce() -> Result<Core, E> + Send + 'static,
+    {
         let (jobs, mut queue) = mpsc::unbounded_channel::<Job>();
         let (opened_tx, opened_rx) = std::sync::mpsc::sync_channel::<Result<(), SpawnError<E>>>(1);
+        let (close_tx, mut close_rx) = oneshot::channel::<()>();
+        let (ended_tx, ended_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let thread = std::thread::Builder::new()
             .name("songbird-messenger".into())
             .spawn(move || {
+                // Said however the thread ends (an open that failed too), once all below is
+                // dropped: locals go in reverse order.
+                let _ended = Ended(ended_tx);
+                // Dropped after the messenger: the store is closed before the lock goes.
+                let _keep = keep;
                 let runtime = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -102,21 +157,44 @@ impl Actor {
                 };
                 let _ = opened_tx.send(Ok(()));
                 runtime.block_on(async move {
-                    while let Some(job) = queue.recv().await {
-                        job(&mut messenger).await;
+                    // A thread handle dropped without `close` leaves the actor running until
+                    // its handles are gone, as before.
+                    let mut listening = true;
+                    loop {
+                        tokio::select! {
+                            biased;
+                            asked = &mut close_rx, if listening => {
+                                if asked.is_ok() {
+                                    break;
+                                }
+                                listening = false;
+                            }
+                            job = queue.recv() => match job {
+                                Some(job) => job(&mut messenger).await,
+                                None => break,
+                            },
+                        }
                     }
+                    // Jobs still queued answer `Stopped` as their senders are dropped.
+                    queue.close();
+                    drop(queue);
                     drop(messenger);
                 });
             })
             .map_err(SpawnError::Thread)?;
+        let thread = ActorThread {
+            thread: Some(thread),
+            close: Some(close_tx),
+            ended: ended_rx,
+        };
         match opened_rx.recv() {
-            Ok(Ok(())) => Ok((Self { jobs }, ActorThread(Some(thread)))),
+            Ok(Ok(())) => Ok((Self { jobs }, thread)),
             Ok(Err(e)) => {
-                let _ = thread.join();
+                thread.join();
                 Err(e)
             }
             Err(_) => {
-                let _ = thread.join();
+                thread.join();
                 Err(SpawnError::Thread(std::io::Error::other(
                     "the messenger's thread ended while opening",
                 )))

@@ -547,12 +547,15 @@ extension CallCenter: PKPushRegistryDelegate {
     /// A ring's push: iOS requires a call shown before `completion`.
     private func ring(_ completion: @escaping () -> Void) {
         let model = AppModel.shared
-        model.start()
+        // The core runs until the call comes (starting again if the app had handed the store
+        // to the notification extension, D-0342), and then as long as the call is on.
+        model.hold()
         try? model.core?.reconnect()
         // Already ringing here: that is the call the push is for.
         if bound == nil, let call = model.call, call.stage == .incoming {
             ringing(call)
             completion()
+            model.letGo()
             return
         }
         let uuid = UUID()
@@ -570,16 +573,18 @@ extension CallCenter: PKPushRegistryDelegate {
         if busy {
             // Another call is on here: the shown call goes at once (iOS still requires it shown).
             provider?.reportCall(with: uuid, endedAt: nil, reason: .answeredElsewhere)
+            model.letGo()
             return
         }
         Task {
             try? await Task.sleep(for: Self.offerWait)
+            // The call came (it keeps the core), or never did: either way the hold ends, and
+            // away with no call the store goes back to the extension (D-0340, D-0342).
+            defer { AppModel.shared.letGo() }
             guard let p = pending, p.uuid == uuid else { return }
             pending = nil
             provider?.reportCall(with: uuid, endedAt: nil, reason: .failed)
             Self.manualAudio(false)
-            // The ring's call never came: the connection it opened closes again (D-0340).
-            if AppModel.shared.call == nil { AppModel.shared.wentAwayIfAway() }
         }
     }
 }
