@@ -366,6 +366,40 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
     The receiver's phone fetches a pack it didn't ask for, as it does for a sticker.
   - Desktop live scenes wait for video playback in GPUI.
   - Revisit the 12 MiB / 15 s limits if testers find them short.
+## D-0334 — Android testers through Google Play internal testing, on a personal account for now
+
+- Date: 2026-12-16
+- Status: accepted by the owner (2026-12-16: Play internal testing, a personal developer account
+  now, an organization account before launch)
+- Decided by: owner; key arrangement on the agent's recommendation
+- Context: a tester installing the Firebase App Distribution build (D-0328) met Android's
+  "unknown app" and Play Protect warnings, which stop most people. Play's internal testing
+  installs from the Play Store with no warnings, takes up to 100 testers by email list or link,
+  and has no review. Play Billing's test purchases (D-0178) also need a Play track.
+- Options considered:
+  - **Account:** organization (needs a company with a D-U-N-S number, takes days) versus personal
+    (an ID check, the same day). Personal now: internal testing publishes nothing, so nothing
+    personal is shown publicly. An account's type and owning Google account can't change, so the
+    organization account comes later as a new account, and the app moves to it by Play's app
+    transfer (package, signing key, testers and users move with it). A personal account must run
+    a closed test (12 testers, 14 days) before production; the organization account won't.
+  - **App signing key:** Google generates it, versus Play holds the existing release key
+    (D-0328) uploaded through Play's PEPK tool. The existing key: builds from Play, Firebase and a
+    plain APK carry one signature, so phones move between them without uninstalling (and losing
+    chats), and the app can still ship outside Play. Google's own key would also have come with a post-quantum signing key
+    (beta, 2026-12); this setup gives that up for now, to be revisited when Android verifies such
+    signatures and Play offers them for uploaded keys.
+  - **Upload key:** the release key itself, versus a separate one. A separate one (PKCS#12, RSA
+    4096, alias `upload`, to 2054, at `~/.songbird-secrets/songbird-android-upload.jks`, its
+    random password in the Keychain): if it leaks, Play resets it and the app's identity is
+    untouched; the release key is needed only for builds outside Play.
+- Decision: Play internal testing on a personal account; Play App Signing with the existing
+  release key; a separate upload key; Android App Bundles (`bundleRelease`) for Play, APKs stay
+  for Firebase. `versionCode` 3 is the first Play build, and one counter serves both channels.
+  Upload-key certificate SHA-256 `78:EF:FE:31:AC:54:FC:9E:C2:68:43:AF:21:5B:D2:E3:82:3E:D9:CE:E8:9B:08:19:F5:C3:20:78:48:80:FB:D6`.
+- Consequences: the owner backs up the upload key and its password as well. Uploads are by hand
+  in the Console for now; automating them (a Play Developer API service account) waits until the
+  organization account exists. Runbook: `docs/RUNBOOKS/android-testers.md`.
 
 ## D-0332 — Sealed sends: a short-lived connection, sealed typing, and a sender who can see and insist
 
