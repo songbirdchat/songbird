@@ -246,7 +246,7 @@ pub struct Conversation {
     /// The composer takes the keyboard at the next frame (it just appeared, after Accept).
     pub(super) focus_composer: bool,
     pub(super) focus: FocusHandle,
-    /// The chat's live scene playing in this window, while it does (D-0341).
+    /// The chat's live scene playing in this window, while it does (D-0343).
     scene_player: super::live::Slot,
     _subscriptions: Vec<Subscription>,
 }

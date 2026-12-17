@@ -2,7 +2,7 @@
 //! framed as the chat's state says (the point kept in view, the zoom past filling, how
 //! strongly it shows). Pictures are fetched from the core, decoded off the main thread once and
 //! kept here for every window. A live scene (a short video) is a [`Clip`]: its first frame,
-//! and the file `live` plays it from (D-0341).
+//! and the file `live` plays it from (D-0343).
 
 use std::collections::HashMap;
 use std::sync::Arc;

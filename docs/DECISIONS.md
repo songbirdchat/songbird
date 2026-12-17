@@ -200,7 +200,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
-## D-0341 — Live scenes on the desktop: the system's player under GPUI, trimmed like an iPhone
+## D-0343 — Live scenes on the desktop: the system's player under GPUI, trimmed like an iPhone
 
 - Date: 2026-12-17
 - Status: built by the agent for macOS; Windows and Linux proposed below, not built.

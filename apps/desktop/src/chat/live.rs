@@ -1,4 +1,4 @@
-//! Live scenes (D-0340, D-0341): a short muted video behind a chat, looped, as the phones play
+//! Live scenes (D-0340, D-0343): a short muted video behind a chat, looped, as the phones play
 //! it, and a longer one trimmed to its first seconds before it becomes one.
 //!
 //! On macOS AVFoundation does all of it. The video plays in a layer of its own under the

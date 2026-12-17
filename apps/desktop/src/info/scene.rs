@@ -98,7 +98,7 @@ struct Prepared {
 
 /// Reads `path` as a scene: a picture made at most 2560 pixels a side and a JPEG (its
 /// metadata left behind), or a video trimmed to the picture of its first seconds (its sound
-/// and metadata left behind, D-0341). Says what's wrong otherwise.
+/// and metadata left behind, D-0343). Says what's wrong otherwise.
 fn prepare(path: &Path) -> Result<Prepared, String> {
     use std::io::Read as _;
 
@@ -199,7 +199,7 @@ fn pick<V: 'static>(
 }
 
 /// The development driver's `scene <path>`: reads `path` as "Choose a picture…" does and
-/// opens the framer for the open chat, so a scene goes through the same trim (D-0341).
+/// opens the framer for the open chat, so a scene goes through the same trim (D-0343).
 #[cfg(feature = "dev-tls")]
 pub(crate) fn choose_file(
     chat: [u8; 16],
