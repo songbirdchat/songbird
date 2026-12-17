@@ -162,9 +162,10 @@ async fn seed(a: &SeedArgs) -> anyhow::Result<()> {
                 }
                 tokio::time::sleep(Duration::from_millis(5 * tries)).await;
             }
+            // A seeds file the bench reads back, not a log (invariant 6 covers logs).
+            let hex_id = device.to_hex_unredacted();
             anyhow::Ok(format!(
-                "{} {} {}\n",
-                device.to_hex_unredacted(),
+                "{hex_id} {} {}\n",
                 hex::encode(seed),
                 hex::encode(access)
             ))
