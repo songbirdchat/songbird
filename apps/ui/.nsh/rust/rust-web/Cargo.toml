@@ -1,0 +1,23 @@
+[package]
+name = "nsh-app-nsh-app-songbird-86e091e1-rust-web"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "nsh_app_nsh_app_songbird_86e091e1_rust_web"
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[features]
+# What `nsh package` links the app's runtime from (its relocations kept).
+linkable = ["nsh-platform-web/linkable"]
+
+[dependencies]
+nsh-core = { version = "=0.7.0" }
+nsh-base = { version = "=0.7.0", features = ["highlight"] }
+app_nsh_app_songbird = { package = "nsh-app-songbird", path = "/Users/radudiaconu/Desktop/Code/Rust/songbird/apps/ui" }
+app_nsh_extra = { package = "nsh-extra", version = "=0.7.0", features = ["push", "location"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+nsh-platform-web = { version = "=0.7.0", default-features = false, features = ["rust-parts"] }

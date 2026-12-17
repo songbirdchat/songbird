@@ -22,6 +22,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// How often the outbox is relayed to the job queue (a deletion relays at once; this catches
 /// what a failure left).
 const RELAY_EVERY: Duration = Duration::from_secs(2);
+/// How often `api` keys username rows an older instance wrote during a rolling deploy (D-0333).
+const KEY_USERNAMES_EVERY: Duration = Duration::from_secs(60);
 
 struct Api {
     settings: Option<ApiSettings>,
@@ -462,6 +464,13 @@ async fn build(
         )?),
         None => None,
     };
+    if let Some(u) = &usernames {
+        // Before serving: lookups and claims use keyed values only (D-0333).
+        let keyed = u.key_existing(&registry).await?;
+        if keyed > 0 {
+            tracing::info!(rows = keyed, "username rows keyed (D-0333)");
+        }
+    }
     let (keys, devices) = match &s.keys {
         Some(k) => {
             let seed = k
@@ -637,12 +646,35 @@ impl Service for Api {
                 }
             }
         });
+        // A rolling deploy runs old and new instances side by side; rows an old one claims after
+        // this one started are keyed within a minute (D-0333). One indexed read when none are.
+        let keying_app = Arc::clone(&app);
+        let mut keying_stop = stop_rx.clone();
+        let keying = tokio::spawn(async move {
+            let Some(u) = keying_app.usernames.as_ref() else {
+                return;
+            };
+            let mut tick = tokio::time::interval(KEY_USERNAMES_EVERY);
+            tick.tick().await; // the first tick is now: the start already keyed every row
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = keying_stop.changed() => return,
+                }
+                match u.key_existing(&keying_app.registry).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(rows = n, "username rows keyed (D-0333)"),
+                    Err(e) => tracing::warn!(error = %e, "keying username rows failed"),
+                }
+            }
+        });
         ctx.health.set_ready(true);
         ctx.shutdown().await;
         ctx.health.set_ready(false);
         let _ = stop_tx.send(true);
         let _ = server.await;
         let _ = relay.await;
+        let _ = keying.await;
         let _ = redrive.await;
         for t in send_tasks {
             let _ = t.await;

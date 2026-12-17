@@ -512,3 +512,72 @@ mod credential_scope_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod deletion_tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+
+    /// A complete `[worker]` section, as the development file documents it.
+    const WORKER: &str = r#"
+[common]
+environment = "dev"
+admin_listen = "127.0.0.1:9104"
+[worker]
+push_index_secret = { file = "/nonexistent/push-index-secret.hex" }
+EXTRA
+[worker.surrealdb]
+addr = "127.0.0.1:47800"
+host = "localhost"
+user = "root"
+pass = { env = "SURREAL_PASS" }
+[worker.jobs]
+secret = { file = "/nonexistent/jobs-secret.hex" }
+[worker.jobs.valkey]
+addr = "127.0.0.1:47380"
+pass = { env = "VALKEY_JOBS_PASSWORD" }
+[worker.s3]
+addr = "127.0.0.1:47900"
+bucket = "songbird-attachments"
+access_key = { env = "RUSTFS_ACCESS_KEY" }
+secret_key = { env = "RUSTFS_SECRET_KEY" }
+[worker.delivery]
+node_name = "worker.dev.songbird.internal"
+cert_chain = "/nonexistent/worker.pem"
+key = { file = "/nonexistent/worker.key" }
+ca = "/nonexistent/ca.pem"
+nodes = [{ addr = "127.0.0.1:47950", name = "delivery.dev.songbird.internal" }]
+"#;
+
+    fn load(extra: &str) -> Result<WorkerConfig, songbird_types::error::ConfigError> {
+        songbird_types::config::load_from_parts::<WorkerConfig, _>(
+            &WORKER.replace("EXTRA", extra),
+            Vec::<(String, String)>::new(),
+            "SONGBIRD",
+        )
+    }
+
+    /// Signal's audit found deletion commands that default to dry runs (D-0333). Here every
+    /// sweep runs on a timer that cannot be turned off: no setting skips or simulates one, and
+    /// the interval is at most an hour.
+    #[test]
+    fn deletion_sweeps_always_run() {
+        let c = load("").unwrap();
+        assert_eq!(c.worker.unwrap().sweep_secs, default_sweep_secs());
+        for off in ["sweep_secs = 0", "sweep_secs = 86400"] {
+            let e = load(off).expect_err(off);
+            assert!(e.to_string().contains("sweep_secs"), "{off}: {e}");
+        }
+        for switch in [
+            "dry_run = true",
+            "sweep = false",
+            "sweeps = false",
+            "deletions = false",
+        ] {
+            let e = load(switch).expect_err(switch);
+            let name = switch.split(' ').next().unwrap();
+            assert!(e.to_string().contains(name), "{switch}: {e}");
+        }
+    }
+}

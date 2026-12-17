@@ -39,6 +39,13 @@
 //! database and out of requests in plain text; it does not make a guessable username secret.
 //! Lookups are therefore signed, rate-limited and exact-match only, and the optional username key
 //! answers "not found" to strangers without it (D-0049).
+//!
+//! # What the server stores (D-0333)
+//!
+//! Not the hash itself but `k·hash` ([`StoreKey`]), under a scalar `k` derived from a secret
+//! that is never in the database or its backups. A copy of the database alone can no longer test
+//! a guess against every account at once, nor map a username to its account: testing a guess
+//! needs `k`. The server, which holds `k`, still answers lookups, one at a time and throttled.
 
 use aws_lc_rs::{digest, hmac};
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
@@ -169,6 +176,11 @@ pub enum UsernameError {
     Periods,
 }
 
+/// A [`StoreKey`] that reduced to zero: the secret it came from cannot key usernames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the username store key reduced to zero")]
+pub struct StoreKeyError;
+
 /// A username.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Username(String);
@@ -252,6 +264,50 @@ impl Username {
     }
 }
 
+/// The server's key for the username hashes it stores (D-0333): it stores `k·hash`, never `hash`.
+///
+/// Multiplying by a secret scalar keeps the stored values unique (it is a bijection of the
+/// group) and unlinkable to a guessed username without `k`. The scalar is wiped when dropped.
+pub struct StoreKey(Scalar);
+
+impl StoreKey {
+    /// The key from 64 uniformly random bytes (an HKDF output), reduced mod `l`.
+    ///
+    /// # Errors
+    /// [`StoreKeyError`] if the result is zero (probability 2⁻²⁵²).
+    pub fn from_wide(bytes: &[u8; 64]) -> Result<Self, StoreKeyError> {
+        let k = Scalar::from_bytes_mod_order_wide(bytes);
+        if k == Scalar::ZERO {
+            return Err(StoreKeyError);
+        }
+        Ok(Self(k))
+    }
+
+    /// What the server stores and looks up for `hash`: `k·hash`, compressed. `None` for bytes
+    /// that are not a canonical Ristretto encoding, or the identity (no username hashes to it).
+    #[must_use]
+    pub fn stored(&self, hash: &[u8; HASH_LEN]) -> Option<[u8; HASH_LEN]> {
+        let point = CompressedRistretto(*hash).decompress()?;
+        if point == RistrettoPoint::default() {
+            return None;
+        }
+        Some((self.0 * point).compress().to_bytes())
+    }
+}
+
+impl Drop for StoreKey {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        self.0.zeroize();
+    }
+}
+
+impl std::fmt::Debug for StoreKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoreKey(..)")
+    }
+}
+
 /// The transcript up to the commitment: label, statement, then every point of the statement in
 /// order (base point, hash, `G`), ratcheted.
 fn transcript_prefix(hash: &RistrettoPoint, g: &RistrettoPoint) -> Sho {
@@ -307,6 +363,35 @@ mod tests {
         0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
         0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
     ];
+
+    #[test]
+    fn stored_values_are_keyed_unique_and_refuse_non_points() {
+        let k = StoreKey::from_wide(&[3; 64]).unwrap();
+        let other = StoreKey::from_wide(&[4; 64]).unwrap();
+        let h1 = Username::parse("songbird").unwrap().hash();
+        let h2 = Username::parse("songbirb").unwrap().hash();
+        let s1 = k.stored(&h1).unwrap();
+        assert_eq!(
+            k.stored(&h1),
+            Some(s1),
+            "deterministic: lookups find claims"
+        );
+        assert_ne!(s1, h1, "never the hash itself");
+        assert_ne!(k.stored(&h2), Some(s1), "two usernames, two stored values");
+        assert_ne!(
+            other.stored(&h1),
+            Some(s1),
+            "another key, unlinkable values"
+        );
+        // Not a point, the identity: nothing a username hashes to.
+        assert_eq!(k.stored(&[0xff; 32]), None);
+        assert_eq!(k.stored(&[0; 32]), None);
+        // A key that reduces to zero is refused: l itself, widened.
+        let mut wide = [0u8; 64];
+        wide[..32].copy_from_slice(&L);
+        assert!(matches!(StoreKey::from_wide(&wide), Err(StoreKeyError)));
+        assert_eq!(format!("{k:?}"), "StoreKey(..)");
+    }
 
     #[test]
     fn proofs_verify_and_tampering_does_not() {

@@ -468,6 +468,11 @@ Decision D-0049 (unique handles, the owner's choice). Every request is signed by
   `hash = s·G` on Ristretto255, with `s = SHA-512("songbird.v1/username\0" || lower-cased
   username)` reduced mod l and `G` the point `Sho("songbird.v1/username-generator")` squeezes
   (64 bytes, `from_uniform_bytes`). The SHO is libsignal's poksho `ShoHmacSha256`.
+- **What the registry keeps** (D-0333): not the hash but `k·hash`, with `k` a scalar `api`
+  derives from `[api.usernames] secret` (HKDF-SHA256, salt `songbird-usernames-v1`, info
+  `username-store-key`, 64 bytes reduced mod l). Clients see no difference: claims and lookups
+  still carry the hash. A lookup whose hash is not a Ristretto point finds nothing, with the same
+  work. Rows from before D-0333 are keyed once when `api` starts.
 - **Claiming** needs a proof: a poksho proof (label `POKSHO_Ristretto_SHOHMACSHA256`, statement
   `hash = s·G`, encoded `01 01 01 00 02`, points base, hash, `G`, message the hash) that the
   client knows `s`: `challenge || response`, two canonical scalars, 64 bytes. libsignal's own
@@ -853,8 +858,12 @@ What the directory records about each account:
   deterministic, so each account has one label per kind. akd shows everyone the one value of a
   label, and its VRF keeps labels out of the tree.
 - **Value** = `HMAC-SHA256(salt, "songbird.v1/kt-value\0" || kind || raw)`.
-  - `raw` is SHA-256 of the identity key or of the signed device list, or the username hash (32
-    zero bytes once released).
+  - `raw` is SHA-256 of the identity key or of the signed device list, or for a username its
+    commitment `HMAC-SHA256(salt, "songbird.v1/kt-username\0" || hash)` (32 zero bytes once
+    released). The server computes the commitment while a claim is in hand and keeps only it
+    (D-0333); a client that knows the username recomputes it from the salt a lookup returns.
+    Values published before D-0333 committed to the hash itself; each account's username was
+    published again with its commitment when its row was keyed.
   - `salt` is a random per-account salt that whoever asks receives. A server that hands someone
     another salt cannot make the published value match another key.
   - The salt is deleted with the account, which leaves its values unlinkable (`akd` 0.13 cannot
@@ -907,7 +916,8 @@ Decision D-0056 (M7).
 
 - **Export** (`GET /v1/account/export`, the primary, signed): JSON of everything the registry
   holds about the account:
-  - the account row: creation, invites left, identity key, username hash, whether a username key
+  - the account row: creation (the day), invites left, identity key, the username's stored
+    value (`k·hash`, D-0333), whether a username key
     is set, the signed device list, the profile, the access key, the PIN's state, the
     transparency salt, last use and the inactivity period;
   - username links, passkeys and avatars;
