@@ -1939,6 +1939,14 @@ async fn pump_app(p: &mut Person) -> Received {
         let r = pump(p).await;
         // `Nothing`: a sealed group message reaches its own sender's device too, which drops it
         // (D-0331).
+        // A group's receipts (D-0341) arrive among its messages: these tests read the
+        // messages, and `group_receipts` in the ffi crate's stack tests reads the ticks.
+        if let Received::Status { id, .. } = &r
+            && let Some(m) = p.core.store.message(&p.account, id).unwrap()
+            && p.core.is_group(&m.chat)
+        {
+            continue;
+        }
         if r != Received::System && r != Received::Nothing {
             return r;
         }
