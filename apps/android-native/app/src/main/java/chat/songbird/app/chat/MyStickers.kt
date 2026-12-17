@@ -851,7 +851,7 @@ fun DraftPackPage(id: Id) {
     if (usingIn) ChatChooserSheet("Use the scene in…", onDismiss = { usingIn = false }) { chat ->
         usingIn = false
         val pack = draftOf(id.bytes)?.publishedPack ?: return@ChatChooserSheet
-        scope.launch { if (AppModel.run { it.setChatScene(chat, pack) }) { Feel.confirm(view); toast("Scene set. Only your devices show it.") } }
+        scope.launch { if (AppModel.run { it.setChatScene(chat, pack, 0u, defaultSceneFrame(), false) }) { Feel.confirm(view); toast("Scene set. Only your devices show it.") } }
     }
     if (renaming) RenameSheet(draft) { renaming = false }
     if (deleting) {

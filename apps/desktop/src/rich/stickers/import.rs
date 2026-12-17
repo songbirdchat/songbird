@@ -241,6 +241,8 @@ mod tests {
             zip.write_all(body).expect("a test archive's bytes");
         }
         let bytes = zip.finish().expect("a test archive").into_inner();
+        // A test's own folder, named for its process and removed after.
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!("songbird-import-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a test folder");
         let path = dir.join("cats.wastickers");

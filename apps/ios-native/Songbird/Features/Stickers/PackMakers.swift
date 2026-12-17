@@ -528,7 +528,7 @@ struct UseSceneSheet: View {
             List(model.chats.filter { !$0.locked && !$0.request }, id: \.id) { chat in
                 Button {
                     Task {
-                        if await model.run({ try await $0.setChatScene(chat: chat.id, pack: pack) }) {
+                        if await model.run({ try await $0.setChatScene(chat: chat.id, pack: pack, object: 0, frame: .whole, forBoth: false) }) {
                             Haptic.success()
                             toast("Scene set for \(chat.displayTitle)")
                             dismiss()
@@ -552,7 +552,7 @@ struct UseSceneSheet: View {
 
 /// Uses a shared scene pack in `chat` (this account's devices only).
 @MainActor func useScene(_ pack: Data, in chat: Data) async {
-    if await AppModel.shared.run({ try await $0.setChatScene(chat: chat, pack: pack) }) {
+    if await AppModel.shared.run({ try await $0.setChatScene(chat: chat, pack: pack, object: 0, frame: .whole, forBoth: false) }) {
         Haptic.success()
         toast("Scene set for this chat")
     }

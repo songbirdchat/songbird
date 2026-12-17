@@ -32,18 +32,21 @@ pub fn subjects(png: &[u8], width: u32, height: u32) -> Option<Vec<Vec<u8>>> {
         &options,
     );
     // SAFETY: a plain request with no handler, made and used on this thread.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let request = unsafe { VNGenerateForegroundInstanceMaskRequest::new() };
     let as_request: Retained<VNRequest> =
         Retained::into_super(Retained::into_super(Retained::clone(&request)));
     let requests = NSArray::from_retained_slice(&[as_request]);
     handler.performRequests_error(&requests).ok()?;
     // SAFETY: read after the request ran, on the same thread.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let results = unsafe { request.results() }?;
     let Some(observation): Option<Retained<VNInstanceMaskObservation>> = results.firstObject()
     else {
         return Some(Vec::new());
     };
     // SAFETY: the observation came from this handler's request.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let all = unsafe { observation.allInstances() };
     let mut out = Vec::new();
     let mut index = all.firstIndex();
@@ -51,6 +54,7 @@ pub fn subjects(png: &[u8], width: u32, height: u32) -> Option<Vec<Vec<u8>>> {
     while index < NOT_FOUND && out.len() < MOST {
         let one = NSIndexSet::indexSetWithIndex(index);
         // SAFETY: as above; the handler is the one the request ran in.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let mask = unsafe {
             observation
                 .generateScaledMaskForImageForInstances_fromRequestHandler_error(&one, &handler)
@@ -71,6 +75,7 @@ fn read_mask(buffer: &CVPixelBuffer, width: u32, height: u32) -> Option<Vec<u8>>
         return None;
     }
     // SAFETY: locked read-only around the reads below, and unlocked after.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) } != 0 {
         return None;
     }
@@ -83,6 +88,7 @@ fn read_mask(buffer: &CVPixelBuffer, width: u32, height: u32) -> Option<Vec<u8>>
     let mut out = None;
     if !base.is_null() && w > 0 && h > 0 {
         // SAFETY: the buffer is locked and holds `row × h` bytes from `base`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let bytes = unsafe { std::slice::from_raw_parts(base, row * h) };
         let (tw, th) = (width as usize, height as usize);
         let mut mask = vec![0_u8; tw * th];
@@ -101,6 +107,7 @@ fn read_mask(buffer: &CVPixelBuffer, width: u32, height: u32) -> Option<Vec<u8>>
         out = Some(mask);
     }
     // SAFETY: unlocks the lock taken above.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) };
     out
 }

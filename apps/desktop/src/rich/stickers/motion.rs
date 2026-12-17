@@ -397,6 +397,7 @@ fn platform_reduces_motion() -> bool {
     use objc2::{class, msg_send};
     // SAFETY: `sharedWorkspace` always returns the process's workspace object, and
     // `accessibilityDisplayShouldReduceMotion` is a BOOL getter on it (macOS 10.12+).
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         if workspace.is_null() {
