@@ -246,6 +246,8 @@ pub struct Conversation {
     /// The composer takes the keyboard at the next frame (it just appeared, after Accept).
     pub(super) focus_composer: bool,
     pub(super) focus: FocusHandle,
+    /// The chat's live scene playing in this window, while it does (D-0341).
+    scene_player: super::live::Slot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -398,6 +400,7 @@ impl Conversation {
             standalone,
             focus_composer: false,
             focus: cx.focus_handle(),
+            scene_player: super::live::Slot::default(),
             _subscriptions: subscriptions,
         };
         this.load_group(cx);
@@ -1322,7 +1325,11 @@ impl Render for Conversation {
         let shake = self.shakes;
         let reduced = !self.model.read(cx).settings.animations;
         // The chat's scene (MSG-64), behind the messages only.
-        let scene = super::scene::behind(self.chat, cx);
+        let under = super::live::Under {
+            canvas: ink.canvas,
+            tint: ink.wallpaper,
+        };
+        let scene = super::scene::behind(self.chat, &mut self.scene_player, under, window, cx);
 
         let body = div()
             .size_full()

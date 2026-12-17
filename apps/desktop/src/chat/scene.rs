@@ -1,8 +1,8 @@
 //! A chat's scene drawn (MSG-64, D-0340): the picture of a Scene pack behind the messages,
 //! framed as the chat's state says (the point kept in view, the zoom past filling, how
 //! strongly it shows). Pictures are fetched from the core, decoded off the main thread once and
-//! kept here for every window. A live scene (a short video) plays on phones only: GPUI has no
-//! video, so the desktop draws the theme's canvas for it and says so where scenes are chosen.
+//! kept here for every window. A live scene (a short video) is a [`Clip`]: its first frame,
+//! and the file `live` plays it from (D-0341).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,6 +17,8 @@ use songbird_design_tokens as dt;
 use songbird_session::{CoreError, DEFAULT_PACK_STRENGTH, SceneFrame};
 
 use super::ink::Ink;
+use super::live::Slot as Player;
+use super::live::{self, Clip, Under};
 use crate::core::model::{model, send};
 use crate::design::{c, look, spinner, text};
 
@@ -49,12 +51,30 @@ impl Art {
             picture.clone()
         };
         let mut pixels = small.into_rgba8();
+        for p in pixels.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+        }
+        Self::of_pixels(pixels)
+    }
+
+    /// Pixels already in BGRA order, `w` by `h`, made at most `side` pixels a side.
+    #[must_use]
+    pub fn of_bgra(w: u32, h: u32, bgra: Vec<u8>, side: u32) -> Option<Self> {
+        let pixels = image::RgbaImage::from_raw(w, h, bgra)?;
+        let pixels = if w.max(h) > side {
+            DynamicImage::ImageRgba8(pixels)
+                .thumbnail(side, side)
+                .into_rgba8()
+        } else {
+            pixels
+        };
+        Self::of_pixels(pixels)
+    }
+
+    fn of_pixels(pixels: image::RgbaImage) -> Option<Self> {
         let (w, h) = pixels.dimensions();
         if w == 0 || h == 0 {
             return None;
-        }
-        for p in pixels.as_chunks_mut::<4>().0 {
-            p.swap(0, 2);
         }
         #[allow(clippy::cast_precision_loss, reason = "at most 2048 pixels")]
         let (width, height) = (w as f32, h as f32);
@@ -70,8 +90,10 @@ impl Art {
 #[derive(Clone)]
 pub enum Shown {
     Ready(Art),
-    /// A live scene: a video, which plays on phones.
-    Live,
+    /// A live scene: a video, played here.
+    Live(Clip),
+    /// A live scene this computer can't play (Windows and Linux, for now).
+    Unplayable,
     Loading,
     /// The pack isn't here (yet), or its picture isn't one.
     Failed,
@@ -95,9 +117,35 @@ pub fn is_video(bytes: &[u8]) -> bool {
     matches!(bytes, [_, _, _, _, b'f', b't', b'y', b'p', ..])
 }
 
-fn decode(bytes: &[u8], side: u32) -> Shown {
+/// Whether a video's `bytes` are `QuickTime`'s rather than `MP4`'s.
+#[must_use]
+pub fn is_quicktime(bytes: &[u8]) -> bool {
+    matches!(
+        bytes,
+        [
+            _,
+            _,
+            _,
+            _,
+            b'f',
+            b't',
+            b'y',
+            b'p',
+            b'q',
+            b't',
+            b' ',
+            b' ',
+            ..
+        ]
+    )
+}
+
+fn decode(bytes: &[u8], side: u32, name: &str) -> Shown {
     if is_video(bytes) {
-        return Shown::Live;
+        if !live::PLAYS {
+            return Shown::Unplayable;
+        }
+        return live::clip(bytes, name, side).map_or(Shown::Failed, Shown::Live);
     }
     crate::core::picture::decode(bytes)
         .and_then(|picture| Art::of(&picture, side))
@@ -131,14 +179,17 @@ pub fn art(pack: [u8; 16], object: u32, small: bool, cx: &mut App) -> Shown {
             } else {
                 object
             };
-            core.pack_item(pack, object).await
+            core.pack_item(pack, object)
+                .await
+                .map(|bytes| (object, bytes))
         },
         move |bytes, cx| match bytes {
-            Ok(bytes) => {
+            Ok((object, bytes)) => {
                 let side = if small { SMALL_SIDE } else { BIG_SIDE };
+                let name = format!("{}-{object}", crate::shell::nav::hex(&pack));
                 let decoding = cx
                     .background_executor()
-                    .spawn(async move { decode(&bytes, side) });
+                    .spawn(async move { decode(&bytes, side, &name) });
                 cx.spawn(async move |cx| {
                     let shown = decoding.await;
                     cx.update(|cx| {
@@ -183,6 +234,10 @@ fn make_room(small: bool, cx: &mut App) {
             Slot::Shown(Shown::Loading) => true,
             Slot::Shown(Shown::Ready(art)) => {
                 gone.push(Arc::clone(&art.image));
+                false
+            }
+            Slot::Shown(Shown::Live(clip)) => {
+                gone.push(Arc::clone(&clip.still.image));
                 false
             }
             _ => false,
@@ -263,8 +318,15 @@ pub fn backdrop(art: Art, frame: SceneFrame, radius: f32) -> Div {
         .child(painted)
 }
 
-/// The scene of `chat` behind its messages, when it has one that is here and still.
-pub(super) fn behind(chat: [u8; 16], cx: &mut App) -> Option<Div> {
+/// The scene of `chat` behind its messages, when it has one that is here: a live one plays
+/// from `slot`, under which is `under`.
+pub(super) fn behind(
+    chat: [u8; 16],
+    slot: &mut Player,
+    under: Under,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Div> {
     let (pack, object, frame) = {
         let model = model(cx);
         let model = model.read(cx);
@@ -272,20 +334,33 @@ pub(super) fn behind(chat: [u8; 16], cx: &mut App) -> Option<Div> {
         (st.scene?, st.scene_object, st.scene_frame)
     };
     match art(pack, object, false, cx) {
-        Shown::Ready(art) => Some(backdrop(art, frame, 0.)),
-        Shown::Live | Shown::Loading | Shown::Failed => None,
+        Shown::Ready(art) => {
+            *slot = Player::default();
+            Some(backdrop(art, frame, 0.))
+        }
+        Shown::Live(clip) => Some(live::backdrop(slot, &clip, frame, 0., under, window, cx)),
+        Shown::Unplayable | Shown::Loading | Shown::Failed => {
+            *slot = Player::default();
+            None
+        }
     }
 }
 
 /// A small conversation of `chat` in its own colours over `shown` framed by `frame`, `w` by
-/// `h` points: the scene page's preview and the framing editor's canvas.
+/// `h` points: the scene page's preview and the framing editor's canvas. A live scene plays
+/// from `slot`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the sample's chat, scene, frame, size and player"
+)]
 pub fn sample(
     chat: [u8; 16],
     shown: &Shown,
     frame: SceneFrame,
     w: f32,
     h: f32,
-    window: &Window,
+    slot: &mut Player,
+    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let l = look(window, cx);
@@ -322,7 +397,22 @@ pub fn sample(
                 .child(spinner(18., l, reduced))
                 .into_any_element(),
         ),
-        Shown::Live => Some(
+        Shown::Live(clip) => Some(
+            live::backdrop(
+                slot,
+                clip,
+                frame,
+                l.r.card,
+                Under {
+                    canvas: ink.canvas,
+                    tint: ink.wallpaper,
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+        ),
+        Shown::Unplayable => Some(
             div()
                 .absolute()
                 .top(px(12.))
@@ -347,6 +437,10 @@ pub fn sample(
         ),
         Shown::Failed => None,
     };
+    if !matches!(shown, Shown::Live(_)) {
+        *slot = Player::default();
+    }
+    let live = matches!(shown, Shown::Live(_));
     div()
         .relative()
         .w(px(w))
@@ -366,7 +460,8 @@ pub fn sample(
                 .id("scene-sample")
                 .role(Role::Image)
                 .aria_label(SharedString::from(match shown {
-                    Shown::Live => "Preview: a moving scene, which plays on your phones",
+                    Shown::Live(_) => "Preview of the chat with this moving scene",
+                    Shown::Unplayable => "Preview: a moving scene, which plays on your phones",
                     _ => "Preview of the chat with this scene",
                 }))
                 .absolute()
@@ -380,6 +475,20 @@ pub fn sample(
                 .child(bubble("Look at this!", false))
                 .child(bubble("Love it", true)),
         )
+        // A playing scene is a view of the system's under the window's content, which takes
+        // the place of whatever was drawn before it: the card's edge goes over it again, and
+        // the mouse stays with the window.
+        .when(live, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(l.r.card))
+                    .border_1()
+                    .border_color(c(l.p.border))
+                    .occlude(),
+            )
+        })
 }
 
 /// A bubble's widest in a sample `w` points wide.
@@ -433,5 +542,17 @@ mod tests {
     fn a_video_is_told_from_a_picture() {
         assert!(is_video(b"\0\0\0\x18ftypmp42"));
         assert!(!is_video(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(is_quicktime(b"\0\0\0\x14ftypqt  \0\0\0\0"));
+        assert!(!is_quicktime(b"\0\0\0\x18ftypmp42"));
+    }
+
+    #[test]
+    fn bgra_pixels_are_kept_and_made_smaller() {
+        let bgra: Vec<u8> = (0..400u32 * 100).flat_map(|_| [1, 2, 3, 255]).collect();
+        let art = Art::of_bgra(400, 100, bgra.clone(), 200).unwrap();
+        assert!((art.width - 200.).abs() < 0.01 && (art.height - 50.).abs() < 0.01);
+        let same = Art::of_bgra(400, 100, bgra, 2048).unwrap();
+        assert!((same.width - 400.).abs() < 0.01);
+        assert!(Art::of_bgra(400, 100, vec![0; 12], 2048).is_none());
     }
 }

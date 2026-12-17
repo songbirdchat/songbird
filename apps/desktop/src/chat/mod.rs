@@ -62,6 +62,7 @@ mod composer;
 mod header;
 mod ink;
 mod links;
+pub mod live;
 mod menu;
 mod parts;
 mod rows;

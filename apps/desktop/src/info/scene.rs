@@ -17,10 +17,11 @@ use gpui_kit::{
 };
 use songbird_design_tokens as dt;
 use songbird_session::{
-    ChatKind, ChatState, CoreError, MAX_LIVE_SCENE_BYTES, MAX_SCENE_BYTES, MAX_SCENE_TITLE_CHARS,
-    PackInfo, PackKind, SceneFrame, SceneImage, is_live,
+    ChatKind, ChatState, CoreError, MAX_LIVE_SCENE_BYTES, MAX_LIVE_SCENE_SECS, MAX_SCENE_BYTES,
+    MAX_SCENE_TITLE_CHARS, PackInfo, PackKind, SceneFrame, SceneImage, is_live,
 };
 
+use crate::chat::live::{self, Slot};
 use crate::chat::scene::{self as drawn, Art, Shown};
 use crate::core::model::{AppModel, model, run, send};
 use crate::core::picture::scene_jpeg;
@@ -40,10 +41,9 @@ const TILE: (f32, f32) = (72., 128.);
 const CANVAS: (f32, f32) = (216., 384.);
 /// How strongly a new picture from the computer shows at first.
 const PHOTO_STRENGTH: u8 = 40;
-/// The largest file read at all: a picture is made smaller before it goes, a video isn't.
+/// The largest picture read at all: it is made smaller before it goes. A video is trimmed
+/// from its file, whatever its size.
 const MAX_READ: u64 = 256 << 20;
-/// Bytes in a megabyte, for what the person reads.
-const MB: usize = 1 << 20;
 
 /// The chat scene page of one chat.
 struct Scenes {
@@ -56,6 +56,8 @@ struct Scenes {
     /// The chat's scene the packs were last read for: another scene (set on a phone, or by
     /// the other person) may be a pack this page hasn't seen.
     read_for: Option<[u8; 16]>,
+    /// The preview's live scene, playing.
+    player: Slot,
     _subscription: Subscription,
 }
 
@@ -78,6 +80,7 @@ pub fn open(chat: [u8; 16], _window: &mut Window, cx: &mut App) {
             packs: None,
             busy: None,
             read_for: None,
+            player: Slot::default(),
             _subscription: subscription,
         };
         this.load(cx);
@@ -89,36 +92,37 @@ pub fn open(chat: [u8; 16], _window: &mut Window, cx: &mut App) {
 /// A picture or a video read from the computer, ready to go.
 struct Prepared {
     image: SceneImage,
-    /// The picture for the preview; `None` for a video.
-    art: Option<Art>,
+    /// What the preview shows.
+    shown: Shown,
 }
 
 /// Reads `path` as a scene: a picture made at most 2560 pixels a side and a JPEG (its
-/// metadata left behind), or a short video as it is. Says what's wrong otherwise.
+/// metadata left behind), or a video trimmed to the picture of its first seconds (its sound
+/// and metadata left behind, D-0341). Says what's wrong otherwise.
 fn prepare(path: &Path) -> Result<Prepared, String> {
+    use std::io::Read as _;
+
     let unreadable = || "Songbird couldn't read that file.".to_owned();
+    let mut head = [0u8; 12];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map_err(|_| unreadable())?;
+    if drawn::is_video(&head) {
+        let (bytes, clip) = live::trim(path, MAX_LIVE_SCENE_SECS, MAX_LIVE_SCENE_BYTES)?;
+        return Ok(Prepared {
+            image: SceneImage {
+                bytes,
+                width: clip.size.0,
+                height: clip.size.1,
+            },
+            shown: Shown::Live(clip),
+        });
+    }
     let len = std::fs::metadata(path).map_err(|_| unreadable())?.len();
     if len > MAX_READ {
         return Err("That file is too large for a scene.".to_owned());
     }
     let bytes = std::fs::read(path).map_err(|_| unreadable())?;
-    if drawn::is_video(&bytes) {
-        if bytes.len() > MAX_LIVE_SCENE_BYTES {
-            return Err(format!(
-                "That video is larger than {} MB. Songbird can't trim videos on a computer: \
-                 trim it on your phone, or choose a shorter one.",
-                MAX_LIVE_SCENE_BYTES / MB
-            ));
-        }
-        return Ok(Prepared {
-            image: SceneImage {
-                bytes,
-                width: 0,
-                height: 0,
-            },
-            art: None,
-        });
-    }
     let (jpeg, picture) = scene_jpeg(&bytes).ok_or_else(|| {
         "Songbird can't use that file as a scene. Choose a JPEG, PNG, WebP or GIF picture, or \
          an MP4 video."
@@ -128,7 +132,7 @@ fn prepare(path: &Path) -> Result<Prepared, String> {
         return Err("That picture is too large for a scene.".to_owned());
     }
     Ok(Prepared {
-        art: Art::of(&picture, 2048),
+        shown: Art::of(&picture, 2048).map_or(Shown::Failed, Shown::Ready),
         image: SceneImage {
             bytes: jpeg,
             width: picture.width(),
@@ -179,10 +183,9 @@ fn pick<V: 'static>(
                 [one] => toast::show(one.clone(), cx),
                 many => toast::show(
                     format!(
-                        "{} files couldn't be used as scenes. Choose pictures, or MP4 videos up \
-                         to {} MB.",
+                        "{} files couldn't be used as scenes. Choose pictures{}.",
                         many.len(),
-                        MAX_LIVE_SCENE_BYTES / MB
+                        if live::PLAYS { " or videos" } else { "" }
                     ),
                     cx,
                 ),
@@ -193,6 +196,24 @@ fn pick<V: 'static>(
         });
     })
     .detach();
+}
+
+/// The development driver's `scene <path>`: reads `path` as "Choose a picture…" does and
+/// opens the framer for the open chat, so a scene goes through the same trim (D-0341).
+#[cfg(feature = "dev-tls")]
+pub(crate) fn choose_file(
+    chat: [u8; 16],
+    path: &Path,
+    window: &mut Window,
+    cx: &mut App,
+) -> String {
+    match prepare(path) {
+        Ok(p) => {
+            open_framer(chat, Source::Photo(p.image), Some(p.shown), window, cx);
+            "ok".to_owned()
+        }
+        Err(why) => why,
+    }
 }
 
 /// "N pictures", for what is being uploaded.
@@ -243,8 +264,7 @@ impl Scenes {
         let chat = self.chat;
         pick(false, handle, cx, move |_, mut ready, window, cx| {
             if let Some(p) = ready.pop() {
-                let shown = p.art.map_or(Shown::Live, Shown::Ready);
-                open_framer(chat, Source::Photo(p.image), Some(shown), window, cx);
+                open_framer(chat, Source::Photo(p.image), Some(p.shown), window, cx);
             }
         });
     }
@@ -379,11 +399,7 @@ impl Scenes {
         let item = pack.items.get(index)?;
         let (id, object, mine, count) = (pack.id, item.object, pack.mine, pack.items.len());
         let live = is_live(&item.content_type);
-        let shown = if live {
-            Shown::Live
-        } else {
-            drawn::art(id, object, true, cx)
-        };
+        let shown = drawn::art(id, object, true, cx);
         let reduced = !self.model.read(cx).settings.animations;
         let inner = match shown {
             Shown::Ready(art) => drawn::backdrop(
@@ -395,7 +411,37 @@ impl Scenes {
                 l.r.small,
             )
             .into_any_element(),
-            Shown::Live => div()
+            Shown::Live(clip) => div()
+                .absolute()
+                .inset_0()
+                .child(drawn::backdrop(
+                    clip.still,
+                    SceneFrame {
+                        strength: 100,
+                        ..SceneFrame::default()
+                    },
+                    l.r.small,
+                ))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(28.))
+                                .rounded_full()
+                                .bg(c(l.p.card))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(Icon::Play, 14., l.p.foreground)),
+                        ),
+                )
+                .into_any_element(),
+            Shown::Unplayable => div()
                 .absolute()
                 .inset_0()
                 .flex()
@@ -470,11 +516,7 @@ impl Scenes {
                 })
                 .focus_visible(move |s| s.shadow(ring(l)))
                 .on_click(move |_, window, cx| {
-                    let source = Source::Pack {
-                        pack: id,
-                        object,
-                        live,
-                    };
+                    let source = Source::Pack { pack: id, object };
                     let frame = started;
                     open_framer_at(chat, source, None, frame, window, cx);
                 })
@@ -563,25 +605,7 @@ impl Render for Scenes {
 
         // The preview of the scene as it is now.
         let shown = match state.scene {
-            Some(pack) => {
-                let live = self
-                    .packs
-                    .iter()
-                    .flatten()
-                    .find(|p| p.id == pack)
-                    .and_then(|p| {
-                        p.items
-                            .iter()
-                            .find(|i| i.object == state.scene_object)
-                            .or_else(|| p.items.first())
-                    })
-                    .is_some_and(|i| is_live(&i.content_type));
-                if live {
-                    Shown::Live
-                } else {
-                    drawn::art(pack, state.scene_object, false, cx)
-                }
-            }
+            Some(pack) => drawn::art(pack, state.scene_object, false, cx),
             None => Shown::Failed,
         };
         let named = match state.scene {
@@ -614,6 +638,7 @@ impl Render for Scenes {
                 state.scene_frame,
                 PREVIEW.0,
                 PREVIEW.1,
+                &mut self.player,
                 window,
                 cx,
             ))
@@ -684,10 +709,14 @@ impl Render for Scenes {
         let actions = vec![
             row("scene-choose", "Choose a picture…")
                 .tile(Icon::Image)
-                .subtitle(format!(
-                    "A photo, or a short video up to {} MB",
-                    MAX_LIVE_SCENE_BYTES / MB
-                ))
+                .subtitle(if live::PLAYS {
+                    format!(
+                        "A photo, or a video: its first {MAX_LIVE_SCENE_SECS} seconds play, \
+                         without sound"
+                    )
+                } else {
+                    "A photo".to_owned()
+                })
                 .disabled(busy)
                 .on_click(move |_, window, cx| {
                     let handle = window.window_handle();
@@ -950,13 +979,18 @@ impl Render for NameSheet {
 #[derive(Clone)]
 enum Source {
     /// Picture `object` of an installed Scene pack.
-    Pack {
-        pack: [u8; 16],
-        object: u32,
-        live: bool,
-    },
+    Pack { pack: [u8; 16], object: u32 },
     /// A picture or a video from the computer, set as the chat's own.
     Photo(SceneImage),
+}
+
+/// The picture a scene is framed by: a picture's, or a live scene's first frame.
+fn still(shown: &Shown) -> Option<&Art> {
+    match shown {
+        Shown::Ready(art) => Some(art),
+        Shown::Live(clip) => Some(&clip.still),
+        Shown::Unplayable | Shown::Loading | Shown::Failed => None,
+    }
 }
 
 /// Which slider is being dragged.
@@ -986,6 +1020,8 @@ struct Framer {
     busy: bool,
     window: AnyWindowHandle,
     focus: FocusHandle,
+    /// The live scene, playing.
+    player: Slot,
 }
 
 /// Opens the framing editor for `source` in `chat`, `shown` being its picture when it is
@@ -1029,10 +1065,10 @@ fn open_framer_at(
     let view = cx.new(|cx| {
         // A picture from the computer is drawn from here only: its texture goes with the
         // editor.
-        cx.on_release(|this: &mut Framer, cx| {
-            if let Some(Shown::Ready(art)) = this.own.take() {
-                cx.drop_image(art.image, None);
-            }
+        cx.on_release(|this: &mut Framer, cx| match this.own.take() {
+            Some(Shown::Ready(art)) => cx.drop_image(art.image, None),
+            Some(Shown::Live(clip)) => cx.drop_image(clip.still.image, None),
+            _ => {}
         })
         .detach();
         Framer {
@@ -1049,6 +1085,7 @@ fn open_framer_at(
             busy: false,
             window: handle,
             focus: cx.focus_handle(),
+            player: Slot::default(),
         }
     });
     let focus = view.read(cx).focus.clone();
@@ -1060,8 +1097,7 @@ impl Framer {
     fn shown(&self, cx: &mut App) -> Shown {
         match (&self.source, &self.own) {
             (_, Some(shown)) => shown.clone(),
-            (Source::Pack { live: true, .. }, None) => Shown::Live,
-            (Source::Pack { pack, object, .. }, None) => drawn::art(*pack, *object, false, cx),
+            (Source::Pack { pack, object }, None) => drawn::art(*pack, *object, false, cx),
             (Source::Photo(_), None) => Shown::Failed,
         }
     }
@@ -1103,7 +1139,7 @@ impl Framer {
 
     /// Moves the focus by `dx`, `dy` thousandths of the picture.
     fn nudge(&mut self, dx: i32, dy: i32, cx: &mut App) {
-        if let Shown::Ready(art) = self.shown(cx) {
+        if let Some(art) = still(&self.shown(cx)) {
             let ((x0, x1), (y0, y1)) = self.focus_range(art.width, art.height);
             let step = |v: u16, by: i32, lo: u16, hi: u16| {
                 let v = i32::from(v.clamp(lo, hi)) + by;
@@ -1341,43 +1377,25 @@ impl Render for Framer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
         let shown = self.shown(cx);
-        let movable = matches!(shown, Shown::Ready(_));
+        let size = still(&shown).map(|art| (art.width, art.height));
+        let movable = size.is_some();
         let picture = drawn::sample(
-            self.chat, &shown, self.frame, CANVAS.0, CANVAS.1, window, cx,
+            self.chat,
+            &shown,
+            self.frame,
+            CANVAS.0,
+            CANVAS.1,
+            &mut self.player,
+            window,
+            cx,
         );
-        let size = match &shown {
-            Shown::Ready(art) => Some((art.width, art.height)),
-            _ => None,
-        };
-        let canvas_area = div()
-            .id("scene-frame")
-            .role(Role::Group)
-            .aria_label(if movable {
-                "The scene. Drag or use the arrow keys to move it, the wheel or plus and minus to zoom."
-            } else {
-                "The scene"
-            })
-            .track_focus(&self.focus)
-            .tab_stop(true)
-            .rounded(px(l.r.card))
-            .focus_visible(move |s| s.shadow(ring(l)))
+        // The mouse is heard over everything the canvas draws: a live scene plays in a view of
+        // the system's, under the window's content.
+        let grab = div()
+            .id("scene-frame-grab")
+            .absolute()
+            .inset_0()
             .when(movable, |el| el.cursor(gpui_kit::CursorStyle::OpenHand))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                const STEP: i32 = 25;
-                match event.keystroke.key.as_str() {
-                    "left" => this.nudge(-STEP, 0, cx),
-                    "right" => this.nudge(STEP, 0, cx),
-                    "up" => this.nudge(0, -STEP, cx),
-                    "down" => this.nudge(0, STEP, cx),
-                    "+" | "=" => this.set_zoom(f32::from(this.frame.zoom) + 10.),
-                    "-" | "_" => this.set_zoom(f32::from(this.frame.zoom) - 10.),
-                    // Return on the picture sets it, as the Set button does.
-                    "enter" => this.ask_set(window, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1424,8 +1442,38 @@ impl Render for Framer {
                 this.set_zoom(f32::from(this.frame.zoom) * (1. + event.delta));
                 cx.stop_propagation();
                 cx.notify();
+            }));
+        let canvas_area = div()
+            .id("scene-frame")
+            .role(Role::Group)
+            .aria_label(if movable {
+                "The scene. Drag or use the arrow keys to move it, the wheel or plus and minus to zoom."
+            } else {
+                "The scene"
+            })
+            .track_focus(&self.focus)
+            .tab_stop(true)
+            .rounded(px(l.r.card))
+            .focus_visible(move |s| s.shadow(ring(l)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                const STEP: i32 = 25;
+                match event.keystroke.key.as_str() {
+                    "left" => this.nudge(-STEP, 0, cx),
+                    "right" => this.nudge(STEP, 0, cx),
+                    "up" => this.nudge(0, -STEP, cx),
+                    "down" => this.nudge(0, STEP, cx),
+                    "+" | "=" => this.set_zoom(f32::from(this.frame.zoom) + 10.),
+                    "-" | "_" => this.set_zoom(f32::from(this.frame.zoom) - 10.),
+                    // Return on the picture sets it, as the Set button does.
+                    "enter" => this.ask_set(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
             }))
-            .child(picture);
+            .relative()
+            .child(picture)
+            .child(grab);
 
         let zoom = self.slider(Slide::Zoom, "Zoom", self.frame.zoom, (100, 500, 10), l, cx);
         let strength = self.slider(
@@ -1438,12 +1486,12 @@ impl Render for Framer {
         );
         let busy = self.busy;
         let note = match shown {
-            Shown::Live => Some(
+            Shown::Unplayable => Some(
                 "A moving scene plays on your phones. This computer shows the chat's theme \
                  behind it.",
             ),
             Shown::Failed => Some("This picture isn't on this computer yet."),
-            Shown::Ready(_) | Shown::Loading => None,
+            Shown::Ready(_) | Shown::Live(_) | Shown::Loading => None,
         };
         let reduced = !model(cx).read(cx).settings.animations;
         div()
