@@ -1,7 +1,7 @@
 import SongbirdCore
 import SwiftUI
 
-/// Backups (..4): off, a call-out and the wizard; on, the status the core reports (the last
+/// Backups: off, a call-out and the wizard; on, the status the core reports (the last
 /// backup, its size, the run in progress, why the last one failed), where they go, what's in
 /// them and how often, then transfer, restore and turning them off. The settings are this
 /// device's own (`backup_settings`); everything is encrypted with the recovery key first.
@@ -261,7 +261,7 @@ struct BackupsPage: View {
     private func backUpNow() {
         Task {
             do {
-                _ = try await model.core?.backUpNow()
+                try await BackgroundBackup.backUpNow()
             } catch {
                 // The status card shows the problem the core recorded.
                 if model.backup?.problem == nil { toast(explain(error)) }

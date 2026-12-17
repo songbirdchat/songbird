@@ -25,5 +25,6 @@ mod page;
 mod parts;
 mod person;
 mod safety;
+pub(crate) mod scene;
 mod shelf;
 mod theme;

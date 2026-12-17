@@ -134,6 +134,7 @@ message DataMessage {
     ChatPolicy chat_policy = 22;
     LiveLocation live_location = 23;
     LocationDecline location_decline = 24;
+    SceneChange scene_change = 25;
   }
 }
 
@@ -358,6 +359,19 @@ message Pin {
 
 message TimerChange {
   uint32 expire_timer_s = 1; // 0 off, else 5 s to 4 weeks
+}
+
+// A 1:1 chat's scene, set by its sender for both people: picture `object` of a Scene
+// pack, framed. The receiver installs the pack from its id and key (the pack service)
+// and shows it unless they keep their own; an empty pack_id takes the shared scene away.
+message SceneChange {
+  bytes pack_id = 1;   // 16 bytes, or empty: no scene
+  bytes pack_key = 2;  // 32 bytes with pack_id, else empty
+  uint32 object = 3;   // the picture: 1 to 200 with pack_id, else 0
+  uint32 focus_x = 4;  // the point kept in view, 0 to 1000 across
+  uint32 focus_y = 5;  // 0 to 1000 down
+  uint32 zoom = 6;     // percent past filling the screen, 100 to 500
+  uint32 strength = 7; // percent, 5 to 100; 0 the app's default
 }
 
 // A nudge (settings gives it behaviour). Rate-limited on the client.

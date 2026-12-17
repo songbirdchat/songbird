@@ -5,6 +5,7 @@ import chat.songbird.app.backups.BackgroundBackup
 import chat.songbird.app.calls.CallCenter
 import chat.songbird.app.calls.WebRtc
 import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.Away
 import chat.songbird.app.core.CrashReports
 import chat.songbird.app.core.Push
 import chat.songbird.app.you.Shield
@@ -22,6 +23,7 @@ class SongbirdApplication : Application() {
         WebRtc.start(this)
         Push.register(this)
         BackgroundBackup.start()
+        Away.start()
     }
 
     /**

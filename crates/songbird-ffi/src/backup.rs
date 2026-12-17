@@ -424,6 +424,14 @@ impl SongbirdCore {
             })
     }
 
+    /// Stops the backup going on, if any: when the platform ends the app's background time
+    /// (iOS's expiration handler, Android's `onStopJob`). The last backup stays whole.
+    pub fn stop_backup(&self) {
+        if let Ok(c) = self.core() {
+            c.stop_backup();
+        }
+    }
+
     /// Deletes the backup where the settings point, and turns scheduled backups off.
     pub async fn delete_backup(&self) -> Result<(), CoreFailure> {
         self.on_core(|core| async move { core.delete_backup().await })

@@ -223,6 +223,8 @@ pub(crate) struct Shared {
     pub(crate) transfer: Mutex<crate::backup::Transfer>,
     /// The sticker pack being installed, if any: its progress and its Cancel.
     pub(crate) pack_install: Mutex<Option<Arc<songbird_app_core::packs::InstallProgress>>>,
+    /// The backup going on, to stop when the platform takes its time away (`backup.rs`).
+    pub(crate) backup_run: Mutex<Option<tokio::task::AbortHandle>>,
     /// Bytes this device moved and hasn't kept in the store yet (`usage.rs`).
     pub(crate) traffic: Arc<crate::usage::Traffic>,
     /// Bumped to end the sealed sends' burst connection: when the delivery connection
@@ -290,6 +292,7 @@ impl Core {
             previews: crate::preview::Cache::default(),
             transfer: Mutex::new(crate::backup::Transfer::default()),
             pack_install: Mutex::new(None),
+            backup_run: Mutex::new(None),
             traffic: Arc::default(),
             bursts: Arc::default(),
             views: Views::new(),
@@ -940,6 +943,7 @@ pub(crate) async fn open_session(
         calls,
         events: shared.events.clone(),
         bursts: Arc::clone(&shared.bursts),
+        receipts: Arc::default(),
         hooks: crate::services::Hooks {
             history_dir: shared.data_dir().to_path_buf(),
             views: Arc::clone(&shared.views),
@@ -1162,6 +1166,7 @@ pub(crate) async fn keep_recovered(
 // ---------------------------------------------------------------------- the inbox
 
 /// What the delivery connection hands the messenger.
+#[derive(Clone)]
 struct CoreInbox {
     actor: Actor,
     calls: Calls,
@@ -1169,6 +1174,33 @@ struct CoreInbox {
     hooks: crate::services::Hooks,
     /// [`Shared::bursts`].
     bursts: Arc<std::sync::atomic::AtomicU64>,
+    /// Whether a send of the delivered receipts waiting is already on its way.
+    receipts: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CoreInbox {
+    /// Sends the delivered receipts waiting shortly (a backlog's go together, one per author),
+    /// off the delivery path, so the next envelope isn't held behind a receipt.
+    fn send_receipts_soon(&self) {
+        use std::sync::atomic::Ordering;
+        if self.receipts.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (actor, flag) = (self.actor.clone(), Arc::clone(&self.receipts));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            flag.store(false, Ordering::Release);
+            let _ = actor
+                .run(|m| {
+                    Box::pin(async move {
+                        if let Err(e) = m.flush_receipts().await {
+                            log::info!("delivered receipts wait to go again: {e}");
+                        }
+                    })
+                })
+                .await;
+        });
+    }
 }
 
 impl CoreInbox {
@@ -1239,6 +1271,10 @@ impl Inbox for CoreInbox {
                         if let Err(e) = m.refill_keys().await {
                             log::info!("keys weren't refilled: {e}");
                         }
+                        // Delivered receipts that didn't go before.
+                        if let Err(e) = m.flush_receipts().await {
+                            log::info!("delivered receipts wait to go again: {e}");
+                        }
                         // Texts and group messages waiting go now.
                         if let Err(e) = m.flush_queued().await {
                             log::info!("the outbox didn't empty: {e}");
@@ -1258,12 +1294,16 @@ impl Inbox for CoreInbox {
             self.events.clone(),
             self.hooks.clone(),
         );
+        let this = self.clone();
         Box::pin(async move {
             let received = actor
                 .run(move |m| Box::pin(async move { m.receive(&envelope).await }))
                 .await;
             match received {
                 Ok(Ok(r)) => {
+                    if matches!(r, Received::Message(_)) {
+                        this.send_receipts_soon();
+                    }
                     // Stored: acknowledged by the caller, then shown.
                     Self::dispatch(&calls, &events, &hooks, r).await;
                     true

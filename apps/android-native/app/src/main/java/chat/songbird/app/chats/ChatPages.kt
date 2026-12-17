@@ -149,7 +149,6 @@ fun ChatListPage(scope: ChatListScope) {
                         chat,
                         onDelete = { deleting = chat },
                         trailing = listOf(SwipeAction("Unarchive", Icon.Archive, t.primary) { ChatActions.toggleArchive(chat) }),
-                        peek = false,
                     )
                 } else {
                     RequestRow(chat)

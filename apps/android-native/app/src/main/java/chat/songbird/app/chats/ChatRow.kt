@@ -98,6 +98,12 @@ import chat.songbird.design.sbStyle
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.height
 
 // MARK: - Page bar
 
@@ -287,9 +293,12 @@ fun ChatListRow(
                     }
                     .rowPress(onClick = open, onLongClick = if (menu) ({ showing = true }) else null),
             )
-            if (menu) {
+            if (menu && peek && !chat.locked) {
+                // As iOS lifts it: the chat's preview with its menu below.
+                if (showing) ChatPreview(chat, { showing = false }, onDelete, open)
+            } else if (menu) {
                 val at = with(density) { DpOffset(press.x.toDp(), (press.y - height).toDp()) }
-                ChatMenu(chat, showing, { showing = false }, onDelete, offset = at, peek = peek)
+                ChatMenu(chat, showing, { showing = false }, onDelete, offset = at)
             }
         }
     }
@@ -430,8 +439,7 @@ private enum class MenuPage { Main, Mute, Lists }
 /**
  * The chat's menu, Material's: Pin, Mute (8 hours, a week, always), Archive, Read or
  * unread, Favourite, Add to list (checkable, and New list…), Lock, Delete (confirmed by
- * `onDelete`'s dialog). Mute and Add to list open in place, with a way back. With `peek`, the
- * chat's last messages show on top, as iOS's preview; tapping them opens the chat.
+ * `onDelete`'s dialog). Mute and Add to list open in place, with a way back.
  */
 @Composable
 fun ChatMenu(
@@ -440,8 +448,58 @@ fun ChatMenu(
     onDismiss: () -> Unit,
     onDelete: () -> Unit,
     offset: DpOffset = DpOffset.Zero,
-    peek: Boolean = false,
 ) {
+    val t = sb
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, offset = offset, containerColor = t.raised) {
+        ChatMenuItems(chat, expanded, onDismiss, onDelete)
+    }
+}
+
+/**
+ * A long press on a chat in the list, as Messages and WhatsApp lift it on iOS: the
+ * chat's latest messages over its wallpaper, large, with its menu below, over the dimmed list.
+ * A tap on the preview opens the chat; a tap outside, or Back, puts it down.
+ */
+@Composable
+fun ChatPreview(chat: ChatEntry, onDismiss: () -> Unit, onDelete: () -> Unit, open: () -> Unit) {
+    val t = sb
+    val screen = LocalConfiguration.current
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clickable(interactionSource = null, indication = null, onClickLabel = "Close", onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height((screen.screenHeightDp * 0.55f).dp.coerceAtMost(520.dp))
+                        .clip(t.cardShape)
+                        .clickable(role = Role.Button, onClickLabel = "Open chat") { onDismiss(); open() },
+                ) { ChatPeek(chat.id, Modifier.fillMaxSize()) }
+                Column(
+                    Modifier
+                        .width(260.dp)
+                        .clip(t.cardShape)
+                        .background(t.raised)
+                        .clickable(interactionSource = null, indication = null) {}
+                        .padding(vertical = 4.dp),
+                ) {
+                    ChatMenuItems(chat, true, onDismiss, onDelete)
+                }
+            }
+        }
+    }
+}
+
+/** The items of [ChatMenu], in a menu or under [ChatPreview]. */
+@Composable
+private fun ChatMenuItems(chat: ChatEntry, expanded: Boolean, onDismiss: () -> Unit, onDelete: () -> Unit) {
     val t = sb
     var page by remember(expanded) { mutableStateOf(MenuPage.Main) }
     val lists = AppModel.settings?.lists ?: emptyList()
@@ -449,55 +507,42 @@ fun ChatMenu(
         onDismiss()
         action()
     }
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, offset = offset, containerColor = t.raised) {
-        when (page) {
-            MenuPage.Main -> {
-                if (peek) {
-                    Box(
-                        Modifier
-                            .padding(horizontal = 8.dp)
-                            .size(272.dp, 220.dp)
-                            .clip(t.cardShape)
-                            .background(t.chatBg)
-                            .clickable(role = Role.Button, onClickLabel = "Open chat") { done { Nav.push(Route.Chat(Id.of(chat.id))) } },
-                    ) { ChatPeek(chat.id) }
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = t.border)
-                }
-                Item(if (chat.pinned) "Unpin chat" else "Pin chat", Icon.Pin) { done { ChatActions.togglePin(chat) } }
-                if (chat.muted) {
-                    Item("Unmute notifications", Icon.Bell) { done { ChatActions.setMuted(chat, null) } }
-                } else {
-                    Item("Mute notifications", Icon.BellOff, more = true) { page = MenuPage.Mute }
-                }
-                Item(if (chat.archived) "Unarchive chat" else "Archive chat", Icon.Archive) { done { ChatActions.toggleArchive(chat) } }
-                Item(if (chat.hasUnread) "Mark as read" else "Mark as unread", Icon.Check) { done { ChatActions.toggleRead(chat) } }
-                Item(if (chat.favourite) "Remove from favourites" else "Add to favourites", Icon.Heart) { done { ChatActions.toggleFavourite(chat) } }
-                Item("Add to list", Icon.Layers, more = true) { page = MenuPage.Lists }
-                Item(if (chat.locked) "Unlock chat" else "Lock chat", Icon.Lock) { done { ChatActions.toggleLock(chat) } }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = t.border)
-                Item("Delete chat", Icon.Trash, danger = true) { done(onDelete) }
+    when (page) {
+        MenuPage.Main -> {
+            Item(if (chat.pinned) "Unpin chat" else "Pin chat", Icon.Pin) { done { ChatActions.togglePin(chat) } }
+            if (chat.muted) {
+                Item("Unmute notifications", Icon.Bell) { done { ChatActions.setMuted(chat, null) } }
+            } else {
+                Item("Mute notifications", Icon.BellOff, more = true) { page = MenuPage.Mute }
             }
-            MenuPage.Mute -> {
-                Item("Mute notifications", Icon.Back, header = true) { page = MenuPage.Main }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = t.border)
-                Item("For 8 hours", null) { done { ChatActions.setMuted(chat, 8uL * 3600uL) } }
-                Item("For 1 week", null) { done { ChatActions.setMuted(chat, 7uL * 86400uL) } }
-                Item("Always", null) { done { ChatActions.setMuted(chat, ULong.MAX_VALUE) } }
+            Item(if (chat.archived) "Unarchive chat" else "Archive chat", Icon.Archive) { done { ChatActions.toggleArchive(chat) } }
+            Item(if (chat.hasUnread) "Mark as read" else "Mark as unread", Icon.Check) { done { ChatActions.toggleRead(chat) } }
+            Item(if (chat.favourite) "Remove from favourites" else "Add to favourites", Icon.Heart) { done { ChatActions.toggleFavourite(chat) } }
+            Item("Add to list", Icon.Layers, more = true) { page = MenuPage.Lists }
+            Item(if (chat.locked) "Unlock chat" else "Lock chat", Icon.Lock) { done { ChatActions.toggleLock(chat) } }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = t.border)
+            Item("Delete chat", Icon.Trash, danger = true) { done(onDelete) }
+        }
+        MenuPage.Mute -> {
+            Item("Mute notifications", Icon.Back, header = true) { page = MenuPage.Main }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = t.border)
+            Item("For 8 hours", null) { done { ChatActions.setMuted(chat, 8uL * 3600uL) } }
+            Item("For 1 week", null) { done { ChatActions.setMuted(chat, 7uL * 86400uL) } }
+            Item("Always", null) { done { ChatActions.setMuted(chat, ULong.MAX_VALUE) } }
+        }
+        MenuPage.Lists -> {
+            Item("Add to list", Icon.Back, header = true) { page = MenuPage.Main }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = t.border)
+            lists.forEach { list ->
+                val on = chat.lists.contains(list)
+                DropdownMenuItem(
+                    text = { Text(list, style = sbStyle(SBText.Body), color = t.fg) },
+                    onClick = { done { ChatActions.toggleList(chat, list) } },
+                    trailingIcon = { Glyph(Icon.Check, 18.dp, if (on) t.primary else Color.Transparent) },
+                    modifier = Modifier.semantics { selected = on },
+                )
             }
-            MenuPage.Lists -> {
-                Item("Add to list", Icon.Back, header = true) { page = MenuPage.Main }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = t.border)
-                lists.forEach { list ->
-                    val on = chat.lists.contains(list)
-                    DropdownMenuItem(
-                        text = { Text(list, style = sbStyle(SBText.Body), color = t.fg) },
-                        onClick = { done { ChatActions.toggleList(chat, list) } },
-                        trailingIcon = { Glyph(Icon.Check, 18.dp, if (on) t.primary else Color.Transparent) },
-                        modifier = Modifier.semantics { selected = on },
-                    )
-                }
-                Item("New list…", Icon.Plus) { done { Nav.push(Route.Lists) } }
-            }
+            Item("New list…", Icon.Plus) { done { Nav.push(Route.Lists) } }
         }
     }
 }

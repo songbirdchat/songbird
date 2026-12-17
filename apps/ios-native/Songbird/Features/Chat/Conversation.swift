@@ -143,6 +143,9 @@ struct ConversationScreen: View {
             if let share = LiveLocationService.shared.share(in: chatId) {
                 LiveBanner(share: share)
             }
+            // Built once this chat's messages are in (the core names the chat only then): a
+            // list laid out empty, then handed 80 rows, could stay blank until scrolled.
+            if model.conversation.chat == chatId {
             MessageList(
                 state: state,
                 messages: all,
@@ -157,9 +160,14 @@ struct ConversationScreen: View {
             )
             .environment(\.openURL, OpenURLAction { open($0) })
             .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+            } else {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+            }
         }
         .environment(\.messageActions, actions)
-        .background(ChatWallpaper(ink: ink, themed: (chat?.theme ?? 0) != 0, scene: chat?.scene).ignoresSafeArea())
+        .background(ChatWallpaper(ink: ink, themed: (chat?.theme ?? 0) != 0, scene: SceneRef(chat: chat)).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar { header }
@@ -176,7 +184,9 @@ struct ConversationScreen: View {
                 await state.reveal(target)
             }
         }
-        .onDisappear { try? model.core?.closeChat() }
+        // Only while it is still this chat: a chat opened over it (a notification, a link)
+        // may already be in the view, and closing would empty its screen.
+        .onDisappear { if model.conversation.chat == nil || model.conversation.chat == chatId { try? model.core?.closeChat() } }
         .modifier(Shake(amount: shaking ? 1 : 0))
         .onChange(of: model.nudge?.at) { _, _ in
             // Under Reduce Motion the buzz carries it, without the swing.
@@ -568,6 +578,8 @@ struct MessageList: View {
     var onSafety: (() -> Void)?
     @State private var atBottom = true
     @State private var unseen = 0
+    /// Set once the list stands at its end after opening: older pages load only from then.
+    @State private var settled = false
     @Environment(\.sb) private var sb
 
     private var typing: Bool { AppModel.shared.isTyping(state.chatId) }
@@ -585,7 +597,7 @@ struct MessageList: View {
                     if !state.noMoreOlder && messages.count >= 40 {
                         ProgressView()
                             .padding(12)
-                            .onAppear { if let first = messages.first { Task { await state.loadOlder(before: first.sentMs) } } }
+                            .onAppear { if settled, let first = messages.first { Task { await state.loadOlder(before: first.sentMs) } } }
                     } else {
                         // The chat's start.
                         EncryptionNote(onTap: onSafety).padding(.top, 24).padding(.bottom, 8)
@@ -639,6 +651,16 @@ struct MessageList: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
+            .task {
+                // Opened at the end, laid out with every row: the anchor's estimate is made
+                // good once the rows exist, then older pages may load.
+                await Task.yield()
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
+                try? await Task.sleep(for: .milliseconds(300))
+                settled = true
+            }
             .overlay(alignment: .bottomTrailing) {
                 if !atBottom {
                     JumpToLatest(unseen: unseen) {
@@ -930,6 +952,8 @@ struct SecurityNotice: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 8)
             .accessibilityElement(children: .combine)
+        } else if case .sceneChanged(let removed, let mine) = line.kind {
+            sceneLine(removed: removed, mine: mine)
         } else if line.kind == .sealedRefused {
             // The server kept refusing to take messages here sealed: Privacy has the
             // switch that stops them going with your name.
@@ -983,8 +1007,40 @@ struct SecurityNotice: View {
         switch line.kind {
         case .newDevices(let count): count == 1 ? "\(AppModel.shared.name(of: chat)) added a device. Tap to check." : "\(AppModel.shared.name(of: chat)) added \(count) devices. Tap to check."
         case .keyLogMismatch: "Songbird couldn't confirm this person's keys. Tap to learn more."
-        case .nudgeSent, .nudgeReceived, .timerChanged, .sealedRefused: ""
+        case .nudgeSent, .nudgeReceived, .timerChanged, .sceneChanged, .sealedRefused: ""
         }
+    }
+
+    /// A scene set for both, and while theirs still shows, the way back to your own.
+    private func sceneLine(removed: Bool, mine: Bool) -> some View {
+        let who = line.who.isEmpty ? AppModel.shared.name(of: chat) : line.who
+        let words = switch (mine, removed) {
+        case (true, false): "You set this chat's scene for you both"
+        case (true, true): "You took away the scene you set for you both"
+        case (false, false): "\(who) set this chat's scene for you both"
+        case (false, true): "\(who) took away the scene they set"
+        }
+        let entry = AppModel.shared.chats.first { $0.id == chat }
+        let canUndo = !mine && !removed && entry?.sceneByThem == true
+        return VStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Glyph(.image, size: 13)
+                Text(words)
+            }
+            if canUndo {
+                Button("Use my own") {
+                    Task { await AppModel.shared.run { try await $0.useOwnScene(chat: chat) } }
+                }
+                .fontWeight(.semibold)
+                .foregroundStyle(sb.primary)
+                .accessibilityHint("Shows your own scene again. They aren't told.")
+            }
+        }
+        .sbFont(.caption)
+        .foregroundStyle(sb.mutedFg)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 8)
     }
 
     /// A timer change in words (`by` nil: this account).
@@ -1119,48 +1175,6 @@ struct ChangeNotice: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// The chat's background: the theme's canvas or the app's; the Settings → Chats
-/// wallpaper's wash while the chat keeps the default theme; and the chat's scene, faint artwork
-/// from an installed Scene pack, over both.
-struct ChatWallpaper: View {
-    /// A chat scene's artwork behind the messages: faint, so text over it stays readable.
-    static let sceneOpacity = 0.14
-    let ink: BubbleInk
-    var themed = false
-    var scene: Data?
-    @State private var art: UIImage?
-    @Environment(\.sb) private var sb
-
-    var body: some View {
-        let index = Int(AppModel.shared.settings?.chatWallpaper ?? 0)
-        ZStack {
-            ink.canvas
-            if index > 0, !themed {
-                sb.avatarHue(index - 1).opacity(Tokens.wallpaperOpacity)
-            }
-            if scene != nil, let art {
-                Image(uiImage: art)
-                    .resizable()
-                    .scaledToFill()
-                    .opacity(Self.sceneOpacity)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
-        .clipped()
-        .task(id: scene) { art = await Self.artwork(scene) }
-    }
-
-    /// The scene pack's first artwork, or nil for no scene (or one no longer installed).
-    static func artwork(_ scene: Data?) async -> UIImage? {
-        guard let scene, let core = AppModel.shared.core,
-              let pack = try? await core.packs().first(where: { $0.id == scene && $0.kind == .scene }),
-              let first = pack.items.first,
-              let data = try? await core.packItem(pack: scene, object: first.object) else { return nil }
-        return UIImage(data: data)
     }
 }
 

@@ -160,6 +160,14 @@ pub struct ChatEntry {
     pub mentions: u32,
     /// The chat scene: an installed Scene pack's id (16 bytes), drawn behind the messages.
     pub scene: Option<Vec<u8>>,
+    /// Which picture of the scene's pack (its object; 0 for the first).
+    pub scene_object: u32,
+    /// How the scene's picture sits behind the messages.
+    pub scene_frame: crate::stickers::SceneFrame,
+    /// The other person set this scene for both: "Use my own" goes back to this account's.
+    pub scene_by_them: bool,
+    /// Both people see this scene (set for both, by either): removing it can be for both.
+    pub scene_shared: bool,
     /// The last message's sender's first name in groups, when it isn't yours; empty otherwise.
     pub last_author: String,
     /// The last message is a voice message.
@@ -193,6 +201,10 @@ impl From<core::ChatItem> for ChatEntry {
             verified: c.verified,
             mentions: c.mentions,
             scene: c.state.scene.map(|p| p.to_vec()),
+            scene_object: c.state.scene_object,
+            scene_frame: c.state.scene_frame.into(),
+            scene_by_them: c.state.scene_by_them,
+            scene_shared: c.state.scene_shared,
             last_author: c.last_author,
             last_voice: c.last_voice,
         }
@@ -743,6 +755,9 @@ pub enum SecurityLineKind {
     /// The disappearing-messages timer was set (`secs` 0: off), by this account (`mine`) or by
     /// the line's `who`.
     TimerChanged { secs: u32, mine: bool },
+    /// The chat's scene was set for both people (`removed`: taken away), by this account
+    /// (`mine`) or by the line's `who`.
+    SceneChanged { removed: bool, mine: bool },
     /// The server kept refusing this account's messages here sealed, with no reason this
     /// device could find: they went identified. "Only send sealed" stops that.
     SealedRefused,
@@ -774,6 +789,9 @@ impl From<core::ChatNotice> for SecurityLine {
                 core::ChatNoticeKind::NudgeReceived => SecurityLineKind::NudgeReceived,
                 core::ChatNoticeKind::TimerChanged { secs, mine } => {
                     SecurityLineKind::TimerChanged { secs, mine }
+                }
+                core::ChatNoticeKind::SceneChanged { removed, mine } => {
+                    SecurityLineKind::SceneChanged { removed, mine }
                 }
                 core::ChatNoticeKind::SealedRefused => SecurityLineKind::SealedRefused,
             },
@@ -2406,15 +2424,30 @@ impl SongbirdCore {
             .set_chat_theme(id16(&chat, "the chat")?, theme)?)
     }
 
-    /// Sets a chat's scene (an installed Scene pack's id), or none.
+    /// Sets a chat's scene: picture `object` (0 for the first) of an installed Scene pack,
+    /// framed by `frame`, or none. With `for_both`, in a 1:1 chat, the other
+    /// person's app shows it too.
     pub async fn set_chat_scene(
         &self,
         chat: Vec<u8>,
         pack: Option<Vec<u8>>,
+        object: u32,
+        frame: crate::stickers::SceneFrame,
+        for_both: bool,
     ) -> Result<(), CoreFailure> {
         let chat = id16(&chat, "the chat")?;
         let pack = pack.map(|p| id16(&p, "the pack")).transpose()?;
-        self.on_core(move |core| async move { core.set_chat_scene(chat, pack).await })
+        self.on_core(move |core| async move {
+            core.set_chat_scene(chat, pack, object, frame.into(), for_both)
+                .await
+        })
+        .await
+    }
+
+    /// Goes back to this account's own scene after the other person set one for both.
+    pub async fn use_own_scene(&self, chat: Vec<u8>) -> Result<(), CoreFailure> {
+        let chat = id16(&chat, "the chat")?;
+        self.on_core(move |core| async move { core.use_own_scene(chat).await })
             .await
     }
 

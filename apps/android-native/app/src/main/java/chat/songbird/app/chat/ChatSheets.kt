@@ -102,6 +102,9 @@ import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
 import kotlinx.coroutines.launch
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 
 // MARK: - Shared pieces
 
@@ -438,25 +441,39 @@ private fun InfoPeople(list: List<Pair<ByteArray, String>>) {
 
 // MARK: - The chat peek
 
-/** A chat's preview from the list's long press: its last messages on its own canvas. */
+/**
+ * A chat's preview from the list's long press: its latest messages over its wallpaper,
+ * at their end, as the chat opens. Not touchable itself: a tap on it opens the chat.
+ */
 @Composable
-fun ChatPeek(chatId: ByteArray) {
+fun ChatPeek(chatId: ByteArray, modifier: Modifier = Modifier) {
     val t = sb
     val chat = AppModel.chat(chatId)
     val ink = BubbleInk.of(chat?.theme ?: 0u, t)
-    var messages by remember { mutableStateOf<List<MessageEntry>>(emptyList()) }
-    LaunchedEffect(Unit) { messages = runCatching { AppModel.core?.messages(chatId, null, 12u) }.getOrNull() ?: emptyList() }
-    val items = remember(messages) { convItems(messages).asReversed() }
-    Column(Modifier.size(340.dp, 440.dp).clip(t.cardShape).background(ink.canvas)) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Avatar(chat?.displayTitle ?: "", chatId, 32.dp, chat?.avatarPhoto, chat?.isGroup ?: false)
-            Text(chat?.displayTitle ?: "", style = sbStyle(SBText.Body, FontWeight.SemiBold), color = t.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), reverseLayout = true, userScrollEnabled = false) {
-            items(items, key = { it.key }) { item ->
-                MessageBubble(item, chat?.isGroup ?: false, ink, latestMine = false, onJump = {})
+    var messages by remember { mutableStateOf<List<MessageEntry>?>(null) }
+    LaunchedEffect(Unit) { messages = runCatching { AppModel.core?.messages(chatId, null, 30u) }.getOrNull() ?: emptyList() }
+    val items = remember(messages) { convItems(messages ?: emptyList()).asReversed() }
+    Box(modifier) {
+        ChatWallpaper(ink, Modifier.matchParentSize(), themed = (chat?.theme ?: 0u).toInt() != 0, scene = chat?.scene, sceneObject = chat?.sceneObject ?: 0u, frame = chat?.sceneFrame)
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().background(t.bg).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Avatar(chat?.displayTitle ?: "", chatId, 34.dp, chat?.avatarPhoto, chat?.isGroup ?: false)
+                Text(chat?.displayTitle ?: "", style = sbStyle(SBText.Body, FontWeight.SemiBold), color = t.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (messages != null) {
+                LazyColumn(Modifier.fillMaxWidth().weight(1f), reverseLayout = true, userScrollEnabled = false) {
+                    items(items, key = { it.key }) { item ->
+                        MessageBubble(item, chat?.isGroup ?: false, ink, latestMine = false, onJump = {})
+                    }
+                }
             }
         }
+        // The bubbles' own taps (links, photos) don't run here: the whole preview opens the chat.
+        Box(Modifier.matchParentSize().pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); } })
     }
 }
 

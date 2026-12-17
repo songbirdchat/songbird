@@ -127,6 +127,9 @@ class BackupJob : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        // The core's run goes on without the coroutine: stop it too, or it keeps "Backing up…"
+        // (and refuses Back up now) until the process ends.
+        AppModel.core?.stopBackup()
         work?.cancel()
         return true
     }

@@ -84,10 +84,14 @@ pub struct PackInfo {
     pub title: String,
     pub author: String,
     pub items: Vec<PackItem>,
+    /// A scene pack this account made: pictures can be added to it.
+    pub mine: bool,
+    /// A photo set as a chat's scene, not a pack to list.
+    pub photo: bool,
 }
 
 impl PackInfo {
-    fn of(p: songbird_app_core::packs::Pack) -> Option<Self> {
+    pub(crate) fn of(p: songbird_app_core::packs::Pack) -> Option<Self> {
         Some(Self {
             id: p.id,
             kind: PackKind::of(p.kind)?,
@@ -102,6 +106,8 @@ impl PackInfo {
                     content_type,
                 })
                 .collect(),
+            mine: false,
+            photo: false,
         })
     }
 }
@@ -182,7 +188,18 @@ impl Core {
     pub async fn packs(&self) -> Result<Vec<PackInfo>, CoreError> {
         let s = self.session()?;
         let packs = s.actor.with(|m| m.packs()).await??;
-        Ok(packs.into_iter().filter_map(PackInfo::of).collect())
+        let kept = crate::scenes::kept(&s.records);
+        Ok(packs
+            .into_iter()
+            .filter_map(PackInfo::of)
+            .map(|mut p| {
+                if let Some(k) = kept.get(&p.id) {
+                    p.mine = k.own && !k.photo;
+                    p.photo = k.photo;
+                }
+                p
+            })
+            .collect())
     }
 
     /// Installs a pack from its link (`https://songbird.chat/pack#…`): every object fetched,
@@ -212,6 +229,9 @@ impl Core {
             }
         }
         let pack = got??.ok_or(CoreError::Invalid("adding the pack was cancelled"))?;
+        if pack.kind == Kind::Scene {
+            crate::scenes::record_installed(&s.records, &pack.id, &pack.key, false);
+        }
         PackInfo::of(pack).ok_or(CoreError::Invalid("this kind of pack isn't known"))
     }
 
@@ -262,6 +282,7 @@ impl Core {
     pub async fn remove_pack(&self, pack: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
         s.actor.with(move |m| m.remove_pack(&pack)).await??;
+        crate::scenes::record_removed(&s.records, &pack);
         Ok(())
     }
 

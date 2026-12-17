@@ -1,25 +1,20 @@
 //! A chat's look and its timer: the theme picker (the themes past the first come
-//! with Plus), the chat scene, and disappearing messages.
-
-use std::collections::HashMap;
-use std::sync::Arc;
+//! with Plus) and disappearing messages. The chat scene is in `scene.rs`.
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, Image, ObjectFit, Role, SharedString,
-    Subscription, Window, div, img, prelude::*, px,
+    AnyElement, App, Context, Entity, FontWeight, Role, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{ChatKind, CoreError, GroupInfo, PackInfo, PackKind, PlanLevel};
+use songbird_session::{ChatKind, CoreError, GroupInfo, PlanLevel};
 
-use super::parts::{ask_line, count, timer_label};
-use crate::core::model::{AppModel, core, image_of, model, run, send};
+use super::parts::{ask_line, timer_label};
+use crate::core::model::{AppModel, core, model, run, send};
 use crate::design::overlay;
 use crate::design::{
-    INSET_AVATAR, INSET_PLAIN, Icon, Tone, banner, c, footnote, group, icon, icon_tile, look, ring,
-    row, text, toast, toggled, wash,
+    INSET_PLAIN, Icon, Tone, banner, c, footnote, group, icon, look, ring, row, text, toast,
+    toggled, wash,
 };
-use crate::shell::nav;
-use crate::shell::page::page;
 
 /// The theme picker: a sheet of swatches, each a small conversation in that theme.
 struct Themes {
@@ -304,140 +299,5 @@ impl Render for Timer {
             ))
             .child(group(rows, INSET_PLAIN, l))
             .children(self.refused.clone().map(|why| footnote(why, l)))
-    }
-}
-
-/// A chat's scene: none, or one of the installed Scene packs, drawn faintly behind
-/// the messages. Synced to this account's devices; the other person doesn't see it.
-struct Scenes {
-    chat: [u8; 16],
-    key: SharedString,
-    model: Entity<AppModel>,
-    packs: Option<Vec<PackInfo>>,
-    thumbs: HashMap<[u8; 16], Arc<Image>>,
-    _subscription: Subscription,
-}
-
-/// Opens the chat scene page for `chat`.
-pub fn open_scene(chat: [u8; 16], _window: &mut Window, cx: &mut App) {
-    let key: SharedString = format!("chat-scene:{}", nav::hex(&chat)).into();
-    let view = cx.new(|cx| {
-        let model = model(cx);
-        let subscription = cx.observe(&model, |_, _, cx| cx.notify());
-        run(
-            cx,
-            |core| async move {
-                let packs: Vec<PackInfo> = core
-                    .packs()
-                    .await?
-                    .into_iter()
-                    .filter(|p| p.kind == PackKind::Scene)
-                    .collect();
-                let mut arts = Vec::new();
-                for pack in &packs {
-                    if let Some(first) = pack.items.first()
-                        && let Ok(bytes) = core.pack_item(pack.id, first.object).await
-                    {
-                        arts.push((pack.id, bytes));
-                    }
-                }
-                Ok::<_, CoreError>((packs, arts))
-            },
-            |this: &mut Scenes, read, cx| {
-                match read {
-                    Ok((packs, arts)) => {
-                        this.packs = Some(packs);
-                        this.thumbs = arts
-                            .into_iter()
-                            .filter_map(|(id, bytes)| Some((id, image_of(bytes)?)))
-                            .collect();
-                    }
-                    Err(e) => {
-                        this.packs = Some(Vec::new());
-                        toast::show(e.to_string(), cx);
-                    }
-                }
-                cx.notify();
-            },
-        );
-        Scenes {
-            chat,
-            key: key.clone(),
-            model,
-            packs: None,
-            thumbs: HashMap::new(),
-            _subscription: subscription,
-        }
-    });
-    nav::push(key, view, cx);
-}
-
-impl Render for Scenes {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = look(window, cx);
-        let current = self
-            .model
-            .read(cx)
-            .chat(self.chat)
-            .and_then(|c| c.state.scene);
-        let chat = self.chat;
-        let set = move |pack: Option<[u8; 16]>, cx: &mut App| {
-            send(
-                cx,
-                move |core| async move { core.set_chat_scene(chat, pack).await },
-                |done, cx| {
-                    if let Err(e) = done {
-                        toast::show(e.to_string(), cx);
-                    }
-                },
-            );
-        };
-        let mut rows: Vec<AnyElement> = vec![
-            row("chat-scene-none", "None")
-                .lead(icon_tile(Icon::Close, l))
-                .radio(current.is_none())
-                .on_click(move |_, _, cx| set(None, cx))
-                .into_any_element(),
-        ];
-        let packs = self.packs.clone().unwrap_or_default();
-        for (i, pack) in packs.iter().enumerate() {
-            let id = pack.id;
-            let thumb = div()
-                .size(px(36.))
-                .flex_none()
-                .rounded(px(l.r.small))
-                .overflow_hidden()
-                .bg(c(l.p.muted))
-                .children(self.thumbs.get(&id).map(|image| {
-                    img(Arc::clone(image))
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                }));
-            rows.push(
-                row(("chat-scene", i), pack.title.clone())
-                    .lead(thumb)
-                    .subtitle(if pack.author.is_empty() {
-                        count(pack.items.len(), "artwork", "artworks")
-                    } else {
-                        format!("By {}", pack.author)
-                    })
-                    .radio(current == Some(id))
-                    .on_click(move |_, _, cx| set(Some(id), cx))
-                    .into_any_element(),
-            );
-        }
-        let note = match &self.packs {
-            Some(packs) if packs.is_empty() => {
-                "No scenes installed. Open a Scene pack's link to add one."
-            }
-            _ => "Only your devices show the scene you choose.",
-        };
-        let body = div()
-            .flex()
-            .flex_col()
-            .pt_4()
-            .child(group(rows, INSET_AVATAR, l))
-            .child(footnote(note, l));
-        page(self.key.clone(), "Chat scene", Vec::new(), body, window, cx)
     }
 }

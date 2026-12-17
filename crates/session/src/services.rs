@@ -45,6 +45,9 @@ pub(crate) async fn apply_synced(actor: &Actor, records: &Records, views: &Views
     if keys.iter().any(|k| k.starts_with("a/")) {
         profile::adopt(actor, records, &views.profile).await;
     }
+    if keys.iter().any(|k| k.starts_with("sp/")) {
+        crate::scenes::adopt(actor, records).await;
+    }
     views.touch();
 }
 
@@ -76,6 +79,7 @@ pub(crate) async fn start(
             profile::share(records, &views.profile.get());
         }
     }
+    adopt_scenes(shared, actor, records, &views);
     views.touch();
 
     // The views, rebuilt after changes (coalesced) and every minute, with the security
@@ -101,6 +105,18 @@ pub(crate) async fn start(
                     // A leave whose commit the server's budget refused goes again.
                     let _ = actor
                         .run(|m| Box::pin(async move { m.commit_pending_all().await }))
+                        .await;
+                    // Delivered receipts that didn't go when their message came.
+                    let _ = actor
+                        .run(|m| {
+                            Box::pin(async move {
+                                if m.receipts_waiting().unwrap_or(false)
+                                    && let Err(e) = m.flush_receipts().await
+                                {
+                                    log::info!("delivered receipts wait to go again: {e}");
+                                }
+                            })
+                        })
                         .await;
                     // What crossed the network meanwhile is kept (network usage).
                     crate::usage::flush(&actor, &traffic).await;
@@ -129,13 +145,14 @@ pub(crate) async fn start(
                     return;
                 };
                 let views = Arc::clone(&synced_views);
-                views.sync_problem.set(None);
                 handle.spawn(async move { apply_synced(&actor, &records, &views, &keys).await });
             },
+            // Cleared by any sync that goes through, not only one that brings changes: a
+            // blip's words stayed up until another device changed a setting.
             move |e| {
                 problem_views
                     .sync_problem
-                    .set(Some(records::explain(e).to_owned()));
+                    .set(e.map(|e| records::explain(e).to_owned()));
             },
         );
     }
@@ -144,6 +161,19 @@ pub(crate) async fn start(
         .presence
         .start(actor, net, &views.settings, views.focus.get())
         .await;
+}
+
+/// The scene packs this account's records name, on a device that lacks them.
+fn adopt_scenes(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, views: &Arc<Views>) {
+    let weak_actor = actor.downgrade();
+    let weak_records = Arc::downgrade(records);
+    let views = Arc::clone(views);
+    shared.handle.spawn(async move {
+        if let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade()) {
+            crate::scenes::adopt(&actor, &records).await;
+            views.touch();
+        }
+    });
 }
 
 /// An incoming call rings as a notice (the desktop shows it; the phones' call screens
@@ -336,6 +366,21 @@ impl Hooks {
                     let _ = actor
                         .with(move |m| security::keep_timer(m, &chat, &by, secs))
                         .await;
+                    views.touch();
+                });
+            }
+            // The other person set this chat's scene for both.
+            Received::SceneChanged { chat, by, scene } => {
+                let (actor, records, views, chat, by, scene) = (
+                    self.actor.clone(),
+                    Arc::clone(&self.records),
+                    Arc::clone(&self.views),
+                    *chat,
+                    *by,
+                    scene.clone(),
+                );
+                tokio::spawn(async move {
+                    crate::scenes::take_shared(&actor, &records, chat, by, scene).await;
                     views.touch();
                 });
             }

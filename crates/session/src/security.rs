@@ -1,4 +1,4 @@
-//! Security notices (the NSH app's `show_notices`): what app-core's
+//! Security notices: what app-core's
 //! key transparency and device lists noticed, shown where it belongs.
 //!
 //! - **A contact's new device** becomes a line in your chat with them, when Settings → Privacy
@@ -26,6 +26,7 @@ const NOT_IN_LOG: u8 = 2;
 const NUDGE_SENT: u8 = 3;
 const NUDGE_RECEIVED: u8 = 4;
 const TIMER_SET: u8 = 5;
+const SCENE_SET: u8 = 7;
 const SEALED_REFUSED: u8 = songbird_app_core::store::NOTICE_SEALED_REFUSED;
 
 /// What a security line in a chat says.
@@ -48,6 +49,14 @@ pub enum ChatNoticeKind {
     TimerChanged {
         /// The new timer (seconds; 0 off).
         secs: u32,
+        /// This account set it.
+        mine: bool,
+    },
+    /// The chat's scene was set for both people (`removed`: taken away), by this account
+    /// (`mine`) or by [`ChatNotice::who`].
+    SceneChanged {
+        /// The shared scene was taken away.
+        removed: bool,
         /// This account set it.
         mine: bool,
     },
@@ -96,6 +105,10 @@ impl ChatNotice {
             NUDGE_SENT => ChatNoticeKind::NudgeSent,
             NUDGE_RECEIVED => ChatNoticeKind::NudgeReceived,
             TIMER_SET => ChatNoticeKind::TimerChanged { secs: count, mine },
+            SCENE_SET => ChatNoticeKind::SceneChanged {
+                removed: count == 0,
+                mine,
+            },
             SEALED_REFUSED => ChatNoticeKind::SealedRefused,
             _ => return None,
         };
@@ -116,6 +129,18 @@ pub(crate) fn keep_timer(
 ) -> songbird_app_core::Result<()> {
     m.store
         .add_chat_notice_by(chat, crate::chats::now_ms(), TIMER_SET, secs, by)
+}
+
+/// Keeps the line a scene set for both leaves in `chat`: by `by`, `set` or taken
+/// away.
+pub(crate) fn keep_scene(
+    m: &crate::actor::Core,
+    chat: &[u8; 16],
+    by: &[u8; 16],
+    set: bool,
+) -> songbird_app_core::Result<()> {
+    m.store
+        .add_chat_notice_by(chat, crate::chats::now_ms(), SCENE_SET, u32::from(set), by)
 }
 
 /// Keeps the line a nudge leaves in the direct chat with `account` (`sent`: this account
@@ -156,7 +181,7 @@ pub(crate) async fn drain(actor: &Actor, views: &Views) -> Vec<SecurityAlert> {
                 return Ok(Vec::new());
             }
             let me = m.local().account;
-            // A line goes in a chat this device has with them (as the NSH app's did).
+            // A line goes in a chat this device has with them.
             let chats: Vec<[u8; 16]> = m
                 .store
                 .chats()?

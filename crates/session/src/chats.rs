@@ -63,9 +63,19 @@ pub struct ChatState {
     pub theme: u8,
     /// The custom lists it is in.
     pub lists: Vec<String>,
-    /// The chat scene: an installed Scene pack drawn faintly behind the messages (
-    ///); `None` for none.
+    /// The chat scene: an installed Scene pack drawn behind the messages;
+    /// `None` for none.
     pub scene: Option<[u8; 16]>,
+    /// Which of the pack's pictures (its object; 0 for the first, as before).
+    pub scene_object: u32,
+    /// How the picture sits behind the messages.
+    pub scene_frame: crate::scenes::SceneFrame,
+    /// The other person set this scene for both of you.
+    pub scene_by_them: bool,
+    /// Both people see this scene: set for both, by either of you.
+    pub scene_shared: bool,
+    /// This account's own scene from before they set theirs: "Use my own" goes back to it.
+    pub scene_before: Option<crate::scenes::SceneChoice>,
 }
 
 impl ChatState {
@@ -89,7 +99,27 @@ impl ChatState {
                 .join(",")
         ) + &self
             .scene
-            .map(|p| format!(";s={}", wire::hex(&p)))
+            .map(|p| {
+                // `so` and `sf` are; an older app reads `s` and shows the first picture.
+                use std::fmt::Write as _;
+                let mut s = format!(";s={}", wire::hex(&p));
+                if self.scene_object != 0 {
+                    let _ = write!(s, ";so={}", self.scene_object);
+                }
+                if self.scene_frame != crate::scenes::SceneFrame::default() {
+                    let _ = write!(s, ";sf={}", self.scene_frame.encode());
+                }
+                if self.scene_by_them {
+                    s.push_str(";st=1");
+                }
+                if self.scene_shared {
+                    s.push_str(";sh=1");
+                }
+                if let Some(b) = &self.scene_before {
+                    let _ = write!(s, ";sb={}", b.encode());
+                }
+                s
+            })
             .unwrap_or_default()
     }
 
@@ -120,6 +150,19 @@ impl ChatState {
                     }
                 }
                 "s" => self.scene = wire::unhex_array::<16>(val),
+                "so" => {
+                    if let Ok(o) = val.parse::<u32>() {
+                        self.scene_object = o;
+                    }
+                }
+                "sf" => {
+                    if let Some(f) = crate::scenes::SceneFrame::decode(val) {
+                        self.scene_frame = f;
+                    }
+                }
+                "st" => self.scene_by_them = flag,
+                "sh" => self.scene_shared = flag,
+                "sb" => self.scene_before = crate::scenes::SceneChoice::decode(val),
                 "l" => {
                     self.lists = val
                         .split(',')
@@ -142,6 +185,28 @@ impl ChatState {
 /// A chat's state record key.
 fn state_key(chat: &[u8; 16]) -> String {
     format!("c/{}/state", wire::hex(chat))
+}
+
+/// Changes `chat`'s synced state with `change`, writing its record when it changed (then
+/// `true`).
+pub(crate) fn edit_state(
+    records: &Records,
+    chat: &[u8; 16],
+    change: impl FnOnce(&mut ChatState) -> Result<(), CoreError>,
+) -> Result<bool, CoreError> {
+    let key = state_key(chat);
+    let mut state = ChatState::default();
+    if let Some(v) = records.get(&key) {
+        state.apply(&v);
+    }
+    let before = state.encode();
+    change(&mut state)?;
+    let after = state.encode();
+    if after == before {
+        return Ok(false);
+    }
+    records.put(&key, Some(after));
+    Ok(true)
 }
 
 /// Every chat's synced state, by chat.
@@ -388,16 +453,7 @@ impl Core {
         change: impl FnOnce(&mut ChatState) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
         let s = self.session()?;
-        let key = state_key(&chat);
-        let mut state = ChatState::default();
-        if let Some(v) = s.records.get(&key) {
-            state.apply(&v);
-        }
-        let before = state.encode();
-        change(&mut state)?;
-        let after = state.encode();
-        if after != before {
-            s.records.put(&key, Some(after));
+        if edit_state(&s.records, &chat, change)? {
             self.shared().views.touch();
         }
         Ok(())
@@ -485,31 +541,6 @@ impl Core {
         }
         self.edit_state(chat, |st| {
             st.theme = theme;
-            Ok(())
-        })
-    }
-
-    /// Sets `chat`'s scene: an installed Scene pack, or none. Synced to this account's
-    /// devices, as the theme is.
-    ///
-    /// # Errors
-    /// [`CoreError::Invalid`] for a pack that isn't an installed Scene pack.
-    pub async fn set_chat_scene(
-        &self,
-        chat: [u8; 16],
-        pack: Option<[u8; 16]>,
-    ) -> Result<(), CoreError> {
-        if let Some(id) = pack
-            && !self
-                .packs()
-                .await?
-                .iter()
-                .any(|p| p.id == id && p.kind == crate::stickers::PackKind::Scene)
-        {
-            return Err(CoreError::Invalid("that scene isn't installed"));
-        }
-        self.edit_state(chat, |st| {
-            st.scene = pack;
             Ok(())
         })
     }
@@ -929,7 +960,7 @@ mod tests {
             favourite: true,
             theme: 4,
             lists: vec!["Work".into(), "Family".into()],
-            scene: None,
+            ..ChatState::default()
         };
         let v = s.encode();
         assert_eq!(v, "a=1;p=0;m=1234;u=1;f=1;t=4;l=Family,Work");
@@ -940,8 +971,47 @@ mod tests {
         let mut back = ChatState::default();
         back.apply(&with_scene.encode());
         assert_eq!(back.scene, Some([0xab; 16]));
+        assert_eq!(
+            back.encode(),
+            format!("{v};s={}", "ab".repeat(16)),
+            "no picture or frame: as before"
+        );
         back.apply("s=");
         assert_eq!(back.scene, None);
+        // A picture and its frame round-trip; an older reader keeps `s`.
+        let framed = ChatState {
+            scene: Some([0xcd; 16]),
+            scene_object: 3,
+            scene_frame: crate::scenes::SceneFrame {
+                x: 250,
+                y: 700,
+                zoom: 180,
+                strength: 100,
+            },
+            ..s.clone()
+        };
+        let mut again = ChatState::default();
+        again.apply(&framed.encode());
+        assert_eq!(again.encode(), framed.encode());
+        assert_eq!(
+            (again.scene_object, again.scene_frame),
+            (3, framed.scene_frame)
+        );
+        assert!(framed.encode().ends_with(";so=3;sf=250,700,180,100"));
+        // Set by them, with this account's own kept to go back to.
+        let theirs = ChatState {
+            scene_by_them: true,
+            scene_before: Some(crate::scenes::SceneChoice {
+                pack: [0xef; 16],
+                object: 2,
+                frame: crate::scenes::SceneFrame::default(),
+            }),
+            ..framed.clone()
+        };
+        let mut t = ChatState::default();
+        t.apply(&theirs.encode());
+        assert!(t.scene_by_them && !t.scene_shared);
+        assert_eq!(t.scene_before, theirs.scene_before);
         let mut d = ChatState::default();
         d.apply(&format!("{v};z=7"));
         assert_eq!(d.lists, vec!["Family".to_owned(), "Work".to_owned()]);

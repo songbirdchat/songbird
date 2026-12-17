@@ -57,6 +57,7 @@
 //! settings                    print the synced settings and the contacts' names
 //! set <setting> <value>       change one synced setting
 //! savecontact <name>          save the open chat's person as a contact named <name>
+//! scene <file>                the chat's scene from a picture or video file, for both
 //! photo [caption]             a photo (a picture drawn here), with a caption
 //! album <n> [caption]         n photos as one album (2 to 30)
 //! document                    a text document
@@ -486,6 +487,20 @@ async fn run() {
                         },
                         ("call", Some(c)) => core.start_call(c, rest == "video").await
                             .map(|_| "calling".to_owned()).map_err(|e| e.to_string()),
+                        // The chat's scene from a picture or a short video's file, for both.
+                        ("scene", Some(c)) => match std::fs::read(rest) {
+                            Ok(bytes) => core
+                                .scene_from_photo(
+                                    c,
+                                    songbird_session::SceneImage { bytes, width: 180, height: 320 },
+                                    songbird_session::SceneFrame { strength: 60, ..songbird_session::SceneFrame::default() },
+                                    true,
+                                )
+                                .await
+                                .map(|_| "set the scene for both".to_owned())
+                                .map_err(|e| e.to_string()),
+                            Err(e) => Err(e.to_string()),
+                        },
                         ("photo", Some(c)) => core.send_files(c, vec![picture(1, 1200, 800)], rest.to_owned()).await
                             .map(|_| "sent a photo".to_owned()).map_err(|e| e.to_string()),
                         ("album", Some(c)) => {

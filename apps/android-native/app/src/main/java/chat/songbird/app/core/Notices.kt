@@ -395,6 +395,8 @@ object Push {
         val lock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "songbird:push")
         lock?.acquire(30_000)
         runCatching { AppModel.core?.reconnect() }
+        // Fetched, the connection closes again so the next message pushes too.
+        Away.later(Away.AFTER_WAKE_MS)
     }
 }
 

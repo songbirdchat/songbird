@@ -88,7 +88,13 @@ final class LiveLocationService: NSObject, CLLocationManagerDelegate {
     func refresh() async {
         guard let core = AppModel.shared.core else { return }
         shares = (try? await core.liveSharesHere()) ?? []
-        if shares.isEmpty { pause() } else { follow() }
+        if shares.isEmpty {
+            pause()
+            // The last share here ended: in the background, the app goes offline.
+            AppModel.shared.wentAwayIfAway()
+        } else {
+            follow()
+        }
         ending?.cancel()
         if let next = shares.map(\.endsMs).min() {
             let wait = next > Times.nowMs ? next - Times.nowMs : 0

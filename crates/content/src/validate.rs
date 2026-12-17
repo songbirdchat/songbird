@@ -10,9 +10,9 @@
 use crate::schema::{
     AttachmentPointer, CallEvent, CallLive, ChatRef, ContactCard, Content, DataMessage,
     EventCreate, GroupUpdate, LinkPreview, LiveLocation, LocationPin, Message, MessageRef,
-    PollClose, PollCreate, PollVote, Quote, ReceiptMessage, RequestResponse, SentTranscript,
-    StickerRef, SyncMessage, Text, content::Body, data_message::Kind as DataKind, span,
-    sync_message::Kind as SyncKind,
+    PollClose, PollCreate, PollVote, Quote, ReceiptMessage, RequestResponse, SceneChange,
+    SentTranscript, StickerRef, SyncMessage, Text, content::Body, data_message::Kind as DataKind,
+    span, sync_message::Kind as SyncKind,
 };
 use crate::{Error, ID_LEN, KEY_LEN, MAX_CONTENT};
 
@@ -184,12 +184,37 @@ fn data(d: &DataMessage) -> R {
             )
         }
         DataKind::TimerChange(t) => timer(t.expire_timer_s, "timer.expire_timer_s"),
+        DataKind::SceneChange(c) => scene_change(c),
         DataKind::Nudge(_) | DataKind::ChatPolicy(_) => Ok(()),
         DataKind::LiveLocation(l) => live_location(l),
         DataKind::LocationDecline(d) => opt_ref(d.request.as_ref(), "location_decline.request"),
         DataKind::CallEvent(c) => call(c),
         DataKind::GroupUpdate(g) => group_update(g),
     }
+}
+
+fn scene_change(c: &SceneChange) -> R {
+    if c.pack_id.is_empty() {
+        let none = c.pack_key.is_empty()
+            && c.object == 0
+            && c.focus_x == 0
+            && c.focus_y == 0
+            && c.zoom == 0
+            && c.strength == 0;
+        return check(none, "scene_change.cleared");
+    }
+    check(c.pack_id.len() == ID_LEN, "scene_change.pack_id")?;
+    check(c.pack_key.len() == KEY_LEN, "scene_change.pack_key")?;
+    check(
+        (1..=u32::try_from(crate::pack::MAX_ITEMS).unwrap_or(u32::MAX)).contains(&c.object),
+        "scene_change.object",
+    )?;
+    check(c.focus_x <= 1000 && c.focus_y <= 1000, "scene_change.focus")?;
+    check((100..=500).contains(&c.zoom), "scene_change.zoom")?;
+    check(
+        c.strength == 0 || (5..=100).contains(&c.strength),
+        "scene_change.strength",
+    )
 }
 
 fn timer(s: u32, field: &'static str) -> R {

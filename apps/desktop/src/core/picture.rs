@@ -5,11 +5,14 @@
 use std::io::Cursor;
 
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat};
+use image::{DynamicImage, ImageDecoder as _, ImageFormat};
 use songbird_session::blurhash_of_pixels;
 
 /// The longest side of a profile or group photo.
 pub const AVATAR_SIDE: u32 = 640;
+
+/// The longest side of a picture made a chat's scene.
+pub const SCENE_SIDE: u32 = 2560;
 
 /// What the core wants to know about a photo it sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +58,32 @@ pub fn avatar_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// A picture made ready to be a chat's scene: turned the way its camera held it, at most
+/// [`SCENE_SIDE`] a side, as a JPEG at quality 85, which leaves its metadata (where it was
+/// taken among it) behind. Also the picture itself, for the framing preview.
+#[must_use]
+pub fn scene_jpeg(bytes: &[u8]) -> Option<(Vec<u8>, DynamicImage)> {
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+    picture.apply_orientation(orientation);
+    if picture.width() == 0 || picture.height() == 0 {
+        return None;
+    }
+    if picture.width().max(picture.height()) > SCENE_SIDE {
+        picture = picture.resize(SCENE_SIDE, SCENE_SIDE, FilterType::Lanczos3);
+    }
+    let rgb = DynamicImage::ImageRgb8(picture.to_rgb8());
+    let mut out = Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+        .encode_image(&rgb)
+        .ok()?;
+    Some((out.into_inner(), rgb))
+}
+
 /// A photo's size and blurhash.
 #[must_use]
 pub fn facts(bytes: &[u8]) -> Option<Facts> {
@@ -91,6 +120,19 @@ mod tests {
         let kept = decode(&avatar_jpeg(&png(200, 300)).unwrap()).unwrap();
         assert_eq!((kept.width(), kept.height()), (200, 200));
         assert!(avatar_jpeg(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_scene_is_a_jpeg_no_larger_than_its_side() {
+        let (jpeg, picture) = scene_jpeg(&png(3000, 1000)).unwrap();
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+        let back = decode(&jpeg).unwrap();
+        assert_eq!((back.width(), back.height()), (SCENE_SIDE, 853));
+        assert_eq!((picture.width(), picture.height()), (SCENE_SIDE, 853));
+        let (small, _) = scene_jpeg(&png(400, 700)).unwrap();
+        let back = decode(&small).unwrap();
+        assert_eq!((back.width(), back.height()), (400, 700));
+        assert!(scene_jpeg(b"not a picture").is_none());
     }
 
     #[test]

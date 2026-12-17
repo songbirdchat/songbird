@@ -248,13 +248,14 @@ async fn open(
 
 /// Merges a verified history into `store`: answers how many messages were new here. What is
 /// here already stays as it is.
+/// Answers how many messages were new here, and the accounts whose profile keys came with it.
 fn merge(
     store: &mut songbird_app_core::store::Store,
     restored: &Restored,
-) -> songbird_app_core::Result<u32> {
+) -> songbird_app_core::Result<(u32, Vec<[u8; 16]>)> {
     let before = store.backup_count()?;
-    import_into(store, &restored.records, &restored.media)?;
-    Ok(store.backup_count()?.saturating_sub(before))
+    let fresh = import_into(store, &restored.records, &restored.media)?;
+    Ok((store.backup_count()?.saturating_sub(before), fresh))
 }
 
 /// Uploads `ciphertext` for one fetch, off the actor: answers its object ID.
@@ -349,11 +350,13 @@ async fn take_once(t: &Taker, archive: &HistoryArchive) -> Result<u32, CoreError
             _ => None,
         })
         .collect();
-    let added = t
+    let (added, fresh) = t
         .actor
         .with(move |m| merge(&mut m.store, &restored))
         .await?
         .map_err(|_| refused("The history couldn't be written on this device."))?;
+    // The people in it by name and photo, as the phone shows them.
+    crate::backup::refresh_profiles(&handle, &t.actor, &t.net, &t.views, fresh);
     for gid in &groups {
         crate::groups::mark(&t.records, gid, true);
     }
@@ -462,7 +465,7 @@ mod tests {
             .unwrap();
         assert!(!desk.is_accepted(&chat).unwrap());
         let restored = open(dir.path(), &bytes, *key.secret()).await.unwrap();
-        assert_eq!(merge(&mut desk, &restored).unwrap(), 1);
+        assert_eq!(merge(&mut desk, &restored).unwrap().0, 1);
         assert_eq!(desk.message(&peer, &[1; 16]).unwrap().unwrap().text, "hi");
         assert!(desk.message(&peer, &[3; 16]).unwrap().is_none());
         assert_eq!(
@@ -471,6 +474,6 @@ mod tests {
         );
         assert!(desk.is_accepted(&chat).unwrap());
         // Again: nothing new.
-        assert_eq!(merge(&mut desk, &restored).unwrap(), 0);
+        assert_eq!(merge(&mut desk, &restored).unwrap().0, 0);
     }
 }

@@ -489,6 +489,11 @@ async fn pump(p: &mut Person) -> Received {
         if let Event::Deliver { seq, envelope } = ev {
             let r = p.core.receive(&envelope).await.unwrap();
             p.core.net().ws.ack(seq).await.unwrap();
+            // Delivered receipts wait in a queue; the app's session sends them right
+            // after it takes its mail, as this does.
+            if p.core.receipts_waiting().unwrap() {
+                p.core.flush_receipts().await.unwrap();
+            }
             // The server's notice that this account's devices changed is a system message
             // here; the app hears it as `OwnDevicesChanged`.
             if r == Received::OwnDevicesChanged {

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -253,7 +254,7 @@ fun ConversationScreen(chatId: ByteArray) {
         LocalMessageActions provides ::act,
     ) {
         Box(Modifier.fillMaxSize().graphicsLayer { translationX = 10.dp.toPx() * sin(shake.value * PI.toFloat() * 6) }) {
-            ChatWallpaper(ink, Modifier.fillMaxSize(), themed = (chat?.theme ?: 0u).toInt() != 0, scene = chat?.scene)
+            ChatWallpaper(ink, Modifier.fillMaxSize(), themed = (chat?.theme ?: 0u).toInt() != 0, scene = chat?.scene, sceneObject = chat?.sceneObject ?: 0u, frame = chat?.sceneFrame)
             Column(Modifier.fillMaxSize().imePadding()) {
                 Header(chatId, chat, state, verified, callable, ::call, onSearch = { state.searching = true }, onNudge = {
                     if (AppModel.prefs.getBoolean("nudge.asked", false)) sendNudge() else askNudge = true
@@ -266,7 +267,9 @@ fun ConversationScreen(chatId: ByteArray) {
                         PinnedBar(first, state.pinned.size, jump = { scope.launch { state.reveal(first.id) } }, list = { pinnedList = true })
                     }
                 }
-                MessageList(
+                // Composed once this chat's messages are in (the core names the chat only then),
+                // so the list is first laid out with its rows, at its end.
+                if (conv.chat?.contentEquals(chatId) == true) MessageList(
                     state = state,
                     messages = all,
                     security = if (conv.chat?.contentEquals(chatId) == true) conv.security else emptyList(),
@@ -278,7 +281,7 @@ fun ConversationScreen(chatId: ByteArray) {
                     onCallBack = if (callable) ({ video: Boolean -> call(video) }) else null,
                     onSafety = if (chat?.kind == ChatKind.DIRECT) ({ checkingSafety = true }) else null,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
+                ) else Spacer(Modifier.weight(1f).fillMaxWidth())
                 Bottom(chatId, chat, state, all, onDelete = { deleting = it }, onForward = { forwarding = it })
             }
         }

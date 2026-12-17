@@ -139,6 +139,11 @@ done
 mkdir -p "$dir/mailbox-keys"
 chmod 700 "$dir/mailbox-keys"
 
+# The backup vault keeps its own bucket, which the API doesn't make: without the
+# vault and the plan tokens, "Back up to Songbird servers" answers 503.
+curl -fsS -o /dev/null -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" \
+  --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" http://127.0.0.1:47900/songbird-vault 2>/dev/null || true
+
 push_pub=$(openssl rand -hex 32)
 cat > "$dir/api.toml" <<TOML
 [common]
@@ -212,6 +217,11 @@ livekit_url = "$livekit_url"
 api_url = "$livekit_api"
 api_key = "$LIVEKIT_API_KEY"
 api_secret = { env = "LIVEKIT_API_SECRET" }
+[api.vault]
+secret = { file = "$(secret vault)" }
+bucket = "songbird-vault"
+[api.tokens]
+secret = { file = "$(secret tokens)" }
 $api_tls
 TOML
 
