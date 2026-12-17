@@ -88,6 +88,10 @@ pub enum Error {
     /// The network failed (retry later).
     #[error("network")]
     Network,
+    /// A device the recipient's verified list names has published no keys yet (linked moments
+    /// ago), so nothing can be sealed to it: the send waits and is tried again shortly (D-0351).
+    #[error("a device's keys aren't published yet")]
+    KeysPending,
     /// Only sealed sends are allowed (D-0332), and this one couldn't go sealed: why.
     #[error("not sent: it couldn't go sealed")]
     NotSealed(store::SentAs),
