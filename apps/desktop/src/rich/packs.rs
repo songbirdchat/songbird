@@ -96,7 +96,8 @@ impl Packs {
         self.packs
             .iter()
             .flatten()
-            .filter(|p| p.kind == self.kind)
+            // A photo set as a chat's scene is a pack only underneath (D-0340).
+            .filter(|p| p.kind == self.kind && !p.photo)
             .cloned()
             .collect()
     }

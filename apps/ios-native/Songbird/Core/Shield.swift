@@ -57,8 +57,14 @@ final class Shield {
     /// The core is ready: lock if the lock is on.
     func coreReady() {
         guard checking else { return }
+        // No account yet (a first launch, a reinstall before restoring): no lock, and nothing to
+        // ask the core, which would only answer "no account" in a toast on the welcome screen.
+        guard let core = AppModel.shared.core, core.account() != nil else {
+            checking = false
+            return
+        }
         Task {
-            let status = await AppModel.shared.ask { try await $0.appLockStatus() }
+            let status = try? await core.appLockStatus()
             // Unreadable: go by the synced setting, so a failure never opens a locked app.
             if status?.on ?? (AppModel.shared.settings?.appLock ?? false) { lock() }
             checking = false

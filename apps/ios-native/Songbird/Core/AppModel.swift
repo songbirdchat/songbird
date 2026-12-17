@@ -181,7 +181,11 @@ final class AppModel {
             }
             read(core.links()) { $0.link = $1 }
             read(core.calls()) { m, u in
+                let ended = m.call != nil && u.call == nil
                 m.call = u.call
+                // A call answered or rung in the background kept the connection: once it ends,
+                // the app goes offline again so the next message pushes (D-0340).
+                if ended { m.wentAwayIfAway() }
                 CallCenter.shared.observe(u.call)
                 CallVideo.shared.observe(u.call)
             }
@@ -252,7 +256,12 @@ final class AppModel {
         path.pathUpdateHandler = { path in
             let metered = path.isExpensive || path.isConstrained
             try? core.setMetered(metered: metered)
-            if path.status == .satisfied { try? core.reconnect() }
+            guard path.status == .satisfied else { return }
+            // Only in front: a reconnect in the background left an open socket iOS then froze,
+            // so the server wrote messages to it and pushed nothing (D-0340).
+            Task { @MainActor in
+                if UIApplication.shared.applicationState != .background { try? core.reconnect() }
+            }
         }
         path.start(queue: DispatchQueue(label: "chat.songbird.path"))
     }
@@ -355,6 +364,12 @@ final class AppModel {
             try? await Task.sleep(for: .seconds(2))
             self?.goOffline()
         }
+    }
+
+    /// `wentAway()` when the app is in the background: after a call or a live location that
+    /// kept it connected has ended there.
+    func wentAwayIfAway() {
+        if UIApplication.shared.applicationState == .background { wentAway() }
     }
 
     private var staysConnectedAway: Bool { call != nil || !LiveLocationService.shared.shares.isEmpty }

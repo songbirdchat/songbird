@@ -216,6 +216,17 @@ fn facts(
     ))
 }
 
+/// How old a message may be and still raise a notice while the app is in front.
+const CATCH_UP_MS: u64 = 60_000;
+
+/// Whether a message is one the app catches up on as it comes to the front (it waited on the
+/// server while this device was away, D-0340): with the app open, the list shows it; a banner
+/// for each, moments after opening, only repeats what the push already said. Away from the
+/// front every message still notifies, late or not.
+fn caught_up(focused: bool, sent_ms: u64, now_ms: u64) -> bool {
+    focused && now_ms.saturating_sub(sent_ms) > CATCH_UP_MS
+}
+
 /// The notice `r` deserves, if any (a message from someone else, a reaction to one of this
 /// account's messages).
 pub(crate) async fn for_received(
@@ -228,6 +239,9 @@ pub(crate) async fn for_received(
     let me = actor.with(|m| m.local().account).await.ok()?;
     let (chat, sender, event) = match r {
         Received::Message(row) if row.author != me => {
+            if caught_up(focus.get(), row.sent_ms, wire::now_ms()) {
+                return None;
+            }
             let body = crate::conversation::body_of(row, false);
             (
                 row.chat,
@@ -379,6 +393,24 @@ impl crate::core::Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_waited_on_the_server_raises_no_banner_once_the_app_is_open() {
+        let now = 10_000_000;
+        assert!(caught_up(true, now - 5 * 60_000, now));
+        assert!(
+            !caught_up(true, now - 2_000, now),
+            "a fresh one still shows"
+        );
+        assert!(
+            !caught_up(false, now - 5 * 60_000, now),
+            "away, a late one still notifies"
+        );
+        assert!(
+            !caught_up(true, now + 5_000, now),
+            "a sender's clock ahead of ours"
+        );
+    }
 
     fn chat(group: bool, muted: bool) -> ChatFacts {
         ChatFacts {
