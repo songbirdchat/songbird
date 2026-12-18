@@ -24,16 +24,21 @@ pub mod jose;
 pub mod mollie;
 pub mod store;
 
+use axum::{
+    Extension, Router,
+    extract::{Request, State as AppState},
+    routing::post,
+};
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tower_service::Service as _;
 
 use aws_lc_rs::digest;
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -326,40 +331,72 @@ fn secret32(hex_str: &str) -> Option<[u8; 32]> {
     hex::decode_to_slice(hex_str, &mut b).ok().map(|()| b)
 }
 
-impl Billing {
-    /// Handles one request from `peer`.
-    pub async fn handle(
-        &self,
-        req: Request<hyper::body::Incoming>,
-        peer: IpAddr,
-    ) -> Response<Body> {
-        let (parts, body) = req.into_parts();
-        if parts.method != Method::POST {
-            return empty(StatusCode::NOT_FOUND);
-        }
-        let Ok(body) = Limited::new(body, MAX_BODY).collect().await else {
-            return empty(StatusCode::PAYLOAD_TOO_LARGE);
+// Keep the socket peer out of headers. Apply the same body budget before
+// provider-specific JSON, signatures or form decoding.
+fn router(billing: Arc<Billing>) -> Router {
+    macro_rules! endpoint {
+        ($app:ident, $body:ident, $peer:ident, $headers:ident => $call:expr) => {
+            post(
+                |AppState($app): AppState<Arc<Billing>>,
+                 Extension($peer): Extension<IpAddr>,
+                 req: Request| async move {
+                    let ($headers, body) = req.into_parts();
+                    let Ok(body) = Limited::new(body, MAX_BODY).collect().await else {
+                        return empty(StatusCode::PAYLOAD_TOO_LARGE);
+                    };
+                    let $body = body.to_bytes();
+                    $call
+                },
+            )
         };
-        let body = body.to_bytes();
-        let bearer = parts
-            .headers
-            .get(hyper::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::to_owned);
-        match parts.uri.path() {
-            "/v1/billing/tokens" => self.tokens(&body, peer).await,
-            "/v1/billing/apple" => self.apple_notification(&body).await,
-            "/v1/billing/google" => self.google_notification(bearer.as_deref(), &body).await,
-            "/v1/billing/mollie/checkout" => self.checkout(&body, peer).await,
-            "/v1/billing/mollie/webhook" => self.mollie_webhook(&body).await,
-            "/v1/billing/mollie/state" => self.mollie_state(&body, peer, false).await,
-            "/v1/billing/mollie/cancel" => self.mollie_state(&body, peer, true).await,
-            "/v1/billing/mollie/resume" => self.mollie_resume(&body, peer).await,
-            _ => empty(StatusCode::NOT_FOUND),
-        }
     }
+    async fn missing() -> Response<Body> {
+        empty(StatusCode::NOT_FOUND)
+    }
+    Router::new()
+        .route(
+            "/v1/billing/tokens",
+            endpoint!(app, b, ip, _parts => app.tokens(&b, ip).await),
+        )
+        .route(
+            "/v1/billing/apple",
+            endpoint!(app, b, _ip, _parts => app.apple_notification(&b).await),
+        )
+        .route(
+            "/v1/billing/google",
+            endpoint!(app, b, _ip, parts => {
+                let bearer = parts.headers.get(hyper::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+                app.google_notification(bearer, &b).await
+            }),
+        )
+        .route(
+            "/v1/billing/mollie/checkout",
+            endpoint!(app, b, ip, _parts => app.checkout(&b, ip).await),
+        )
+        .route(
+            "/v1/billing/mollie/webhook",
+            endpoint!(app, b, _ip, _parts => app.mollie_webhook(&b).await),
+        )
+        .route(
+            "/v1/billing/mollie/state",
+            endpoint!(app, b, ip, _parts => app.mollie_state(&b, ip, false).await),
+        )
+        .route(
+            "/v1/billing/mollie/cancel",
+            endpoint!(app, b, ip, _parts => app.mollie_state(&b, ip, true).await),
+        )
+        .route(
+            "/v1/billing/mollie/resume",
+            endpoint!(app, b, ip, _parts => app.mollie_resume(&b, ip).await),
+        )
+        // Keep the POST body limit ahead of a 404, including on unknown paths.
+        .fallback(endpoint!(_app, _body, _ip, _parts => missing().await).fallback(missing))
+        .method_not_allowed_fallback(missing)
+        .with_state(billing)
+}
 
+impl Billing {
     /// The subscription a proof names, refreshed from its provider where one can be asked. The
     /// error is the answer to send.
     #[allow(
@@ -879,6 +916,7 @@ pub async fn serve(
     max_connections: usize,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
+    let routes = router(billing);
     let permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -898,12 +936,12 @@ pub async fn serve(
         let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
             continue;
         };
-        let (billing, builder, tls) = (Arc::clone(&billing), Arc::clone(&builder), tls.clone());
+        let (routes, builder, tls) = (routes.clone(), Arc::clone(&builder), tls.clone());
         tokio::spawn(async move {
             let _permit = permit;
-            let svc = hyper::service::service_fn(move |req| {
-                let billing = Arc::clone(&billing);
-                async move { Ok::<_, Infallible>(billing.handle(req, peer.ip()).await) }
+            let svc = hyper::service::service_fn(move |mut req: hyper::Request<_>| {
+                req.extensions_mut().insert(peer.ip());
+                routes.clone().call(req)
             });
             match tls {
                 Some(t) => {

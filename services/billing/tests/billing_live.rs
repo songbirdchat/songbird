@@ -1189,3 +1189,33 @@ async fn lapsed_subscriptions_and_old_marks_are_swept() {
         "the mark went"
     );
 }
+
+#[tokio::test]
+async fn billing_http_contract() {
+    let Some(r) = rig(Env::Sandbox, false).await else {
+        return;
+    };
+    for (method, path) in [
+        ("GET", "tokens"),
+        ("HEAD", "google"),
+        ("POST", "unknown"),
+        ("POST", "apple/"),
+    ] {
+        let response = r
+            .client
+            .send(
+                method,
+                &format!("http://{}/v1/billing/{path}", r.addr),
+                &[],
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status, 404);
+    }
+    // The existing listener applies the POST budget even on an unknown path.
+    let oversized = vec![0; songbird_billing::MAX_BODY + 1];
+    for path in ["/v1/billing/tokens", "/v1/billing/unknown"] {
+        assert_eq!(r.post(path, &oversized, &[]).await.0, 413, "{path}");
+    }
+}

@@ -212,6 +212,23 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0363 — Use Axum for billing, the LiveKit webhook and admin HTTP
+
+- Date: 2026-12-18
+- Status: proposed for review, subject to the same audit gate as D-0362.
+- Decided by: owner requested Axum on the other HTTP services.
+- Context: billing, calls and shared telemetry each dispatched paths separately.
+- Decision: reuse D-0362's Axum and tower-service dependencies. Keep existing
+  HTTP/1 listener limits and pass the accepted socket peer to billing handlers.
+  Check the billing POST budget before decoding provider data. Pass the original
+  bounded webhook body to LiveKit verification. Retain the admin listener's
+  readiness state, OpenMetrics response type and method error handling.
+- Evidence: `billing_http_contract`, `webhook_http_contract` and
+  `admin::tests::endpoints` exercise the HTTP listeners over loopback.
+- Consequences: services using shared telemetry also use Axum for their admin
+  listener. The delivery socket, runtime, mailbox and WebSocket protocol remain
+  unchanged. No additional third-party versions enter the lockfile.
+
 ## D-0362 — Route the public HTTP API with Axum
 
 - Date: 2026-12-18
