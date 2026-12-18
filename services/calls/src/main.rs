@@ -5,14 +5,19 @@
 //! Without `[calls]` (development) it serves `/metrics`, `/healthz` and `/readyz` and idles.
 #![forbid(unsafe_code)]
 
-use std::convert::Infallible;
+use axum::{
+    Router,
+    extract::{Request, State},
+    routing::post,
+};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use tower_service::Service as _;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty, Limited};
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use songbird_calls::webhook::{Answer, MAX_BODY, WebhookMetrics, Webhooks};
@@ -124,13 +129,7 @@ fn status(s: StatusCode) -> Response<Empty<Bytes>> {
     r
 }
 
-async fn webhook(
-    hooks: Arc<Webhooks>,
-    req: Request<hyper::body::Incoming>,
-) -> Response<Empty<Bytes>> {
-    if req.method() != Method::POST || req.uri().path() != "/livekit" {
-        return status(StatusCode::NOT_FOUND);
-    }
+async fn webhook(State(hooks): State<Arc<Webhooks>>, req: Request) -> Response<Empty<Bytes>> {
     let auth = req
         .headers()
         .get(hyper::header::AUTHORIZATION)
@@ -158,6 +157,14 @@ async fn serve(
     hooks: Arc<Webhooks>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
+    async fn missing() -> Response<Empty<Bytes>> {
+        status(StatusCode::NOT_FOUND)
+    }
+    let routes = Router::new()
+        .route("/livekit", post(webhook))
+        .fallback(missing)
+        .method_not_allowed_fallback(missing)
+        .with_state(hooks);
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
         .timer(TokioTimer::new())
@@ -173,12 +180,9 @@ async fn serve(
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
-        let (hooks, builder) = (Arc::clone(&hooks), Arc::clone(&builder));
+        let (routes, builder) = (routes.clone(), Arc::clone(&builder));
         tokio::spawn(async move {
-            let svc = hyper::service::service_fn(move |req| {
-                let hooks = Arc::clone(&hooks);
-                async move { Ok::<_, Infallible>(webhook(hooks, req).await) }
-            });
+            let svc = hyper::service::service_fn(move |req| routes.clone().call(req));
             let _ = builder.serve_connection(TokioIo::new(tcp), svc).await;
         });
     }
@@ -228,5 +232,64 @@ mod credential_scope_tests {
                 assert!(e.to_string().contains(name), "{name}: {e}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    #[tokio::test]
+    async fn webhook_http_contract() {
+        let Ok(url) = std::env::var("SONGBIRD_TEST_VALKEY") else {
+            return;
+        };
+        let hot = songbird_valkey::ValkeyConn::connect(redis::Client::open(url).unwrap())
+            .await
+            .unwrap();
+        let calls = Calls::new(
+            &[1; 32],
+            "test",
+            "synthetic-only".to_owned().into(),
+            "ws://localhost",
+            "http://localhost:7880",
+            None,
+            songbird_calls::CallLimits::default(),
+        )
+        .unwrap();
+        let hooks = Arc::new(Webhooks::new(
+            Arc::new(calls),
+            hot,
+            WebhookMetrics::default(),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(serve(listener, hooks, rx));
+        for (request, auth, size, status) in [
+            ("GET /livekit", "", 0, 404),
+            ("POST /livekit/", "", 0, 404),
+            ("POST /livekit", "", 0, 401),
+            (
+                "POST /livekit",
+                "Authorization: Bearer bad\r\n",
+                MAX_BODY + 1,
+                413,
+            ),
+        ] {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let headers = format!(
+                "{request} HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Length: {size}\r\nConnection: close\r\n\r\n"
+            );
+            let mut bytes = headers.into_bytes();
+            bytes.resize(bytes.len() + size, 0);
+            let _ = socket.write_all(&bytes).await;
+            let mut head = [0; 12];
+            socket.read_exact(&mut head).await.unwrap();
+            assert_eq!(head.as_slice(), format!("HTTP/1.1 {status}").as_bytes());
+        }
+        stop.send(true).unwrap();
+        task.await.unwrap();
     }
 }

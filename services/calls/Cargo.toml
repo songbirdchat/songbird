@@ -15,6 +15,8 @@ name = "songbird-calls"
 path = "src/main.rs"
 
 [dependencies]
+axum.workspace = true
+tower-service.workspace = true
 songbird-service.workspace = true
 songbird-types.workspace = true
 songbird-valkey.workspace = true
