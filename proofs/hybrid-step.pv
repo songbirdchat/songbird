@@ -1,0 +1,29 @@
+(* D-0136, ratchet.rs kdf_rk -> kdf_ck -> message_key. One established
+   chain transition. Assume authenticated, fresh DH and KEM inputs.
+   Reveal the old root and one component in each independent experiment.
+   Also reveal the next chain key after the first message key is erased. *)
+free net: channel.
+free dhHidden, kemHidden, control: bitstring [private].
+fun chain(bitstring,bitstring,bitstring):bitstring.
+fun nextCK(bitstring):bitstring.
+fun messageKey(bitstring):bitstring.
+fun aead(bitstring,bitstring,bitstring):bitstring.
+reduc forall m:bitstring,k:bitstring,h:bitstring;
+    decrypt(aead(m,k,h),k,h) = m.
+query attacker(dhHidden).
+query attacker(kemHidden).
+(* Positive control: recovering all inputs must recover this plaintext. *)
+query attacker(control).
+process
+    new old:bitstring;
+    new d1:bitstring; new s1:bitstring;
+    new d2:bitstring; new s2:bitstring;
+    new d3:bitstring; new s3:bitstring;
+    new h1:bitstring; new h2:bitstring; new h3:bitstring;
+    let c1 = chain(old,d1,s1) in
+    let c2 = chain(old,d2,s2) in
+    let c3 = chain(old,d3,s3) in
+    out(net,(old,s1,d2,d3,s3,h1,h2,h3,nextCK(c1),nextCK(c2)));
+    out(net,aead(dhHidden,messageKey(c1),h1));
+    out(net,aead(kemHidden,messageKey(c2),h2));
+    out(net,aead(control,messageKey(c3),h3))

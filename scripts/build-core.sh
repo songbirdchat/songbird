@@ -4,7 +4,8 @@
 # crate. songbird-ffi is a workspace of its own (D-0194: it links libwebrtc for calls), building
 # into target/ffi; libwebrtc comes pinned from scripts/fetch-libwebrtc.sh, and on Android
 # SQLCipher's crypto is AWS-LC's libcrypto (scripts/build-aws-lc-libcrypto.sh), never OpenSSL.
-#   scripts/build-core.sh ios [release|dev]  → target/boltffi/apple
+#   scripts/build-core.sh ios [testflight|testflight-single|release|dev]  → target/boltffi/apple
+#       Default: TestFlight (release profile, four sealed slots). Explicit release uses one.
 #       lib/iphoneos/ and lib/iphonesimulator/libsongbird_ffi.a, swift/ (the bindings), and
 #       include/ (the C module SongbirdCoreFFI) for apps/ios-native
 #   scripts/build-core.sh android            → target/boltffi/android
@@ -17,7 +18,14 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 ffi="$root/crates/songbird-ffi"
 features=()
+ios_default=testflight
 if [ -n "${SONGBIRD_DEV_BACKEND:-}" ]; then
+  # A local backend still defaults to an optimised development build (D-0221).
+  ios_default=release
+  if [ "${1:-}" = ios ] && [[ ${2:-} == testflight* ]]; then
+    echo "TestFlight cannot use SONGBIRD_DEV_BACKEND" >&2
+    exit 2
+  fi
   endpoint="$(cd "$root" && cd "$SONGBIRD_DEV_BACKEND" && pwd)/endpoint.json"
   [ -f "$endpoint" ] || { echo "no $endpoint: run scripts/dev-app-backend.sh --lan first" >&2; exit 1; }
   export SONGBIRD_DEV_ENDPOINT="$(cat "$endpoint")"
@@ -27,7 +35,19 @@ fi
 
 case "${1:-}" in
 ios)
-  profile=${2:-release}
+  profile=${2:-$ios_default}
+  if [ "$profile" = testflight ] || [ "$profile" = testflight-single ]; then
+    # Both TestFlight variants embed the same reviewed public keys (D-0357).
+    python3 "$root/scripts/check-testflight-kt.py"
+    if [ "$profile" = testflight ]; then
+      features=(--features testflight)
+      echo "iOS TestFlight core (four sealed slots)" >&2
+    else
+      features=(--features testflight-kt)
+      echo "iOS TestFlight core (one sealed slot)" >&2
+    fi
+    profile=release
+  fi
   dir=$([ "$profile" = dev ] && echo debug || echo "$profile")
   out="$root/target/boltffi/apple"
   export IPHONEOS_DEPLOYMENT_TARGET=17.0
@@ -84,7 +104,7 @@ android)
   mkdir -p "$root/target/boltffi/android/libs" && cp "$webrtc/libwebrtc.jar" "$root/target/boltffi/android/libs/"
   ;;
 *)
-  echo "usage: scripts/build-core.sh ios [release|dev] | android" >&2
+  echo "usage: scripts/build-core.sh ios [testflight|testflight-single|release|dev] | android" >&2
   exit 2
   ;;
 esac

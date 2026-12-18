@@ -69,14 +69,28 @@ const LIST_CONTEXT: &[u8] = b"songbird.v1/device-list\0";
 /// Told how many bytes of an upload have gone, as they go.
 pub type Progress = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
 
-/// The network, as the pipeline needs it. Requests to `api` are signed by the implementor with
+/// The network, as the pipeline needs it. Except public directory proofs, `api` requests use
 /// this device's authentication key (`services/api/src/auth.rs`).
 #[allow(
     async_fn_in_trait,
     reason = "used through generics, never as a trait object"
 )]
 pub trait Net {
-    /// A signed `api` request: the status and body.
+    /// A host with a delayed directory worker supplies a wakeup for queued proofs.
+    fn defers_proofs(&self) -> bool {
+        false
+    }
+    /// Notify the host after the queue is durable.
+    fn wake_proofs(&self) {}
+
+    /// A native host batches outgoing message transcripts for linked devices.
+    fn delay_transcripts(&self) -> bool {
+        false
+    }
+    /// Wake the transcript worker once the message reference is durable.
+    fn wake_transcripts(&self) {}
+
+    /// An API request. Native clients isolate public directory proofs from signed reads.
     async fn api(&self, method: &str, path: &str, body: Vec<u8>) -> Result<(u16, Vec<u8>)>;
     /// A signed `api` request whose body is not covered by the signature (attachment uploads:
     /// the client's own ciphertext, held only to its length, PROTOCOL §7.2).
@@ -557,7 +571,14 @@ pub(crate) fn hex(b: &[u8]) -> String {
 
 /// Lowercase hex of any length, strictly.
 pub(crate) fn unhex_vec(s: &str) -> Result<Vec<u8>> {
-    if !s.len().is_multiple_of(2) || s.len() > 4096 {
+    unhex_bounded(s, 2048)
+}
+
+pub(crate) fn unhex_bounded(s: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    if !s.len().is_multiple_of(2)
+        || s.len() / 2 > max_bytes
+        || !s.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return Err(Error::Malformed);
     }
     (0..s.len())
@@ -1057,8 +1078,14 @@ impl<N: Net> Messenger<N> {
                 count: u32::try_from(added).unwrap_or(u32::MAX),
             })?;
         }
-        // The log must publish this very list (§4.9); a server without the log answers 503.
-        let _ = self.kt_check_list(account, &raw).await;
+        // Verify signatures synchronously. The independent log check is advisory (§4.9).
+        if self.net.defers_proofs() {
+            self.store
+                .queue_proof(account, &crate::kt::list_digest(&raw)?)?;
+            self.net.wake_proofs();
+        } else {
+            let _ = self.kt_check_list(account, &raw).await;
+        }
         for d in removed {
             self.sessions.remove(&(*account, d));
             self.store.save_sessions(&self.sessions, &(*account, d))?;
@@ -2347,7 +2374,11 @@ impl<N: Net> Messenger<N> {
                     self.store.set_sent_as(&self.local.account, id, how)?;
                     self.store.advance(&self.local.account, id, Status::Sent)?;
                     self.store.outbox_done(&idem)?;
-                    self.sync_sent(to, content, &franking).await;
+                    if self.net.delay_transcripts() {
+                        self.schedule_transcript(to, id, content, &franking);
+                    } else {
+                        self.sync_sent(to, content, &franking).await;
+                    }
                     return Ok(());
                 }
                 SendStatus::DeviceMismatch(m) => {
@@ -2510,6 +2541,54 @@ impl<N: Net> Messenger<N> {
     ) -> Result<()> {
         for (d, _) in devices {
             self.store.save_sessions(&self.sessions, &(*account, *d))?;
+        }
+        Ok(())
+    }
+
+    fn schedule_transcript(
+        &mut self,
+        to: &[u8; 16],
+        id: &[u8; 16],
+        content: &Content,
+        franking: &[u8; 32],
+    ) {
+        // The SentTranscript receiver only accepts messages. Edits, reactions and
+        // deletes have no message row and would just reveal the timing of an event.
+        if !matches!(
+            &content.body,
+            Some(Body::Data(DataMessage {
+                kind: Some(data_message::Kind::Message(_)),
+                ..
+            }))
+        ) {
+            return;
+        }
+        // Avoid writing a queue entry for the common single-device case. An unknown
+        // roster still needs send_own's fetch.
+        if self
+            .store
+            .devices(&self.local.account)
+            .is_ok_and(|d| matches!(d.as_slice(), [(only, _)] if *only == self.local.device))
+        {
+            return;
+        }
+        // As before, transcript failures cannot turn an accepted send into a failed one.
+        if self
+            .store
+            .queue_transcript(to, id, franking, now_ms(), &content.encode_to_vec())
+            .is_ok()
+        {
+            self.net.wake_transcripts();
+        } else {
+            log::warn!("could not queue a linked-device transcript");
+        }
+    }
+
+    /// Send this burst's best-effort transcripts in order. Never sync a deleted row.
+    pub async fn flush_transcripts(&mut self) -> Result<()> {
+        while let Some((row, key)) = self.store.take_transcript(&self.local.account, now_ms())? {
+            let content = Content::decode(row.content.as_slice()).map_err(|_| Error::Malformed)?;
+            self.sync_sent(&row.chat, &content, &key).await;
         }
         Ok(())
     }

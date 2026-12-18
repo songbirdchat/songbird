@@ -1,6 +1,7 @@
 # Songbird for iPhone and iPad (D-0190): SwiftUI over the Rust core. xcodegen writes the Xcode
 # project from this file (the project itself is never committed):
 #   scripts/build-core.sh ios && (cd apps/ios-native && xcodegen) && open apps/ios-native/Songbird.xcodeproj
+# The default is TestFlight. Use scripts/build-core.sh ios testflight-single for one slot with the same pins.
 # The NotificationService extension lives here (it runs the core, D-0342); NotifyRules compiles
 # from apps/ios as it is (the NSH app's build uses the same files); ScreenShare's copy lives here.
 name: Songbird

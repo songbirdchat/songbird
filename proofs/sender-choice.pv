@@ -1,0 +1,30 @@
+(* D-0330/331. Can a service distinguish two known senders from the
+   cryptographic fields of successful sealed submissions alone?
+   One fixed recipient, one fixed group and epoch. MLS PrivateMessage
+   is abstracted by ideal fresh encryption of sender data and content.
+   Grant the service both access tokens. Exclude side information such
+   as IP, size, timing, fallback, key lookups and delivery effects. *)
+free net:channel.
+free alice,bob,recipient,group,epoch,body:bitstring.
+type sk.
+type pk.
+fun publicKey(sk):pk.
+fun shared(sk,pk):bitstring.
+equation forall a:sk,b:sk; shared(a,publicKey(b)) = shared(b,publicKey(a)).
+fun envelopeKey(bitstring,pk,pk):bitstring.
+fun aead(bitstring,bitstring,bitstring):bitstring.
+reduc forall m:bitstring,k:bitstring,h:bitstring;
+    decrypt(aead(m,k,h),k,h) = m.
+process
+    new identity:sk; new access:bitstring; new groupAccess:bitstring;
+    let dest = publicKey(identity) in
+    out(net,(dest,access,groupAccess));
+    !(
+        let author = choice[alice,bob] in
+        new eph:sk; new mk:bitstring; new mlsKey:bitstring;
+        let ep = publicKey(eph) in
+        let outer = envelopeKey(shared(eph,dest),ep,dest) in
+        let inner = aead(body,mk,(author,recipient)) in
+        out(net,(recipient,access,ep,aead((author,inner),outer,(ep,dest))));
+        out(net,(group,epoch,groupAccess,aead((author,body),mlsKey,(group,epoch))))
+    )

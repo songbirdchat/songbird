@@ -171,6 +171,8 @@ pub struct CoreNet {
     api: Api,
     signer: Arc<Signer>,
     delivery: Delivery,
+    proofs: Option<tokio::sync::mpsc::Sender<()>>,
+    transcripts: Option<tokio::sync::mpsc::Sender<()>>,
 }
 
 impl CoreNet {
@@ -181,7 +183,19 @@ impl CoreNet {
             api,
             signer,
             delivery,
+            proofs: None,
+            transcripts: None,
         }
+    }
+
+    pub(crate) fn with_workers(
+        mut self,
+        proofs: tokio::sync::mpsc::Sender<()>,
+        transcripts: tokio::sync::mpsc::Sender<()>,
+    ) -> Self {
+        self.proofs = Some(proofs);
+        self.transcripts = Some(transcripts);
+        self
     }
 
     /// The api.
@@ -317,8 +331,54 @@ impl CoreNet {
     }
 }
 
+// Exact paths only. No signing, cookies, TLS resumption, or use of a messaging burst.
+fn proof_request(method: &str, path: &str, url: String, body: Vec<u8>) -> Option<Request> {
+    let req = Request::new(method, url).unlinked();
+    match (method, path) {
+        ("GET", "/v1/kt/keys") if body.is_empty() => Some(req),
+        ("POST", "/v1/kt/lookup" | "/v1/kt/roots" | "/v1/kt/audit") => {
+            Some(req.header("content-type", "application/json").body(body))
+        }
+        _ => None,
+    }
+}
+
 impl Net for CoreNet {
+    fn delay_transcripts(&self) -> bool {
+        self.transcripts.is_some()
+    }
+
+    fn wake_transcripts(&self) {
+        if let Some(tx) = &self.transcripts {
+            let _ = tx.try_send(());
+        }
+    }
+
+    fn defers_proofs(&self) -> bool {
+        self.proofs.is_some()
+    }
+
+    fn wake_proofs(&self) {
+        if let Some(tx) = &self.proofs {
+            let _ = tx.try_send(());
+        }
+    }
+
     async fn api(&self, method: &str, path: &str, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
+        if matches!(
+            path,
+            "/v1/kt/keys" | "/v1/kt/lookup" | "/v1/kt/roots" | "/v1/kt/audit"
+        ) {
+            let deadline = api_deadline(body.len());
+            let req = proof_request(method, path, self.api.url(path), body)
+                .ok_or(songbird_app_core::Error::Malformed)?;
+            let r = self
+                .api
+                .send(req, deadline)
+                .await
+                .map_err(|e| network(method, path, &e))?;
+            return Ok((r.status, r.body));
+        }
         let body = (!body.is_empty()).then_some(body);
         let r = self
             .signed(method, path, body)
@@ -545,6 +605,26 @@ fn sealed_answer(r: &Response) -> CoreResult<Sealed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_proofs_never_share_credentials_or_connections() {
+        for (method, path) in [
+            ("GET", "/v1/kt/keys"),
+            ("POST", "/v1/kt/lookup"),
+            ("POST", "/v1/kt/roots"),
+            ("POST", "/v1/kt/audit"),
+        ] {
+            let req = proof_request(method, path, path.into(), vec![]).unwrap();
+            assert!(req.unlinked && !req.burst);
+            assert!(
+                req.headers
+                    .iter()
+                    .all(|(name, _)| matches!(name.as_str(), "content-type" | "content-length"))
+            );
+        }
+        assert!(proof_request("POST", "/v1/kt/history", String::new(), vec![]).is_none());
+        assert!(proof_request("GET", "/v1/kt/lookup", String::new(), vec![]).is_none());
+    }
 
     #[test]
     fn logs_name_the_call_never_an_id() {

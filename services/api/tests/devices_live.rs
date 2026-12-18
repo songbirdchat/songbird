@@ -1213,6 +1213,55 @@ async fn clients_verify_the_transparency_log() {
         value,
         songbird_akd::value(&salt, Kind::DeviceList, &sha(&list.encode())).0
     );
+    // M2: only a device-list proof may be read without naming the requester.
+    let lookup = |kind: &str| {
+        format!(
+            r#"{{"account":"{}","kind":"{kind}"}}"#,
+            p.account.to_hex_unredacted()
+        )
+    };
+    let (st, proof_bytes) = unsigned(
+        s.addr,
+        SERVER,
+        "POST",
+        "/v1/kt/lookup",
+        Some(lookup("device_list").as_bytes()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(
+        verify(&json(&proof_bytes), p.account, Kind::DeviceList).2,
+        value
+    );
+    for kind in ["identity", "username"] {
+        assert_eq!(
+            unsigned(
+                s.addr,
+                SERVER,
+                "POST",
+                "/v1/kt/lookup",
+                Some(lookup(kind).as_bytes())
+            )
+            .await
+            .unwrap()
+            .0,
+            401
+        );
+    }
+    assert_eq!(
+        unsigned(
+            s.addr,
+            SERVER,
+            "POST",
+            "/v1/kt/history",
+            Some(lookup("device_list").as_bytes())
+        )
+        .await
+        .unwrap()
+        .0,
+        401
+    );
     // A server handing out another salt cannot make the published value match another list.
     assert_ne!(
         value,
@@ -1253,6 +1302,15 @@ async fn clients_verify_the_transparency_log() {
         .await
         .unwrap();
     assert_eq!(st, 200);
+    for path in ["/v1/kt/roots", "/v1/kt/audit"] {
+        assert_eq!(
+            unsigned(s.addr, SERVER, "POST", path, Some(body.as_bytes()))
+                .await
+                .unwrap()
+                .0,
+            200
+        );
+    }
     let audit = || {
         proofs::decode_audit(&hex::decode(json(&b)["proof"].as_str().unwrap()).unwrap()).unwrap()
     };
@@ -1824,4 +1882,40 @@ async fn the_plan_sets_the_device_limit_and_a_downgrade_keeps_devices() {
         204
     );
     assert_eq!(link_token(&p.client).await.0, 200);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transparency_unsigned_budget_is_separate_and_bounded() {
+    let Some(s) = stack(settings()).await else {
+        return;
+    };
+    let p = primary(&s).await;
+    let publisher =
+        songbird_akd::Publisher::open(s.akd_store.clone(), songbird_akd::SecretVrf::new(&VRF_SEED))
+            .await
+            .unwrap();
+    publisher
+        .publish_pending(&s.app.registry, 100)
+        .await
+        .unwrap();
+    for _ in 0..120 {
+        assert_eq!(
+            unsigned(s.addr, SERVER, "GET", "/v1/kt/keys", None)
+                .await
+                .unwrap()
+                .0,
+            200
+        );
+    }
+    assert_eq!(
+        unsigned(s.addr, SERVER, "POST", "/v1/kt/roots", Some(b"{}"))
+            .await
+            .unwrap()
+            .0,
+        429
+    );
+    assert_eq!(
+        p.client.send("GET", "/v1/kt/keys", None).await.unwrap().0,
+        200
+    );
 }

@@ -191,6 +191,9 @@ fn ci(level: &str) -> Result {
     secret_scope::check(Path::new("."))?;
     step("every stored field listed and allowed by the threat model (D-0333)");
     server_fields::check(Path::new("."))?;
+    step("TestFlight public key pins (D-0357)");
+    run(Command::new("python3").arg("scripts/check-testflight-kt.py"))?;
+    run(Command::new("python3").arg("scripts/test-testflight-kt.py"))?;
     step("rustfmt");
     run(cargo().args(["fmt", "--all", "--", "--check"]))?;
     step("clippy (pedantic + selected restriction lints, -D warnings)");
@@ -212,6 +215,21 @@ fn ci(level: &str) -> Result {
         "--locked",
         "--profile",
         "ci",
+    ]))?;
+    step("TestFlight sealed pool and directory proofs (D-0356, D-0357)");
+    run(cargo().args([
+        "test",
+        "--locked",
+        "-p",
+        "songbird-session",
+        "-p",
+        "songbird-app-core",
+        "--lib",
+        "--features",
+        "songbird-session/sealed-pool,songbird-session/testflight-kt",
+        "--",
+        "http::tests",
+        "kt::tests",
     ]))?;
     step("doctests");
     run(cargo().args(["test", "--doc", "--workspace", "--locked"]))?;
