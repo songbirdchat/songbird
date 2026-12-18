@@ -143,7 +143,7 @@ struct ConversationScreen: View {
         return ink
     }
 
-    var body: some View {
+    private var conversationContent: some View {
         let ink = self.ink
         let live = model.conversation.chat == chatId ? model.conversation.messages : []
         let all = state.messages(live)
@@ -222,6 +222,10 @@ struct ConversationScreen: View {
             if phase == .active { Task { try? await model.core?.markRead(chat: chatId) } }
             Task { await state.refreshDetails(group: chat?.isGroup ?? false) }
         }
+    }
+
+    var body: some View {
+        conversationContent
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), titleVisibility: .visible) {
             if deleting.allSatisfy({ $0.mine && $0.body != .deleted && Times.nowMs - $0.sentMs < 2 * 86_400_000 }) {
                 Button("Delete for everyone", role: .destructive) { delete(everyone: true) }
