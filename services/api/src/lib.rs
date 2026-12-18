@@ -57,6 +57,8 @@ pub mod profiles;
 pub mod registration;
 pub mod reports;
 pub mod requests;
+mod routes;
+pub use routes::router;
 pub mod server;
 pub mod storage;
 pub mod support;
@@ -65,10 +67,10 @@ pub mod vault;
 
 use std::sync::Arc;
 
+use axum::body::Body as Incoming;
 use bytes::Bytes;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Empty, Full, Limited, StreamBody};
-use hyper::body::Incoming;
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
@@ -335,10 +337,8 @@ enum Refusal {
 }
 
 impl App {
-    /// Handles one request.
-    pub async fn handle(self: &Arc<Self>, req: Request<Incoming>) -> Response<Body> {
-        self.metrics.requests.inc();
-        match self.route(req).await {
+    fn finish(&self, result: Result<Response<Body>, Refusal>) -> Response<Body> {
+        match result {
             Ok(r) => r,
             Err(Refusal::Status(s)) => {
                 if s == StatusCode::UNAUTHORIZED {
@@ -351,188 +351,97 @@ impl App {
         }
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the dispatch table: one arm per endpoint family"
-    )]
-    async fn route(self: &Arc<Self>, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
-        let path = req.uri().path().to_owned();
-        let method = req.method().clone();
-        if method == Method::GET
-            && let Some(r) = links::route(&path)
-        {
-            return Ok(r);
+    async fn push_register(
+        self: &Arc<Self>,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        let (device, body) = self.authenticate_json(req).await?;
+        self.put_push(device, &body).await
+    }
+
+    async fn push_delete(
+        self: &Arc<Self>,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        let (device, _) = self.authenticate_json(req).await?;
+        self.push_store
+            .delete(&[push_index(&self.push_index_secret, &device)])
+            .await
+            .map_err(|_| Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?;
+        Ok(empty(StatusCode::NO_CONTENT))
+    }
+
+    async fn entitlements(
+        self: &Arc<Self>,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        let (device, _) = self.authenticate_json(req).await?;
+        let row = self
+            .registry
+            .device(&device)
+            .await
+            .map_err(|_| Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?
+            .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
+        if row.pending {
+            return Ok(pending_refusal());
         }
-        if path == "/v1/attachments" || path.starts_with("/v1/attachments/") {
-            return media::route(self, req).await;
+        Ok(json(StatusCode::OK, &self.plans.describe(&row.account)))
+    }
+
+    async fn redeem(self: &Arc<Self>, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+        let r = self
+            .plans
+            .redeemer
+            .clone()
+            .ok_or(Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?;
+        let (device, body) = self.authenticate_json(req).await?;
+        let row = self
+            .registry
+            .device(&device)
+            .await
+            .map_err(|_| Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?
+            .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
+        if row.pending {
+            return Ok(pending_refusal());
         }
-        if path.starts_with("/v1/media/") {
-            return media::serve(self, req).await;
-        }
-        if path == "/v1/packs" || path.starts_with("/v1/packs/") {
-            return packs::route(self, req).await;
-        }
-        if path.starts_with("/v1/gifs/") {
-            return gifs::route(self, req).await;
-        }
-        if path.starts_with("/v1/maps/") {
-            return maps::route(self, req).await;
-        }
-        if path.starts_with("/v1/places/") {
-            return places::route(self, req).await;
-        }
-        if path == "/v1/family" || path.starts_with("/v1/family/") {
-            return self.family(req).await;
-        }
-        if path.starts_with("/v1/support/") {
-            return self.support(req).await;
-        }
-        match (&method, path.as_str()) {
-            (&Method::PUT, "/v1/push") => {
-                let (device, body) = self.authenticate_json(req).await?;
-                self.put_push(device, &body).await
-            }
-            (&Method::DELETE, "/v1/push") => {
-                let (device, _) = self.authenticate_json(req).await?;
-                self.push_store
-                    .delete(&[push_index(&self.push_index_secret, &device)])
-                    .await
-                    .map_err(|_| Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?;
-                Ok(empty(StatusCode::NO_CONTENT))
-            }
-            (&Method::GET, "/v1/entitlements") => {
-                let (device, _) = self.authenticate_json(req).await?;
-                let row = self
-                    .registry
-                    .device(&device)
-                    .await
-                    .map_err(|_| Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?
-                    .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
-                if row.pending {
-                    return Ok(pending_refusal());
-                }
-                Ok(json(StatusCode::OK, &self.plans.describe(&row.account)))
-            }
-            (&Method::POST, "/v1/entitlements/redeem") => {
-                let r = self
-                    .plans
-                    .redeemer
-                    .clone()
-                    .ok_or(Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?;
-                let (device, body) = self.authenticate_json(req).await?;
-                let row = self
-                    .registry
-                    .device(&device)
-                    .await
-                    .map_err(|_| Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?
-                    .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
-                if row.pending {
-                    return Ok(pending_refusal());
-                }
-                Ok(profile_outcome(
-                    r.redeem(
-                        &self.registry,
-                        &self.hot,
-                        &row.account,
-                        &body,
-                        songbird_entitlements::today(),
-                    )
-                    .await,
-                ))
-            }
-            (&Method::GET, "/v1/tokens/keys") => match &self.plans.redeemer {
-                Some(r) => Ok(json(StatusCode::OK, &r.public_keys())),
-                None => Ok(empty(StatusCode::SERVICE_UNAVAILABLE)),
-            },
-            (&Method::DELETE, "/v1/account") => {
-                let (device, _) = self.authenticate_json(req).await?;
-                self.delete_account(device).await
-            }
-            (&Method::PUT, "/v1/messages") => self.put_message(req).await,
-            (_, p) if p == "/v1/storage" || p.starts_with("/v1/storage/") => {
-                self.storage(req).await
-            }
-            (_, p) if p == "/v1/vault" || p.starts_with("/v1/vault/") => self.vault(req).await,
-            (_, p)
-                if p == "/v1/messages/sealed"
-                    || p == "/v1/ephemeral/sealed"
-                    || p == "/v1/certificate"
-                    || p == "/v1/profile"
-                    || p.starts_with("/v1/profile/") =>
-            {
-                self.profiles(req).await
-            }
-            (&Method::POST, "/v1/registration/challenge") => {
-                let (r, peer) = self.registration_and_peer(&req)?;
-                Ok(outcome(r.challenge(&self.hot, peer).await))
-            }
-            (&Method::POST, "/v1/registration") => {
-                let (r, peer) = self.registration_and_peer(&req)?;
-                let body = bounded_body(req, songbird_proto::registration::MAX_LEN).await?;
-                Ok(outcome(
-                    r.register(&self.registry, &self.hot, &self.server_name, peer, &body)
-                        .await,
-                ))
-            }
-            (&Method::POST, "/v1/invites/status") => self.invite_status(req).await,
-            (&Method::POST | &Method::GET | &Method::DELETE, "/v1/invites") => {
-                self.invites(req).await
-            }
-            (_, p) if p == "/v1/username" || p.starts_with("/v1/username/") => {
-                self.usernames(req).await
-            }
-            (_, "/v1/keys" | "/v1/keys/fetch" | "/v1/keypackages" | "/v1/keypackages/fetch") => {
-                self.keys(req).await
-            }
-            (_, "/v1/blocks" | "/v1/account/requests") => self.requests(req).await,
-            (&Method::POST, "/v1/reports") => self.report(req).await,
-            (&Method::POST, p) if p == "/v1/calls" || p.starts_with("/v1/calls/") => {
-                self.calls(req).await
-            }
-            (
-                &Method::POST,
-                "/v1/groups"
-                | "/v1/groups/commit"
-                | "/v1/groups/state"
-                | "/v1/groups/access"
-                | "/v1/groups/propose"
-                | "/v1/groups/meta"
-                | "/v1/groups/log"
-                | "/v1/groups/avatar"
-                | "/v1/groups/avatar/fetch"
-                | "/v1/groups/links"
-                | "/v1/groups/links/revoke"
-                | "/v1/groups/links/open"
-                | "/v1/groups/join"
-                | "/v1/groups/requests"
-                | "/v1/groups/requests/list"
-                | "/v1/groups/requests/decline"
-                | "/v1/groups/ds"
-                | "/v1/communities"
-                | "/v1/communities/groups/add"
-                | "/v1/communities/groups/remove"
-                | "/v1/communities/meta"
-                | "/v1/communities/state"
-                | "/v1/communities/delete",
-            ) => self.groups(req).await,
-            (
-                _,
-                "/v1/account/settings"
-                | "/v1/account/discoverable"
-                | "/v1/account/groups"
-                | "/v1/supervision",
-            ) => self.account_settings(req).await,
-            (_, "/v1/supervision/update") => self.supervision_update(req).await,
-            (&Method::POST, "/v1/account/recover/token" | "/v1/account/recover") => {
-                self.recovery(req).await
-            }
-            (_, p) if p.starts_with("/v1/account/") => self.factors(req).await,
-            (_, p) if p.starts_with("/v1/kt/") => self.kt(req).await,
-            (_, p) if p.starts_with("/v1/provisioning") || p.starts_with("/v1/devices") => {
-                self.devices(req).await
-            }
-            _ => Err(Refusal::Status(StatusCode::NOT_FOUND)),
-        }
+        Ok(profile_outcome(
+            r.redeem(
+                &self.registry,
+                &self.hot,
+                &row.account,
+                &body,
+                songbird_entitlements::today(),
+            )
+            .await,
+        ))
+    }
+
+    async fn remove_account(
+        self: &Arc<Self>,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        let (device, _) = self.authenticate_json(req).await?;
+        self.delete_account(device).await
+    }
+
+    async fn challenge(
+        self: &Arc<Self>,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        let (r, peer) = self.registration_and_peer(&req)?;
+        Ok(outcome(r.challenge(&self.hot, peer).await))
+    }
+
+    async fn register_account(
+        self: &Arc<Self>,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        let (r, peer) = self.registration_and_peer(&req)?;
+        let body = bounded_body(req, songbird_proto::registration::MAX_LEN).await?;
+        Ok(outcome(
+            r.register(&self.registry, &self.hot, &self.server_name, peer, &body)
+                .await,
+        ))
     }
 
     fn registration_and_peer(
@@ -904,8 +813,9 @@ impl App {
             .0;
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
+        let headers = req.headers();
         let header = |n: &str| {
-            req.headers()
+            headers
                 .get(n)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned)

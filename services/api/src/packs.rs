@@ -13,8 +13,7 @@
 use std::sync::Arc;
 
 use aws_lc_rs::digest;
-use http_body_util::BodyExt as _;
-use hyper::body::Incoming;
+use axum::body::Body as Incoming;
 use hyper::header::{CONTENT_LENGTH, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
@@ -102,7 +101,7 @@ pub(crate) async fn route(
     let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
     let pack = pack_id(id).ok_or(status(StatusCode::NOT_FOUND))?;
     match (&method, tail) {
-        (&Method::DELETE, "") => delete(app, m, &req, &pack).await,
+        (&Method::DELETE, "") => delete(app, m, req, &pack).await,
         (&Method::POST, "complete") => complete(app, req, &pack).await,
         (&Method::PUT | &Method::GET, n) => {
             let n = n
@@ -113,7 +112,7 @@ pub(crate) async fn route(
             if method == Method::PUT {
                 upload(app, req, &pack, n).await
             } else {
-                fetch(app, m, &req, &pack, n).await
+                fetch(app, m, req, &pack, n).await
             }
         }
         _ => Err(status(StatusCode::NOT_FOUND)),
@@ -293,11 +292,11 @@ async fn complete(
 async fn fetch(
     app: &App,
     m: &Media,
-    req: &Request<Incoming>,
+    req: Request<Incoming>,
     pack: &[u8; 16],
     n: usize,
 ) -> Result<Response<Body>, Refusal> {
-    if let Some(r) = throttle(app, m, "d", peer(req)?).await {
+    if let Some(r) = throttle(app, m, "d", peer(&req)?).await {
         return Ok(r);
     }
     let p = app
@@ -333,10 +332,10 @@ async fn fetch(
 async fn delete(
     app: &App,
     m: &Media,
-    req: &Request<Incoming>,
+    req: Request<Incoming>,
     pack: &[u8; 16],
 ) -> Result<Response<Body>, Refusal> {
-    if let Some(r) = throttle(app, m, "f", peer(req)?).await {
+    if let Some(r) = throttle(app, m, "f", peer(&req)?).await {
         return Ok(r);
     }
     let mut token = [0u8; 32];

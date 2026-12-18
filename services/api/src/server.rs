@@ -1,9 +1,9 @@
 //! The HTTP/1.1 listener: TLS (outside development), bounded headers, a connection cap, a
 //! header timeout, graceful stop.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
+use tower_service::Service as _;
 
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
@@ -24,6 +24,7 @@ pub async fn serve(
     max_connections: usize,
     mut stop: watch::Receiver<bool>,
 ) {
+    let routes = crate::router(Arc::clone(&app));
     let permits = Arc::new(Semaphore::new(max_connections));
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -51,13 +52,14 @@ pub async fn serve(
             tls.clone(),
             stop.clone(),
         );
+        let routes = routes.clone();
         tokio::spawn(async move {
             let peer = crate::registration::Peer(peer.ip());
             let svc = hyper::service::service_fn(move |mut req: hyper::Request<_>| {
                 // Registration throttles by IP range; the address goes no further than that.
                 req.extensions_mut().insert(peer);
-                let app = Arc::clone(&app);
-                async move { Ok::<_, Infallible>(app.handle(req).await) }
+                app.metrics.requests.inc();
+                routes.clone().call(req)
             });
             if let Some(acceptor) = tls {
                 let Ok(Ok(stream)) =

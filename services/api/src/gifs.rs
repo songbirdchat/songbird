@@ -710,7 +710,7 @@ fn unavailable() -> Response<Body> {
 /// `/v1/gifs…`.
 pub(crate) async fn route(
     app: &std::sync::Arc<crate::App>,
-    req: Request<hyper::body::Incoming>,
+    req: Request<axum::body::Body>,
 ) -> Result<Response<Body>, crate::Refusal> {
     use crate::media::{Media, account_of, now_secs, peer, throttle};
     let media = app

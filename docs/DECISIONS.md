@@ -212,6 +212,28 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0362 — Route the public HTTP API with Axum
+
+- Date: 2026-12-18
+- Status: proposed for review. The dependency audit gate remains open.
+- Decided by: owner requested a separate HTTP migration.
+- Context: the HTTP listener and a hand-written path and method dispatcher
+  shared responsibility for serving the API. D-0036's request signatures
+  depend on the exact request target and body bytes.
+- Decision: use Axum 0.8.9 with defaults disabled for routing. Use
+  `tower-service` to call the router from the existing bounded Hyper HTTP/1
+  listener. Pass the accepted peer address in extensions. Keep authentication,
+  body budgets and streaming in the endpoint handlers. Explicitly handle HEAD
+  and method fallbacks where Axum's defaults would change status codes.
+- Evidence: `routing_keeps_public_signed_and_sealed_paths_distinct` in
+  `services/api/tests/api_live.rs` exercises the listener with signed and
+  unsigned requests, encoded paths, trailing slashes and unsupported methods.
+  The attachment tests use synthetic secondary peer addresses on macOS and
+  real loopback connections for all sources on Linux.
+- Consequences: Axum pins matchit 0.8.4. The lockfile previously used 0.8.6.
+  Axum, axum-core, matchit and mime need audit coverage under D-0016.
+  No trust or exemption changes. No performance claim or WebSocket change.
+
 ## D-0358 — Android 13 minimum for the native app
 
 - Date: 2026-12-18
