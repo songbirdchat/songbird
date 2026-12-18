@@ -76,7 +76,8 @@ android)
   export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
   cd "$ffi" # its .cargo/config.toml: target/ffi
   cargo fetch --locked # aws-lc-sys's source, for libcrypto
-  eval "$(AWS_LC_LOCK="$ffi/Cargo.lock" "$root/scripts/build-aws-lc-libcrypto.sh" aarch64-linux-android)"
+  aws_lc_env=$(AWS_LC_LOCK="$ffi/Cargo.lock" "$root/scripts/build-aws-lc-libcrypto.sh" aarch64-linux-android)
+  eval "$aws_lc_env"
   # The phone's libwebrtc for the phone; a build for this machine (BoltFFI's) links its own.
   eval "$("$root/scripts/fetch-libwebrtc.sh" "$(uname -m | sed 's/arm64/mac-arm64/; s/x86_64/linux-x64/')-release")"
   eval "$("$root/scripts/fetch-libwebrtc.sh" android-arm64-release)"
