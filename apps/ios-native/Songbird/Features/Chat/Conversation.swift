@@ -147,7 +147,7 @@ struct ConversationScreen: View {
         let ink = self.ink
         let live = model.conversation.chat == chatId ? model.conversation.messages : []
         let all = state.messages(live)
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if state.searching {
                 ChatSearchBar(state: state)
             } else if let first = state.pinned.first {
