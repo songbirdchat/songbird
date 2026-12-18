@@ -98,6 +98,8 @@ android)
   export LK_CUSTOM_WEBRTC_aarch64_linux_android="$core_webrtc" LK_CUSTOM_WEBRTC="$core_webrtc"
   dev_args=()
   [ ${#features[@]} -eq 0 ] || dev_args=(--cargo-arg --features --cargo-arg dev-tls)
+  # BoltFFI 0.32.1 otherwise discards Cargo's diagnostics on target build failure.
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then dev_args+=(--verbose); fi
   boltffi pack android --release --deny-skipped ${dev_args[@]+"${dev_args[@]}"}
   # libwebrtc's own Java half (renamed livekit.org.webrtc), from the same verified build: the
   # native half in the core calls into it for audio, cameras and screen capture (D-0253).
