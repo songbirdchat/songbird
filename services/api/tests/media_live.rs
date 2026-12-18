@@ -17,13 +17,15 @@
     reason = "tests"
 )]
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use bytes::Bytes;
 use songbird_accounts::{Db, Registry, push_token};
-use songbird_api::client::{ApiClient, unsigned_from, unsigned_full};
+use songbird_api::client::{ApiClient, unsigned_full};
 use songbird_api::config::{AttachmentLimits, GifSettings, MediaBudgets, MediaDownloads};
 use songbird_api::gifs::{Gifs, Giphy};
 use songbird_api::media::Media;
@@ -601,12 +603,7 @@ async fn fetches_are_confirmed_and_the_last_one_deletes() {
     let confirm = |source: u8| {
         let path = format!("/v1/attachments/{id}/fetched");
         let s = &s;
-        async move {
-            unsigned_from(s.addr, [127, 0, 0, source].into(), SERVER, "POST", &path)
-                .await
-                .unwrap()
-                .0
-        }
+        async move { common::confirm_from(s, source, &path).await }
     };
     // Downloading does not count; confirming does, once per source (D-0084).
     let _ = download(&s, &id).await;
