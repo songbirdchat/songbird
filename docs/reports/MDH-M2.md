@@ -116,10 +116,10 @@ The deployment kept the existing sealed-sender setting and connection limit.
 - An unsigned device-list query for the synthetic all-zero account returned
   404 as expected. Unsigned identity, username, history and head remained 401.
   No tester account was queried. A published list on a test account still needs
-  verification with the pinned client before distribution.
+  verification with the pinned client before wider distribution.
 - TestFlight's reverse proxy can put testers in a shared range budget. Monitor
   aggregate throttling as described in the [runbook](../RUNBOOKS/delivery.md).
-  Existing TestFlight installations are unchanged.
+  The API rollout alone did not change installed apps.
 
 ### TestFlight build check (D-0356)
 
@@ -130,7 +130,89 @@ The deployment kept the existing sealed-sender setting and connection limit.
   explicit TestFlight, release, dev and LAN configurations. Explicit TestFlight
   rejected a development backend. The four-slot HTTP suite passed all 16 tests.
 - Xcode 27.3 built the unsigned iPhone Release app and all three extensions.
-  Swift concurrency warnings remain. No archive was signed or uploaded.
+  Swift concurrency warnings remain. This was the initial unsigned build check.
+
+### Internal TestFlight 0.1.0 (8) on iPhone (2026-12-18)
+
+- Built the TestFlight core from `1acdd9f9` with the iOS build number raised to 8
+  for the app and three extensions. Verified all four bundle versions, the signed
+  archive, both embedded manifests, the four-slot feature and the live public
+  keys. Xcode reported a successful upload for internal testing only.
+- Xcode observed the iPhone 18 Pro Max update from build 7 to 8 and launched
+  Songbird. The owner confirmed normal startup and connection and reported
+  reopening the app manually. After reopening, the same process was present
+  across checks spanning more than a minute. No new Songbird crash report
+  was listed during the check.
+- This confirms installation and startup. Successful verification of a specific
+  published device list is not observable in this check. No messages were sent
+  as part of the test.
+
+### Local follow-up to build 8 — returning from the background
+
+The branch used for build 8 omitted PR #104's restart fix. After about two
+seconds in the background the iPhone app normally closes the store for the
+notification extension (D-0342). On reopening, temporary defaults could trigger
+two icon changes and briefly show an empty, offline Chats screen.
+
+The local changes bring forward the shared and iOS parts of #104. Store-backed
+streams wait for readiness. The app keeps the conversation during the handoff,
+loads the saved settings before checking the icon, and ignores stale icon work.
+
+With the store held during startup, the original code emitted icon 0, visible
+notification previews and an empty chat list for a test account with icon 1,
+hidden previews and an existing chat. This measured the settings stream only.
+There is no evidence that a real notification exposed content. The new
+`notification_pass` assertions check the first values after reopening, including
+the account and connection. The integration test passed against local services.
+
+All 176 session tests and nine FFI unit tests passed. An immediate lock
+reacquisition check failed intermittently alongside a test that launches a
+child process. Serializing that launch with the check in test code gave 16
+consecutive passes of the lock suite. Eight Swift checks with a simulated app
+and core covered icon changes across startup and interrupted plan refreshes.
+The unsigned iOS Release build passed, including the offline transparency
+manifest check for the app and notification extension.
+
+On the owner's iPhone, a separately signed Songbird Check ran the unchanged
+`AppIconSync.apply()` with the real iOS icon API and a simulated two-second
+settings delay. With Night selected, the successful check count rose from five
+to six after a five-second lock and to seven after ten seconds on the Home
+Screen. The owner saw no extra alert in either case. Night remained selected
+and the test recorded zero writes to the simulated settings. The check had no
+access to Songbird's app group or keychain. It did not exercise the full app's
+store, chat restoration or notification extension.
+
+### Internal TestFlight 0.1.0 (9) on iPhone (2026-12-18)
+
+The owner subsequently requested a full TestFlight build. The device library
+and generated Swift bindings matched the archive inputs. The app and its three
+extensions were signed as build 9 with the same identifiers, shared groups
+and keychain entitlements as build 8. Both linked transparency manifests and
+the public keys on the live server matched the reviewed pair. The app-core and
+session suites passed 129 and 176 tests with the beta features enabled.
+
+Apple accepted the internal-only upload. Xcode confirmed the update from 8 to
+9 and launched the full app. With Night selected, the owner confirmed that
+chats returned normally after a five-second lock and the same conversation
+remained visible after ten seconds on the Home Screen, without another icon
+alert. No Songbird crash file dated that day was listed. This checks the
+reported symptoms. It does not measure delivery timing, verify a device-list
+proof on the phone or exercise every app-lock and notification configuration.
+
+### Android 0.1.1 (6) for Play internal testing (2026-12-18)
+
+The Android client also loads saved settings and plan state before launcher
+icon sync. This build requires API 33 (D-0358) and targets API 36. It retains
+Android's single sealed slot. Its public keys match the same beta server as iOS.
+
+The earlier CI job for PR #106 failed at Android native packaging without a
+specific compiler diagnostic. Local arm64 packaging, Kotlin compilation,
+release signing and lint succeeded. Lint reported zero errors and 140 warnings,
+including 62 redundant SDK checks. The module has no release unit test task.
+The signed bundle manifest, both embedded keys and all 692 payload entries
+were checked against the expected version, pins and upload certificate.
+Bundle SHA-256 `3b0e3144a8e2b037add74c1edb799a2b240bff218baa45e6966abc540bc6ec4a`.
+No Android device run was performed.
 
 ## Before closing M2
 

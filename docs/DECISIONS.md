@@ -212,11 +212,27 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0358 — Android 13 minimum for the native app
+
+- Date: 2026-12-18
+- Status: implemented for Play internal testing, starting with 0.1.1 (6).
+- Decided by: the owner requested a newer minimum. The agent selected Android 13.
+- Context: the previous minimum was API 26. Release lint reported two uses of
+  `InputStream.readNBytes` in sticker imports that require API 33.
+- Options considered: retain a bounded compatibility reader for older devices,
+  require Android 13, or require a later version. Android 13 is the first
+  version supporting both calls. No later API was needed for this change.
+- Decision: set the app minimum to API 33 and retain target API 36. Drop the
+  legacy write permission and the gallery permission prompts for Android 8–9.
+- Consequences: devices through Android 12L cannot install this update. The
+  native library can still target an older ABI. The app manifest controls
+  installation. See the [tester runbook](RUNBOOKS/android-testers.md).
+
 ## D-0357 — Pin the TestFlight transparency log and VRF keys
 
 - Date: 2026-12-18
-- Status: the limited unsigned reads are live on the TestFlight API. The
-  pinned client has passed local build checks and awaits distribution.
+- Status: the limited unsigned reads are live on the TestFlight API. Internal
+  TestFlight builds 0.1.0 (8) and (9) carry the pins. The M2 gate remains open.
 - Decided by: owner chose the existing TestFlight server over SSH as the
   source of the public keys. The build and validation details are implementation choices.
 - Context: the previous local release build lacked the pair needed to verify

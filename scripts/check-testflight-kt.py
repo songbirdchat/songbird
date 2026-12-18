@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import zipfile
 
 HOST = "api.songbird.chat"
 PINS = Path(__file__).resolve().parents[1] / "config/testflight/kt.json"
@@ -53,6 +54,24 @@ def check_app(app, manifest):
             sys.exit(f"Cannot inspect {binary} in the supplied app bundle")
 
 
+def check_bundle(bundle, manifest):
+    """Play internal testing passes the same keys to Rust as compile-time hex."""
+    pins = json.loads(manifest)
+    missing = {pins[k].encode() for k in ("log", "vrf")}
+    try:
+        with zipfile.ZipFile(bundle) as archive:
+            with archive.open("base/lib/arm64-v8a/libsongbird_ffi.so") as core:
+                tail = b""
+                while block := core.read(1024 * 1024):
+                    data = tail + block
+                    missing = {key for key in missing if key not in data}
+                    tail = data[-63:]  # A 64-character key can span two blocks.
+    except (OSError, KeyError, zipfile.BadZipFile):
+        sys.exit("Cannot inspect the Android arm64 core in the supplied bundle")
+    if missing:
+        sys.exit("Reviewed public keys missing from the Android arm64 core")
+
+
 def live():
     conn = http.client.HTTPSConnection(HOST, timeout=10)
     try:
@@ -74,6 +93,7 @@ def live():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, help="check the linked Songbird.app bundle")
+    parser.add_argument("--aab", type=Path, help="check the Play internal testing bundle")
     parser.add_argument("--live", action="store_true", help="compare against the unsigned API")
     args = parser.parse_args()
     manifest = PINS.read_bytes()
@@ -85,5 +105,8 @@ if __name__ == "__main__":
     if args.app:
         check_app(args.app, manifest)
         print("Reviewed manifest present in Songbird and SongbirdNotify")
+    if args.aab:
+        check_bundle(args.aab, manifest)
+        print("Reviewed public keys present in the Android arm64 core")
     if args.live:
         live()

@@ -185,9 +185,14 @@ struct ConversationScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar { header }
-        .task {
+        // A new core has no open chat. Reopen this screen's chat even if the whole
+        // restart happened between two frames or the screen appeared during startup.
+        .task(id: model.storeGeneration) {
             actions.run = { act($0, $1) }
+            guard model.ready else { return }
+            let resuming = model.keptConversation && model.conversation.chat == chatId
             try? await model.core?.openChat(chat: chatId, window: 80)
+            guard !Task.isCancelled, !resuming else { return }
             try? await model.core?.markRead(chat: chatId)
             await state.refreshDetails(group: chat?.isGroup ?? false)
             // The reaction bar's most-used emoji, including what was sent since.
@@ -204,7 +209,7 @@ struct ConversationScreen: View {
         }
         // Only while it is still this chat: a chat opened over it (a notification, a link)
         // may already be in the view, and closing would empty its screen.
-        .onDisappear { if model.conversation.chat == nil || model.conversation.chat == chatId { try? model.core?.closeChat() } }
+        .onDisappear { model.closeChat(chatId) }
         .modifier(Shake(amount: shaking ? 1 : 0))
         .onChange(of: model.nudge?.at) { _, _ in
             // Under Reduce Motion the buzz carries it, without the swing.

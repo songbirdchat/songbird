@@ -99,6 +99,9 @@ pub(crate) async fn start(
     }
     if !shared.headless {
         adopt_scenes(shared, actor, records, &views);
+        // The chat list too, before the core is ready: an app starting its core again finds
+        // the chats it shows, never an empty list that says an open chat is gone (D-0342).
+        chats::refresh(actor, records, &views.chats).await;
     }
     views.touch();
     if shared.headless {

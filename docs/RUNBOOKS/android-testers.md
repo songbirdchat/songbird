@@ -12,7 +12,7 @@ does through TestFlight, against the `songbird.chat` test server (D-0328).
   No Play Console account and no review. Google Play's internal or closed testing comes later,
   once the owner creates the Play Console account (an organization account wants a D-U-N-S
   number; a new personal one must run a 12-tester, 14-day closed test before production).
-- **App:** `chat.songbird.app`, arm64 phones (`arm64-v8a` only), Android 8.0 (API 26) or later.
+- **App:** `chat.songbird.app`, arm64 phones (`arm64-v8a` only), Android 13 (API 33) or later.
   It talks to `songbird.chat` out of the box.
 - **Push:** Google's push service (FCM) by default. The server's FCM service account
   (`songbird-push@songbird-6fab1`, FCM Admin only) is already on the test server
@@ -78,14 +78,26 @@ Personal developer account "Songbird Chat" (developer ID `8081002310854046566`),
 ### Each Play build
 
 1. Raise `versionCode` (one counter for Play and Firebase) and commit it.
-2. Build the core and the bundle, signed with the upload key:
+2. The internal track uses the same server as TestFlight. Check the reviewed public
+   keys against the deployment and supply them when compiling the Android core
+   (D-0357). Build the bundle with the upload key.
 
    ```bash
    export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools JAVA_HOME=/opt/homebrew/opt/openjdk@21
-   scripts/build-core.sh android
-   SONGBIRD_ANDROID_KEYSTORE=~/.songbird-secrets/songbird-android-upload.jks SONGBIRD_ANDROID_KEY_ALIAS=upload \
-   SONGBIRD_ANDROID_KEYSTORE_PASSWORD="$(security find-generic-password -a songbird -s songbird-android-upload-keystore -w)" \
-     gradle -p apps/android-native bundleRelease
+   (
+     set -e
+     unset SONGBIRD_DEV_BACKEND SONGBIRD_DEV_ENDPOINT
+     export SONGBIRD_KT_LOG_KEY="$(python3 -c 'import json; print(json.load(open("config/testflight/kt.json"))["log"])')"
+     export SONGBIRD_KT_VRF_KEY="$(python3 -c 'import json; print(json.load(open("config/testflight/kt.json"))["vrf"])')"
+     python3 scripts/check-testflight-kt.py --live
+     scripts/build-core.sh android
+     export SONGBIRD_ANDROID_KEYSTORE=~/.songbird-secrets/songbird-android-upload.jks SONGBIRD_ANDROID_KEY_ALIAS=upload
+     SONGBIRD_ANDROID_KEYSTORE_PASSWORD="$(security find-generic-password -a songbird -s songbird-android-upload-keystore -w)"
+     export SONGBIRD_ANDROID_KEYSTORE_PASSWORD
+     gradle --no-daemon --no-configuration-cache -p apps/android-native bundleRelease
+     unset SONGBIRD_ANDROID_KEYSTORE_PASSWORD
+     python3 scripts/check-testflight-kt.py --aab apps/android-native/app/build/outputs/bundle/release/app-release.aab
+   )
    ```
 
 3. Check it's signed with the upload key:
