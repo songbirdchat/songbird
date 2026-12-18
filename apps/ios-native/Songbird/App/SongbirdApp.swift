@@ -45,7 +45,7 @@ struct RootView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in model.sendUtcOffset() }
             // The synced app icon, applied once the app is in front (iOS changes it only then),
             // and the main one again when Plus has ended (BE-22).
-            .task(id: AppIconSync.Key(chosen: model.settings?.appIcon, plus: model.plan?.tier == .plus, ready: phase == .active && model.onboarded)) {
+            .task(id: AppIconSync.Key(chosen: model.settings?.appIcon, plus: model.plan?.tier == .plus, ready: phase == .active && model.onboarded && model.ready)) {
                 await AppIconSync.apply()
             }
     }
@@ -81,8 +81,9 @@ enum AppIconSync {
 
     static func apply() async {
         let model = AppModel.shared
+        // Only with the store open: a core still starting has only the default settings.
         guard UIApplication.shared.supportsAlternateIcons, UIApplication.shared.applicationState == .active,
-              model.onboarded, let settings = model.settings else { return }
+              model.onboarded, model.ready, let settings = model.settings else { return }
         let chosen = Int(settings.appIcon) < AppIconPicker.icons.count ? Int(settings.appIcon) : 0
         var want = chosen
         if chosen > 0, model.plan?.tier != .plus {
