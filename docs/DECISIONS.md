@@ -23,7 +23,7 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 - Less metadata than Signal (D-0333): M1's gate (`MDH-M1.md`, branch `metadata-m1`) was
   **approved by the owner on 2026-12-16** ("Approve the gate"), with its §1 rows (the day a
   device was added, creation and passkey days, the keyed username, the directory's commitments).
-  M2 waits until the native apps reach parity (D-0190, M6); M3 waits for its own plan. The
+  The owner directed M2 to proceed on 2026-12-18 (D-0354). Its gate is open. The
   IP-hiding relay was dropped.
 - Two §1 rows found by D-0333's field check (`MDH-M1.md`, "Merged with `main`"): group photos
   (D-0240) and group access-key hashes (D-0331), stored without a row, were **approved by the
@@ -211,6 +211,110 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
   (`docker buildx imagetools inspect rustfs/rustfs:1.0.5`).
 
 ## Decisions
+
+## D-0358 — Android 13 minimum for the native app
+
+- Date: 2026-12-18
+- Status: implemented for Play internal testing, starting with 0.1.1 (6).
+- Decided by: the owner requested a newer minimum. The agent selected Android 13.
+- Context: the previous minimum was API 26. Release lint reported two uses of
+  `InputStream.readNBytes` in sticker imports that require API 33.
+- Options considered: retain a bounded compatibility reader for older devices,
+  require Android 13, or require a later version. Android 13 is the first
+  version supporting both calls. No later API was needed for this change.
+- Decision: set the app minimum to API 33 and retain target API 36. Drop the
+  legacy write permission and the gallery permission prompts for Android 8–9.
+- Consequences: devices through Android 12L cannot install this update. The
+  native library can still target an older ABI. The app manifest controls
+  installation. See the [tester runbook](RUNBOOKS/android-testers.md).
+
+## D-0357 — Pin the TestFlight transparency log and VRF keys
+
+- Date: 2026-12-18
+- Status: the limited unsigned reads are live on the TestFlight API. Internal
+  TestFlight builds 0.1.0 (8) and (9) carry the pins. The M2 gate remains open.
+- Decided by: owner chose the existing TestFlight server over SSH as the
+  source of the public keys. The build and validation details are implementation choices.
+- Context: the previous local release build lacked the pair needed to verify
+  directory proofs. A first-contact API response cannot establish these pins.
+- Decision: embed [the public pair](../config/testflight/kt.json) for both
+  TestFlight slot counts. The API log key signs heads. The API and publisher
+  use the same VRF key. The keys were derived on the SSH host and only public
+  values were exported. SHA-256 of the decoded log key followed by the VRF key
+  is `80dc2668075f0332dee8fb16623eb7f67808f94dfa24aa903a3f95f4cd9139d6`.
+  The offline build check and a Rust test pin this digest. A separate HTTPS
+  check compares the deployment to the manifest and cannot update it.
+- Consequences: changing keys requires independent verification and a planned
+  client rollout. The app still verifies device-list signatures immediately.
+  Directory checks remain advisory and retry without sending credentials.
+  See the [runbook](RUNBOOKS/delivery.md) and [M2 evidence](reports/MDH-M2.md).
+
+## D-0356 — Four sealed slots for the iOS TestFlight beta
+
+- Date: 2026-12-18
+- Status: accepted for TestFlight. The M2 gate remains open.
+- Decided by: owner (four slots by default for beta, currently TestFlight only).
+- Context: the iOS shell links a prebuilt Rust library. The repository has no
+  separate beta build channel. Changing the session crate's default would affect
+  the Android and desktop builds too.
+- Decision: `scripts/build-core.sh ios` and `ios testflight` use the release profile
+  with `songbird-ffi/testflight` forwarding to `songbird-session/sealed-pool`.
+  Use `ios testflight-single` for one slot with the D-0357 pins.
+  Development builds keep one slot.
+  An explicit TestFlight build refuses a development backend. See the
+  [delivery runbook](RUNBOOKS/delivery.md).
+- Evidence: [D-0355 measurements](reports/MDH-M2-pool.md). On iPhone 18 Pro Max
+  over Wi-Fi, two alternating keys used 69.5% fewer TLS bytes. The unpaced run
+  rose from 27 to 104 requests/s. Some paced p99s increased.
+- Consequences: the choice is compiled into the core. Existing installations
+  require a new build. Retain the capacity, battery and tail-latency checks
+  before deciding on wider rollout.
+
+## D-0355 — Compare four scoped idle connections with one
+
+- Date: 2026-12-18
+- Status: implemented for evaluation. D-0356 selects four slots for TestFlight.
+- Decided by: owner (try four slots), agent (feature flag, eviction and measurements).
+- Context: alternating between two keys forced a handshake on every D-0354 send.
+  Using one shared socket across keys would expose their association (D-0352).
+- Decision: `songbird-session/sealed-pool` opts into four idle connections per client.
+  Keep the original scope, time limits and no-resumption policy for each. Evict the
+  least recently used idle entry. Both configurations actively expire idle sockets
+  and clear the whole set on backgrounding and delivery reconnect.
+- Evidence: [transport comparison](reports/MDH-M2-pool.md). On M5 Pro loopback,
+  28 alternating sends needed two handshakes with four slots. Unpaced throughput
+  rose from 1,221 to 6,961 requests/s. Unpaced p99 results were mixed. On an
+  iPhone 18 Pro Max over Wi-Fi, alternating two keys used 69.5% fewer TLS bytes.
+  Unpaced throughput rose from 27 to 104 requests/s. Some paced p99s increased,
+  and the whole-phone power difference reversed on the second run.
+- Consequences: more sockets can be open at once. Simultaneous closes can expose
+  relationships. Test fleet connection capacity and full-client energy costs before
+  changing the default. No new dependency or server field.
+
+## D-0354 — Separate sealed conversations, directory checks and linked-device sends
+
+- Date: 2026-12-18
+- Status: built on the working branch, M2 gate open. See [MDH-M2](reports/MDH-M2.md).
+- Decided by: owner (proceed with M2 and approve limited unsigned reads and the keyed
+  range budget), agent (timers, access-key scoping, proof models and queue policy).
+- Context: D-0333, D-0352. Preserve short bursts within one access key. A long-lived shared
+  connection would link conversations. A per-request handshake would discard same-key reuse.
+- Decision: one reusable burst per client, discarded on a key switch, idle expiry, random
+  30–60 s age limit or generation change. Never resume TLS on these connections. Enable
+  sealed submission by default where profiles are configured. Preserve explicit opt-out,
+  strict client mode and D-0332's separate identified nudge budget.
+- Public directory reads use fresh unlinked connections. Only keys, device-list lookup,
+  roots and audit are eligible. Budget unsigned reads by HMAC of /24 or /48 under the
+  directory throttle key in a separate domain. Identity, username, head and history stay
+  signed. New §1 budget and the limited reads approved on 2026-12-18.
+- The native messenger delays proof reads, automatic delivered-receipt batches and 1:1 sent
+  transcripts independently. The timers are initial policy choices pending phone measurements.
+  See PROTOCOL §§4.8–4.9 for limits. No change to group membership visibility.
+- Evidence: MDH-M2 records the live tests and the scope of the ProVerif models. The
+  [iPhone runs](reports/MDH-M2-iphone.md) measured one handshake for 28 same-key
+  sends and 28 handshakes for 28 alternating sends, about 3.6 times the TLS bytes
+  of the previous alternating workload. The battery result is inconclusive. No new
+  runtime dependencies. No claim of full anonymity or complete protocol verification.
 
 ## D-0353 — Queries read records by ID or by index; no filter on `meta::id(id)` alone
 

@@ -359,7 +359,7 @@ pub struct KtSettings {
     /// The akd VRF key's seed (64 hex characters), the worker's `kt_vrf_key`: readers need it
     /// to open the directory; apps pin its public key.
     pub vrf_key: SecretRef,
-    /// Account and consistency answers per hour per requesting account.
+    /// Answers per hour per requesting account or, separately, per unsigned IP range.
     #[serde(default = "default_profile_fetches")]
     pub fetches_per_hour: u32,
     /// Its burst.
@@ -656,7 +656,7 @@ pub struct ProfileSettings {
     pub certificate_key: Option<SecretRef>,
     /// Sealed sender on (D-0054, verified in D-0330). Off: certificates and sealed sends 404,
     /// and the apps send identified.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub sealed_sender: bool,
     /// Sender certificate lifetime (hours).
     #[serde(default = "default_certificate_hours")]
@@ -2103,4 +2103,19 @@ impl Validate for KeyThrottle {
             "must be in 16..=128",
         );
     }
+}
+
+#[test]
+fn profiles_default_to_sealed_delivery_but_allow_explicit_opt_out() {
+    let parse = |value| {
+        serde_json::from_value::<ProfileSettings>(value)
+            .unwrap()
+            .sealed_sender
+    };
+    assert!(parse(
+        serde_json::json!({"secret":{"env":"TEST_PROFILE_SECRET"}})
+    ));
+    assert!(!parse(
+        serde_json::json!({"secret":{"env":"TEST_PROFILE_SECRET"},"sealed_sender":false})
+    ));
 }

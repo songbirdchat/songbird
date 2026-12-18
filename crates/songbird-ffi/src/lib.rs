@@ -959,6 +959,39 @@ fn feed<T, U>(
     });
 }
 
+/// [`feed`] for a view the store fills: from the moment the core has opened its store,
+/// never the blank it starts with. A core starting again (the iPhone's, each time it
+/// comes back to the front, D-0342) would otherwise tell the screens there are no chats and
+/// every setting is the default, and the app would act on that: an open chat "not found", the
+/// app icon switched to the main one and back.
+fn feed_opened<T, U>(
+    core: &Core,
+    mut changes: Changes<T>,
+    sink: &Arc<EventSubscription<U>>,
+    map: impl Fn(T) -> U + Send + 'static,
+) where
+    T: Clone + Send + Sync + 'static,
+    U: Clone + Send + 'static,
+{
+    let mut life = core.lifecycle().changes();
+    let sink = Arc::clone(sink);
+    core.spawn(async move {
+        loop {
+            match life.next().await {
+                Some(Lifecycle::Starting) => {}
+                Some(Lifecycle::Ready) => break,
+                Some(Lifecycle::Failed(_) | Lifecycle::Stopped) | None => return,
+            }
+        }
+        // The first value now is the store's (the views were filled before the core was ready).
+        while let Some(value) = changes.next().await {
+            if !push(&sink, map(value)).await {
+                return;
+            }
+        }
+    });
+}
+
 /// Pushes `item`, waiting while the buffer is full; `false` once nobody reads.
 async fn push<U: Clone + Send + 'static>(sink: &EventSubscription<U>, item: U) -> bool {
     while !sink.push_event(item.clone()) {
@@ -1178,12 +1211,12 @@ impl SongbirdCore {
             &this.states,
             CoreState::from,
         );
-        feed(&core, core.account().changes(), &this.accounts, |a| {
+        feed_opened(&core, core.account().changes(), &this.accounts, |a| {
             AccountUpdate {
                 account: a.map(AccountInfo::from),
             }
         });
-        feed(&core, core.link().changes(), &this.links, LinkState::from);
+        feed_opened(&core, core.link().changes(), &this.links, LinkState::from);
         feed(&core, core.call().changes(), &this.calls, |c| CallUpdate {
             call: c.map(CallInfo::from),
         });

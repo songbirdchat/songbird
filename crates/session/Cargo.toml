@@ -8,6 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+# D-0355 experiment: retain up to four independently scoped sealed connections.
+sealed-pool = []
+testflight-kt = ["songbird-app-core/testflight-kt"]
 # Development builds only (D-0215, D-0221): an endpoint may carry a development machine's CA,
 # pinned to its private addresses. Release builds leave it off and refuse such an endpoint.
 dev-tls = []

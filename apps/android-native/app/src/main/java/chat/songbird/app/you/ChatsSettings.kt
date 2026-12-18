@@ -2,14 +2,6 @@
 
 package chat.songbird.app.you
 
-import android.Manifest
-import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,8 +36,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
 import chat.songbird.app.chat.BubbleInk
 import chat.songbird.app.chat.ChatWallpaper
 import chat.songbird.app.core.AppModel
@@ -83,7 +73,6 @@ private val emojiChoices = listOf(
 @Composable
 fun ChatsSettingsPage() {
     val t = sb
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var picking by remember { mutableStateOf<Int?>(null) }
     var exporting by remember { mutableStateOf(false) }
@@ -92,24 +81,6 @@ fun ChatsSettingsPage() {
     var confirmClear by remember { mutableStateOf(false) }
     val reactions = AppModel.settings?.defaultReactions ?: listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
     LaunchedEffect(Unit) { backupOn = runCatching { AppModel.core?.backupSettings()?.on }.getOrNull() }
-
-    // Android 10 and later add to the gallery without a permission; 8 and 9 ask for storage.
-    val storage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) AppModel.change { it.copy(saveToPhotos = true) } else noGallery(context)
-    }
-    fun setSaveToPhotos(on: Boolean) {
-        if (!on) {
-            AppModel.change { it.copy(saveToPhotos = false) }
-            return
-        }
-        if (Build.VERSION.SDK_INT >= 29 ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        ) {
-            AppModel.change { it.copy(saveToPhotos = true) }
-        } else {
-            storage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        }
-    }
 
     SettingsScaffold("Chats") {
         SectionTitle("Theme and wallpaper")
@@ -150,7 +121,7 @@ fun ChatsSettingsPage() {
             }
             item {
                 ToggleRow(
-                    "Save to gallery", AppModel.settings?.saveToPhotos ?: false, { setSaveToPhotos(it) },
+                    "Save to gallery", AppModel.settings?.saveToPhotos ?: false, { on -> AppModel.change { it.copy(saveToPhotos = on) } },
                     subtitle = "Save photos and videos you receive to your phone's gallery. Never from locked or disappearing chats.",
                     icon = Icon.Image,
                 )
@@ -198,13 +169,6 @@ fun ChatsSettingsPage() {
             onConfirm = { scope.launch { if (AppModel.run { it.clearAll() }) toast("All chats cleared") } },
             onDismiss = { confirmClear = false },
         )
-    }
-}
-
-/** Storage access refused (Android 8 and 9): the switch stays off, and the app's settings are a tap away. */
-private fun noGallery(c: Context) {
-    toast("Songbird isn't allowed to save to your gallery.", "Settings") {
-        c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${c.packageName}".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 

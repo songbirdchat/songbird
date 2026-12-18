@@ -15,7 +15,9 @@ target="${1:?usage: build-aws-lc-libcrypto.sh <rust target>}"
 lock="${AWS_LC_LOCK:-crates/songbird-ffi/Cargo.lock}"
 version=$(awk '/^name = "aws-lc-sys"$/ { getline; gsub(/"/, "", $3); print $3; exit }' "$lock")
 src=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/aws-lc-sys-"$version"/aws-lc 2>/dev/null | head -1)
-[ -d "$src" ] || { echo "aws-lc-sys $version's source isn't in Cargo's registry: run a build first" >&2; exit 1; }
+# Cargo fetches this exact source even on a cache hit. The cached archive
+# can outlive its copied headers, so always use the source's include tree.
+[ -f "$src/include/openssl/crypto.h" ] || { echo "missing aws-lc-sys $version headers" >&2; exit 1; }
 out="$PWD/target/aws-lc-libcrypto/$target-$version"
 if [ ! -f "$out/lib/libcrypto.a" ]; then
   args=(-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUILD_TOOL=OFF -DBUILD_LIBSSL=OFF
@@ -33,9 +35,8 @@ if [ ! -f "$out/lib/libcrypto.a" ]; then
   cmake --build "$build" --target crypto -j "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" >&2
   mkdir -p "$out/lib"
   cp "$(find "$build" -name libcrypto.a | head -1)" "$out/lib/"
-  cp -R "$src/include" "$out/include"
   rm -rf "$build"
 fi
 var=$(printf %s "$target" | tr '[:lower:]-' '[:upper:]_')
-echo "export ${var}_OPENSSL_LIB_DIR=\"$out/lib\""
-echo "export ${var}_OPENSSL_INCLUDE_DIR=\"$out/include\""
+printf 'export %s_OPENSSL_LIB_DIR=%q\n' "$var" "$out/lib"
+printf 'export %s_OPENSSL_INCLUDE_DIR=%q\n' "$var" "$src/include"

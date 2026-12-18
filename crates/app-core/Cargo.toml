@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Public anchors for the TestFlight deployment (D-0357).
+testflight-kt = []
+
 [dependencies]
 # Map tiles arrive gzip-encoded (D-0318): inflated on the device, bounded. Pure Rust.
 flate2.workspace = true

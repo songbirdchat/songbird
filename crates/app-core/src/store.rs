@@ -1888,6 +1888,92 @@ impl Store {
         .map(|v| v.map(Zeroizing::new))
     }
 
+    // Delayed sent transcripts keep only references and the franking key. A restart
+    // must not create another copy of a disappearing or deleted message.
+    pub(crate) fn queue_transcript(
+        &self,
+        chat: &[u8; 16],
+        id: &[u8; 16],
+        key: &[u8; 32],
+        now: u64,
+        content: &[u8],
+    ) -> Result<()> {
+        let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, content);
+        let row =
+            Zeroizing::new([chat.as_slice(), id, key, &now.to_be_bytes(), hash.as_ref()].concat());
+        self.put_meta(&format!("sync.sent.{}", hex(id)), &row)
+    }
+
+    pub(crate) fn take_transcript(
+        &self,
+        author: &[u8; 16],
+        now: u64,
+    ) -> Result<Option<(MessageRow, Zeroizing<[u8; 32]>)>> {
+        loop {
+            let item = db(self.db.query_row(
+                "DELETE FROM meta WHERE rowid = (SELECT rowid FROM meta WHERE key GLOB 'sync.sent.*' ORDER BY rowid LIMIT 1) RETURNING value", [],
+                |r| r.get::<_,Vec<u8>>(0)).optional())?;
+            let Some(item) = item else { return Ok(None) };
+            let item = Zeroizing::new(item);
+            let mut reader = crate::crypto::Reader::new(&item);
+            let chat: [u8; 16] = reader.array()?;
+            let id: [u8; 16] = reader.array()?;
+            let key = Zeroizing::new(reader.array()?);
+            let queued = u64::from_be_bytes(reader.array()?);
+            if now.abs_diff(queued) > 60_000 {
+                continue;
+            }
+            let row = db(self.db.query_row(
+                "SELECT chat, author, id, sent_ms, stored_ms, text, content, status FROM messages
+                 WHERE author=?1 AND id=?2 AND (expires_ms=0 OR expires_ms>?3)",
+                params![author.as_slice(), id.as_slice(), sql_ms(now)], row_message).optional())?.transpose()?;
+            if let Some(row) = row
+                && row.chat == chat
+                && !row.content.is_empty()
+                && reader.rest()
+                    == aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &row.content).as_ref()
+            {
+                return Ok(Some((row, key)));
+            }
+        }
+    }
+
+    // M2. One pending digest per known account. These rows live in SQLCipher, including
+    // across a notification extension handing off to the foreground app.
+    pub(crate) fn queue_proof(&self, account: &[u8; 16], digest: &[u8; 32]) -> Result<()> {
+        self.put_meta(
+            &format!("kt.queue.{}", hex(account)),
+            &[account.as_slice(), digest].concat(),
+        )
+    }
+
+    pub(crate) fn next_proof(&self) -> Result<Option<([u8; 16], [u8; 32])>> {
+        let row = db(self
+            .db
+            .query_row(
+                "SELECT value FROM meta WHERE key GLOB 'kt.queue.*' ORDER BY rowid LIMIT 1",
+                [],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional())?;
+        let Some(row) = row else { return Ok(None) };
+        let (id, hash) = row.split_at_checked(16).ok_or(Error::Malformed)?;
+        Ok(Some((
+            id.try_into().map_err(|_| Error::Malformed)?,
+            hash.try_into().map_err(|_| Error::Malformed)?,
+        )))
+    }
+
+    pub(crate) fn finish_proof(&self, account: &[u8; 16], retry: bool) -> Result<()> {
+        // Reinsert atomically at the tail so a lagging account never starves the others.
+        let sql = if retry {
+            "INSERT OR REPLACE INTO meta(key,value) SELECT key,value FROM meta WHERE key=?1"
+        } else {
+            "DELETE FROM meta WHERE key=?1"
+        };
+        db(self.db.execute(sql, [format!("kt.queue.{}", hex(account))])).map(|_| ())
+    }
+
     /// Saves this device's identity.
     pub fn save_local(&self, l: &Local) -> Result<()> {
         let mut v = Zeroizing::new(Vec::with_capacity(64));
@@ -3692,6 +3778,60 @@ mod tests {
             s.db.query_row("SELECT count(*) FROM audiences", [], |r| r.get(0))
                 .unwrap();
         assert_eq!(left, 0, "the audience goes with its chat");
+    }
+
+    #[test]
+    fn delayed_transcripts_require_unchanged_unexpired_content() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let m = msg(1, 2, 3, 10, "hello");
+        s.insert_message(&m, false).unwrap();
+        s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
+            .unwrap();
+        s.set_content(&m.author, &m.id, b"changed").unwrap();
+        assert!(s.take_transcript(&m.author, 12).unwrap().is_none());
+        s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, b"changed")
+            .unwrap();
+        s.db.execute("UPDATE messages SET expires_ms=12", [])
+            .unwrap();
+        assert!(s.take_transcript(&m.author, 12).unwrap().is_none());
+    }
+
+    #[test]
+    fn delayed_transcripts_do_not_keep_deleted_content_or_cross_chats() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let m = msg(1, 2, 3, 10, "hello");
+        s.insert_message(&m, false).unwrap();
+        s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
+            .unwrap();
+        assert!(s.take_transcript(&[4; 16], 12).unwrap().is_none());
+        s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
+            .unwrap();
+        assert!(s.take_transcript(&m.author, 60012).unwrap().is_none());
+        s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
+            .unwrap();
+        let (row, key) = s.take_transcript(&m.author, 12).unwrap().unwrap();
+        assert_eq!(row, m);
+        assert_eq!(*key, [7; 32]);
+        assert!(s.take_transcript(&m.author, 12).unwrap().is_none());
+        s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
+            .unwrap();
+        s.mark_deleted(&m.author, &m.id).unwrap();
+        assert!(s.take_transcript(&m.author, 12).unwrap().is_none());
+    }
+
+    #[test]
+    fn deferred_proofs_keep_only_the_latest_hash_and_rotate_retries() {
+        let s = Store::memory(&[1; 32]).unwrap();
+        s.queue_proof(&[1; 16], &[3; 32]).unwrap();
+        s.queue_proof(&[2; 16], &[4; 32]).unwrap();
+        s.queue_proof(&[1; 16], &[5; 32]).unwrap();
+        assert_eq!(s.next_proof().unwrap(), Some(([1; 16], [5; 32])));
+        s.finish_proof(&[1; 16], true).unwrap();
+        assert_eq!(s.next_proof().unwrap(), Some(([2; 16], [4; 32])));
+        s.finish_proof(&[2; 16], false).unwrap();
+        assert_eq!(s.next_proof().unwrap(), Some(([1; 16], [5; 32])));
+        s.finish_proof(&[1; 16], false).unwrap();
+        assert_eq!(s.next_proof().unwrap(), None);
     }
 
     #[test]

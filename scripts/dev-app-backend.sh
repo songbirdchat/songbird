@@ -190,6 +190,7 @@ secret = { file = "$(secret keys)" }
 # Profiles (names, access keys for first messages), synced settings and message requests
 # (D-0183): without them the app's first messages are refused.
 [api.profiles]
+sealed_sender = true
 secret = { file = "$(secret profiles)" }
 [api.storage]
 secret = { file = "$(secret storage)" }
@@ -199,6 +200,7 @@ secret = { file = "$(secret media)" }
 [api.requests]
 secret = { file = "$(secret requests)" }
 [api.send]
+franking_key = { file = "$(secret franking)" }
 stream = "$stream"
 topic = "mailbox"
 partitions = 2

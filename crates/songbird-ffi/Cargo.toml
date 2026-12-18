@@ -17,6 +17,9 @@ name = "songbird_ffi"
 crate-type = ["staticlib", "cdylib", "lib"]
 
 [features]
+# D-0356: selected by the iOS TestFlight build only.
+testflight = ["testflight-kt", "songbird-session/sealed-pool"]
+testflight-kt = ["songbird-session/testflight-kt"]
 # Development builds only (D-0221): the core may trust a development machine's CA, pinned to its
 # LAN backend, and carries that backend when built with `SONGBIRD_DEV_ENDPOINT`
 # (scripts/build-core.sh with SONGBIRD_DEV_BACKEND). Release builds leave it off.

@@ -4,7 +4,8 @@
 # crate. songbird-ffi is a workspace of its own (D-0194: it links libwebrtc for calls), building
 # into target/ffi; libwebrtc comes pinned from scripts/fetch-libwebrtc.sh, and on Android
 # SQLCipher's crypto is AWS-LC's libcrypto (scripts/build-aws-lc-libcrypto.sh), never OpenSSL.
-#   scripts/build-core.sh ios [release|dev]  → target/boltffi/apple
+#   scripts/build-core.sh ios [testflight|testflight-single|release|dev]  → target/boltffi/apple
+#       Default: TestFlight (release profile, four sealed slots). Explicit release uses one.
 #       lib/iphoneos/ and lib/iphonesimulator/libsongbird_ffi.a, swift/ (the bindings), and
 #       include/ (the C module SongbirdCoreFFI) for apps/ios-native
 #   scripts/build-core.sh android            → target/boltffi/android
@@ -17,7 +18,14 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 ffi="$root/crates/songbird-ffi"
 features=()
+ios_default=testflight
 if [ -n "${SONGBIRD_DEV_BACKEND:-}" ]; then
+  # A local backend still defaults to an optimised development build (D-0221).
+  ios_default=release
+  if [ "${1:-}" = ios ] && [[ ${2:-} == testflight* ]]; then
+    echo "TestFlight cannot use SONGBIRD_DEV_BACKEND" >&2
+    exit 2
+  fi
   endpoint="$(cd "$root" && cd "$SONGBIRD_DEV_BACKEND" && pwd)/endpoint.json"
   [ -f "$endpoint" ] || { echo "no $endpoint: run scripts/dev-app-backend.sh --lan first" >&2; exit 1; }
   export SONGBIRD_DEV_ENDPOINT="$(cat "$endpoint")"
@@ -27,7 +35,19 @@ fi
 
 case "${1:-}" in
 ios)
-  profile=${2:-release}
+  profile=${2:-$ios_default}
+  if [ "$profile" = testflight ] || [ "$profile" = testflight-single ]; then
+    # Both TestFlight variants embed the same reviewed public keys (D-0357).
+    python3 "$root/scripts/check-testflight-kt.py"
+    if [ "$profile" = testflight ]; then
+      features=(--features testflight)
+      echo "iOS TestFlight core (four sealed slots)" >&2
+    else
+      features=(--features testflight-kt)
+      echo "iOS TestFlight core (one sealed slot)" >&2
+    fi
+    profile=release
+  fi
   dir=$([ "$profile" = dev ] && echo debug || echo "$profile")
   out="$root/target/boltffi/apple"
   export IPHONEOS_DEPLOYMENT_TARGET=17.0
@@ -56,7 +76,8 @@ android)
   export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
   cd "$ffi" # its .cargo/config.toml: target/ffi
   cargo fetch --locked # aws-lc-sys's source, for libcrypto
-  eval "$(AWS_LC_LOCK="$ffi/Cargo.lock" "$root/scripts/build-aws-lc-libcrypto.sh" aarch64-linux-android)"
+  aws_lc_env=$(AWS_LC_LOCK="$ffi/Cargo.lock" "$root/scripts/build-aws-lc-libcrypto.sh" aarch64-linux-android)
+  eval "$aws_lc_env"
   # The phone's libwebrtc for the phone; a build for this machine (BoltFFI's) links its own.
   eval "$("$root/scripts/fetch-libwebrtc.sh" "$(uname -m | sed 's/arm64/mac-arm64/; s/x86_64/linux-x64/')-release")"
   eval "$("$root/scripts/fetch-libwebrtc.sh" android-arm64-release)"
@@ -78,13 +99,15 @@ android)
   export LK_CUSTOM_WEBRTC_aarch64_linux_android="$core_webrtc" LK_CUSTOM_WEBRTC="$core_webrtc"
   dev_args=()
   [ ${#features[@]} -eq 0 ] || dev_args=(--cargo-arg --features --cargo-arg dev-tls)
+  # BoltFFI 0.32.1 otherwise discards Cargo's diagnostics on target build failure.
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then dev_args+=(--verbose); fi
   boltffi pack android --release --deny-skipped ${dev_args[@]+"${dev_args[@]}"}
   # libwebrtc's own Java half (renamed livekit.org.webrtc), from the same verified build: the
   # native half in the core calls into it for audio, cameras and screen capture (D-0253).
   mkdir -p "$root/target/boltffi/android/libs" && cp "$webrtc/libwebrtc.jar" "$root/target/boltffi/android/libs/"
   ;;
 *)
-  echo "usage: scripts/build-core.sh ios [release|dev] | android" >&2
+  echo "usage: scripts/build-core.sh ios [testflight|testflight-single|release|dev] | android" >&2
   exit 2
   ;;
 esac

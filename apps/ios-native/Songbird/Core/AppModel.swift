@@ -36,6 +36,8 @@ final class AppModel {
     private(set) var startFailure: String?
     /// The core is starting again (`restart`): the screens stay while it does.
     private(set) var restarting = false
+    /// SwiftUI can coalesce a fast restart into one redraw while the app is away.
+    private(set) var storeGeneration = 0
     private(set) var account: AccountInfo?
     private(set) var link: LinkState = .off
     private(set) var call: CallInfo?
@@ -95,10 +97,12 @@ final class AppModel {
     @ObservationIgnored private var asking: Set<Data> = []
     @ObservationIgnored private var fetchingPhoto: Set<Data> = []
     @ObservationIgnored private var path = NWPathMonitor()
+    /// The conversation shown before the core started again, kept until it is open again.
+    @ObservationIgnored private(set) var keptConversation = false
 
     private init() {}
 
-    var ready: Bool { state == .ready }
+    var ready: Bool { state == .ready && !restarting && core != nil }
     var me: Data? { account?.id }
 
     /// Starts the core once; later calls do nothing. After the app handed the store to the
@@ -213,11 +217,21 @@ final class AppModel {
         do {
             let core = try SongbirdCore(start: KeychainVault(), config: Self.config())
             self.core = core
-            state = core.state()
-            let known = core.account()
-            if known != nil || !restarting { account = known }
-            link = core.link()
+            // Starting again, what the screens show stays until the store is open: a core still
+            // opening it has only blanks (default settings, the free plan, no chat open), which
+            // the app would act on, switching the app icon to the main one and back (D-0342).
+            state = .starting
+            if restarting, account != nil { link = .connecting }
             read(core.states()) { m, state in
+                // The individual streams can arrive in any order. Load the saved settings
+                // before unblocking the app lock check or the home screen icon task.
+                if state == .ready, let opened = m.core {
+                    m.account = opened.account()
+                    m.link = opened.link()
+                    m.adopt(opened.settings())
+                    m.plan = opened.plan()
+                    m.storeGeneration &+= 1
+                }
                 m.state = state
                 if state != .starting { m.restarting = false }
                 switch state {
@@ -231,8 +245,6 @@ final class AppModel {
                 }
             }
             read(core.accounts()) { m, a in
-                // Starting again, the account reads as none until the store is open.
-                guard a.account != nil || !m.restarting else { return }
                 m.account = a.account
                 if a.account != nil { Push.send() }
             }
@@ -254,8 +266,14 @@ final class AppModel {
             try? core.setDeviceName(name: Self.deviceName())
             CallVideo.shared.start(core)
             read(core.chatLists()) { m, l in m.chats = l.chats; m.updateBadge(); Notices.clearRead(l.chats) }
-            read(core.conversations()) { $0.conversation = $1 }
-            adopt(core.settings())
+            // Starting again, the conversation on screen stays until the screen opens it in the
+            // new core, which starts with none open.
+            keptConversation = restarting && conversation.chat != nil
+            read(core.conversations()) { m, c in
+                if m.keptConversation, c.chat == nil, m.conversation.chat != nil { return }
+                m.keptConversation = false
+                m.conversation = c
+            }
             read(core.settingsChanges()) { $0.adopt($1) }
             read(core.profiles()) { m, p in
                 if let me = m.me, p.photo != m.profile.photo, let kept = m.photos[me], kept.id.isEmpty {
@@ -270,19 +288,24 @@ final class AppModel {
             read(core.uploadLists()) { $0.uploads = $1.uploads }
             read(core.backupStates()) { $0.backup = $1 }
             read(core.transferStages()) { $0.transfer = $1 }
-            plan = core.plan()
             read(core.planStates()) { $0.plan = $1 }
             Store.shared.start()
-            presence = core.presence()
             read(core.presenceChanges()) { $0.presence = $1 }
             read(core.contactPresences()) { m, l in
                 m.contactPresence = Dictionary(l.contacts.map { ($0.account, $0) }, uniquingKeysWith: { $1 })
             }
-            shelf = core.stickerShelf()
             read(core.stickerShelfStates()) { $0.shelf = $1 }
             read(core.events()) { $0.handle($1) }
             watchNetwork(core)
         }
+    }
+
+    /// Leaving the screen while the store reopens also releases the saved conversation.
+    func closeChat(_ id: Data) {
+        guard conversation.chat == nil || conversation.chat == id else { return }
+        keptConversation = false
+        if !ready { conversation = ConversationView(chat: nil, messages: [], security: []) }
+        try? core?.closeChat()
     }
 
     /// This phone's name as the person set it in Settings → General → About. Without Apple's
@@ -304,7 +327,7 @@ final class AppModel {
     private func read<T: Sendable>(_ stream: AsyncStream<T>, _ apply: @escaping @MainActor (AppModel, T) -> Void) {
         readers.append(Task { [weak self] in
             for await item in stream {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 apply(self, item)
             }
         })

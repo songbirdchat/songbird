@@ -149,8 +149,8 @@ fun copySecret(text: String, done: String) {
 
 /**
  * Received photos and videos added to the phone's gallery when "Save to Photos" is on (the core
- * asks, for chats neither locked nor disappearing): MediaStore on Android 10 and later, which
- * needs no permission; Android 8 and 9 ask for storage access in the Chats settings.
+ * asks, for chats neither locked nor disappearing). MediaStore lets the app add its own
+ * files without requesting access to the user's other photos.
  */
 object PhotoLibrary {
     suspend fun save(author: ByteArray, id: ByteArray, idx: UInt, video: Boolean) {
@@ -167,19 +167,15 @@ object PhotoLibrary {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name ?: "Songbird ${System.currentTimeMillis()}.$ext")
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, if (video) "Movies/Songbird" else "Pictures/Songbird")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
+            put(MediaStore.MediaColumns.RELATIVE_PATH, if (video) "Movies/Songbird" else "Pictures/Songbird")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val uri = c.contentResolver.insert(collection, values) ?: return false
         c.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
-        if (Build.VERSION.SDK_INT >= 29) {
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            c.contentResolver.update(uri, values, null, null)
-        }
+        values.clear()
+        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+        c.contentResolver.update(uri, values, null, null)
         true
     }.getOrDefault(false)
 

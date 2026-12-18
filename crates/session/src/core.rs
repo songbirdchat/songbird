@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
-use songbird_app_core::messenger::Received;
+use songbird_app_core::messenger::{Net as _, Received};
 use songbird_app_core::session::Local;
 use songbird_app_core::store::Store;
 use tokio::runtime::{Handle, Runtime};
@@ -247,9 +247,9 @@ pub(crate) struct Shared {
     pub(crate) backup_run: Mutex<Option<tokio::task::AbortHandle>>,
     /// Bytes this device moved and hasn't kept in the store yet (`usage.rs`).
     pub(crate) traffic: Arc<crate::usage::Traffic>,
-    /// Bumped to end the sealed sends' burst connection (D-0332): when the delivery connection
+    /// Drains the sealed sends' idle connections (D-0332): when the delivery connection
     /// comes back (the network changed or dropped) and when the app goes away.
-    pub(crate) bursts: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) bursts: Arc<crate::http::BurstLifecycle>,
 }
 
 /// The core. The app starts one at launch (with PushKit and CallKit on iOS, from the
@@ -891,7 +891,9 @@ pub(crate) async fn open_session(
     )
     .counting(Arc::clone(&shared.traffic));
     let net = CoreNet::new(api, signer, delivery.clone());
-    let actor_net = net.clone();
+    let (wake, proof_work) = tokio::sync::mpsc::channel(1);
+    let (sync_wake, mut sync_work) = tokio::sync::mpsc::channel(1);
+    let actor_net = net.clone().with_workers(wake, sync_wake);
     let path = shared.data_dir.join(STORE_FILE);
     // A linked device's identity is the one its link proved; the main phone draws its own.
     let identity_seed = vault.get_array::<32>(item::DEVICE_IDENTITY);
@@ -943,6 +945,26 @@ pub(crate) async fn open_session(
         SpawnError::Thread(_) => CoreError::Stopped(Stopped),
         SpawnError::Open(e) => CoreError::Messenger(e),
     })?;
+    if !shared.headless {
+        shared.handle.spawn(directory_checks(
+            actor.downgrade(),
+            Arc::clone(&shared.link),
+            proof_work,
+        ));
+        let weak = actor.downgrade();
+        let link = Arc::clone(&shared.link);
+        shared.handle.spawn(async move {
+            while sync_work.recv().await.is_some() {
+                let [draw] = wire::random();
+                tokio::time::sleep(receipt_delay(draw)).await;
+                if link.get() != Link::Connected {
+                    continue; // the next connect schedules the remaining transcripts
+                }
+                let Some(actor) = weak.upgrade() else { return };
+                let _ = actor.run(|m| Box::pin(m.flush_transcripts())).await;
+            }
+        });
+    }
     crate::outbox::start(
         &shared.handle,
         actor.downgrade(),
@@ -1283,9 +1305,46 @@ struct CoreInbox {
     events: broadcast::Sender<CoreEvent>,
     hooks: crate::services::Hooks,
     /// [`Shared::bursts`].
-    bursts: Arc<std::sync::atomic::AtomicU64>,
+    bursts: Arc<crate::http::BurstLifecycle>,
     /// Whether a send of the delivered receipts waiting is already on its way.
     receipts: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn receipt_delay(draw: u8) -> Duration {
+    Duration::from_millis(250 + 4 * u64::from(draw))
+}
+
+fn proof_delay(draw: u8) -> Duration {
+    Duration::from_millis(5000 + 40 * u64::from(draw))
+}
+
+// Coalesce wakeups. Sleep outside the single-threaded messenger, holding no strong
+// reference to the session. One lookup per turn gives other actor jobs a chance.
+async fn directory_checks(
+    actor: crate::actor::WeakActor,
+    link: Arc<Observable<Link>>,
+    mut work: tokio::sync::mpsc::Receiver<()>,
+) {
+    use songbird_app_core::kt::ProofProgress;
+    while work.recv().await.is_some() {
+        let mut backoff = Duration::ZERO;
+        loop {
+            let [draw] = wire::random();
+            tokio::time::sleep(backoff + proof_delay(draw)).await;
+            if link.get() != Link::Connected {
+                break; // connected() wakes this worker again
+            }
+            let Some(actor) = actor.upgrade() else { return };
+            match actor.run(|m| Box::pin(m.check_next_proof())).await {
+                Err(_) => return,
+                Ok(Ok(ProofProgress::Idle)) => break,
+                Ok(Ok(ProofProgress::More)) => backoff = Duration::ZERO,
+                Ok(Ok(ProofProgress::Pending) | Err(_)) => {
+                    backoff = (backoff * 2).clamp(Duration::from_secs(60), Duration::from_mins(15));
+                }
+            }
+        }
+    }
 }
 
 impl CoreInbox {
@@ -1298,7 +1357,8 @@ impl CoreInbox {
         }
         let (actor, flag) = (self.actor.clone(), Arc::clone(&self.receipts));
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            let [draw] = wire::random();
+            tokio::time::sleep(receipt_delay(draw)).await;
             flag.store(false, Ordering::Release);
             let _ = actor
                 .run(|m| {
@@ -1394,6 +1454,9 @@ impl Inbox for CoreInbox {
             let _ = actor
                 .run(|m| {
                     Box::pin(async move {
+                        // Resume pending work after a restart or notification pass.
+                        m.net().wake_proofs();
+                        m.net().wake_transcripts();
                         if let Err(e) = m.refill_keys().await {
                             log::info!("keys weren't refilled: {e}");
                         }
@@ -1598,6 +1661,14 @@ mod tests {
             Core::start(keychain(Ok([1; 32])), c),
             Err(StartError::Endpoint(EndpointError::PlainRefused))
         ));
+    }
+
+    #[test]
+    fn privacy_delays_are_bounded_and_independent_of_chat_identifiers() {
+        assert_eq!(receipt_delay(0), Duration::from_millis(250));
+        assert_eq!(receipt_delay(255), Duration::from_millis(1270));
+        assert_eq!(proof_delay(0), Duration::from_secs(5));
+        assert_eq!(proof_delay(255), Duration::from_millis(15200));
     }
 
     #[test]

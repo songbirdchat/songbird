@@ -10,7 +10,7 @@ use std::sync::Arc;
 use boltffi::{EventSubscription, data, export};
 use songbird_session as core;
 
-use crate::{CoreFailure, STREAM_BUFFER, SongbirdCore, feed, id16};
+use crate::{CoreFailure, STREAM_BUFFER, SongbirdCore, feed_opened, id16};
 
 /// A picture inside a text, to send (D-0323).
 #[data]
@@ -709,7 +709,7 @@ impl Streams {
     }
 
     pub(crate) fn feed(&self, core: &core::Core) {
-        feed(
+        feed_opened(
             core,
             core.sticker_shelf().changes(),
             &self.shelf,

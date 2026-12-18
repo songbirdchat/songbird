@@ -1,0 +1,41 @@
+(* D-0136 envelope.rs, ratchet.rs. An established honest pair with
+   authenticated device keys, no endpoint compromise. The outer envelope
+   is publicly constructible. Acceptance also requires inner authentication.
+   Equal public routing, lengths and timing are assumed. *)
+free net:channel.
+type sk.
+type pk.
+fun publicKey(sk):pk.
+fun shared(sk,pk):bitstring.
+equation forall a:sk,b:sk; shared(a,publicKey(b)) = shared(b,publicKey(a)).
+fun envelopeKey(bitstring,pk,pk):bitstring.
+fun aead(bitstring,bitstring,bitstring):bitstring.
+reduc forall m:bitstring,k:bitstring,h:bitstring;
+    decrypt(aead(m,k,h),k,h) = m.
+free sender, payload:bitstring [private].
+free recipient:bitstring.
+event sent(bitstring,bitstring,bitstring).
+event accepted(bitstring,bitstring,bitstring).
+query attacker(sender).
+query attacker(payload).
+query a:bitstring,m:bitstring,h:bitstring;
+    event(accepted(a,m,h)) ==> event(sent(a,m,h)).
+(* Reachability control, expected false. *)
+query a:bitstring,m:bitstring,h:bitstring; event(accepted(a,m,h)).
+process
+    new identity:sk; new mk:bitstring;
+    let dest = publicKey(identity) in
+    out(net,dest);
+    (new eph:sk; new header:bitstring;
+     let ep = publicKey(eph) in
+     let outer = envelopeKey(shared(eph,dest),ep,dest) in
+     let inner = aead(payload,mk,(sender,recipient,header)) in
+     event sent(sender,payload,header);
+     out(net,(ep,aead((sender,header,inner),outer,(ep,dest))))
+    |
+     !in(net,(x:pk,ct:bitstring));
+     let key = envelopeKey(shared(identity,x),x,dest) in
+     let (a:bitstring,h:bitstring,c:bitstring) = decrypt(ct,key,(x,dest)) in
+     if a = sender then
+     let m = decrypt(c,mk,(a,recipient,h)) in
+     event accepted(a,m,h))

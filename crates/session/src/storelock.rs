@@ -98,8 +98,13 @@ impl StoreLock {
 mod tests {
     use super::*;
 
+    // On macOS a concurrent child launch can briefly keep another test's file
+    // descriptor alive. Keep that launch outside the immediate drop/reopen check.
+    static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_second_taker_waits_until_the_first_lets_go() {
+        let _launch = LAUNCH.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let first = StoreLock::try_take(dir.path()).unwrap().expect("free");
         // Another open file description, as another process would have: refused.
@@ -135,6 +140,7 @@ mod tests {
     fn the_lock_holds_across_processes_until_the_holder_dies() {
         use std::io::BufRead as _;
         let dir = tempfile::tempdir().unwrap();
+        let launch = LAUNCH.lock().unwrap();
         // The test binary runs itself again as the child; nothing trusts the path beyond that.
         // nosemgrep: rust.lang.security.current-exe.current-exe
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -149,6 +155,7 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        drop(launch);
         let said = std::io::BufReader::new(child.stdout.take().unwrap())
             .lines()
             .map_while(Result::ok)
