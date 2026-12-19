@@ -15,6 +15,8 @@
 #![forbid(unsafe_code)]
 
 pub mod bucket;
+#[cfg(feature = "compio-ws")]
+pub mod completion;
 pub mod config;
 pub mod internal;
 pub mod metrics;

@@ -212,6 +212,79 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0364 — Evaluate shard-local Compio clients for Redis and Iggy
+
+- Date: 2026-12-18
+- Status: proposed, isolated on the experimental `codex/compio-linux` branch.
+- Handoff: use the [Linux gateway prompt](prompts/02b-linux-gateway.md).
+  The earlier D-0359 and D-0360 trials also included Axum work, which
+  is separate from this branch. Their results describe the original checkout.
+- Decided by: agent following the owner's request for thin clients and Crossfire
+- Scope: retain Redis Pub/Sub and the current service configuration. The owner
+  deferred the direct mesh. No runtime switch or dependency trust changes.
+- Choice: use Compio 0.19.2 sockets and compio-tls 0.10.0 (futures-rustls) for
+  rustls I/O. Use redis-rs 1.8.1 without its asynchronous driver, crc16 0.4.0
+  for Redis hash slots and itoa for packed length fields. Use Crossfire 3.1.23
+  (crossfire-utils and pointers) for bounded manager work and one-shot replies.
+  Reuse iggy_binary_protocol 0.12.0 and checked bytemuck header reads for Iggy
+  framing. Keep the Tokio SDK comparison behind a feature. Use rcgen only
+  for test certificates.
+- Evidence: [measurements and checks](reports/compio-clients.md). On M5 Pro
+  host loopback, packed PUBLISH batches of 32 reached 1,129,486 items/s with
+  40.5 µs p99 against redis-rs at 740,970 items/s and 59.7 µs. No subscribers.
+  Persisted Iggy batches in the VM reached 28,302 versus 28,043 items/s,
+  within run variation. No conclusion on production delivery throughput.
+- Follow-up: keep the review gate open. Measure subscriber fanout, recovery,
+  allocations and Linux io_uring under representative load before integration.
+
+## D-0360 — Native Compio delivery sockets and Axum HTTP routes
+
+- Date: 2026-12-18
+- Status: proposed, local only. Revises the trial in D-0359.
+- Decided by: owner requested a native comparison and Axum for the other REST endpoints.
+- Context: the split adapter retained Tokio I/O, a reader task, a message
+  channel and a flush for each frame. The first group run exceeded the
+  configured sender limit.
+- Decision: keep Tokio as the default. Under `compio-ws`, use Compio's
+  net, time, bytes and polling features, rustls and sockudo-ws's public
+  Protocol codec directly. Remove the trial's tokio-util adapter. Opt in
+  to `compio-uring` for Linux driver measurements (io-uring 0.7.16).
+  Reject polling fallback in that build on Linux. Retain the shared Tokio
+  backend clients. Reuse Axum and tower-service for billing, the LiveKit
+  webhook and the shared admin routes, preserving the bounded HTTP listeners.
+- Evidence: [native runs and checks](reports/native-compio.md). Apple M5 Pro,
+  Darwin 27.2.0, one worker, TLS, 64 devices, 256 bytes, 2,000 sends/s.
+  Median steady p99 was 334 µs on Tokio and 421 µs on Compio.
+- Consequences: the VM could run the polling comparison only. Keep the
+  existing sandbox and D-0016 policy. 36 versions still need audit coverage.
+
+## D-0359 — Local Axum routing and Compio WebSocket trial
+
+- Date: 2026-12-18
+- Status: proposed, local only. D-0032 and D-0036 still apply to deployed services.
+- Decided by: the owner requested the trial and kept the D-0016 audit gate open.
+- Options considered: retain the existing Hyper dispatcher and Tokio delivery,
+  replace both by default, or evaluate the two changes independently.
+- Decision: route the local API through Axum 0.8.9 with defaults off.
+  `tower-service` connects the router to the existing Hyper HTTP/1 listener
+  and its connection limits. Keep signed URIs intact, stream request bodies
+  and pass the socket peer through extensions. Family handlers retain their
+  own authentication, limits and error responses.
+- Build delivery with `cargo build --locked -p songbird-delivery --bin songbird-delivery --features compio-ws`
+  to run Compio 0.19.2 workers and the sockudo-ws 3.1.1 Compio split stream.
+  `tokio-util` adapts the socket for the existing rustls and upgrade path.
+  `futures-util` tracks local connections through shutdown. The worker keeps
+  a pending read alive across mailbox events and reserves a single message
+  slot before reading. Tokio still provides timers and backend clients.
+  Keep the polling driver and the existing deployment sandbox.
+- Evidence: see the [local transport checks](reports/transport-trial.md).
+  On an Apple M5 Pro, Darwin 27.2.0, single worker, 64 loopback devices,
+  256-byte messages and a target of 2,000 sends/s, reconnect p99 was
+  3,249 µs on Tokio and 14,426 µs on Compio. Keep Tokio as the default.
+- Consequences: `cargo vet --locked` reports 37 versions missing
+  `safe-to-deploy`. No new trust or exemptions. Require review coverage,
+  Linux measurements and protocol checks on the Compio path before adoption.
+
 ## D-0358 — Android 13 minimum for the native app
 
 - Date: 2026-12-18

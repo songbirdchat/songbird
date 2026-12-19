@@ -1,0 +1,49 @@
+[package]
+name = "songbird-compio-clients"
+description = "Thread-local Compio clients for Valkey, Redis Cluster and Iggy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+itoa = "1.0.19"
+compio.workspace = true
+compio-tls = { version = "=0.10.0", default-features = false, features = ["rustls"] }
+rustls.workspace = true
+crossfire = { version = "=3.1.23", default-features = false }
+# Keep the synchronous codec independent of the workspace's Tokio features.
+redis = { version = "=1.8.1", default-features = false }
+crc16 = "=0.4.0"
+iggy_binary_protocol = "=0.12.0"
+bytemuck = "1.25.2"
+secrecy.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+futures-util.workspace = true
+
+[features]
+uring = ["compio/io-uring"]
+compare = ["dep:iggy", "dep:tokio", "redis/tokio-comp"]
+
+[dependencies.iggy]
+workspace = true
+optional = true
+
+[dependencies.tokio]
+workspace = true
+features = ["rt", "net", "time"]
+optional = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "compare"
+required-features = ["compare"]
+
+[dev-dependencies]
+rcgen.workspace = true

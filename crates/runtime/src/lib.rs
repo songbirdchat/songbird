@@ -137,6 +137,17 @@ where
     F: Fn(Core) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + 'static,
 {
+    start_threads(cfg, move |core| run_worker(core, &f))
+}
+
+/// Start pinned workers with a caller-provided loop (e.g. a Compio executor).
+///
+/// # Errors
+/// Same worker count, affinity and thread creation errors as [`start`].
+pub fn start_threads<F>(cfg: Config, f: F) -> Result<Workers, RuntimeError>
+where
+    F: Fn(Core) + Send + Sync + 'static,
+{
     if cfg.workers == 0 {
         return Err(RuntimeError::NoWorkers);
     }
@@ -163,11 +174,23 @@ where
         let f = Arc::clone(&f);
         let handle = std::thread::Builder::new()
             .name(format!("core-{index}"))
-            .spawn(move || run_worker(core, &*f))
+            .spawn(move || {
+                pin_worker(core);
+                f(core);
+            })
             .map_err(RuntimeError::Spawn)?;
         handles.push(handle);
     }
     Ok(Workers { handles })
+}
+
+fn pin_worker(core: Core) {
+    if let Some(cpu) = core.cpu
+        && let Err(e) = pin(cpu)
+    {
+        // Unpinned still works, only slower: say so and continue.
+        tracing::warn!(core = core.index, cpu, error = %e, "cannot pin worker");
+    }
 }
 
 fn run_worker<F, Fut>(core: Core, f: &F)
@@ -175,12 +198,6 @@ where
     F: Fn(Core) -> Fut,
     Fut: Future<Output = ()>,
 {
-    if let Some(cpu) = core.cpu
-        && let Err(e) = pin(cpu)
-    {
-        // Unpinned still works, only slower: say so and continue.
-        tracing::warn!(core = core.index, cpu, error = %e, "cannot pin worker");
-    }
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
