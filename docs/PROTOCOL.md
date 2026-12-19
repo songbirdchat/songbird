@@ -683,7 +683,7 @@ link, and invites answer 403 `{"error": "pending"}` (lookups and reading links a
 | `GET /v1/provisioning/<channel>` | none (unsigned) | 200 envelope; 204 (ask again); 404; 429 |
 | `POST /v1/devices/link-token` | none (the primary) | 200 `{"token": hex, "device": hex, "expires_in": s}`; 409 `{"error": "primary" \| "limit"}`; 429 |
 | `POST /v1/devices/link` | link request (unsigned) | 200 `{"account": hex, "device": hex}`; 400 `{"error": "request" \| "keys" \| "signature"}`; 409 `{"error": "token" \| "limit"}`; 429 |
-| `GET /v1/devices` | none | 200 `{"devices": [{"device", "auth_key", "identity_key", "primary", "pending", "confirm"}], "list_version"}` |
+| `GET /v1/devices` | none | 200 `{"devices": [{"device", "auth_key", "identity_key", "primary", "pending", "confirm"}], "list_version"}` or opt-in Protobuf (§4.9) |
 | `PUT /v1/devices/list` | list | 204; 400 `{"error": "list" \| "account" \| "limit" \| "signature"}`; 409 `{"error": "version" \| "devices" \| "identity"}` |
 | `POST /v1/devices/list/fetch` | `{"account": hex}` | 200 list; 404 (none stored); 429 |
 | `POST /v1/devices/identity` | `{"account": hex}` | 200 `{"identity_key": hex}` (the account identity key that signs the list; prove it with a KT lookup, §4.9; A2, D-0138); 404; 429 (the list-fetch budget) |
@@ -898,6 +898,31 @@ What the directory records about each account:
 | `POST /v1/kt/history` | the same | 200 `{"salt", "head", "most_recent": 64, "proof"}`; 404; 400; 429 |
 | `POST /v1/kt/audit` | `{"from", "to"}` (at most 1,000 epochs apart) | 200 `{"proof"}`; 400 for epochs out of order or beyond the directory; 429 |
 | `POST /v1/kt/roots` | the same | 200 `{"roots": [hex, …]}`, every epoch's root from `from` to `to` as the publisher recorded it (D-0171); 404 if one is missing; 400; 429 |
+
+**Compact HTTP responses (D-0366).** The tables give the default JSON
+representations. For these four reads only, a client can send a single
+`Accept` field with the listed media type alone or followed by the exact
+suffix `, application/json;q=0.9`. Matching ignores case. Missing headers,
+wildcards, repeated fields and other offers retain JSON. Both success
+formats send `Vary: Accept` and `Cache-Control: no-store`. Requests,
+signatures, access rules, error responses and signed list bytes are unchanged.
+
+| Read | Media type | Response layout |
+| --- | --- | --- |
+| `GET /v1/devices` | `application/protobuf` | Repeated Device (1), optional uint64 list version (2) |
+| `POST /v1/kt/lookup` | `application/protobuf` | Bytes for salt (1, 32 bytes), signed head (2, 113 bytes), AKD proof (3) |
+| `POST /v1/kt/audit` | `application/octet-stream` | Existing AKD append-only proof bytes |
+| `POST /v1/kt/roots` | `application/octet-stream` | Exactly `to - from + 1` consecutive 32-byte roots in ascending epoch order |
+
+The [Device message](../crates/proto/src/compact.rs) has bytes for device ID
+(1, 16 bytes), auth key (2, 32 bytes) and optional identity key (3, 33 bytes),
+booleans for primary (4) and pending (5), and optional confirmation bytes
+(6, 32 bytes). Native clients accept 1–16 devices in at most 4 KiB of Protobuf,
+lookup proofs up to 4 MiB, audit proofs up to 64 MiB and 2–1,001 roots.
+They select the decoder from the successful response's single `Content-Type`,
+accept `application/json` from older servers, and reject invalid responses
+without retrying with a different format. Verification applies to the same
+signed head and proof bytes in both formats.
 
 **Read authorization (D-0354).** Signed reads still work. With no Authorization header,
 only GET keys and POST device-list lookup, roots and audit are allowed. Unsigned POSTs

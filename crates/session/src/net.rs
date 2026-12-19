@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aws_lc_rs::signature::Ed25519KeyPair;
+use songbird_app_core::compact::ReadBody;
 use songbird_app_core::messenger::{DeviceIdBytes, Net, Sealed};
 use songbird_app_core::{Error as CoreError, Result as CoreResult};
+use songbird_proto::compact::Read;
 use songbird_proto::frame::{
     ClientFrame, Limits, Recipient, RejectReason, SendFrame, SendHints, SendPayload, SendStatus,
     ServerFrame,
@@ -246,21 +248,31 @@ impl CoreNet {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Response, HttpError> {
+        self.signed_with_format(method, path, body, None).await
+    }
+
+    async fn signed_with_format(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        compact: Option<Read>,
+    ) -> Result<Response, HttpError> {
+        let request = |body| {
+            let req = self.signed_request(method, path, body);
+            if let Some(read) = compact {
+                prefer(req, read)
+            } else {
+                req
+            }
+        };
         let read = method == "GET" || (method == "POST" && POST_READS.contains(&path));
         let deadline = api_deadline(body.as_ref().map_or(0, Vec::len));
         let again = read.then(|| body.clone());
-        match self
-            .api
-            .http
-            .send(self.signed_request(method, path, body), deadline)
-            .await
-        {
+        match self.api.http.send(request(body), deadline).await {
             Err(HttpError::Timeout) if again.is_some() => {
                 let body = again.flatten();
-                self.api
-                    .http
-                    .send(self.signed_request(method, path, body), deadline)
-                    .await
+                self.api.http.send(request(body), deadline).await
             }
             r => r,
         }
@@ -343,6 +355,40 @@ fn proof_request(method: &str, path: &str, url: String, body: Vec<u8>) -> Option
     }
 }
 
+fn prefer(mut req: Request, read: Read) -> Request {
+    req.response_limit = Some(read.limit(false));
+    req.header("accept", read.accept())
+}
+
+fn read_body(read: Read, r: Response) -> CoreResult<(u16, ReadBody)> {
+    if r.status != 200 {
+        return Ok((r.status, ReadBody::Json(r.body)));
+    }
+    let mut types = r
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    let (_, value) = types.next().ok_or(CoreError::Malformed)?;
+    if types.next().is_some() {
+        return Err(CoreError::Malformed);
+    }
+    let mime = value.split(';').next().unwrap_or_default().trim();
+    let binary = mime.eq_ignore_ascii_case(read.mime());
+    if (!binary && !mime.eq_ignore_ascii_case("application/json"))
+        || r.body.len() > read.limit(binary)
+    {
+        return Err(CoreError::Malformed);
+    }
+    Ok((
+        r.status,
+        if binary {
+            ReadBody::Binary(r.body)
+        } else {
+            ReadBody::Json(r.body)
+        },
+    ))
+}
+
 impl Net for CoreNet {
     fn delay_transcripts(&self) -> bool {
         self.transcripts.is_some()
@@ -362,6 +408,27 @@ impl Net for CoreNet {
         if let Some(tx) = &self.proofs {
             let _ = tx.try_send(());
         }
+    }
+
+    async fn compact_read(&self, read: Read, body: Vec<u8>) -> CoreResult<(u16, ReadBody)> {
+        let (method, path) = read.route();
+        let reply = match read {
+            Read::Devices => {
+                if !body.is_empty() {
+                    return Err(CoreError::Malformed);
+                }
+                self.signed_with_format(method, path, None, Some(read))
+                    .await
+            }
+            Read::Lookup | Read::Audit | Read::Roots => {
+                let deadline = api_deadline(body.len());
+                let req = proof_request(method, path, self.api.url(path), body)
+                    .ok_or(CoreError::Malformed)?;
+                self.api.send(prefer(req, read), deadline).await
+            }
+        }
+        .map_err(|e| network(method, path, &e))?;
+        read_body(read, reply)
     }
 
     async fn api(&self, method: &str, path: &str, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
@@ -605,6 +672,53 @@ fn sealed_answer(r: &Response) -> CoreResult<Sealed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negotiated_proofs_keep_isolation_and_old_server_support() {
+        for read in [Read::Audit, Read::Lookup, Read::Roots] {
+            let (method, path) = read.route();
+            let req = prefer(
+                proof_request(method, path, path.into(), vec![1]).unwrap(),
+                read,
+            );
+            assert!(req.unlinked && !req.burst);
+            assert!(
+                req.headers.iter().all(|(k, _)| matches!(
+                    k.as_str(),
+                    "content-type" | "content-length" | "accept"
+                ))
+            );
+            assert_eq!(req.response_limit, Some(read.limit(false)));
+            let response = |mime: &str| Response {
+                status: 200,
+                body: vec![1],
+                headers: vec![("content-type".into(), mime.into())],
+            };
+            assert!(matches!(
+                read_body(read, response("application/json; charset=utf-8")),
+                Ok((200, ReadBody::Json(_)))
+            ));
+            assert!(matches!(
+                read_body(read, response(read.mime())),
+                Ok((200, ReadBody::Binary(_)))
+            ));
+            assert!(read_body(read, response("text/plain")).is_err());
+            let mut r = response(read.mime());
+            r.headers
+                .push(("content-type".into(), "application/json".into()));
+            assert!(read_body(read, r).is_err());
+            assert!(matches!(
+                read_body(
+                    read,
+                    Response {
+                        status: 404,
+                        ..Response::default()
+                    }
+                ),
+                Ok((404, _))
+            ));
+        }
+    }
 
     #[test]
     fn public_proofs_never_share_credentials_or_connections() {

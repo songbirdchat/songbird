@@ -20,8 +20,10 @@
 use akd::proto::specs::types as pb;
 use protobuf::Message as _;
 
+use crate::compact::ReadBody;
 use crate::messenger::{Messenger, Net, hex, json, unhex};
 use crate::{Error, Result};
+use songbird_proto::compact::{Lookup, MAX_AUDIT, MAX_LOOKUP, Read};
 
 struct Keys {
     log: [u8; 32],
@@ -93,6 +95,67 @@ fn decode_proof(s: &str, max_bytes: usize) -> Result<Vec<u8>> {
         return Err(Error::Malformed);
     }
     crate::messenger::unhex_bounded(s, max_bytes)
+}
+
+fn lookup_body(body: ReadBody) -> Result<Lookup> {
+    match body {
+        ReadBody::Binary(b) => Lookup::parse(b.into()).ok_or(Error::Malformed),
+        ReadBody::Json(b) => {
+            let v = json(&b)?;
+            let s = |k: &str| {
+                v.get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or(Error::Malformed)
+            };
+            Ok(Lookup {
+                salt: unhex::<32>(s("salt")?)?.to_vec().into(),
+                head: unhex::<113>(s("head")?)?.to_vec().into(),
+                proof: decode_proof(s("proof")?, MAX_LOOKUP)?.into(),
+            })
+        }
+    }
+}
+
+fn roots_body(body: ReadBody, count: u64) -> Result<Vec<[u8; 32]>> {
+    let n = usize::try_from(count).map_err(|_| Error::Malformed)?;
+    if !(2..=1001).contains(&n) {
+        return Err(Error::Malformed);
+    }
+    match body {
+        ReadBody::Binary(b) => {
+            if b.len() != n * 32 {
+                return Err(Error::Verify);
+            }
+            Ok(b.as_chunks::<32>().0.to_vec())
+        }
+        ReadBody::Json(b) => {
+            let v = json(&b)?;
+            let list = v
+                .get("roots")
+                .and_then(serde_json::Value::as_array)
+                .ok_or(Error::Malformed)?;
+            if list.len() != n {
+                return Err(Error::Verify);
+            }
+            list.iter()
+                .map(|r| unhex::<32>(r.as_str().unwrap_or_default()))
+                .collect()
+        }
+    }
+}
+
+fn audit_body(body: ReadBody) -> Result<Vec<u8>> {
+    match body {
+        ReadBody::Binary(b) if (1..=MAX_AUDIT).contains(&b.len()) => Ok(b),
+        ReadBody::Binary(_) => Err(Error::Malformed),
+        ReadBody::Json(b) => decode_proof(
+            json(&b)?
+                .get("proof")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(Error::Malformed)?,
+            MAX_AUDIT,
+        ),
+    }
 }
 
 /// The most epochs one audit request spans (the server's limit).
@@ -312,36 +375,22 @@ impl<N: Net> Messenger<N> {
             let body = serde_json::json!({ "from": start, "to": end })
                 .to_string()
                 .into_bytes();
-            let (status, b) = self.net.api("POST", "/v1/kt/roots", body.clone()).await?;
+            let (status, b) = self.net.compact_read(Read::Roots, body.clone()).await?;
             if status != 200 {
                 return Err(Error::Server(status));
             }
-            let v = json(&b)?;
-            let roots: Vec<[u8; 32]> = v
-                .get("roots")
-                .and_then(serde_json::Value::as_array)
-                .ok_or(Error::Malformed)?
-                .iter()
-                .map(|r| unhex::<32>(r.as_str().unwrap_or_default()))
-                .collect::<Result<_>>()?;
+            let roots = roots_body(b, end - start + 1)?;
             let want_end = if end == to { Some(to_root) } else { None };
             if roots.first() != Some(&start_root)
                 || want_end.is_some_and(|r| roots.last() != Some(&r))
-                || u64::try_from(roots.len()).ok() != Some(end - start + 1)
             {
                 return Err(Error::Verify);
             }
-            let (status, b) = self.net.api("POST", "/v1/kt/audit", body).await?;
+            let (status, b) = self.net.compact_read(Read::Audit, body).await?;
             if status != 200 {
                 return Err(Error::Server(status));
             }
-            let v = json(&b)?;
-            let proof = decode_proof(
-                v.get("proof")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default(),
-                64 << 20,
-            )?;
+            let proof = audit_body(b)?;
             let proof =
                 pb::AppendOnlyProof::parse_from_bytes(&proof).map_err(|_| Error::Malformed)?;
             let proof = akd::AppendOnlyProof::try_from(&proof).map_err(|_| Error::Malformed)?;
@@ -386,23 +435,16 @@ impl<N: Net> Messenger<N> {
         let body = serde_json::json!({ "account": hex(account), "kind": "device_list" })
             .to_string()
             .into_bytes();
-        let (status, b) = self.net.api("POST", "/v1/kt/lookup", body).await?;
+        let (status, b) = self.net.compact_read(Read::Lookup, body).await?;
         if status == 404 {
             return Ok(Check::Pending);
         }
         if status != 200 {
             return Err(Error::Server(status));
         }
-        let v = json(&b)?;
-        let s = |k: &str| {
-            v.get(k)
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-        };
-        let salt: [u8; 32] = unhex(s("salt"))?;
-        let head = crate::messenger::unhex_vec(s("head"))?;
+        let Lookup { salt, head, proof } = lookup_body(b)?;
+        let salt: [u8; 32] = salt.as_ref().try_into().map_err(|_| Error::Malformed)?;
         let (epoch, root) = open_head(&head, &log)?;
-        let proof = decode_proof(s("proof"), 4 << 20)?;
         // A signed fork is evidence even if the accompanying lookup proof is invalid.
         self.accept_head(epoch, root).await?;
         let proof = pb::LookupProof::parse_from_bytes(&proof).map_err(|_| Error::Malformed)?;
@@ -441,6 +483,29 @@ impl<N: Net> Messenger<N> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
     use super::*;
+
+    #[test]
+    fn legacy_and_compact_proof_fields_agree() {
+        let v = serde_json::json!({"salt":"01".repeat(32),"head":"02".repeat(113),"proof":"03".repeat(1024)});
+        let expected = lookup_body(ReadBody::Json(v.to_string().into_bytes())).unwrap();
+        assert_eq!(
+            lookup_body(ReadBody::Binary(expected.encode_body().to_vec())).unwrap(),
+            expected
+        );
+        assert!(lookup_body(ReadBody::Binary(v.to_string().into_bytes())).is_err());
+        assert_eq!(
+            audit_body(ReadBody::Binary(vec![1, 255])).unwrap(),
+            vec![1, 255]
+        );
+        assert!(audit_body(ReadBody::Binary(vec![])).is_err());
+        let roots = vec![[1u8; 32], [2; 32]];
+        assert_eq!(
+            roots_body(ReadBody::Binary(roots.concat()), 2).unwrap(),
+            roots
+        );
+        assert!(roots_body(ReadBody::Binary(vec![0; 63]), 2).is_err());
+        assert!(roots_body(ReadBody::Binary(vec![0; 96]), 2).is_err());
+    }
 
     #[test]
     fn transparency_proofs_have_their_own_decode_limits() {

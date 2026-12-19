@@ -255,25 +255,31 @@ struct Listed {
 }
 
 async fn listed(net: &crate::net::CoreNet) -> Result<Vec<Listed>, CoreError> {
-    let v = answers::json(net, "GET", "/v1/devices", None).await?;
-    let hexed = |x: &Value| x.as_str().and_then(wire::unhex);
-    Ok(v.get("devices")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|d| {
-                    Some(Listed {
-                        device: hexed(&d["device"])?.try_into().ok()?,
-                        auth_key: hexed(&d["auth_key"])?.try_into().ok()?,
-                        identity_key: hexed(&d["identity_key"])?.try_into().ok()?,
-                        primary: d.get("primary").and_then(Value::as_bool).unwrap_or(false),
-                        pending: d.get("pending").and_then(Value::as_bool).unwrap_or(false),
-                        confirm: hexed(&d["confirm"]).and_then(|c| c.try_into().ok()),
-                    })
-                })
-                .collect()
+    use songbird_app_core::messenger::Net as _;
+    let (status, body) = net
+        .compact_read(songbird_proto::compact::Read::Devices, Vec::new())
+        .await?;
+    if status != 200 {
+        let songbird_app_core::compact::ReadBody::Json(b) = body else {
+            return Err(incomplete());
+        };
+        return Err(explain(status, &b));
+    }
+    Ok(body
+        .devices()?
+        .devices
+        .into_iter()
+        .filter_map(|d| {
+            Some(Listed {
+                device: d.device.try_into().ok()?,
+                auth_key: d.auth_key.try_into().ok()?,
+                identity_key: d.identity_key?.try_into().ok()?,
+                primary: d.primary,
+                pending: d.pending,
+                confirm: d.confirm.and_then(|v| v.try_into().ok()),
+            })
         })
-        .unwrap_or_default())
+        .collect())
 }
 
 /// One of the account's devices, as the Linked devices screen shows it.

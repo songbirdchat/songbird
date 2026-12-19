@@ -212,6 +212,45 @@ newest first. Performance decisions cite the benchmark run (hardware, kernel, co
 
 ## Decisions
 
+## D-0366 — Negotiate compact responses for device and transparency reads
+
+- Date: 2026-12-19
+- Status: implemented for review
+- Decided by: agent following the owner's request to choose per scenario
+- [D-0365 measurements](reports/http-codecs.md) on M5 Pro, Darwin 27.2.0,
+  single-flight loopback HTTP. Protobuf reduced the four-device fixture from
+  1,050 to 360 bytes and a 16 KiB lookup from 33,090 to 16,537 bytes. Postcard
+  saved another five and three bytes respectively. Positional MessagePack
+  and Postcard require field order management across app versions.
+- Use existing prost field tags for the owner registry and lookup. Send
+  existing audit proof bytes and consecutive fixed-width roots directly.
+  Keep JSON for small settings, key discovery, GIF results and history.
+  GIF URLs dominate the response and history has no current native reader.
+- [Protocol §4.9](PROTOCOL.md) specifies explicit negotiation, bounds and
+  legacy behavior. Both formats feed the same verification logic. No new
+  runtime dependencies, authentication changes or WebSocket changes.
+  Measure real mobile traffic before extending this to more endpoints.
+
+## D-0365 — Compare HTTP response encodings
+
+- Date: 2026-12-19
+- Status: proposed experiment, no production format change
+- Decided by: agent following the owner's request to benchmark the HTTP APIs
+- Compare typed JSON with hex and Base64, named and positional MessagePack,
+  Protobuf and Postcard on seven response fixtures. Isolate the experiment in
+  `bench/http-codecs`. Use rmp-serde and serde_bytes for MessagePack with
+  native binary fields, prost and postcard for the other binary formats,
+  serde_json, hex and base64 for text controls, and Criterion for codec
+  timing. Reuse Hyper, Tokio, mimalloc and the D-0033 allocation counter.
+- [Measurements](reports/http-codecs.md) on M5 Pro, Darwin 27.2.0. A lookup
+  with a synthetic 16 KiB proof occupied 33,090 bytes with JSON/hex and
+  16,537 with both positional MessagePack and Protobuf. Loopback p99 was
+  239.3, 63.6 and 70.3 µs respectively. Individual binary results overlapped.
+  The three formats handled the same single-flight request workload.
+- Recommendation: prioritize opaque binary proof responses. Evaluate an
+  opt-in Protobuf response for structured lookups, retaining JSON for existing
+  clients. Measure real endpoint traffic before committing to a migration.
+
 ## D-0358 — Android 13 minimum for the native app
 
 - Date: 2026-12-18
