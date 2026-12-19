@@ -39,6 +39,7 @@ pub mod auth;
 pub mod calls;
 pub mod client;
 pub mod communities;
+mod compact;
 pub mod config;
 pub mod devices;
 pub mod gifs;
@@ -1083,10 +1084,18 @@ impl App {
     /// Signed directory reads and the limited unsigned M2 subset. A supplied
     /// signature always takes the signed path, even if it is invalid.
     async fn kt(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+        use songbird_proto::compact::Read;
+
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let t = self.kt.as_ref().ok_or_else(unavailable)?;
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
+        let compact = match path.as_str() {
+            "/v1/kt/lookup" => compact::wants(req.headers(), Read::Lookup),
+            "/v1/kt/roots" => compact::wants(req.headers(), Read::Roots),
+            "/v1/kt/audit" => compact::wants(req.headers(), Read::Audit),
+            _ => false,
+        };
         let out = if req.headers().contains_key("authorization") {
             let (device, body) = self.authenticate_json(req).await?;
             let account = self
@@ -1136,6 +1145,9 @@ impl App {
             }
         };
         Ok(match out {
+            kt::Outcome::Lookup(v) => compact::lookup(v, compact),
+            kt::Outcome::Roots(v) => compact::roots(v, compact),
+            kt::Outcome::Audit(v) => compact::audit(v, compact),
             kt::Outcome::Json(v) => json(StatusCode::OK, &v),
             kt::Outcome::Blob(b) => profile_outcome(profiles::Outcome::Blob(b)),
             kt::Outcome::Malformed(w) => profile_outcome(profiles::Outcome::Malformed(w)),
@@ -1601,9 +1613,14 @@ impl App {
                 .await
             }
             (&Method::GET, "/v1/devices", None) => {
+                let compact = compact::wants(req.headers(), songbird_proto::compact::Read::Devices);
                 let (device, _) = self.authenticate_json(req).await?;
                 let account = account_of(device).await?;
-                d.list_own(&self.registry, &account).await
+                let v = d
+                    .list_own(&self.registry, &account)
+                    .await
+                    .ok_or_else(unavailable)?;
+                return Ok(compact::devices(v, compact));
             }
             (&Method::PUT, "/v1/devices/list", None) => {
                 let (device, body) = self

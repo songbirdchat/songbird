@@ -1,0 +1,28 @@
+[package]
+name = "songbird-bench-http-codecs"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Compare candidates without introducing a codec into the service dependency graph.
+[workspace]
+
+[dependencies]
+base64 = "=0.22.1"
+bytes = "=1.12.1"
+criterion = { version = "=0.8.2", default-features = false }
+hex = "=0.4.3"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.12.0", features = ["client", "server", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+mimalloc = { version = "=0.1.52", default-features = false }
+postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
+prost = "=0.14.5"
+rmp-serde = "=1.3.1"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_bytes = "=0.11.19"
+serde_json = "=1.0.157"
+tokio = { version = "=1.54.1", features = ["rt", "net", "time"] }
+
+[dev-dependencies]
+songbird-alloc-count = { path = "../../crates/alloc-count" }

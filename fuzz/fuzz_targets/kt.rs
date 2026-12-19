@@ -6,6 +6,9 @@ use libfuzzer_sys::fuzz_target;
 use songbird_akd::{Config, SignedHead, proofs};
 
 fuzz_target!(|data: &[u8]| {
+    if data.len() <= songbird_proto::compact::Read::Lookup.limit(true) {
+        let _ = songbird_proto::compact::Lookup::parse(data.to_vec().into());
+    }
     if let Ok(h) = SignedHead::decode(data) {
         assert_eq!(h.encode(), data);
     }

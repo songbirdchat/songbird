@@ -17,13 +17,14 @@ use std::time::Duration;
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use songbird_accounts::{Db, KeysUpdate, NewAccount, Registry};
-use songbird_api::client::{ApiClient, unsigned};
+use songbird_api::client::{ApiClient, unsigned, unsigned_body, unsigned_full};
 use songbird_api::config::{DeviceSettings, KeyThrottle};
 use songbird_api::devices::{DeviceMetrics, Devices};
 use songbird_api::{ApiMetrics, App};
 use songbird_jobs::{Queue, QueueConfig};
 use songbird_keys::provisioning::{self, ProvisioningKey};
 use songbird_keys::xeddsa::Signer;
+use songbird_proto::compact::{Devices as CompactDevices, Lookup, Read};
 use songbird_proto::devices::{
     self as wire, DeviceList, Factor, IDENTITY_LEN, LINK_AUTH_CONTEXT, LINK_IDENTITY_CONTEXT,
     LinkRequest, ListedDevice, Provision,
@@ -1220,6 +1221,65 @@ async fn clients_verify_the_transparency_log() {
             p.account.to_hex_unredacted()
         )
     };
+    let (auth, _) = p.client.sign("GET", "/v1/devices", None);
+    let (st, headers, registry) = unsigned_full(
+        s.addr,
+        SERVER,
+        "GET",
+        "/v1/devices",
+        &[
+            ("authorization", auth),
+            ("accept", Read::Devices.accept().into()),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(headers["content-type"], Read::Devices.mime());
+    assert_eq!(headers["vary"], "Accept");
+    let devices = CompactDevices::parse(registry).unwrap();
+    assert_eq!(devices.list_version, Some(1));
+    assert_eq!(devices.devices.len(), 2);
+    assert_eq!(devices.devices.iter().filter(|d| d.primary).count(), 1);
+    assert_eq!(
+        unsigned_full(
+            s.addr,
+            SERVER,
+            "GET",
+            "/v1/devices",
+            &[("accept", Read::Devices.accept().into())]
+        )
+        .await
+        .unwrap()
+        .0,
+        401
+    );
+    let binary_read = |read: Read, b: String| async move {
+        unsigned_body(
+            s.addr,
+            SERVER,
+            "POST",
+            read.route().1,
+            &[
+                ("accept", read.accept().into()),
+                ("content-type", "application/json".into()),
+            ],
+            b.into(),
+        )
+        .await
+        .unwrap()
+    };
+    let (st, wire) = binary_read(Read::Lookup, lookup("device_list")).await;
+    assert_eq!(st, 200);
+    let compact_len = wire.len();
+    let result = Lookup::parse(wire).unwrap();
+    assert_eq!(head(&result.head).root, h2.root);
+    assert_eq!(result.salt.as_ref(), salt);
+    assert_eq!(
+        result.proof.as_ref(),
+        hex::decode(v.as_ref().unwrap()["proof"].as_str().unwrap()).unwrap()
+    );
+    assert_eq!(binary_read(Read::Lookup, lookup("identity")).await.0, 401);
     let (st, proof_bytes) = unsigned(
         s.addr,
         SERVER,
@@ -1230,6 +1290,7 @@ async fn clients_verify_the_transparency_log() {
     .await
     .unwrap();
     assert_eq!(st, 200);
+    assert!(compact_len < proof_bytes.len());
     assert_eq!(
         verify(&json(&proof_bytes), p.account, Kind::DeviceList).2,
         value
@@ -1314,6 +1375,18 @@ async fn clients_verify_the_transparency_log() {
     let audit = || {
         proofs::decode_audit(&hex::decode(json(&b)["proof"].as_str().unwrap()).unwrap()).unwrap()
     };
+    let (st, roots) = binary_read(Read::Roots, body.clone()).await;
+    assert_eq!(st, 200);
+    assert_eq!(roots.as_ref(), [h1.root, h2.root].concat());
+    let (st, raw) = binary_read(Read::Audit, body.clone()).await;
+    assert_eq!(st, 200);
+    assert!(raw.len() < b.len());
+    akd::auditor::audit_verify::<Config>(
+        vec![h1.root, h2.root],
+        proofs::decode_audit(&raw).unwrap(),
+    )
+    .await
+    .unwrap();
     akd::auditor::audit_verify::<Config>(vec![h1.root, h2.root], audit())
         .await
         .unwrap();

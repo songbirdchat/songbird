@@ -903,30 +903,29 @@ impl Devices {
     // ----- the list -----
 
     /// `GET /v1/devices`: the requester's account's enabled devices and the stored list version.
-    pub async fn list_own(&self, registry: &Registry, account: &AccountId) -> Outcome {
-        let (Ok(devs), Ok(list)) = (
-            registry.devices_of(account).await,
-            registry.device_list(account).await,
-        ) else {
-            return Outcome::Unavailable;
-        };
-        let devices: Vec<serde_json::Value> = devs
-            .iter()
-            .map(|d| {
-                serde_json::json!({
-                    "device": d.device.to_hex_unredacted(),
-                    "auth_key": hex::encode(d.auth_key),
-                    "identity_key": d.identity.map(hex::encode),
-                    "primary": d.primary,
-                    "pending": d.pending,
-                    "confirm": d.confirm.map(hex::encode),
-                })
+    pub(crate) async fn list_own(
+        &self,
+        registry: &Registry,
+        account: &AccountId,
+    ) -> Option<songbird_proto::compact::Devices> {
+        use songbird_proto::compact::{Device, Devices};
+        let devs = registry.devices_of(account).await.ok()?;
+        let list = registry.device_list(account).await.ok()?;
+        let devices = devs
+            .into_iter()
+            .map(|d| Device {
+                device: d.device.as_bytes().to_vec(),
+                auth_key: d.auth_key.to_vec(),
+                identity_key: d.identity.map(|v| v.to_vec()),
+                primary: d.primary,
+                pending: d.pending,
+                confirm: d.confirm.map(|v| v.to_vec()),
             })
             .collect();
-        Outcome::Json(serde_json::json!({
-            "devices": devices,
-            "list_version": list.map(|(_, v)| v),
-        }))
+        Some(Devices {
+            devices,
+            list_version: list.map(|(_, v)| v),
+        })
     }
 
     /// `PUT /v1/devices/list`.
