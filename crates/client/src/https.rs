@@ -97,6 +97,23 @@ impl Tunnel {
         body: Vec<u8>,
         follow: bool,
     ) -> Result<Reply, ProxyHttpError> {
+        self.request_bounded(method, url, headers, body, follow, MAX_BODY)
+            .await
+    }
+
+    /// Like [`Self::request`] with a smaller bound on every response, including redirects.
+    ///
+    /// # Errors
+    /// Returns [`ProxyHttpError`] on transport failure or a response over the limit.
+    pub async fn request_bounded(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Vec<u8>,
+        follow: bool,
+        limit: usize,
+    ) -> Result<Reply, ProxyHttpError> {
         let mut url = url.to_owned();
         for _ in 0..=MAX_REDIRECTS {
             let (status, location, reply) = tokio::time::timeout(
@@ -108,6 +125,7 @@ impl Tunnel {
                     &url,
                     headers,
                     body.clone(),
+                    limit.min(MAX_BODY),
                 ),
             )
             .await
@@ -134,6 +152,7 @@ async fn once(
     url: &str,
     headers: &[(String, String)],
     body: Vec<u8>,
+    limit: usize,
 ) -> Result<(u16, Option<String>, Reply), ProxyHttpError> {
     let (host, authority, path) = split(url)?;
     let tcp = TcpStream::connect(&proxy.addr)
@@ -185,7 +204,7 @@ async fn once(
         .iter()
         .find(|(k, _)| k == "location")
         .map(|(_, v)| v.clone());
-    let body = Limited::new(res.into_body(), MAX_BODY)
+    let body = Limited::new(res.into_body(), limit)
         .collect()
         .await
         .map_err(|e| {

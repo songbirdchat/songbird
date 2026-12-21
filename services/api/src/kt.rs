@@ -29,8 +29,14 @@ pub const HISTORY: usize = 64;
 pub const MAX_AUDIT_SPAN: u64 = 1_000;
 
 /// What a transparency endpoint answers.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Outcome {
+    /// A signed head, its salt and an AKD lookup proof.
+    Lookup(songbird_proto::compact::Lookup),
+    /// The inclusive range of roots for an audit.
+    Roots(Vec<[u8; 32]>),
+    /// An encoded AKD audit proof.
+    Audit(Vec<u8>),
     /// 200 with JSON.
     Json(serde_json::Value),
     /// 200 with bytes.
@@ -43,6 +49,13 @@ pub enum Outcome {
     Throttled(u64),
     /// 503.
     Unavailable,
+}
+
+impl std::fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransparencyOutcome")
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -248,11 +261,11 @@ impl Transparency {
         };
         match r.lookup(l).await {
             Ok((proof, h)) => match proofs::encode_lookup(&proof) {
-                Ok(p) => Outcome::Json(serde_json::json!({
-                    "salt": hex::encode(salt),
-                    "head": hex::encode(self.sign(&h).encode()),
-                    "proof": hex::encode(p),
-                })),
+                Ok(p) => Outcome::Lookup(songbird_proto::compact::Lookup {
+                    salt: salt.to_vec().into(),
+                    head: self.sign(&h).encode().into(),
+                    proof: p.into(),
+                }),
                 Err(_) => Outcome::Unavailable,
             },
             // Never published under this label.
@@ -314,9 +327,7 @@ impl Transparency {
             return Outcome::Malformed("epochs");
         }
         match self.store.roots(b.from, b.to).await {
-            Ok(Some(r)) => Outcome::Json(serde_json::json!({
-                "roots": r.iter().map(hex::encode).collect::<Vec<_>>(),
-            })),
+            Ok(Some(r)) => Outcome::Roots(r),
             Ok(None) => Outcome::NotFound,
             Err(_) => Outcome::Unavailable,
         }
@@ -347,7 +358,7 @@ impl Transparency {
         }
         match r.audit(b.from, b.to).await {
             Ok(p) => match proofs::encode_audit(&p) {
-                Ok(bytes) => Outcome::Json(serde_json::json!({ "proof": hex::encode(bytes) })),
+                Ok(bytes) => Outcome::Audit(bytes),
                 Err(_) => Outcome::Unavailable,
             },
             Err(_) => Outcome::Unavailable,

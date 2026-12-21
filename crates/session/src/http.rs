@@ -1,9 +1,6 @@
-//! The core's one HTTP client: hyper over rustls on
-//! aws-lc-rs, for all of the app's API traffic.
+//! Shared HTTP transport using hyper and rustls.
 //!
-//! - **One code path** on every platform: the NSH app used `NSURLSession` on Apple and its own
-//! stack elsewhere. Nothing can reach a system HTTP cache, because there is none (had
-//!   to turn Apple's `URLCache` off by hand).
+//! - **Cache isolation**. API requests bypass the system HTTP cache on every platform.
 //! - **TLS** is rustls with aws-lc-rs and Mozilla's roots (`songbird_client::web_tls`), never
 //!   OpenSSL. Plain HTTP goes only to this machine (development).
 //! - **Connections are kept** for reuse, a few per origin, for [`IDLE`]. A request that never
@@ -94,6 +91,8 @@ const SMALL_REQUEST: usize = 64 * 1024;
 /// One request.
 #[derive(Clone, Default)]
 pub struct Request {
+    /// Optional response limit for small API reads, including legacy JSON.
+    pub(crate) response_limit: Option<usize>,
     /// `GET`, `POST`, `PUT`, `DELETE`, …
     pub method: String,
     /// The absolute URL.
@@ -182,8 +181,8 @@ impl Request {
         (key.len() == 32 && keys.next().is_none()).then(|| digest(&SHA256, key.as_bytes()))
     }
 
-    /// [`Self::unlinked`], but on the burst connection when one is open and young enough
-    ///: sealed message sends, which come in bursts while someone chats. Nothing else
+    /// [`Self::unlinked`], but on the burst connection when one is open and young enough:
+    /// sealed message sends, which come in bursts while someone chats. Nothing else
     /// uses that connection, and through a proxy each request still gets its own.
     #[must_use]
     pub fn burst(mut self) -> Self {
@@ -568,7 +567,14 @@ impl Inner {
             };
             let len = u64::try_from(req.body.len()).unwrap_or(u64::MAX);
             let r = tunnel
-                .request(&req.method, &req.url, &req.headers, req.body, false)
+                .request_bounded(
+                    &req.method,
+                    &req.url,
+                    &req.headers,
+                    req.body,
+                    false,
+                    req.response_limit.unwrap_or(MAX_BODY),
+                )
                 .await
                 .map_err(HttpError::Proxy)?;
             if let Some(p) = &req.progress {
@@ -803,7 +809,9 @@ impl Inner {
             .iter()
             .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
             .collect();
-        let body = read_body(res.into_body()).await.map_err(Exchange::Failed)?;
+        let body = read_body(res.into_body(), req.response_limit.unwrap_or(MAX_BODY))
+            .await
+            .map_err(Exchange::Failed)?;
         match after {
             After::Close => {}
             After::Keep => self.keep(origin, sender),
@@ -818,8 +826,8 @@ impl Inner {
 }
 
 /// Reads a whole answer body, up to [`MAX_BODY`], failing when no byte comes for [`STALL`].
-async fn read_body(body: hyper::body::Incoming) -> Result<Vec<u8>, HttpError> {
-    let mut body = Limited::new(body, MAX_BODY);
+async fn read_body(body: hyper::body::Incoming, limit: usize) -> Result<Vec<u8>, HttpError> {
+    let mut body = Limited::new(body, limit.min(MAX_BODY));
     let mut out = Vec::new();
     loop {
         let frame = tokio::time::timeout(STALL, body.frame())
@@ -1008,6 +1016,27 @@ mod tests {
         ));
         assert_eq!(r.err(), Some(HttpError::Timeout));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn response_limits_are_specific_to_the_request() {
+        let rt = rt();
+        let (addr, _) = rt.block_on(echo(None, Duration::ZERO));
+        let http = Http::new(rt.handle().clone(), web(), None);
+        let request = || Request::new("POST", format!("http://{addr}/read")).body(vec![7; 128]);
+        let timeout = Duration::from_secs(5);
+        let mut capped = request();
+        capped.response_limit = Some(64);
+        assert_eq!(
+            rt.block_on(http.send(capped, timeout)).err(),
+            Some(HttpError::TooLarge)
+        );
+        assert!(
+            rt.block_on(http.send(request(), timeout))
+                .unwrap()
+                .body
+                .ends_with(&[7; 128])
+        );
     }
 
     #[test]

@@ -92,6 +92,16 @@ pub trait Net {
 
     /// An API request. Native clients isolate public directory proofs from signed reads.
     async fn api(&self, method: &str, path: &str, body: Vec<u8>) -> Result<(u16, Vec<u8>)>;
+    /// Opt in to a bounded binary read. Existing hosts keep their JSON transport.
+    async fn compact_read(
+        &self,
+        read: songbird_proto::compact::Read,
+        body: Vec<u8>,
+    ) -> Result<(u16, crate::compact::ReadBody)> {
+        let (method, path) = read.route();
+        let (status, bytes) = self.api(method, path, body).await?;
+        Ok((status, crate::compact::ReadBody::Json(bytes)))
+    }
     /// A signed `api` request whose body is not covered by the signature (attachment uploads:
     /// the client's own ciphertext, held only to its length, PROTOCOL §7.2).
     async fn upload(&self, method: &str, path: &str, body: Vec<u8>) -> Result<(u16, Vec<u8>)>;
@@ -930,43 +940,33 @@ impl<N: Net> Messenger<N> {
         account_key: &Ed25519KeyPair,
         confirm_ok: impl Fn(&[u8; 16], &str) -> bool,
     ) -> Result<()> {
-        let (status, body) = self.net.api("GET", "/v1/devices", Vec::new()).await?;
+        let (status, body) = self
+            .net
+            .compact_read(songbird_proto::compact::Read::Devices, Vec::new())
+            .await?;
         if status != 200 {
             return Err(Error::Server(status));
         }
-        let v = json(&body)?;
-        let version = v
-            .get("list_version")
-            .and_then(serde_json::Value::as_u64)
+        let current = body.devices()?;
+        let version = current
+            .list_version
             .unwrap_or(0)
-            + 1;
+            .checked_add(1)
+            .ok_or(Error::Malformed)?;
         let mut devices = Vec::new();
-        for d in v
-            .get("devices")
-            .and_then(serde_json::Value::as_array)
-            .ok_or(Error::Malformed)?
-        {
-            let s = |k: &str| {
-                d.get(k)
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-            };
-            let id: [u8; 16] = unhex(s("device"))?;
-            let primary = d
-                .get("primary")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            if !primary && !confirm_ok(&id, s("confirm")) {
+        for d in current.devices {
+            let id: [u8; 16] = d.device.try_into().map_err(|_| Error::Malformed)?;
+            if !d.primary && !confirm_ok(&id, &d.confirm.as_deref().map(hex).unwrap_or_default()) {
                 continue;
             }
-            let Ok(ik) = unhex::<33>(s("identity_key")) else {
+            let Some(ik) = d.identity_key else {
                 continue;
             };
             devices.push((
                 id,
-                unhex(s("auth_key"))?,
+                d.auth_key.try_into().map_err(|_| Error::Malformed)?,
                 crate::crypto::parse_x25519(&ik)?,
-                primary,
+                d.primary,
             ));
         }
         let list = DeviceList { version, devices };

@@ -29,6 +29,7 @@
 pub mod auth;
 pub mod call_link;
 pub mod close;
+pub mod compact;
 pub mod control;
 pub mod devices;
 pub mod envelope;

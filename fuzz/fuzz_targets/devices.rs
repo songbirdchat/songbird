@@ -7,6 +7,9 @@ use libfuzzer_sys::fuzz_target;
 use songbird_proto::devices::{DeviceList, LinkRequest, Provision};
 
 fuzz_target!(|data: &[u8]| {
+    if data.len() <= songbird_proto::compact::Read::Devices.limit(true) {
+        let _ = songbird_proto::compact::Devices::parse(data.to_vec().into());
+    }
     if let Ok(l) = DeviceList::decode(data) {
         assert_eq!(l.encode(), data);
         assert_eq!(l.devices.iter().filter(|d| d.primary).count(), 1);
@@ -37,5 +40,7 @@ fuzz_target!(|data: &[u8]| {
     let (a, b) = data.split_at(data.len() / 2);
     let _ = songbird_keys::webauthn::check_registration(a, b, &[0; 32], &rp);
     let key = songbird_keys::webauthn::CredentialKey::Ed25519([0x5a; 32]);
-    assert!(songbird_keys::webauthn::check_assertion(&key, 0, a, b, &[0; 64], &[0; 32], &rp).is_err());
+    assert!(
+        songbird_keys::webauthn::check_assertion(&key, 0, a, b, &[0; 64], &[0; 32], &rp).is_err()
+    );
 });
