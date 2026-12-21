@@ -91,6 +91,11 @@ fn kind(s: &str) -> Option<Kind> {
     }
 }
 
+/// Parse with the same strict schema used to select the actual directory label.
+pub(crate) fn device_list_only(body: &[u8]) -> bool {
+    serde_json::from_slice::<LabelBody>(body).is_ok_and(|b| b.kind == "device_list")
+}
+
 impl Transparency {
     /// Loads the log and VRF keys; derives the throttle key.
     ///
@@ -135,11 +140,24 @@ impl Transparency {
     }
 
     async fn throttle(&self, hot: &ValkeyConn, requester: &AccountId) -> Result<(), Outcome> {
+        self.budget(hot, "f", requester.as_bytes()).await
+    }
+
+    pub(crate) async fn range_budget(
+        &self,
+        hot: &ValkeyConn,
+        range: &[u8; 17],
+    ) -> Result<(), Outcome> {
+        self.budget(hot, "r", range).await
+    }
+
+    async fn budget(&self, hot: &ValkeyConn, domain: &str, subject: &[u8]) -> Result<(), Outcome> {
         let mut ctx = hmac::Context::with_key(&self.record_key);
-        ctx.update(b"f\0");
-        ctx.update(requester.as_bytes());
+        ctx.update(domain.as_bytes());
+        ctx.update(b"\0");
+        ctx.update(subject);
         let record = format!(
-            "kt:f:{}",
+            "kt:{domain}:{}",
             hex::encode(ctx.sign().as_ref().get(..16).unwrap_or_default())
         );
         match Registration::gcra(
@@ -216,6 +234,10 @@ impl Transparency {
         if let Err(o) = self.throttle(hot, requester).await {
             return o;
         }
+        self.lookup_after_budget(registry, body).await
+    }
+
+    pub(crate) async fn lookup_after_budget(&self, registry: &Registry, body: &[u8]) -> Outcome {
         let (salt, l) = match self.subject_label(registry, body).await {
             Ok(x) => x,
             Err(o) => return o,
@@ -281,6 +303,10 @@ impl Transparency {
         if let Err(o) = self.throttle(hot, requester).await {
             return o;
         }
+        self.roots_after_budget(body).await
+    }
+
+    pub(crate) async fn roots_after_budget(&self, body: &[u8]) -> Outcome {
         let Ok(b) = serde_json::from_slice::<AuditBody>(body) else {
             return Outcome::Malformed("request");
         };
@@ -301,6 +327,10 @@ impl Transparency {
         if let Err(o) = self.throttle(hot, requester).await {
             return o;
         }
+        self.audit_after_budget(body).await
+    }
+
+    pub(crate) async fn audit_after_budget(&self, body: &[u8]) -> Outcome {
         let Ok(b) = serde_json::from_slice::<AuditBody>(body) else {
             return Outcome::Malformed("request");
         };

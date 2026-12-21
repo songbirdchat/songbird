@@ -168,14 +168,17 @@ object AppIcons {
      */
     suspend fun sync(c: Context) {
         // Only with the store open: a core still starting has only the default settings.
-        if (!AppModel.onboarded || !AppModel.ready) return
+        val core = AppModel.core ?: return
         val settings = AppModel.settings ?: return
+        fun stillCurrent() = AppModel.ready && AppModel.onboarded && AppModel.core === core &&
+            AppModel.settings?.appIcon == settings.appIcon && core.settings().appIcon == settings.appIcon
+        if (!stillCurrent()) return
         val chosen = settings.appIcon.toInt().takeIf { it < all.size } ?: 0
         var want = chosen
         if (chosen > 0 && AppModel.plan?.tier != PlanTier.PLUS) {
             // Quietly: a plan that can't be read now is read again at the next start.
-            val core = AppModel.core ?: return
             val fresh = runCatching { core.refreshPlan() }.getOrNull() ?: return
+            if (!stillCurrent()) return
             if (fresh.tier != PlanTier.PLUS) want = 0
         }
         if (want != current(c) && !set(c, want)) return

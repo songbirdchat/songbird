@@ -209,3 +209,61 @@ aggregate counters only; nothing in them or in the logs identifies a device (inv
 - Procedure: SIGTERM; the server stops accepting, closes every session with 4200 at random times
   within `drain_window_ms` (default 2 s, must be below `shutdown_grace_secs`) and exits 0.
 - Verification: `graceful_drain_closes_with_4200`; the smoke test's SIGTERM check.
+
+## Sealed delivery and deferred verification
+
+Deploy the API before the native clients. With profiles configured, the API now defaults to
+sealed delivery. Provision the same franking key reference as delivery in `[api.send]` and
+run the API configuration check before restarting. An existing profile-only deployment must
+either supply the send configuration or explicitly opt out. Opting out can identify senders
+on clients that allow fallback and prevents strict clients from sending.
+
+For stalled directory checks, check the worker's publishing progress, Valkey health and
+the aggregate status codes. A 429 can affect an entire shared network. A 503 can indicate
+a missing directory or unavailable budget store. Restore the service and allow the delayed
+queue to retry. Check the release log and VRF pins against the release manifest. Investigate
+fork notices independently. Keep the last signed head and the pins intact. Never log request
+bodies, credentials, IDs or IPs, or retry public reads over a signed connection.
+
+The unsigned budget uses the immediate TCP peer. On the TestFlight VPS, Traefik
+terminates HTTPS, so multiple testers can share the proxy's range budget. Check
+aggregate 429s before increasing the beta population. Never trust a client-supplied
+forwarding header as a source address.
+
+For missing linked copies, check the delivery connection and whether the app was suspended.
+Sent transcripts are best effort and skip stale or removed messages. Check primary delivery
+separately before considering any resend.
+
+### TestFlight and rollback
+
+Build the iOS core before archiving. The app and notification extension link the
+last generated iOS library. With `SONGBIRD_DEV_BACKEND` unset, `scripts/build-core.sh ios`
+defaults to TestFlight. Prefer `scripts/build-core.sh ios testflight` in automation
+because it rejects a development backend. Both use the release profile and retain
+up to four idle sealed connections per HTTP client.
+
+1. Run `python3 scripts/check-testflight-kt.py` offline. The build runs this too.
+   The manifest contains only the server name and the public log and VRF keys.
+   Leave `SONGBIRD_KT_LOG_KEY` and `SONGBIRD_KT_VRF_KEY` unset. If provided,
+   both must match. Never put private key material in build settings.
+2. Before distributing, confirm the API supports the limited unsigned reads in
+   §4.9. Run `python3 scripts/check-testflight-kt.py --live` to compare its public
+   response to the reviewed pair. HTTP 401 means the unsigned read was denied.
+   Hold the rollout until the matching API is in place. A mismatch requires
+   independent verification of the deployed log and publisher configuration
+   over a trusted channel. Never copy a replacement pair from the HTTP response.
+3. After archiving, check the linked executables with
+   `python3 scripts/check-testflight-kt.py --app /path/to/Songbird.xcarchive/Products/Applications/Songbird.app`.
+   Both the app and notification extension must contain the reviewed manifest.
+   If either check fails, rebuild the core and archive again from the same checkout.
+4. Use a test account to verify a published device list and an audit across a
+   second epoch. The key check alone cannot confirm publication or proof validity.
+   A failed read leaves the advisory check queued. The app never retries it with
+   identifying credentials. Plan key changes and continuity of stored heads
+   before replacing pins or switching the server.
+
+If connection pressure or tail latency increases, rebuild with
+`scripts/build-core.sh ios testflight-single` and no development backend. This
+selects one idle slot with the same isolation and public pins. Explicit
+`ios release` uses separate compile-time keys. Re-archive and distribute the new build
+to roll back. Changing server settings cannot switch the client's slot count.

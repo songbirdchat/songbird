@@ -2287,7 +2287,9 @@ impl Registry {
             .db
             .query(
                 "RETURN count(SELECT id FROM account:[$a]);
-                 RETURN count(SELECT id FROM device WHERE account = $a OR meta::id(id)[0] IN $ds);
+                 RETURN count(SELECT id FROM device WHERE account = $a)
+                   + array::len(array::filter($ds, |$d|
+                       record::exists(device:[$d]) AND device:[$d].account != $a));
                  RETURN count(SELECT id FROM upload_grant WHERE device IN $ds)
                    + count(SELECT id FROM pack WHERE device IN $ds);
                  RETURN count(SELECT id FROM username WHERE account = $a);

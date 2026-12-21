@@ -959,8 +959,8 @@ fn feed<T, U>(
     });
 }
 
-/// [`feed`] for a view the store fills: from the moment the core has opened its store (or
-/// couldn't), never the blank it starts with. A core starting again (the iPhone's, each time it
+/// [`feed`] for a view the store fills: from the moment the core has opened its store,
+/// never the blank it starts with. A core starting again (the iPhone's, each time it
 /// comes back to the front) would otherwise tell the screens there are no chats and
 /// every setting is the default, and the app would act on that: an open chat "not found", the
 /// app icon switched to the main one and back.
@@ -976,9 +976,11 @@ fn feed_opened<T, U>(
     let mut life = core.lifecycle().changes();
     let sink = Arc::clone(sink);
     core.spawn(async move {
-        while let Some(state) = life.next().await {
-            if state != Lifecycle::Starting {
-                break;
+        loop {
+            match life.next().await {
+                Some(Lifecycle::Starting) => {}
+                Some(Lifecycle::Ready) => break,
+                Some(Lifecycle::Failed(_) | Lifecycle::Stopped) | None => return,
             }
         }
         // The first value now is the store's (the views were filled before the core was ready).
@@ -1209,12 +1211,12 @@ impl SongbirdCore {
             &this.states,
             CoreState::from,
         );
-        feed(&core, core.account().changes(), &this.accounts, |a| {
+        feed_opened(&core, core.account().changes(), &this.accounts, |a| {
             AccountUpdate {
                 account: a.map(AccountInfo::from),
             }
         });
-        feed(&core, core.link().changes(), &this.links, LinkState::from);
+        feed_opened(&core, core.link().changes(), &this.links, LinkState::from);
         feed(&core, core.call().changes(), &this.calls, |c| CallUpdate {
             call: c.map(CallInfo::from),
         });

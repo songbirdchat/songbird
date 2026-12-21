@@ -7,7 +7,9 @@
 //! - the notice names the sender and says the text; the sender sees Delivered;
 //! - with "Hide notification content" on, it says only "Songbird" and names no one;
 //! - while the app's core has the store, the pass yields and changes nothing;
-//! - the app, started again, has each message once (nothing delivered twice).
+//! - the app, started again, has each message once (nothing delivered twice);
+//! - after a delayed reopen, the first events carry the saved icon, privacy setting,
+//!   chats, account and connection state.
 //!
 //! Needs the stack and its settings in the environment (see `common`); skipped without them
 //! unless `SONGBIRD_REQUIRE_STACK` is set.
@@ -27,7 +29,7 @@ use std::sync::Arc;
 use common::phone::Phone;
 use common::{random_key, servers};
 use songbird_ffi::pass::{NotificationPass, PassOutcome, PassResult};
-use songbird_ffi::{CoreConfig, KeyAnswer, PlatformHost};
+use songbird_ffi::{CoreConfig, CoreState, KeyAnswer, LinkState, PlatformHost, SongbirdCore};
 use songbird_session::{CoreEvent, Endpoint, MessageBody, Received, Status};
 
 /// The Keychain as the extension reads it: the app's key, never a new one.
@@ -80,6 +82,19 @@ async fn texts(phone: &Phone, with: [u8; 16]) -> Vec<String> {
         .collect()
 }
 
+async fn first<T: Send + 'static>(stream: Arc<boltffi::EventSubscription<T>>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(value) = stream.pop_event() {
+                return value;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("missing initial view")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
     let Some(stack) = servers().await else {
@@ -120,6 +135,7 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
 
     // Ben puts the phone away: the app stops its core, closing the store.
     ben.stop().await;
+    let start = std::time::Instant::now();
     let sent = ana
         .core
         .send_text(b.id, "are you there".into(), None)
@@ -127,7 +143,10 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         .unwrap();
 
     // The push wakes the extension: its pass takes the message and says who wrote and what.
+    let wake = std::time::Instant::now();
     let result = pass(&ben_dir, ep, ben_key).await;
+    let pass_time = wake.elapsed();
+    let to_notice = start.elapsed();
     assert_eq!(result.outcome, PassOutcome::Done, "{result:?}");
     assert!(
         result.released,
@@ -150,6 +169,16 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         })
         .await;
     assert_eq!(status, Status::Delivered);
+    // Aggregate timings for the local fixture only. No APNs transit here.
+    #[allow(clippy::print_stderr, reason = "opt-in local measurement")]
+    if std::env::var_os("SONGBIRD_NOTIFICATION_TIMINGS").is_some() {
+        eprintln!(
+            "pass_us={} send_to_notice_us={} sender_observed_delivered_us={}",
+            pass_time.as_micros(),
+            to_notice.as_micros(),
+            start.elapsed().as_micros()
+        );
+    }
 
     // Ben hides notification content, then puts the phone away again.
     let ben = Phone::start_keyed("ben", ben_dir.clone(), ep, ben_key).await;
@@ -164,6 +193,7 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
     );
     let mut hidden = ben.core.settings().get();
     hidden.hide_notification_content = true;
+    hidden.app_icon = 1;
     ben.core.set_settings(hidden).await.unwrap();
     ben.stop().await;
     let secret = ana
@@ -209,5 +239,23 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
     assert!(again.is_err(), "nothing the pass took was delivered again");
 
     ana.stop().await;
+
+    // Keep the store locked until the foreground core starts, like an extension
+    // still finishing its pass. Swift acts on the first events, even if a later
+    // one corrects a default icon or an empty chat list.
+    let restored = SongbirdCore::start(Arc::new(AppKey(ben_key)), config(&ben_dir, ep)).unwrap();
+    assert_eq!(first(restored.states()).await, CoreState::Starting);
     ben.stop().await;
+    let first_settings = first(restored.settings_changes()).await;
+    let first_chats = first(restored.chat_lists()).await;
+    let account = first(restored.accounts()).await;
+    let link = first(restored.links()).await;
+    tokio::task::spawn_blocking(move || restored.stop())
+        .await
+        .unwrap();
+    assert_eq!(first_settings.app_icon, 1);
+    assert!(first_settings.hide_notification_content);
+    assert!(first_chats.chats.iter().any(|chat| chat.id == a.id));
+    assert!(account.account.is_some_and(|me| me.id == b.id));
+    assert_ne!(link, LinkState::Off);
 }

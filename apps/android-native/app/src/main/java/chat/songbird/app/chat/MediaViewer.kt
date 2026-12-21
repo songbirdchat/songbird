@@ -1,12 +1,7 @@
 package chat.songbird.app.chat
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
 import android.widget.MediaController
 import android.widget.VideoView
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -63,7 +58,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.PhotoLibrary
@@ -182,20 +176,6 @@ private fun ViewerHost(initial: List<ViewerItem>, start: Int, browse: Boolean, o
         val ok = withContext(Dispatchers.IO) { PhotoLibrary.add(context, bytes, item.video) }
         toast(if (ok) "Saved to the gallery" else "Couldn't save to the gallery.")
     }
-    var pendingSave by remember { mutableStateOf<ViewerItem?>(null) }
-    // Android 8 and 9 need storage access to add to the gallery; later versions need nothing.
-    val askStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val item = pendingSave
-        pendingSave = null
-        if (granted && item != null) save(item) else if (!granted) toast("Songbird isn't allowed to add to the gallery.")
-    }
-    fun trySave(item: ViewerItem) {
-        if (Build.VERSION.SDK_INT < 29 && ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            pendingSave = item
-            askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        } else save(item)
-    }
-
     fun star(m: MessageEntry) {
         val now = !m.starred
         AppModel.now { it.setStarred(m.chat, m.author, m.id, now) }
@@ -283,7 +263,7 @@ private fun ViewerHost(initial: List<ViewerItem>, start: Int, browse: Boolean, o
                                     StickerUi.maker = MakerRequest(chat = m.chat, picture = bytes)
                                 }
                             }
-                            BarAction(Icon.Download, "Save", enabled = blocked == null) { trySave(current) }
+                            BarAction(Icon.Download, "Save", enabled = blocked == null) { save(current) }
                             BarAction(Icon.Trash, "Delete") { deleting = current }
                         }
                         if (blocked != null) {

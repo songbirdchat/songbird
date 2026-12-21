@@ -188,7 +188,7 @@ object AppModel {
 
     val prefs get() = app.getSharedPreferences("songbird", Context.MODE_PRIVATE)
 
-    val ready get() = state is CoreState.Ready
+    val ready get() = state is CoreState.Ready && !restarting && core != null
     val me get() = account?.id
 
     /** Starts the core once; later calls do nothing. */
@@ -249,12 +249,18 @@ object AppModel {
     private fun boot() {
         val core = SongbirdCore(KeystoreVault(app), config())
         this.core = core
-        state = core.state()
+        state = CoreState.Starting
         DeviceName.of(app)?.let { name -> runCatching { core.setDeviceName(name) } }
-        val known = core.account()
-        if (known != null || !restarting) account = known
-        link = core.link()
+        if (restarting && account != null) link = LinkState.Connecting
         read(core.states()) { s ->
+            // The streams arrive independently. Restore the saved choices before the
+            // first lock check or launcher icon sync can run.
+            if (s is CoreState.Ready) {
+                account = core.account()
+                link = core.link()
+                adopt(core.settings())
+                plan = core.plan()
+            }
             state = s
             if (s !is CoreState.Starting) restarting = false
             when (s) {
@@ -273,8 +279,6 @@ object AppModel {
             }
         }
         read(core.accounts()) { a ->
-            // Starting again, the account reads as none until the store is open.
-            if (a.account == null && restarting) return@read
             account = a.account
             if (a.account != null) Push.send()
         }
@@ -298,11 +302,6 @@ object AppModel {
             Notices.updateBadge()
         }
         read(core.conversations()) { conversation = it }
-        // Starting again, what the screens show stays until the store is open: a core still
-        // opening it has only blanks (default settings, the free plan), which the app would act
-        // on, switching the launcher icon to the main one and back.
-        val fresh = !restarting
-        if (fresh) adopt(core.settings())
         read(core.settingsChanges()) { adopt(it) }
         read(core.profiles()) { p ->
             val mine = me
@@ -321,13 +320,10 @@ object AppModel {
         read(core.uploadLists()) { uploads = it.uploads }
         read(core.backupStates()) { backup = it }
         read(core.transferStages()) { transfer = it }
-        if (fresh) plan = core.plan()
         read(core.planStates()) { plan = it }
-        if (fresh) stickerShelf = core.stickerShelf()
         read(core.stickerShelfStates()) { stickerShelf = it }
         // A Play purchase not yet redeemed by the core is handed to it again.
         chat.songbird.app.plans.PlayStore.start()
-        if (fresh) presence = core.presence()
         read(core.presenceChanges()) { presence = it }
         read(core.contactPresences()) { l ->
             contactPresence.clear()

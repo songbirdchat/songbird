@@ -249,11 +249,14 @@ impl Registry {
     /// [`RegistryError`].
     pub async fn access_keys(&self, devices: &[DeviceId]) -> Result<Vec<AccessKey>, RegistryError> {
         let ds: Vec<Value> = devices.iter().map(|d| bytes(d.as_bytes())).collect();
+        // Each device read by its record ID: a `WHERE meta::id(id)[0] INSIDE $ds` filter scans the
+        // whole device table, on every sealed send (16 s at 30,000 devices, SEALED-load).
         let v = self
             .db
             .query1(
-                "SELECT VALUE account FROM device
-                   WHERE meta::id(id)[0] INSIDE $ds AND disabled = false AND pending != true;",
+                "RETURN array::distinct(array::filter(array::map($ds, |$d|
+                   (SELECT VALUE account FROM ONLY device:[$d]
+                      WHERE disabled = false AND pending != true)), |$v| $v != NONE));",
                 vec![var("ds", Value::Array(ds))],
             )
             .await?;

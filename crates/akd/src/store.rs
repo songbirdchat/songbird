@@ -101,8 +101,9 @@ impl SurrealStore {
         let v = self
             .db
             .query1(
-                "SELECT VALUE [meta::id(id)[0], root] FROM akdroot
-                 WHERE meta::id(id)[0] >= $f AND meta::id(id)[0] <= $t;",
+                // A record range, not a filter on `meta::id(id)`: the filter reads every epoch
+                // ever published, on a request any account can make.
+                "SELECT VALUE [meta::id(id)[0], root] FROM akdroot:[$f]..=[$t];",
                 vec![("f".to_owned(), int(from)), ("t".to_owned(), int(to))],
             )
             .await

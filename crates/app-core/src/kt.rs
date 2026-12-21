@@ -1,7 +1,7 @@
 //! Key transparency and security notices on the device (PROTOCOL §4.9).
 //!
-//! - **The log's keys** (`GET /v1/kt/keys`) are pinned the first time this device reads them;
-//!   other keys later are refused (and noticed as a fork).
+//! - **Trust anchors** come from the `TestFlight` manifest or a pair of release
+//!   variables. Only an unconfigured debug build can pin the first pair from the API.
 //! - **Signed heads** are checked (Ed25519 by the log key over `"songbird.v1/kt-head\0" ‖ …`)
 //!   and must only move forward: the same epoch with another root, or an older epoch than one
 //!   already seen, is evidence the server shows different logs to different people.
@@ -16,8 +16,6 @@
 //!   append-only proof from the head it kept to the new one, with every epoch's root in between
 //!   (`POST /v1/kt/roots`), whose two ends must be the signed heads' roots. A proof that fails is
 //!   a fork.
-//! - **The log's keys** come with release builds (`SONGBIRD_KT_LOG_KEY`, `SONGBIRD_KT_VRF_KEY`
-//!   at build time); a development build without them trusts the first keys it reads.
 
 use akd::proto::specs::types as pb;
 use protobuf::Message as _;
@@ -25,15 +23,102 @@ use protobuf::Message as _;
 use crate::messenger::{Messenger, Net, hex, json, unhex};
 use crate::{Error, Result};
 
-/// The log's keys this build trusts (hex), set at build time for releases.
-const SHIPPED_LOG_KEY: Option<&str> = option_env!("SONGBIRD_KT_LOG_KEY");
-const SHIPPED_VRF_KEY: Option<&str> = option_env!("SONGBIRD_KT_VRF_KEY");
+struct Keys {
+    log: [u8; 32],
+    vrf: [u8; 32],
+}
+
+impl Keys {
+    fn new(log: [u8; 32], vrf: [u8; 32]) -> Result<Self> {
+        // Both log signatures and akd's ECVRF use Ed25519 public keys.
+        if log == vrf
+            || !songbird_keys::ed25519_public_key_ok(&log)
+            || !songbird_keys::ed25519_public_key_ok(&vrf)
+        {
+            return Err(Error::Verify);
+        }
+        Ok(Self { log, vrf })
+    }
+
+    fn parse(log: &str, vrf: &str) -> Result<Self> {
+        Self::new(unhex(log)?, unhex(vrf)?)
+    }
+
+    fn from_json(v: &serde_json::Value) -> Result<Self> {
+        Self::parse(
+            v.get("log")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(Error::Malformed)?,
+            v.get("vrf")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(Error::Malformed)?,
+        )
+    }
+}
+
+#[cfg(any(test, feature = "testflight-kt"))]
+fn testflight_keys() -> Result<Keys> {
+    let pins = json(include_bytes!("../../../config/testflight/kt.json"))?;
+    if pins.get("server").and_then(serde_json::Value::as_str) != Some("api.songbird.chat") {
+        return Err(Error::Verify);
+    }
+    Keys::from_json(&pins)
+}
+
+#[cfg(any(test, not(feature = "testflight-kt")))]
+fn configured_keys(log: Option<&str>, vrf: Option<&str>, debug: bool) -> Result<Option<Keys>> {
+    match (log, vrf) {
+        (Some(log), Some(vrf)) => Keys::parse(log, vrf).map(Some),
+        (None, None) if debug => Ok(None),
+        _ => Err(Error::Verify),
+    }
+}
+
+#[cfg(feature = "testflight-kt")]
+fn build_keys() -> Result<Option<Keys>> {
+    testflight_keys().map(Some)
+}
+
+#[cfg(not(feature = "testflight-kt"))]
+fn build_keys() -> Result<Option<Keys>> {
+    configured_keys(
+        option_env!("SONGBIRD_KT_LOG_KEY"),
+        option_env!("SONGBIRD_KT_VRF_KEY"),
+        cfg!(debug_assertions),
+    )
+}
+
+fn decode_proof(s: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    if s.is_empty() {
+        return Err(Error::Malformed);
+    }
+    crate::messenger::unhex_bounded(s, max_bytes)
+}
+
 /// The most epochs one audit request spans (the server's limit).
 const AUDIT_SPAN: u64 = 1_000;
 
 /// The directory's kind code for device lists.
 const DEVICE_LIST: u8 = 2;
 const NOTICES: &str = "security_notices";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Verified,
+    Pending,
+    Noticed,
+}
+
+/// Scheduling outcome of one deferred log check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofProgress {
+    /// No more work.
+    Idle,
+    /// Another account is ready.
+    More,
+    /// Allow the directory time to publish a new list.
+    Pending,
+}
 
 /// Something the user should know about the people they talk to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +196,13 @@ fn value(salt: &[u8; 32], kind: u8, raw: &[u8; 32]) -> Vec<u8> {
     ctx.sign().as_ref().to_vec()
 }
 
+pub(crate) fn list_digest(list: &[u8]) -> Result<[u8; 32]> {
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, list)
+        .as_ref()
+        .try_into()
+        .map_err(|_| Error::Malformed)
+}
+
 impl<N: Net> Messenger<N> {
     /// Queues a notice for the app.
     pub(crate) fn notice(&self, n: Notice) -> Result<()> {
@@ -142,38 +234,29 @@ impl<N: Net> Messenger<N> {
             .unwrap_or_default())
     }
 
-    /// The log's (VRF key, log key): the build's, or in a development build without them, the
-    /// first ones read (pinned).
-    async fn kt_keys(&mut self) -> Result<(Vec<u8>, [u8; 32])> {
-        if let (Some(log), Some(vrf)) = (SHIPPED_LOG_KEY, SHIPPED_VRF_KEY) {
-            return Ok((crate::messenger::unhex_vec(vrf)?, unhex(log)?));
+    async fn kt_keys(&mut self) -> Result<Keys> {
+        if let Some(keys) = build_keys()? {
+            return Ok(keys);
         }
-        if !cfg!(debug_assertions) {
-            // A release build without its keys checks nothing rather than trusting the server.
-            return Err(Error::Verify);
-        }
-        if let Some(k) = self.store.secret("kt_keys")?
-            && k.len() > 32
-        {
+        if let Some(k) = self.store.secret("kt_keys")? {
+            if k.len() != 64 {
+                return Err(Error::Malformed);
+            }
             let (log, vrf) = k.split_at(32);
-            return Ok((vrf.to_vec(), log.try_into().map_err(|_| Error::Malformed)?));
+            return Keys::new(
+                log.try_into().map_err(|_| Error::Malformed)?,
+                vrf.try_into().map_err(|_| Error::Malformed)?,
+            );
         }
         let (status, b) = self.net.api("GET", "/v1/kt/keys", Vec::new()).await?;
         if status != 200 {
             return Err(Error::Server(status));
         }
-        let v = json(&b)?;
-        let s = |k: &str| {
-            v.get(k)
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-        };
-        let log: [u8; 32] = unhex(s("log"))?;
-        let vrf = crate::messenger::unhex_vec(s("vrf"))?;
-        let mut keep = log.to_vec();
-        keep.extend_from_slice(&vrf);
+        let keys = Keys::from_json(&json(&b)?)?;
+        let mut keep = keys.log.to_vec();
+        keep.extend_from_slice(&keys.vrf);
         self.store.put_secret("kt_keys", &keep)?;
-        Ok((vrf, log))
+        Ok(keys)
     }
 
     /// Checks a head and keeps the newest: an older epoch, or the same epoch with another
@@ -225,7 +308,7 @@ impl<N: Net> Messenger<N> {
         let mut start = from;
         let mut start_root = from_root;
         while start < to {
-            let end = to.min(start + AUDIT_SPAN);
+            let end = to.min(start.saturating_add(AUDIT_SPAN));
             let body = serde_json::json!({ "from": start, "to": end })
                 .to_string()
                 .into_bytes();
@@ -253,14 +336,12 @@ impl<N: Net> Messenger<N> {
                 return Err(Error::Server(status));
             }
             let v = json(&b)?;
-            let proof = crate::messenger::unhex_vec(
+            let proof = decode_proof(
                 v.get("proof")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default(),
+                64 << 20,
             )?;
-            if proof.len() > 64 << 20 {
-                return Err(Error::Malformed);
-            }
             let proof =
                 pb::AppendOnlyProof::parse_from_bytes(&proof).map_err(|_| Error::Malformed)?;
             let proof = akd::AppendOnlyProof::try_from(&proof).map_err(|_| Error::Malformed)?;
@@ -276,13 +357,38 @@ impl<N: Net> Messenger<N> {
     /// Checks that the log publishes exactly `list` (its signed bytes) as `account`'s device
     /// list. `Ok(false)`: not in the log yet (an epoch away); a contradiction is noticed.
     pub async fn kt_check_list(&mut self, account: &[u8; 16], list: &[u8]) -> Result<bool> {
-        let (vrf, log) = self.kt_keys().await?;
+        Ok(self.check_digest(account, list_digest(list)?).await? == Check::Verified)
+    }
+
+    /// Check one queued list. Leave unpublished and unavailable proofs for a later pass.
+    /// Returns whether more work remains. The host backs off on errors or publication lag.
+    pub async fn check_next_proof(&mut self) -> Result<ProofProgress> {
+        let Some((account, hash)) = self.store.next_proof()? else {
+            return Ok(ProofProgress::Idle);
+        };
+        let checked = self.check_digest(&account, hash).await;
+        self.store.finish_proof(
+            &account,
+            !matches!(checked, Ok(Check::Verified | Check::Noticed)),
+        )?;
+        if checked? == Check::Pending {
+            return Ok(ProofProgress::Pending);
+        }
+        Ok(if self.store.next_proof()?.is_some() {
+            ProofProgress::More
+        } else {
+            ProofProgress::Idle
+        })
+    }
+
+    async fn check_digest(&mut self, account: &[u8; 16], raw: [u8; 32]) -> Result<Check> {
+        let Keys { vrf, log } = self.kt_keys().await?;
         let body = serde_json::json!({ "account": hex(account), "kind": "device_list" })
             .to_string()
             .into_bytes();
         let (status, b) = self.net.api("POST", "/v1/kt/lookup", body).await?;
         if status == 404 {
-            return Ok(false);
+            return Ok(Check::Pending);
         }
         if status != 200 {
             return Err(Error::Server(status));
@@ -295,12 +401,10 @@ impl<N: Net> Messenger<N> {
         };
         let salt: [u8; 32] = unhex(s("salt"))?;
         let head = crate::messenger::unhex_vec(s("head"))?;
-        let proof = crate::messenger::unhex_vec(s("proof"))?;
         let (epoch, root) = open_head(&head, &log)?;
+        let proof = decode_proof(s("proof"), 4 << 20)?;
+        // A signed fork is evidence even if the accompanying lookup proof is invalid.
         self.accept_head(epoch, root).await?;
-        if proof.len() > 4 << 20 {
-            return Err(Error::Malformed);
-        }
         let proof = pb::LookupProof::parse_from_bytes(&proof).map_err(|_| Error::Malformed)?;
         let proof = akd::LookupProof::try_from(&proof).map_err(|_| Error::Malformed)?;
         let mut label = vec![DEVICE_LIST];
@@ -313,12 +417,8 @@ impl<N: Net> Messenger<N> {
             proof,
         )
         .map_err(|_| Error::Verify)?;
-        let raw: [u8; 32] = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, list)
-            .as_ref()
-            .try_into()
-            .map_err(|_| Error::Malformed)?;
         if r.value.0 == value(&salt, DEVICE_LIST, &raw) {
-            return Ok(true);
+            return Ok(Check::Verified);
         }
         // The log holds another list: either this one is newer than the log's epoch (checked
         // again next time), or the server served a list the log doesn't vouch for.
@@ -328,11 +428,12 @@ impl<N: Net> Messenger<N> {
             .is_some_and(|p| p.as_slice() == raw);
         if pending {
             self.notice(Notice::ListNotInLog { account: *account })?;
-        } else {
-            self.store
-                .put_secret(&format!("kt_pending.{}", hex(account)), &raw)?;
+            return Ok(Check::Noticed);
         }
-        Ok(false)
+
+        self.store
+            .put_secret(&format!("kt_pending.{}", hex(account)), &raw)?;
+        Ok(Check::Pending)
     }
 }
 
@@ -340,6 +441,57 @@ impl<N: Net> Messenger<N> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
     use super::*;
+
+    #[test]
+    fn transparency_proofs_have_their_own_decode_limits() {
+        let bytes = vec![0xab; 4097];
+        let encoded = hex(&bytes);
+        assert_eq!(decode_proof(&encoded, bytes.len()).unwrap(), bytes);
+        assert_eq!(
+            decode_proof(&encoded, bytes.len() - 1),
+            Err(Error::Malformed)
+        );
+        for bad in ["", "+1", "f", "gg", "00é"] {
+            assert_eq!(decode_proof(bad, 16), Err(Error::Malformed));
+        }
+        assert!(crate::messenger::unhex_vec(&encoded).is_err());
+    }
+
+    #[test]
+    fn testflight_pins_match_the_deployment_in_role_order() {
+        let keys = testflight_keys().unwrap();
+        let mut pair = keys.log.to_vec();
+        pair.extend_from_slice(&keys.vrf);
+        assert_eq!(
+            hex(&list_digest(&pair).unwrap()),
+            "80dc2668075f0332dee8fb16623eb7f67808f94dfa24aa903a3f95f4cd9139d6"
+        );
+        assert!(akd::ecvrf::VRFPublicKey::try_from(keys.vrf.as_slice()).is_ok());
+        assert!(Keys::new(keys.log, keys.log).is_err());
+        assert!(Keys::new([0; 32], keys.vrf).is_err());
+        assert!(Keys::new(keys.log, [0; 32]).is_err());
+        #[cfg(feature = "testflight-kt")]
+        assert!(matches!(build_keys(), Ok(Some(k)) if k.log == keys.log && k.vrf == keys.vrf));
+    }
+
+    #[test]
+    fn only_a_debug_build_without_any_pins_may_use_first_contact() {
+        let keys = testflight_keys().unwrap();
+        let log = hex(&keys.log);
+        let vrf = hex(&keys.vrf);
+        assert!(configured_keys(None, None, true).unwrap().is_none());
+        assert!(configured_keys(None, None, false).is_err());
+        for debug in [true, false] {
+            assert!(configured_keys(Some(&log), None, debug).is_err());
+            assert!(configured_keys(None, Some(&vrf), debug).is_err());
+            assert!(configured_keys(Some(&log), Some("00"), debug).is_err());
+            assert!(
+                configured_keys(Some(&log), Some(&vrf), debug)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
 
     #[test]
     fn notices_round_trip_and_heads_are_checked() {

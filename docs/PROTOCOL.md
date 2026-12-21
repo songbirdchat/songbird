@@ -769,7 +769,7 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
 - `GET /v1/profile/avatar/<id>` serves only an account's current avatar. Replaced ones are
   deleted by the worker after an hour; all of them go when the account is deleted.
 
-**Sealed sender** (behind `[api.profiles] sealed_sender`, off by default; the apps use it
+**Sealed sender** (enabled by default in `[api.profiles]` with the shared franking key. The apps use it
 whenever it is on):
 
 - **Access key.** `access_key = HKDF-SHA256(salt = "songbird.v1", ikm = profile_key,
@@ -795,7 +795,7 @@ whenever it is on):
   - An account with no access key that is not open cannot be reached sealed (401).
   - The device-list check applies as for any send.
   - Throttles: per IP range and per recipient account.
-  - The server learns who receives, never who sent.
+  - The server sees the recipients. IP and timing can still identify the sender.
 - **Sealed group send**: the same endpoint with a `Send` carrying `GROUP` and a shared
   MLS application message; the header holds the **group access key** of the message's epoch,
   not a combination of recipients' keys (MLS exporter, label `songbird group access v1`, the
@@ -812,10 +812,14 @@ whenever it is on):
   message requests go identified.
   - Each sealed send goes on an **unlinked** connection: never shared with the device's own
     requests, TLS resumption off (through the proxy, in both sessions). Sealed message sends and
-    typing reuse one such **burst** connection while they keep coming: it closes after
-    8 s without one, at 60 s of age, when the app goes to the background and when the delivery
-    connection reconnects (a network change); only one is kept; through the proxy every send
-    gets its own. Presence batches never use it: each gets a new connection.
+    typing can reuse a **burst** connection for the same origin and access key.
+    The single-slot policy drops the previous connection on a key change. TestFlight
+    enables `songbird-session/sealed-pool` for up to four idle connections per
+    HTTP client and evicts the least recently used when full. Concurrent requests can
+    open additional connections. Each burst expires after 8 s idle or at its own random
+    age of 30–60 s. Backgrounding or a delivery reconnect drains all idle slots and
+    prevents reuse of connections still sending. Every proxied send and every presence
+    batch gets a fresh connection.
   - 401 (a refused access key: stale, or the server lying), 404 (sealed sender off) or any
     other 4xx: the same send goes identified, with the same idempotency key. A 5xx or an
     unreadable answer: it stays in the outbox and goes sealed again, never identified
@@ -838,6 +842,15 @@ whenever it is on):
     check runs (each is a signed request whose timing would tell the server whose sealed send it
     refused), so a group's wrong hash is replaced only by the next commit of any member. Sends
     to this account's own devices are unaffected.
+
+**Timing in native apps.** New automatic delivered receipts for direct and group
+messages share a flush after 250–1,270 ms. A separate timer with an independent draw in that
+range flushes 1:1 sent transcripts in order. Each transcript still has its own envelope.
+Only visible message rows qualify. The encrypted store queues references, a content digest,
+the enqueue time and the franking key. On draining, skip references older than 60 seconds,
+expired, deleted or changed messages and mismatched chats. This sync is best effort.
+A reconnect, a retry, an explicit read or a notification pass can have different timing.
+These delays do not hide IP addresses or prevent timing inference.
 
 ### 4.9 Key transparency and security notifications
 
@@ -882,17 +895,31 @@ What the directory records about each account:
 | `POST /v1/kt/audit` | `{"from", "to"}` (at most 1,000 epochs apart) | 200 `{"proof"}`; 400 for epochs out of order or beyond the directory; 429 |
 | `POST /v1/kt/roots` | the same | 200 `{"roots": [hex, …]}`, every epoch's root from `from` to `to` as the publisher recorded it; 404 if one is missing; 400; 429 |
 
-**What clients do** (with `akd_core`'s verifiers, `lookup_verify`, `key_history_verify` and
-`audit_verify`):
+**Read authorization.** Signed reads still work. With no Authorization header,
+only GET keys and POST device-list lookup, roots and audit are allowed. Unsigned POSTs
+have a 1 KiB limit. A supplied signature must pass verification. A separate range budget
+uses the configured KT rate and burst (600/hour, burst 120 by default). Anyone knowing an
+account ID can request the public device-list proof and its salt. The proof carries a
+commitment to the list. Identity and username lookups, history and head require a signature.
 
-- Check every head's signature; keep the newest verified head.
-- Before trusting a contact's identity key or device list, verify a lookup proof for the
-  contact's label (`kind || account`) against a verified head. The proven value must equal
-  `HMAC(salt, context || kind || SHA-256(key or list in hand))`.
-- Verify an audit proof between the last head seen and a newer one, with every root in between
-  from `/v1/kt/roots` (the first and last must be the two signed heads' roots). Two signed heads that no audit
-  proof joins are evidence of a fork: show it and stop trusting the server.
-- Owners check their own key history regularly. A version they did not publish is the warning.
+**Native verification.** The app pins the account identity, verifies the list signature and
+checks the list version before use. Directory verification is advisory. SQLCipher keeps
+the latest pending digest per account. In the foreground, the connected session schedules
+one check after a random 5–15.2 seconds, then draws again for each remaining account.
+Public proof reads each use a fresh connection with TLS resumption off, without signed
+fallback. A signed head must verify and follow the last one using append-only proofs.
+A fork or a repeated list contradiction queues a notice. Missing results and failures
+rotate to the back with 1–15 minute exponential backoff plus jitter. A headless pass leaves
+this work for a foreground session. Release builds need pinned log and VRF keys.
+
+**Trust anchors.** Both iOS TestFlight variants embed the reviewed
+public pair for `api.songbird.chat` from `config/testflight/kt.json`. Other
+release builds take `SONGBIRD_KT_LOG_KEY` and `SONGBIRD_KT_VRF_KEY` at compile
+time. Only debug builds with neither key configured can pin on first contact.
+An incomplete pair or invalid public key fails verification. The log key and
+VRF key must be distinct. The lookup and audit proof decoders accept at most
+4 MiB and 64 MiB respectively, measured before hex encoding. The generic
+small-field decoder retains its 2 KiB limit.
 
 **Security notifications.** An account identity key is never replaced (a new one is a new
 account), and a device's identity key is fixed when it is linked. What changes is the device

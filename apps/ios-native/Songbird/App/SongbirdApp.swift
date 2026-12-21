@@ -82,13 +82,20 @@ enum AppIconSync {
     static func apply() async {
         let model = AppModel.shared
         // Only with the store open: a core still starting has only the default settings.
-        guard UIApplication.shared.supportsAlternateIcons, UIApplication.shared.applicationState == .active,
-              model.onboarded, model.ready, let settings = model.settings else { return }
+        guard UIApplication.shared.supportsAlternateIcons, let core = model.core,
+              let settings = model.settings else { return }
+        // A plan refresh or a system prompt can span a trip into the background.
+        func stillCurrent() -> Bool {
+            !Task.isCancelled && UIApplication.shared.applicationState == .active &&
+            model.ready && model.onboarded && model.core === core &&
+            model.settings?.appIcon == settings.appIcon && core.settings().appIcon == settings.appIcon
+        }
+        guard stillCurrent() else { return }
         let chosen = Int(settings.appIcon) < AppIconPicker.icons.count ? Int(settings.appIcon) : 0
         var want = chosen
         if chosen > 0, model.plan?.tier != .plus {
             // Quietly: a plan that can't be read now is read again at the next start.
-            guard let core = model.core, let fresh = try? await core.refreshPlan() else { return }
+            guard let fresh = try? await core.refreshPlan(), stillCurrent() else { return }
             if fresh.tier != .plus { want = 0 }
         }
         let shown = AppIconPicker.index(of: UIApplication.shared.alternateIconName)
@@ -99,7 +106,7 @@ enum AppIconSync {
                 return
             }
         }
-        if want != Int(settings.appIcon) {
+        if want != Int(settings.appIcon), stillCurrent() {
             model.change { $0.appIcon = UInt8(want) }
         }
     }

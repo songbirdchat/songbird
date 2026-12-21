@@ -60,6 +60,9 @@ fn random32() -> [u8; 32] {
 
 /// The network for one app-core: signed `api` requests and the delivery client.
 struct TestNet {
+    deferred: std::sync::atomic::AtomicBool,
+    proof_reads: std::sync::atomic::AtomicUsize,
+    silent_sends: std::sync::atomic::AtomicUsize,
     api: ApiClient,
     addr: std::net::SocketAddr,
     ws: Arc<Client>,
@@ -78,6 +81,8 @@ struct TestNet {
     /// Sends group messages but loses the server's answer (a connection that died after the
     /// send) while set.
     lose_group_answers: std::sync::atomic::AtomicBool,
+    /// The send replica still lacks a device present in the signed list.
+    lagging_directory: std::sync::atomic::AtomicBool,
     /// Sealed sends with a wrong access key while set (a recipient who changed their profile
     /// key): the server refuses them, and app-core sends identified instead.
     stale_access: std::sync::atomic::AtomicBool,
@@ -90,12 +95,33 @@ struct TestNet {
 }
 
 impl Net for TestNet {
+    fn defers_proofs(&self) -> bool {
+        self.deferred.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn delay_transcripts(&self) -> bool {
+        self.defers_proofs()
+    }
+
     async fn api(
         &self,
         method: &str,
         path: &str,
         body: Vec<u8>,
     ) -> songbird_app_core::Result<(u16, Vec<u8>)> {
+        if self.defers_proofs() && path.starts_with("/v1/kt/") {
+            self.proof_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return songbird_api::client::unsigned(
+                self.addr,
+                API,
+                method,
+                path,
+                (!body.is_empty()).then_some(body.as_slice()),
+            )
+            .await
+            .map(|(code, bytes)| (code, bytes.to_vec()))
+            .map_err(|_| songbird_app_core::Error::Network);
+        }
         if path == "/v1/devices/list/fetch"
             && self
                 .fail_device_list
@@ -236,6 +262,10 @@ impl Net for TestNet {
         hints: SendHints,
         recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
     ) -> songbird_app_core::Result<SendStatus> {
+        if hints.silent {
+            self.silent_sends
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         let r = recipients
             .into_iter()
             .map(|(d, e)| Recipient {
@@ -259,6 +289,13 @@ impl Net for TestNet {
         mut access: [u8; 16],
     ) -> songbird_app_core::Result<Sealed> {
         use std::sync::atomic::Ordering::SeqCst;
+        if self.lagging_directory.load(SeqCst) && !hints.silent {
+            let mismatch = songbird_proto::control::DeviceMismatch {
+                extra: recipients.iter().map(|(d, _)| d.to_vec()).collect(),
+                ..Default::default()
+            };
+            return Ok(Sealed::Sent(SendStatus::DeviceMismatch(mismatch)));
+        }
         if self.stale_access.load(SeqCst) {
             access[0] ^= 1;
         }
@@ -424,6 +461,9 @@ async fn person(r: Registered, api: std::net::SocketAddr, ws: std::net::SocketAd
     );
     client.wait_for(State::Connected).await;
     let net = TestNet {
+        deferred: false.into(),
+        proof_reads: 0.into(),
+        silent_sends: 0.into(),
         addr: api,
         api: ApiClient::new(
             api,
@@ -440,6 +480,7 @@ async fn person(r: Registered, api: std::net::SocketAddr, ws: std::net::SocketAd
         unsealed_groups: std::sync::atomic::AtomicUsize::new(0),
         poison_access: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
+        lagging_directory: false.into(),
         stale_access: std::sync::atomic::AtomicBool::new(false),
         sealed: std::sync::atomic::AtomicUsize::new(0),
         unsealed: std::sync::atomic::AtomicUsize::new(0),
@@ -3411,6 +3452,59 @@ async fn a_new_device_joins_its_accounts_groups() {
     ));
 }
 
+/// A delivery snapshot can lag the signed list. Retain the verified session
+/// for in-flight replies and retry the original outbox item after catch-up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn listed_device_missing_from_send_replica_waits_without_losing_replies() {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    alice.core.send_text(&bob.account, "hello").await.unwrap();
+    let _ = next_message(&mut bob).await;
+    bob.core.accept_request(&alice.account).await.unwrap();
+    bob.core
+        .send_text(&alice.account, "accepted")
+        .await
+        .unwrap();
+    let _ = next_message(&mut alice).await;
+    let reply = bob
+        .core
+        .send_text(&alice.account, "in flight")
+        .await
+        .unwrap();
+
+    let delay = Arc::new(AtomicU32::new(0));
+    let heard = Arc::clone(&delay);
+    alice
+        .core
+        .on_outbox_waiting(move |ms| heard.store(ms, SeqCst));
+    alice.core.net().lagging_directory.store(true, SeqCst);
+    let id = alice
+        .core
+        .send_text(&bob.account, "while catching up")
+        .await
+        .unwrap();
+    assert_eq!(
+        alice
+            .core
+            .store
+            .message(&alice.account, &id)
+            .unwrap()
+            .unwrap()
+            .status,
+        Status::Sending
+    );
+    assert!(alice.core.outbox_waits().unwrap());
+    assert!(delay.load(SeqCst) > 0);
+    assert_eq!(next_message(&mut alice).await.id, reply);
+    alice.core.net().lagging_directory.store(false, SeqCst);
+    alice.core.flush_queued().await.unwrap();
+    assert!(!alice.core.outbox_waits().unwrap());
+    assert_eq!(next_message(&mut bob).await.id, id);
+    assert_eq!(alice.core.net().unsealed.load(SeqCst), 0);
+}
+
 /// A device linked moments ago hasn't published its keys yet: a message to its account waits in
 /// the outbox and goes once it has, instead of failing, and so does a delivered receipt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3607,6 +3701,9 @@ async fn linked(
     );
     client.wait_for(State::Connected).await;
     let net = TestNet {
+        deferred: false.into(),
+        proof_reads: 0.into(),
+        silent_sends: 0.into(),
         addr: api,
         api: ApiClient::new(
             api,
@@ -3623,6 +3720,7 @@ async fn linked(
         unsealed_groups: std::sync::atomic::AtomicUsize::new(0),
         poison_access: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
+        lagging_directory: false.into(),
         stale_access: std::sync::atomic::AtomicBool::new(false),
         sealed: std::sync::atomic::AtomicUsize::new(0),
         unsealed: std::sync::atomic::AtomicUsize::new(0),
@@ -3785,4 +3883,46 @@ async fn fetch_list(p: &Person, account: [u8; 16]) -> Vec<u8> {
         .await
         .unwrap()
         .1
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deferred_directory_and_transcript_work_survives_a_burst() {
+    use songbird_app_core::kt::ProofProgress;
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some((app, mut alice, bob, _stop)) = stack().await else {
+        return;
+    };
+    let (mut laptop, _) = link_device(&app, &mut alice, &[]).await;
+    let publisher =
+        songbird_akd::Publisher::open(kt_store(&alice), songbird_akd::SecretVrf::new(&KT_VRF_SEED))
+            .await
+            .unwrap();
+    publisher.publish_pending(&app.registry, 100).await.unwrap();
+    alice.core.net().deferred.store(true, SeqCst);
+    alice.core.devices_of(&alice.account, true).await.unwrap();
+    alice.core.devices_of(&bob.account, true).await.unwrap();
+    let before = alice.core.net().silent_sends.load(SeqCst);
+    let first = alice.core.send_text(&bob.account, "one").await.unwrap();
+    let second = alice.core.send_text(&bob.account, "two").await.unwrap();
+    assert_eq!(alice.core.net().silent_sends.load(SeqCst), before);
+    assert_eq!(alice.core.net().proof_reads.load(SeqCst), 0);
+    assert_eq!(
+        alice.core.check_next_proof().await.unwrap(),
+        ProofProgress::More
+    );
+    assert_eq!(
+        alice.core.check_next_proof().await.unwrap(),
+        ProofProgress::Idle
+    );
+    assert!(alice.core.net().proof_reads.load(SeqCst) >= 2);
+    alice.core.flush_transcripts().await.unwrap();
+    assert_eq!(alice.core.net().silent_sends.load(SeqCst), before + 2);
+    for id in [first, second] {
+        loop {
+            if let Received::Message(row) = pump(&mut laptop).await {
+                assert_eq!((row.id, row.chat), (id, bob.account));
+                break;
+            }
+        }
+    }
 }

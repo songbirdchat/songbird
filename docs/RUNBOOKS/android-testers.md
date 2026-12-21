@@ -1,23 +1,13 @@
-# Android testers (Google Play internal testing, Firebase App Distribution)
+# Android test distribution
 
-How the native Android app (`apps/android-native`) reaches friends who test it, as the iOS app
-does through TestFlight, against the `songbird.chat` test server.
+Use Google Play internal testing for Play installations and Firebase App
+Distribution for direct tester builds. Both channels use `chat.songbird.app`
+and the `songbird.chat` test deployment. Confirm the signing certificate before
+switching channels. Keep the release and upload keys separate.
 
-- **Channel, first choice:** Google Play internal testing. Testers install from the Play
-  Store through an opt-in link, with no "unknown app" or Play Protect warnings, and get updates
-  like any Play app. Up to 100 testers, no review. Personal developer account for now; an
-  organization account before launch (the app moves to it by Play's app transfer).
-- **Channel, fallback:** Firebase App Distribution in the Firebase project `songbird-6fab1`. Testers get an
-  email invite (or a link), install the "App Tester" helper once, and install Songbird from it.
-  No Play Console account and no review. Google Play's internal or closed testing comes later,
-  once the owner creates the Play Console account (an organization account wants a D-U-N-S
-  number; a new personal one must run a 12-tester, 14-day closed test before production).
-- **App:** `chat.songbird.app`, arm64 phones (`arm64-v8a` only), Android 8.0 (API 26) or later.
-  It talks to `songbird.chat` out of the box.
-- **Push:** Google's push service (FCM) by default. The server's FCM service account
-  (`songbird-push@songbird-6fab1`, FCM Admin only) is already on the test server
-  (`/opt/songbird/push-secrets/fcm.json`). A phone with a UnifiedPush distributor installed
-  (ntfy, for example) is woken through it instead. Every push carries nothing but "fetch".
+The build targets Android 13 or later on `arm64-v8a` devices. Test notification
+delivery with FCM and with a configured UnifiedPush distributor. See the
+[push protocol](../PROTOCOL.md#9-push) for registration and delivery behavior.
 
 ## What lives where
 
@@ -78,14 +68,25 @@ Personal developer account "Songbird Chat" (developer ID `8081002310854046566`),
 ### Each Play build
 
 1. Raise `versionCode` (one counter for Play and Firebase) and commit it.
-2. Build the core and the bundle, signed with the upload key:
+2. The internal track uses the same server as TestFlight. Check the reviewed public
+   keys against the deployment and supply them when compiling the Android core. Build the bundle with the upload key.
 
    ```bash
    export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools JAVA_HOME=/opt/homebrew/opt/openjdk@21
-   scripts/build-core.sh android
-   SONGBIRD_ANDROID_KEYSTORE=~/.songbird-secrets/songbird-android-upload.jks SONGBIRD_ANDROID_KEY_ALIAS=upload \
-   SONGBIRD_ANDROID_KEYSTORE_PASSWORD="$(security find-generic-password -a songbird -s songbird-android-upload-keystore -w)" \
-     gradle -p apps/android-native bundleRelease
+   (
+     set -e
+     unset SONGBIRD_DEV_BACKEND SONGBIRD_DEV_ENDPOINT
+     export SONGBIRD_KT_LOG_KEY="$(python3 -c 'import json; print(json.load(open("config/testflight/kt.json"))["log"])')"
+     export SONGBIRD_KT_VRF_KEY="$(python3 -c 'import json; print(json.load(open("config/testflight/kt.json"))["vrf"])')"
+     python3 scripts/check-testflight-kt.py --live
+     scripts/build-core.sh android
+     export SONGBIRD_ANDROID_KEYSTORE=~/.songbird-secrets/songbird-android-upload.jks SONGBIRD_ANDROID_KEY_ALIAS=upload
+     SONGBIRD_ANDROID_KEYSTORE_PASSWORD="$(security find-generic-password -a songbird -s songbird-android-upload-keystore -w)"
+     export SONGBIRD_ANDROID_KEYSTORE_PASSWORD
+     gradle --no-daemon --no-configuration-cache -p apps/android-native bundleRelease
+     unset SONGBIRD_ANDROID_KEYSTORE_PASSWORD
+     python3 scripts/check-testflight-kt.py --aab apps/android-native/app/build/outputs/bundle/release/app-release.aab
+   )
    ```
 
 3. Check it's signed with the upload key:

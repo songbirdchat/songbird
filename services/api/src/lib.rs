@@ -1080,32 +1080,60 @@ impl App {
         }
     }
 
-    /// `/v1/kt/…` ([`kt`]): signed like every device request.
+    /// Signed directory reads and the limited unsigned subset. A supplied
+    /// signature always takes the signed path, even if it is invalid.
     async fn kt(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let t = self.kt.as_ref().ok_or_else(unavailable)?;
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
-        let (device, body) = self.authenticate_json(req).await?;
-        let account = self
-            .registry
-            .device(&device)
-            .await
-            .map_err(|_| unavailable())?
-            .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?
-            .account;
-        let out = match (&method, path.as_str()) {
-            (&Method::GET, "/v1/kt/keys") => t.keys().await,
-            (&Method::GET, "/v1/kt/head") => t.head().await,
-            (&Method::POST, "/v1/kt/lookup") => {
-                t.lookup(&self.registry, &self.hot, &account, &body).await
+        let out = if req.headers().contains_key("authorization") {
+            let (device, body) = self.authenticate_json(req).await?;
+            let account = self
+                .registry
+                .device(&device)
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?
+                .account;
+            match (&method, path.as_str()) {
+                (&Method::GET, "/v1/kt/keys") => t.keys().await,
+                (&Method::GET, "/v1/kt/head") => t.head().await,
+                (&Method::POST, "/v1/kt/lookup") => {
+                    t.lookup(&self.registry, &self.hot, &account, &body).await
+                }
+                (&Method::POST, "/v1/kt/history") => {
+                    t.history(&self.registry, &self.hot, &account, &body).await
+                }
+                (&Method::POST, "/v1/kt/audit") => t.audit(&self.hot, &account, &body).await,
+                (&Method::POST, "/v1/kt/roots") => t.roots(&self.hot, &account, &body).await,
+                _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
             }
-            (&Method::POST, "/v1/kt/history") => {
-                t.history(&self.registry, &self.hot, &account, &body).await
+        } else {
+            let denied = Refusal::Status(StatusCode::UNAUTHORIZED);
+            let peer = req
+                .extensions()
+                .get::<registration::Peer>()
+                .ok_or_else(unavailable)?
+                .0;
+            let range = registration::range_of(peer, 24, 48);
+            let body = if method == Method::GET && hyper::body::Body::is_end_stream(req.body()) {
+                Bytes::new()
+            } else {
+                bounded_body(req, 1024).await?
+            };
+            match t.range_budget(&self.hot, &range).await {
+                Err(outcome) => outcome,
+                Ok(()) => match (&method, path.as_str()) {
+                    (&Method::GET, "/v1/kt/keys") if body.is_empty() => t.keys().await,
+                    (&Method::POST, "/v1/kt/lookup") if kt::device_list_only(&body) => {
+                        t.lookup_after_budget(&self.registry, &body).await
+                    }
+                    (&Method::POST, "/v1/kt/roots") => t.roots_after_budget(&body).await,
+                    (&Method::POST, "/v1/kt/audit") => t.audit_after_budget(&body).await,
+                    _ => return Err(denied),
+                },
             }
-            (&Method::POST, "/v1/kt/audit") => t.audit(&self.hot, &account, &body).await,
-            (&Method::POST, "/v1/kt/roots") => t.roots(&self.hot, &account, &body).await,
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         Ok(match out {
             kt::Outcome::Json(v) => json(StatusCode::OK, &v),
