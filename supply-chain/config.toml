@@ -154,6 +154,16 @@ criteria = "safe-to-deploy"
 version = "0.47.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.axum]]
+version = "0.8.9"
+criteria = "safe-to-deploy"
+notes = "Axum routing, reviewed pending audit of this version"
+
+[[exemptions.axum-core]]
+version = "0.5.6"
+criteria = "safe-to-deploy"
+notes = "Axum routing, reviewed pending audit of this version"
+
 [[exemptions.base16ct]]
 version = "0.2.0"
 criteria = "safe-to-deploy"
@@ -1011,12 +1021,18 @@ version = "0.4.35"
 criteria = "safe-to-deploy"
 
 [[exemptions.matchit]]
-version = "0.8.6"
+version = "0.8.4"
 criteria = "safe-to-deploy"
+notes = "Axum routing, reviewed pending audit of this version"
 
 [[exemptions.mimalloc]]
 version = "0.1.52"
 criteria = "safe-to-deploy"
+
+[[exemptions.mime]]
+version = "0.3.18"
+criteria = "safe-to-deploy"
+notes = "Axum routing, reviewed pending audit of this version"
 
 [[exemptions.minimal-lexical]]
 version = "0.2.1"

@@ -13,6 +13,8 @@
     reason = "tests"
 )]
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -294,15 +296,7 @@ async fn attachments_upload_exactly_and_go_after_the_last_fetch() {
         let fetched = format!("{path}/fetched");
         // Two recipient devices, two source addresses (one source counts once).
         let source = if left == 1 { 1 } else { 2 };
-        let (st, _, _) = songbird_api::client::unsigned_from(
-            s.addr,
-            [127, 0, 0, source].into(),
-            SERVER,
-            "POST",
-            &fetched,
-        )
-        .await
-        .unwrap();
+        let st = common::confirm_from(&s, source, &fetched).await;
         assert_eq!(st, 204);
         let a = s.app.registry.attachment(&object).await.unwrap();
         assert_eq!(a.map_or(0, |a| a.left), left);
@@ -483,5 +477,59 @@ async fn anonymous_log_over_http() {
     );
     assert_eq!(post(rpc::record(g, 0, 1, &read)).await.unwrap().1, b);
     assert!(s.app.registry.group(&g).await.unwrap().is_none());
+    s.stop.send(true).unwrap();
+}
+
+#[tokio::test]
+async fn routing_keeps_public_signed_and_sealed_paths_distinct() {
+    let Some(s) = stack().await else { return };
+    for (method, path, expected) in [
+        ("GET", "/pack", 200),
+        ("HEAD", "/pack", 404),
+        ("POST", "/pack/", 404),
+        ("HEAD", "/v1/entitlements", 404),
+        ("GET", "/v1/entitlements", 401),
+        ("PUT", "/v1/push", 401),
+        ("PUT", "/v1/push/", 404),
+        ("PUT", "/v1/%70ush", 404),
+        ("PUT", "/v1/messages/sealed", 503), // profiles disabled on this stack
+        ("POST", "/v1/groups/state/extra", 404),
+        ("GET", "/v1/groups/state", 404),
+        #[cfg(not(feature = "legacy-groups"))]
+        ("POST", "/v1/groups/state", 404),
+        ("GET", "/v3/log", 404),
+        ("POST", "/v3/log/", 404),
+        #[cfg(feature = "private-groups")]
+        ("POST", "/v3/log", 413), // bounded_body rejects a zero Content-Length
+        ("GET", "/v1/kt/head", 503),
+        ("GET", "/v1/kt", 404),
+    ] {
+        let (status, body) = songbird_api::client::unsigned(s.addr, SERVER, method, path, None)
+            .await
+            .unwrap();
+        assert_eq!(status, expected, "{method} {path}");
+        if expected >= 400 {
+            assert!(body.is_empty(), "{method} {path}");
+        }
+    }
+    #[cfg(feature = "private-groups")]
+    {
+        // A nonempty, malformed frame reaches the unsigned private-log parser.
+        let (status, body) =
+            songbird_api::client::unsigned(s.addr, SERVER, "POST", "/v3/log", Some(&[0]))
+                .await
+                .unwrap();
+        assert_eq!(status, 400);
+        assert!(body.is_empty());
+    }
+    let (_, _, client) = device(&s).await;
+    assert_eq!(
+        client
+            .send("GET", "/v1/entitlements", None)
+            .await
+            .unwrap()
+            .0,
+        200
+    );
     s.stop.send(true).unwrap();
 }

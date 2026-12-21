@@ -19,10 +19,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aws_lc_rs::hmac;
+use axum::body::Body as Incoming;
 use bytes::Bytes;
 use futures_core::Stream;
 use http_body_util::BodyExt as _;
-use hyper::body::Incoming;
 use hyper::header::{CONTENT_LENGTH, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
@@ -561,8 +561,8 @@ pub(crate) async fn route(
     let object = ObjectKey::parse_hex(id).ok_or(status(StatusCode::NOT_FOUND))?;
     match (&method, tail) {
         (&Method::PUT, "") => upload(app, req, object).await,
-        (&Method::GET, "") => redirect(app, &req, object).await,
-        (&Method::POST, "fetched") => fetched(app, &req, object).await,
+        (&Method::GET, "") => redirect(app, peer(&req)?, object).await,
+        (&Method::POST, "fetched") => fetched(app, peer(&req)?, object).await,
         (&Method::GET, "parts") => list(app, req, object).await,
         (&Method::POST, "complete") => complete(app, req, object).await,
         (&Method::PUT, t) => {
@@ -912,11 +912,11 @@ pub(crate) async fn throttle(
 /// server never learns which device fetched which object.
 async fn redirect(
     app: &App,
-    req: &Request<Incoming>,
+    ip: std::net::IpAddr,
     object: ObjectKey,
 ) -> Result<Response<Body>, Refusal> {
     let m = media(app)?;
-    if let Some(r) = throttle(app, m, "d", peer(req)?).await {
+    if let Some(r) = throttle(app, m, "d", ip).await {
         return Ok(r);
     }
     let a = app
@@ -944,11 +944,10 @@ async fn redirect(
 /// last confirmation deletes it.
 async fn fetched(
     app: &App,
-    req: &Request<Incoming>,
+    ip: std::net::IpAddr,
     object: ObjectKey,
 ) -> Result<Response<Body>, Refusal> {
     let m = media(app)?;
-    let ip = peer(req)?;
     if let Some(r) = throttle(app, m, "f", ip).await {
         return Ok(r);
     }

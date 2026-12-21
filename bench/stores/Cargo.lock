@@ -2034,10 +2034,13 @@ dependencies = [
  "itoa",
  "percent-encoding",
  "pin-project-lite",
+ "rustls",
+ "rustls-native-certs",
  "ryu",
  "sha1_smol",
  "socket2",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "url",
  "xxhash-rust",
@@ -2627,17 +2630,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "songbird-link"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "songbird-types",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "songbird-mailbox"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
+ "futures-util",
  "getrandom 0.4.3",
  "iggy",
+ "redis",
  "rustls",
  "secrecy",
+ "songbird-link",
+ "songbird-router",
  "songbird-surreal",
  "songbird-types",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "songbird-router"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "bytes",
+ "futures-util",
+ "hex",
+ "papaya",
+ "redis",
+ "songbird-types",
+ "songbird-valkey",
  "thiserror",
  "tokio",
  "tracing",
@@ -2669,6 +2708,17 @@ dependencies = [
  "thiserror",
  "toml",
  "zeroize",
+]
+
+[[package]]
+name = "songbird-valkey"
+version = "0.1.0"
+dependencies = [
+ "redis",
+ "serde",
+ "songbird-types",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

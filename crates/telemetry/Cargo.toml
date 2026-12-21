@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+axum.workspace = true
+tower-service.workspace = true
 songbird-types.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

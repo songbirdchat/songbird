@@ -21,6 +21,8 @@ legacy-groups = ["dep:songbird-groups"]
 private-groups = ["songbird-accounts/private-groups"]
 
 [dependencies]
+axum.workspace = true
+tower-service.workspace = true
 songbird-service.workspace = true
 songbird-types.workspace = true
 songbird-accounts.workspace = true

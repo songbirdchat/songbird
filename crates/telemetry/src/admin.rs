@@ -4,17 +4,17 @@
 //! timeout, small header buffer, few headers, a cap on concurrent connections, no request bodies
 //! read. Nothing about the caller is logged.
 
-use std::convert::Infallible;
+use axum::{Router, extract::State, routing::get};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tower_service::Service as _;
 
 use bytes::Bytes;
 use http_body_util::Full;
-use hyper::body::Incoming;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -55,6 +55,25 @@ pub async fn serve(
     health: Arc<Health>,
     shutdown: impl Future<Output = ()>,
 ) {
+    let routes = Router::new()
+        .route("/healthz", get(async || text(StatusCode::OK, "ok\n")))
+        .route(
+            "/readyz",
+            get(move || {
+                let health = health.clone();
+                async move {
+                    if health.is_ready() {
+                        text(StatusCode::OK, "ready\n")
+                    } else {
+                        text(StatusCode::SERVICE_UNAVAILABLE, "not ready\n")
+                    }
+                }
+            }),
+        )
+        .route("/metrics", get(scrape))
+        .fallback(get(async || text(StatusCode::NOT_FOUND, "not found\n")).fallback(disallowed))
+        .method_not_allowed_fallback(disallowed)
+        .with_state(metrics);
     let permits = Arc::new(Semaphore::new(MAX_ADMIN_CONNECTIONS));
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -82,40 +101,28 @@ pub async fn serve(
         let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
             continue;
         };
-        let (metrics, health, builder) = (
-            Arc::clone(&metrics),
-            Arc::clone(&health),
-            Arc::clone(&builder),
-        );
+        let (routes, builder) = (routes.clone(), Arc::clone(&builder));
         tokio::spawn(async move {
-            let svc = hyper::service::service_fn(move |req| {
-                let r = respond(&req, &metrics, &health);
-                async move { Ok::<_, Infallible>(r) }
-            });
+            let svc = hyper::service::service_fn(move |req| routes.clone().call(req));
             let _ = builder.serve_connection(TokioIo::new(stream), svc).await;
             drop(permit);
         });
     }
 }
 
-fn respond(req: &Request<Incoming>, metrics: &Metrics, health: &Health) -> Response<Full<Bytes>> {
-    if req.method() != Method::GET && req.method() != Method::HEAD {
-        return text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed\n");
-    }
-    match req.uri().path() {
-        "/healthz" => text(StatusCode::OK, "ok\n"),
-        "/readyz" if health.is_ready() => text(StatusCode::OK, "ready\n"),
-        "/readyz" => text(StatusCode::SERVICE_UNAVAILABLE, "not ready\n"),
-        "/metrics" => match metrics.encode() {
-            Ok(body) => {
-                let mut r = Response::new(Full::new(Bytes::from(body)));
-                r.headers_mut()
-                    .insert(CONTENT_TYPE, HeaderValue::from_static(OPENMETRICS));
-                r
-            }
-            Err(_) => text(StatusCode::INTERNAL_SERVER_ERROR, "encode failed\n"),
-        },
-        _ => text(StatusCode::NOT_FOUND, "not found\n"),
+async fn disallowed() -> Response<Full<Bytes>> {
+    text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed\n")
+}
+
+async fn scrape(State(metrics): State<Arc<Metrics>>) -> Response<Full<Bytes>> {
+    match metrics.encode() {
+        Ok(body) => {
+            let mut r = Response::new(Full::new(Bytes::from(body)));
+            r.headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(OPENMETRICS));
+            r
+        }
+        Err(_) => text(StatusCode::INTERNAL_SERVER_ERROR, "encode failed\n"),
     }
 }
 
