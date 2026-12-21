@@ -67,6 +67,8 @@ license = "LicenseRef-Proprietary"
 repository = "https://github.com/songbirdchat/songbird"
 
 [workspace.dependencies]
+#. Upstream OpenMLS, using the same stable release across clients.
+openmls = { version = "0.9.2", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }
 # Stickers made on the device: decoding with limits, resizing and lossless WebP, in pure
 # Rust (no libwebp or libpng in the core). The desktop app already used this version. `gif` reads
 # GIFs people turn into animated stickers: the image-rs `gif` and `weezl` crates, pure

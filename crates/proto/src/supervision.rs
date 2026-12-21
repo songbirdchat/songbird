@@ -160,6 +160,23 @@ pub fn approval_bytes(group: &[u8; 16], child: &AccountId, expires_s: u64) -> Ve
     b
 }
 
+/// Parent approval for one version 3 sealed Welcome. The service can check
+/// the recipient and envelope without learning the group ID.
+#[must_use]
+pub fn welcome_approval(
+    account: &AccountId,
+    device: &songbird_types::DeviceId,
+    digest: &[u8; 32],
+    expires_s: u64,
+) -> Vec<u8> {
+    let mut out = b"songbird.v3/welcome-approval\0".to_vec();
+    out.extend(account.as_bytes());
+    out.extend(device.as_bytes());
+    out.extend(digest);
+    out.extend(expires_s.to_be_bytes());
+    out
+}
+
 /// Splits an approval into its expiry and signature.
 ///
 /// # Errors

@@ -1,6 +1,6 @@
 [package]
 name = "songbird-groups-harness"
-description = "groups client harness: simulated OpenMLS clients, on OpenMLS's own RustCrypto provider, driving Songbird's MLS delivery service. Test-only; no service links it."
+description = "MLS client interoperability and group integration tests"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,10 +14,10 @@ songbird-groups = { path = "../../crates/groups" }
 songbird-types.workspace = true
 # Link secrets and proofs as apps make them (HKDF, Ed25519).
 aws-lc-rs.workspace = true
-openmls = { version = "=0.9.2", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }
-openmls_rust_crypto = { version = "=0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
-openmls_basic_credential = "=0.6.0"
-openmls_traits = { version = "=0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls = { workspace = true, default-features = false }
+openmls_rust_crypto = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_basic_credential = "0.6.0"
+openmls_traits = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 
 [dev-dependencies]
 # Songbird's own device provider, checked against OpenMLS's RustCrypto one.

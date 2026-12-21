@@ -46,7 +46,7 @@ pub(crate) async fn apply_synced(
         contacts::reload(records, &views.contacts);
     }
     if keys.iter().any(|k| k.starts_with("g/")) {
-        groups::sync(actor, records).await;
+        groups::sync(actor).await;
     }
     if keys.iter().any(|k| k.starts_with("a/")) {
         profile::adopt(actor, records, &views.profile).await;
@@ -110,6 +110,8 @@ pub(crate) async fn start(
         watch_calls(shared, actor, records, &views);
         return;
     }
+
+    follow_private_groups(shared, actor);
 
     // The views, rebuilt after changes (coalesced) and every minute, with the security
     // notices app-core queued meanwhile.
@@ -310,13 +312,9 @@ impl Hooks {
     pub(crate) fn connected(&self) {
         self.records.schedule();
         self.views.presence.connected(self.views.focus.get());
-        let (actor, records, views) = (
-            self.actor.clone(),
-            Arc::clone(&self.records),
-            Arc::clone(&self.views),
-        );
+        let (actor, views) = (self.actor.clone(), Arc::clone(&self.views));
         tokio::spawn(async move {
-            if groups::sync(&actor, &records).await {
+            if groups::sync(&actor).await {
                 views.touch();
             }
         });
@@ -401,8 +399,6 @@ impl Hooks {
             Received::ProfileChanged { account, .. } if !self.headless => {
                 self.refresh_profile(*account);
             }
-            Received::Joined { group } => groups::mark(&self.records, group, true),
-            Received::RemovedFromGroup { group } => groups::mark(&self.records, group, false),
             // "X set messages to disappear …" in the chat.
             Received::TimerChanged { chat, by, secs } => {
                 let (actor, views, chat, by, secs) = (
@@ -545,4 +541,52 @@ async fn save_to_photos(
             video,
         });
     }
+}
+
+/// Foreground fallback for missed or unavailable wakes. A single worker owns
+/// the schedule, with no overlapping polls, per-group tasks or persisted cursors.
+fn follow_private_groups(shared: &Arc<Shared>, actor: &Actor) {
+    let weak = actor.downgrade();
+    let views = Arc::clone(&shared.views);
+    let link = Arc::clone(&shared.link);
+    shared.handle.spawn(async move {
+        let mut previous = None;
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let Some(actor) = weak.upgrade() else { return };
+            if !views.focus.get() || link.get() != Link::Connected {
+                continue;
+            }
+            let Ok(Ok(mut ids)) = actor.with(|m| m.private_group_ids()).await else {
+                continue;
+            };
+            if ids.is_empty() {
+                continue;
+            }
+            if let Some(chat) = views.conversation.get().chat
+                && ids.contains(&chat)
+            {
+                ids.retain(|&g| g != chat);
+                if groups::catch_up(&actor, chat).await {
+                    views.touch();
+                }
+            }
+            // Stable key order keeps a busy chat from starving quiet ones.
+            let next = ids
+                .iter()
+                .copied()
+                .filter(|g| Some(*g) > previous)
+                .min()
+                .or_else(|| ids.into_iter().min());
+            if let Some(g) = next
+                && views.focus.get()
+                && link.get() == Link::Connected
+            {
+                previous = Some(g);
+                if groups::catch_up(&actor, g).await {
+                    views.touch();
+                }
+            }
+        }
+    });
 }

@@ -662,8 +662,11 @@ impl Core {
     /// [`CoreError`] (a group that couldn't be left stays, messages and all).
     pub async fn delete_chat(&self, chat: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
-        if s.actor.with(move |m| m.is_group(&chat)).await? {
+        if s.actor.with(move |m| m.in_group(&chat)).await?? {
             self.leave_group(chat).await?;
+            if s.actor.with(move |m| m.has_private_group(chat)).await?? {
+                return Err(CoreError::Refused("Waiting for a group admin to confirm your exit. Delete the chat once you have left.".into()));
+            }
         }
         s.actor.with(move |m| m.delete_chat(&chat)).await??;
         s.records.put(&state_key(&chat), None);

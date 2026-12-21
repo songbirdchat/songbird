@@ -243,6 +243,15 @@ pub async fn upload_with<N: Net>(
 /// Downloads, verifies and decrypts an attachment, then confirms it (the last recipient's
 /// confirmation lets the server delete the object).
 pub async fn download<N: Net>(net: &N, pointer: &AttachmentPointer) -> Result<Zeroizing<Vec<u8>>> {
+    let plain = download_unconfirmed(net, pointer).await?;
+    confirm_download(net, pointer).await;
+    Ok(plain)
+}
+
+pub(crate) async fn download_unconfirmed<N: Net>(
+    net: &N,
+    pointer: &AttachmentPointer,
+) -> Result<Zeroizing<Vec<u8>>> {
     let id = hex(&pointer.object_id);
     if id.len() != 64 {
         return Err(Error::Malformed);
@@ -259,11 +268,14 @@ pub async fn download<N: Net>(net: &N, pointer: &AttachmentPointer) -> Result<Ze
         }
         (s, _) => return Err(Error::Server(s)),
     };
-    let plain = decrypt(pointer, &ciphertext)?;
+    decrypt(pointer, &ciphertext)
+}
+
+pub(crate) async fn confirm_download<N: Net>(net: &N, pointer: &AttachmentPointer) {
+    let id = hex(&pointer.object_id);
     let _ = net
         .fetch_post(&format!("/v1/attachments/{id}/fetched"))
         .await;
-    Ok(plain)
 }
 
 #[cfg(test)]

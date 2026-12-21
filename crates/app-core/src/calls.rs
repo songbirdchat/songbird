@@ -29,6 +29,8 @@ pub const RING_MS: u64 = 120_000;
 /// What a device needs to join a call's room.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Ticket {
+    /// Local restriction derived from the verified group role.
+    pub listen_only: bool,
     /// The call.
     pub call: [u8; 16],
     /// LiveKit's URL.
@@ -356,6 +358,7 @@ pub(crate) fn ticket(v: &serde_json::Value) -> Result<Ticket> {
             .ok_or(Error::Malformed)
     };
     Ok(Ticket {
+        listen_only: false,
         call: unhex(&s("call")?)?,
         url: s("url")?,
         token: s("token")?,
@@ -414,6 +417,9 @@ impl<N: Net> Messenger<N> {
 
     /// Starts (or joins) a group's call and rings the group.
     pub async fn start_group_call(&mut self, gid: &[u8; 16], video: bool) -> Result<Ticket> {
+        #[cfg(feature = "private-groups")]
+        let t = self.private_call_ticket(*gid, None, video).await?;
+        #[cfg(not(feature="private-groups"))]
         let t = self
             .call_api(
                 "/v1/calls/group",
@@ -474,6 +480,10 @@ impl<N: Net> Messenger<N> {
         call: &[u8; 16],
         group: Option<&[u8; 16]>,
     ) -> Result<Ticket> {
+        #[cfg(feature = "private-groups")]
+        if let Some(g) = group {
+            return self.private_call_ticket(*g, Some(*call), false).await;
+        }
         let mut body = serde_json::json!({ "call": hex(call) });
         if let (Some(g), Some(o)) = (group, body.as_object_mut()) {
             o.insert("group".into(), serde_json::Value::String(hex(g)));
@@ -557,11 +567,20 @@ impl<N: Net> Messenger<N> {
         gid: &[u8; 16],
         call: &[u8; 16],
     ) -> Result<(Zeroizing<[u8; 32]>, u64)> {
-        let group = self.load_group(gid)?;
+        #[cfg(feature = "private-groups")]
+        if self.private_removal_pending(*gid)? {
+            return Err(Error::KeysPending);
+        }
+        #[cfg(feature = "private-groups")]
+        let state = crate::mls::private::Checkpoint::load(*gid, &self.store)?;
+        #[cfg(feature = "private-groups")]
+        let (group, provider) = (&state.group, &state.provider);
+        #[cfg(not(feature = "private-groups"))]
+        let (group, provider) = (self.load_group(gid)?, &self.mls);
         let exported = Zeroizing::new(
             group
                 .export_secret(
-                    self.mls.crypto(),
+                    provider.crypto(),
                     songbird_content::call::GROUP_EXPORTER_LABEL,
                     call,
                     songbird_content::call::GROUP_EXPORTER_LEN,
@@ -610,6 +629,7 @@ impl<N: Net> Messenger<N> {
     /// signed this call and identity. Answers the account.
     pub async fn verify_hello(
         &mut self,
+        group: Option<[u8; 16]>,
         call: &[u8; 16],
         identity: &str,
         hello: &[u8],
@@ -630,6 +650,27 @@ impl<N: Net> Messenger<N> {
             .and_then(|b| b.try_into().ok())
             .ok_or(Error::Malformed)?;
         let msg = hello_message(call, identity, &account, &device)?;
+        #[cfg(not(feature = "private-groups"))]
+        let _ = group;
+        #[cfg(feature = "private-groups")]
+        if let Some(g) = group {
+            // A room participant cannot trigger a directory lookup.
+            let (roles, members) = self.private_members(g)?;
+            if members.get(&device) != Some(&account)
+                || !roles.may_send(&songbird_types::AccountId::from_bytes(account))
+            {
+                return Err(Error::Verify);
+            }
+            let (_, ik) = self
+                .store
+                .devices(&account)?
+                .into_iter()
+                .find(|(d, _)| *d == device)
+                .ok_or(Error::Verify)?;
+            return songbird_keys::xeddsa::verify(&ik, &msg, &sig)
+                .then_some(account)
+                .ok_or(Error::Verify);
+        }
         let mut key = self
             .devices_of(&account, false)
             .await?

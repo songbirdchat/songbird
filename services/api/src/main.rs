@@ -85,6 +85,8 @@ fn send_policy(
     registry: &Arc<songbird_accounts::Registry>,
     standings: &Arc<songbird_entitlements::Live>,
 ) -> Result<songbird_send::Policy, BoxError> {
+    #[cfg(not(feature = "legacy-groups"))]
+    let _ = registry;
     let limits = gate
         .as_ref()
         .map_or_else(songbird_send::RequestLimits::default, |(_, l)| *l);
@@ -105,6 +107,9 @@ fn send_policy(
             limits.channel_burst,
         )),
         gate: gate.map(|(g, _)| g),
+        #[cfg(not(feature = "legacy-groups"))]
+        rosters: None,
+        #[cfg(feature = "legacy-groups")]
         rosters: Some(Arc::new(songbird_send::RegistryRosters::new(
             Arc::clone(registry),
             songbird_send::groups::ROSTER_TTL,
@@ -191,6 +196,12 @@ async fn build_messages(
         metrics: metrics.send.clone(),
         // MLS groups: keys derived from the cluster secret, so every `api` node
         // computes the same fan-out keys; limits at their defaults (1,024 devices, 4 MiB).
+        #[cfg(not(feature = "legacy-groups"))]
+        groups: Some(
+            songbird_api::groups::Groups::new(&cluster_secret)
+                .ok_or("groups key derivation failed")?,
+        ),
+        #[cfg(feature = "legacy-groups")]
         groups: Some(
             songbird_api::groups::Groups::new(&cluster_secret, songbird_groups::Limits::default())
                 .ok_or("groups key derivation failed")?,
@@ -418,6 +429,10 @@ async fn build(
 ) -> Result<(Arc<App>, Vec<tokio::task::JoinHandle<()>>), BoxError> {
     let db = songbird_accounts::Db::connect(s.surrealdb.config()?).await?;
     let registry = Arc::new(songbird_accounts::Registry::connect(db).await?);
+    #[cfg(all(feature = "private-groups", not(feature = "legacy-groups")))]
+    if !registry.legacy_groups_empty().await? {
+        return Err("prelaunch groups remain, refusing to start on this registry".into());
+    }
     let push_store = Arc::new(push_store(s, &registry).await?);
     let s3 = songbird_s3::Client::new(s3_config(&s.s3)?)?;
     s3.create_bucket().await?;

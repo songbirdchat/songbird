@@ -1,4 +1,4 @@
-//! Songbird calls (PROTOCOL §8; decisions to).
+//! Songbird calls (PROTOCOL §8; protocol requirements).
 //!
 //! The library behind `api`'s `/v1/calls…` endpoints and the `calls` service:
 //!
@@ -200,6 +200,23 @@ impl Calls {
         let token = self
             .minter
             .participant(room, &identity, publish)
+            .map_err(|_| CallError::Unavailable)?;
+        Ok(Ticket {
+            call: room.name(),
+            url: self.livekit_url.clone(),
+            token,
+            identity,
+        })
+    }
+
+    /// A new random pseudonym for each private admission, with no device identifier.
+    /// # Errors
+    /// The token could not be minted.
+    pub fn anonymous_ticket(&self, room: &RoomId, publish: Publish) -> Result<Ticket, CallError> {
+        let identity = RoomId::random().ok_or(CallError::Unavailable)?.name();
+        let token = self
+            .minter
+            .private_participant(room, &identity, publish)
             .map_err(|_| CallError::Unavailable)?;
         Ok(Ticket {
             call: room.name(),

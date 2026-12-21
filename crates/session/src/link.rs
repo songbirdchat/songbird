@@ -668,14 +668,35 @@ impl Core {
                     .collect();
                 let alone = keep.len() == 1;
                 sign_list(&s.actor, identity, keep).await?;
+                if let Some(g) = s.calls.state().get().and_then(|call| call.group) {
+                    s.calls.group_changed(g).await;
+                }
+                let actor = s.actor.downgrade();
+                tokio::spawn(async move {
+                    let Some(current) = actor.upgrade() else {
+                        return;
+                    };
+                    let Ok(Ok(ids)) = current.with(|m| m.private_retirements()).await else {
+                        return;
+                    };
+                    drop(current);
+                    for g in ids {
+                        let Some(current) = actor.upgrade() else {
+                            return;
+                        };
+                        crate::groups::catch_up(&current, g).await;
+                    }
+                });
                 if alone && let Err(e) = s.records.rotate_key().await {
                     // The device is logged out either way; the next removal tries again.
                     log::warn!("the storage key wasn't rotated: {e:?}");
                 }
-                Ok(())
+                Ok::<_, CoreError>(())
             })
             .await
-            .map_err(|_| CoreError::Stopped(crate::actor::Stopped))?
+            .map_err(|_| CoreError::Stopped(crate::actor::Stopped))??;
+        self.shared().views.touch();
+        Ok(())
     }
 
     /// The configured server's name.

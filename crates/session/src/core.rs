@@ -1081,6 +1081,36 @@ pub(crate) async fn open_session(
             events: shared.events.clone(),
         },
     });
+    // A catch-up can run while sending, opening a chat or reconnecting.
+    // Share one post-commit observer for all of them. A weak handle avoids
+    // keeping the session actor alive through its own messenger.
+    let observer = Arc::downgrade(&inbox);
+    actor
+        .with(move |m| {
+            m.on_private_event(move |event| {
+                if let Some(inbox) = observer.upgrade() {
+                    if matches!(event, Received::Message(_)) {
+                        inbox.send_receipts_soon();
+                    }
+                    if matches!(
+                        event,
+                        Received::Call { .. }
+                            | Received::GroupUpdated { .. }
+                            | Received::RemovedFromGroup { .. }
+                    ) {
+                        // Calling back into the single writer here would deadlock.
+                        tokio::spawn(async move {
+                            CoreInbox::dispatch(&inbox.calls, &inbox.events, &inbox.hooks, event)
+                                .await;
+                        });
+                    } else {
+                        inbox.hooks.received(&event);
+                        let _ = inbox.events.send(CoreEvent::Received(event));
+                    }
+                }
+            });
+        })
+        .await?;
     delivery.start(account.device, &device_seed, inbox)?;
     *shared
         .session
@@ -1396,7 +1426,6 @@ impl CoreInbox {
                     actor: hooks.actor.clone(),
                     net: hooks.net.clone(),
                     views: Arc::clone(&hooks.views),
-                    records: Arc::clone(&hooks.records),
                     dir: hooks.history_dir.clone(),
                 },
                 archive,

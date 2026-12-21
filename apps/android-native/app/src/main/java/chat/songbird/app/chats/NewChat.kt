@@ -222,7 +222,7 @@ private fun ColumnScope.NewChatRoot(onDismiss: () -> Unit, go: (NewChatPage) -> 
                 when (val found = AppModel.ask { it.find(input) } ?: return@launch) {
                     is Found.Account -> { onDismiss(); Nav.open(found.account) }
                     is Found.Group -> { onDismiss(); Nav.open(found.group) }
-                    is Found.WaitingForApproval -> toast("You asked to join. An admin will let you in.")
+                    is Found.WaitingForApproval -> toast("Request sent. Exchange contact access with an inviter to receive your invitation.")
                 }
             } finally {
                 finding = false
@@ -308,7 +308,9 @@ data class GroupCandidate(val id: Id, val name: String, val username: String?) {
  */
 @Composable
 fun NewGroupFlow(community: ByteArray?, close: () -> Unit, back: (() -> Unit)? = null) {
-    var details by rememberSaveable { mutableStateOf(false) }
+    // The selection lives only in this composition. Never restore the
+    // confirmation step without the people the user picked.
+    var details by remember { mutableStateOf(false) }
     val picked = remember { mutableStateListOf<GroupCandidate>() }
     Column(Modifier.fillMaxSize().background(sb.bg)) {
         if (!details) {
@@ -401,7 +403,9 @@ private fun ColumnScope.NewGroupDetails(community: ByteArray?, members: List<Gro
     val t = sb
     val scope = rememberCoroutineScope()
     var name by rememberSaveable { mutableStateOf("") }
-    var timer by rememberSaveable { mutableStateOf(AppModel.settings?.defaultTimerSecs ?: 0u) }
+    // Android cannot save a boxed UInt. Keep this with the in-memory
+    // selection, like the draft photo and the result of group creation.
+    var timer by remember { mutableStateOf(AppModel.settings?.defaultTimerSecs ?: 0u) }
     var membersAdd by rememberSaveable { mutableStateOf(false) }
     var approve by rememberSaveable { mutableStateOf(true) }
     var creating by remember { mutableStateOf(false) }

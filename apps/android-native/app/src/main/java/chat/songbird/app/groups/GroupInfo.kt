@@ -76,6 +76,7 @@ import chat.songbird.design.Tone
 import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // MARK: - Roles
@@ -132,17 +133,22 @@ fun GroupInfoScreen(chatId: ByteArray) {
     var details by remember(key) { mutableStateOf<GroupDetails?>(null) }
     var requests by remember(key) { mutableStateOf<List<JoinRequest>>(emptyList()) }
     var reload by remember { mutableIntStateOf(0) }
-    LaunchedEffect(key, reload) {
-        val core = AppModel.core ?: return@LaunchedEffect
-        details = runCatching { core.groupInfo(chatId) }.getOrNull()
-        if (details?.mayModerate == true) requests = runCatching { core.joinRequests(chatId) }.getOrNull().orEmpty()
+    LaunchedEffect(key, reload, AppModel.chatDetailsRevision, AppModel.ready) {
+        if (!AppModel.ready) return@LaunchedEffect
+        val current = runCatching { AppModel.core?.groupInfo(chatId) }.getOrNull()
+        if (isActive) details = current
+    }
+    LaunchedEffect(key, reload, details?.mayModerate) {
+        requests = if (details?.mayModerate == true) {
+            runCatching { AppModel.core?.joinRequests(chatId) }.getOrNull().orEmpty()
+        } else emptyList()
     }
     InfoHost(
         nav,
         page = { k ->
             val d = details
             when (k) {
-                GroupKeys.PERMISSIONS -> if (d != null) GroupPermissionsPage(chatId, d, { details = it }, onBack = { nav.pop() })
+                GroupKeys.PERMISSIONS -> if (d != null) GroupPermissionsPage(chatId, d, { reload++ }, onBack = { nav.pop() })
                 GroupKeys.LINK -> GroupLinkPage(chatId, { details = it }, details = d, onBack = { nav.pop() })
                 GroupKeys.REQUESTS -> JoinRequestsPage(chatId, onBack = { nav.pop(); reload++ })
                 GroupKeys.CHANGES -> GroupChangesPage(chatId, onBack = { nav.pop() })
@@ -163,6 +169,7 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
     val chat = AppModel.chat(chatId)
     var editing by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
+    var linking by remember { mutableStateOf(false) }
     var encryption by remember { mutableStateOf(false) }
     var polling by remember { mutableStateOf(false) }
     var member by remember { mutableStateOf<GroupMember?>(null) }
@@ -172,6 +179,10 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
 
     /** Starts a call when the group lets this member; otherwise says who to ask. */
     fun call(video: Boolean) {
+        if (details?.removalPending == true) {
+            toast("Waiting for device removal")
+            return
+        }
         if (details != null && !GroupAsk.mayCall(details)) {
             toast(GroupAsk.line(details, "start calls"))
             return
@@ -181,6 +192,10 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
 
     fun add() {
         val d = details ?: return
+        if (d.removalPending) {
+            toast("Waiting for device removal")
+            return
+        }
         if (GroupAsk.mayAdd(d)) adding = true else toast(GroupAsk.line(d, "add members"))
     }
 
@@ -273,13 +288,19 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
                     item { SBRow("View member changes", icon = Icon.Clock, end = RowEnd.Chevron, onClick = { nav?.push(GroupKeys.CHANGES) }) }
                 }
 
+                if (d.removalPending) {
+                    Banner(Tone.Info, "Device removal pending. An unlinked device may still read messages until an admin updates this group’s keys. Sending is paused here.", icon = Icon.Lock)
+                }
                 val q = query.trim()
                 val shown = sortedMembers(d.members.filter { q.isEmpty() || infoMatches(it.name, q) || (it.me && infoMatches("You", q)) })
                 val n = d.members.size
                 SectionTitle(if (d.channel) (if (n == 1) "1 follower" else "$n followers") else (if (n == 1) "1 member" else "$n members"))
                 SBSearchField(query, { query = it }, if (d.channel) "Search followers" else "Search members", Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp))
                 SBGroup(inset = 68.dp) {
-                    if (GroupAsk.mayAdd(d) && !d.channel) {
+                    if (GroupAsk.mayAdd(d) && !d.channel && !d.removalPending) {
+                        if (d.missingDevices) {
+                            item { SBRow("Add my linked devices", icon = Icon.UserPlus, onClick = { linking = true }) }
+                        }
                         item { SBRow("Add members", icon = Icon.UserPlus, onClick = { adding = true }) }
                     }
                     shown.forEach { m ->
@@ -333,6 +354,16 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
     }
 
     if (editing && details != null) GroupEditSheet(details, saved = reload, onDismiss = { editing = false })
+    if (linking && details != null) {
+        InfoConfirm("Add your linked devices?", "All your currently linked devices will receive new messages. Group members can see the added devices.", "Add devices", onConfirm = {
+            linking = false
+            details.members.firstOrNull { it.me }?.let { me ->
+                AppModel.scope.launch {
+                    if (AppModel.run { it.addMembers(chatId, listOf(me.account)) }) reload()
+                }
+            }
+        }, onDismiss = { linking = false })
+    }
     if (adding) {
         AddMembersSheet(chatId, details?.members.orEmpty().map { Id.of(it.account) }.toSet(), added = reload, onDismiss = { adding = false })
     }

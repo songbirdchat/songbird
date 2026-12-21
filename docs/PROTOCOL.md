@@ -1516,7 +1516,197 @@ Then the server seals a **minimal report** to the moderation key and queues it (
   decodes it, and never stores it unsealed.
 - **A report does not block:** an app that reports usually also blocks the sender (§5.11).
 
-## 6. Groups, roles and channels (MLS)
+## 6. Private groups v3 (launch candidate)
+
+This section defines the intended format for new groups. It is **not frozen**.
+The existing beta uses the historical specification below. The new native session refuses its group routes.
+No in-place upgrade, automatic server reset or downgrade negotiation is defined.
+
+- Send a binary `POST /v3/log` on a separate anonymous connection. No query,
+  device signature, cookie or unidentified access header. The request starts
+  with version 3 and an operation (one byte each), then 16 nonzero target bytes.
+  JOIN targets a link handle, WELCOME targets a device, other operations target
+  a group. The [codec](../crates/proto/src/private_group/rpc.rs) defines operation
+  numbers and exact lengths. The [dispatcher](../crates/accounts/src/private_log/rpc.rs)
+  checks the operation-specific fields. Requests and client responses are bounded
+  by 4 MiB plus 1024 bytes. No anonymous request retries on a signed connection.
+  The [request examples](vectors/private-group-v3.txt) show field order for
+  all 17 operations. Signatures and ciphertexts are placeholders. Use these
+  examples to check framing only.
+- A private KeyPackage advertises extension `0xF5B1`. Its extension value is
+  a 64-byte XEdDSA signature by the device identity over ASCII
+  `songbird private signing key v3`, one zero byte, account ID (16), device ID
+  (16) and Ed25519 MLS signing key (32). Verify the package, its credential,
+  the account-signed device list and the binding. Last-resort packages advertise
+  their extension as well. Never substitute unverified server keys.
+- Stage the initial encrypted MLS Add, Welcome and state in the encrypted store.
+  Verify the winning signed record and expected head before issuing grants.
+  The initial group uses encrypted handshakes, the roles extension, the X-Wing
+  suite and the embedded ratchet tree. The creator is the sole initial owner.
+  No server external sender. See [bootstrap](../crates/app-core/src/mls/private/bootstrap.rs).
+- The first invitation starts with `PG3I`, group and recipient device IDs, five
+  32-byte permission keys in public form, then title, signed directory and MLS
+  Welcome, each prefixed by a big-endian u32 length. The remaining bytes are
+  a recipient-specific grant bound to the exact MLS epoch and device. Directory
+  rows are sorted by device and contain device (16), account (16), MLS signing
+  key (32), identity signature (64). Reject missing or duplicate bindings.
+  Only the encrypted session carries this packet, inline or by authenticated
+  attachment. WELCOME delivers the reserved mailbox class. Its outer payload
+  contains two presence flags, optional access key and approval, then ciphertext.
+  Verify the Welcome sender against the authenticated session. Save the verified
+  chat, permission grant, checkpoint, key consumption and ratchet together.
+  If a device binding is missing, a receiver may instead store the authenticated
+  invitation and sender identity with the ratchet advance in SQLCipher. Consume
+  no MLS key or grant until every binding verifies. On reconnect, check the
+  original sender against the current local list and block settings, repeat
+  admission and atomically remove the pending row. Do not fetch other identities
+  automatically from the invitation. Expire after 30 days. Limit pending bodies to 32
+  invitations and 8 MiB in total. Discard excess without evicting earlier ones.
+  Sender retries reuse the stored sealed bytes and original creation deadline.
+- A later admission starts with `PG3J`. After the same group and recipient
+  IDs come epoch, revision and sequence (three big-endian u64 values), then
+  the same fields as in `PG3I`. Validate the issuer's Add authority and match
+  the epoch with the MLS Welcome. On verified removal discard active state
+  and retain the removal epoch, revision and sequence. A fresh admission
+  must exceed each of these values. The previous history remains local.
+- Linking does not copy active membership. A device with Add authority
+  may explicitly invite newly listed devices on its own account. Require
+  the signed list to retain all previously enrolled devices for that account.
+  Skip the requester, reject duplicate packages, and add only new leaves.
+  On a restored chat without a removal marker, only an authenticated later
+  Add from another device on that account may reuse the local group history.
+  Never reclassify a one-to-one conversation.
+- A sealed supplement starts with `PG3U`, group ID (16) and SHA-256 of
+  the winning record (32). For Add the rest is the signed directory.
+  Existing members check that all original bindings remain and rebind their
+  unchanged permission keys. For a Members change the rest is a new grant
+  for just this device. Verify the record, MLS committer, session sender,
+  role change and grant before advancing. An evicted leaf verifies removal
+  without a new grant. Retain at most 128 pending controls and 16 MiB
+  across groups in the encrypted store for at most 30 days.
+- A voluntary leave uses the same sealed prefix with a different tag in
+  the digest field. Hash ASCII `songbird private departure v3`, a zero byte,
+  group ID and current read-key hash, in that order. The body is an MLS
+  self-removal proposal. A current admin checks the sender's device, account
+  and proposing leaf against the removed leaf before committing. The
+  departing device stops sending while it waits for verified removal.
+- Journal the candidate state and sealed packets before writing a membership
+  change. Release the packets only on the exact signed echo. Discard a losing
+  candidate. Retry pending deliveries with identical ciphertext. See
+  [native membership handling](../crates/app-core/src/mls/private/admin.rs).
+- A recipient can take an explicit recipient action to resolve missing device
+  lists. Opening Requests performs only local inspection. For an incumbent
+  use only a supplement matching the signed next Add. Verify the sender,
+  recipient and available bindings. Show the exact batch of up to eight
+  account IDs and explain that lookups can reveal group relationships.
+  Recheck the pending packet and batch before contacting the directory.
+  Use the existing authenticated identity and signed list endpoints for
+  those account IDs. Never transmit the group ID or local approval token.
+  Repeat full verification after lookup. A preview is not a trusted roster.
+- The request includes the 16-byte claimed account ID immediately after the
+  big-endian expiry in the sealed, device-signed link request. Verify the
+  link context, expiry, KeyPackage and signature before local review.
+  The account claim remains untrusted until the signed device list binds
+  it to the presenting device and MLS signing key. Require explicit review
+  before requesting an unfamiliar applicant's keys. Recheck the pending
+  ciphertext before lookup and again against the admin's displayed request
+  before approving or declining. Require contact access for delivery.
+- A sealed grant may prefix its capabilities with `PG3L`, handle (16 bytes),
+  secret (32 bytes), approval (one byte, 0 or 1), Unix expiry in seconds
+  (u64 BE) and use limit (u32 BE). Check the proof against the authenticated
+  roles and verify eligibility. Distribute approval links to admins and
+  automatic links also to members with Add permission. Recheck the current
+  Add policy before admission. Preserve the same offer across key changes.
+- Save the originating device's signed link registration with the winning
+  checkpoint. Hold the URL and outgoing packets until registration succeeds.
+  At the current revision, an identical registration for a live handle
+  succeeds without changing its usage. Reject conflicting parameters.
+  See [native link handling](../crates/app-core/src/mls/private/admission.rs).
+- Native application data starts with `PG3D`, the 16-byte message ID,
+  then the padded content. A group information change uses EDIT. Text,
+  attachments, actions and sealed group receipts use POST. Verify the signed
+  class, MLS associated data, verified actor, inner type and local permission.
+  Apply a title, description or photo only at the winning entry. Invalid
+  inner framing in an authenticated native post yields no application event.
+  Failed log or MLS verification still stops advancement.
+- Community associations require a matching admin edit from the same
+  account in each log. The encrypted settings values use
+  `pg3-community-parent-` and `pg3-community-child-` followed by lowercase
+  hex of SHA-256 over `songbird private community v3\0`, parent ID, child ID
+  and actor account ID, with each ID 16 bytes. Match only against local
+  memberships. One side alone grants no discovery or membership. A device
+  joining later may need an admin to repeat the association.
+- Queue each send for the device identities present at composition. A
+  strict subset may receive an automatic retry. Hold a message for explicit
+  approval when the audience expands. Bind approval to the group, message ID,
+  read hash and exact device identities. Recheck the winning log first.
+  Never expand a queued receipt or control to new recipients. Expiry,
+  cancellation or loss of posting rights retires the retry. A confirmed
+  message stays confirmed.
+- For file messages, record the verified device set in the same local
+  transaction as the files and pending upload, before requesting a grant.
+  Preserve that set when moving the message to the log queue. An approved
+  expansion needs fresh encrypted uploads because the old grants can run
+  out of downloads. Keep the message ID and expiry. Check the approved
+  set again before posting and discard late callbacks after expiry.
+- A post carries padded Songbird content inside the authenticated MLS application
+  message. For POST, MLS authenticated data is version 3, class 1 and
+  the 32-byte §5.14 commitment with a fresh random key inside the padded
+  content. This includes receipt traffic. The API prepends the existing
+  franked-envelope header to the stored signed record. Both account
+  inputs are zero. Retries reuse the first stamp. Match the commitment
+  to both the authenticated data and the exact encoded content before
+  retaining a message and its proof. The moderation verifier checks the MAC
+  and treats the sender as unverified. For echo checks strip the header
+  and match the exact signed record. EDIT carries no stamp.
+  Match the inner group and message IDs. Advance local send status only
+  after the exact signed log slot is read back. Network success alone is insufficient.
+- A device retirement request is a sealed `PG3U` control. Follow the
+  16-byte group ID with SHA-256 over ASCII `songbird private device retirement v3`,
+  a zero byte, the group ID and the current 32-byte read hash. Append the
+  account's signed device list exactly as published. An unchanged request
+  is retried at most once per minute during sync. The sending device must
+  be the verified primary, still listed and present in this group. Check
+  the pinned account key, a strictly newer list version and the primary's
+  identity. Never import new keys from this notice. Only exclude previously
+  verified siblings omitted from the list. Keep a surviving device per
+  account. An administrator may remove its own siblings or those of a
+  lower role. Verify the winning commit and the resulting directory before
+  clearing the local warning. Logout alone does not rotate group keys.
+- A readiness query is a sealed `PG3U` control packet. After the group ID
+  use SHA-256 over ASCII `songbird private refresh readiness v3`, a zero
+  byte, the group ID and current read hash as the 32-byte selector.
+  The body is a one-byte kind (1 request, 2 ready) followed by 16 random
+  bytes chosen by the requester. Verify the sealed sender and current
+  device membership. Check the responder's admin role, the exact selector
+  and nonce, and a local elapsed time under 90 seconds. No clock agreement
+  between devices is needed. A response alone cannot change membership.
+  Send a refresh proposal through the sealed departure channel. Check
+  that an Update preserves the sender's device and its verified key.
+  A commit includes the original encrypted proposal for offline members.
+- CALL (17) targets the group. In order, send big-endian epoch and
+  revision (8 bytes each), current read key (16), mode (1), room (16),
+  posting proof (64) and authority (64). Sign the codec's `call_input`
+  with the posting key except for listen-only mode. Absent proofs are zero.
+  Joining (0 listen, 1 speak) requires an existing nonzero room and no
+  authority field value. Starting (2 audio, 3 video) requires a zero room
+  and an admin signature over the same input or over `call_permit` for
+  the group and current posting public key. Append the latter 64 bytes
+  to each encrypted grant when members may call, otherwise append zeros.
+  Recheck access after SFU creation. Return the existing ticket JSON with
+  a fresh random participant pseudonym and at most 60 seconds to connect.
+  Protect the entire request as a bearer credential. A replay within the
+  same branch can request another ticket. The service observes group,
+  mode, timing and room. It can correlate these with SFU activity.
+- Deliver offers and cancellations as encrypted posts. Do not retry
+  them after 60 seconds or after the read key changes. Check signed hellos
+  against current posting members and locally verified devices. Listeners
+  subscribe without publishing a microphone, camera, screen or data track.
+  A listener does not send a hello or hand signal. Opening
+  a new room after membership changes replaces in-place rekeying in §8.
+  The [recovery runbook](RUNBOOKS/private-groups.md) covers conflicts and retries.
+
+## Historical group format used by the beta
 
 Decisions  (the owner's),  (the delivery-service core) and  (its integration).
 groups, commits, Welcomes and group messages. Roles, invite links, communities and
@@ -2187,6 +2377,10 @@ timestamp, counter) cannot collide across senders.
   ```text
   epoch secret = MLS-Exporter("songbird.v1/call", call ID, 32)      key index = e mod 16
   ```
+
+  For fresh private groups, a commit ends the call. The API
+  requests deletion of the previous room and clients leave on processing
+  the change. The following in-place transition is historical.
 
   Every commit (an add, a removal, an update) starts a new MLS epoch and so a new secret that a
   removed device cannot compute. On processing a commit, a participant installs the new keys for

@@ -14,6 +14,9 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(b) = wire::Bundle::parse(data, 1 << 20) {
         assert_eq!(b.encode(), data);
     }
+    if let Some(frame)=songbird_proto::private_group::rpc::Frame::parse(data){
+        assert_eq!(songbird_proto::private_group::rpc::encode(frame.kind,frame.target,&[frame.payload]),data);
+    }
     let _ = wire::wire_format(data);
     let _ = wire::group_info_signer(data);
 });

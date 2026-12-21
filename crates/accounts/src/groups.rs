@@ -575,6 +575,7 @@ impl Registry {
         approval: bool,
     ) -> Result<(), RegistryError> {
         let sql = "BEGIN TRANSACTION;
+             IF !record::exists(grp:[$g]) { THROW 'songbird:stale' };
              DELETE grp_link WHERE grp = $g AND ((max > 0 AND uses >= max)
                OR (expires != NONE AND expires < time::now()));
              IF count((SELECT VALUE id FROM grp_link WHERE grp = $g)) >= $most {
@@ -668,6 +669,7 @@ impl Registry {
         account: &[u8; 16],
     ) -> Result<(), RegistryError> {
         let sql = "BEGIN TRANSACTION;
+             IF !record::exists(grp:[$g]) { THROW 'songbird:stale' };
              DELETE grp_req WHERE grp = $g
                AND at < time::now() - duration::from_days($days);
              IF !record::exists(grp_req:[$g, $a])

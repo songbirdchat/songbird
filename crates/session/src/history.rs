@@ -279,7 +279,6 @@ pub(crate) struct Taker {
     pub(crate) actor: Actor,
     pub(crate) net: CoreNet,
     pub(crate) views: Arc<Views>,
-    pub(crate) records: Arc<crate::records::Records>,
     /// Where the archive waits while it is read.
     pub(crate) dir: std::path::PathBuf,
 }
@@ -338,18 +337,6 @@ async fn take_once(t: &Taker, archive: &HistoryArchive) -> Result<u32, CoreError
         .map_err(|_| CoreError::Stopped(crate::actor::Stopped))??;
     let restored = open(&t.dir, &bytes, *archive.secret).await?;
     drop(bytes);
-    let groups: Vec<[u8; 16]> = restored
-        .records
-        .iter()
-        .filter_map(|r| match r {
-            songbird_backup_format::schema::record::Body::Chat(c)
-                if c.kind == i32::from(songbird_backup_format::schema::ChatKind::Group) =>
-            {
-                c.chat_id.as_slice().try_into().ok()
-            }
-            _ => None,
-        })
-        .collect();
     let (added, fresh) = t
         .actor
         .with(move |m| merge(&mut m.store, &restored))
@@ -357,10 +344,8 @@ async fn take_once(t: &Taker, archive: &HistoryArchive) -> Result<u32, CoreError
         .map_err(|_| refused("The history couldn't be written on this device."))?;
     // The people in it by name and photo, as the phone shows them.
     crate::backup::refresh_profiles(&handle, &t.actor, &t.net, &t.views, fresh);
-    for gid in &groups {
-        crate::groups::mark(&t.records, gid, true);
-    }
-    crate::groups::sync(&t.actor, &t.records).await;
+    // A copy of history grants no membership. Only a verified Welcome can join.
+    crate::groups::sync(&t.actor).await;
     t.views.touch();
     Ok(added)
 }

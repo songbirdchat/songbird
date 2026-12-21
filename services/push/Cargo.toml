@@ -1,6 +1,6 @@
 [package]
 name = "songbird-push"
-description = "Songbird push service: consumes push jobs, opens the device's sealed registration and sends one constant wake-up through APNs, FCM or Web Push; the only holder of push credentials."
+description = "Wake-up notifications through APNs, FCM, and Web Push"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -39,3 +39,8 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time
 
 [lints]
 workspace = true
+
+[features]
+default = ["private-groups"]
+# Opt-in adapter only. No queue consumer or provider configuration change.
+private-groups = ["songbird-accounts/private-groups"]

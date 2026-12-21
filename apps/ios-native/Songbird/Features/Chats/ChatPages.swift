@@ -20,6 +20,25 @@ enum ReportReason: UInt8, CaseIterable, Identifiable {
 struct ChatListPage: View {
     enum Scope { case archived, requests }
     let scope: Scope
+    @State private var keyReviews: [GroupKeyReview] = []
+    @State private var fetchingKeys = false
+
+    private func decideSend(_ review: GroupKeyReview, send: Bool) {
+        fetchingKeys = true
+        Task {
+            defer { fetchingKeys = false }
+            if await AppModel.shared.run({ try await $0.decideGroupSend(token: review.token, send: send) }) {
+                toast(send ? "Message queued." : "Retry stopped.")
+            }
+            await reloadKeys()
+        }
+    }
+
+    private func reloadKeys() async {
+        guard scope == .requests else { return }
+        do { keyReviews = try await AppModel.shared.core?.groupKeyReviews() ?? [] }
+        catch { keyReviews = []; toast("Couldn’t load group requests.") }
+    }
     @State private var deleting: ChatEntry?
     @Environment(\.sb) private var sb
 
@@ -37,7 +56,46 @@ struct ChatListPage: View {
                 Banner(tone: .info, icon: .shield, text: "They're not in your contacts. They won't know you've seen this until you accept.")
                     .listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
-            if chats.isEmpty {
+            ForEach(keyReviews, id: \.token) { review in
+                VStack(alignment: .leading, spacing: 10) {
+                    if review.outgoing {
+                        Text("Review queued message").sbFont(.body).bold()
+                        Text(review.title).lineLimit(2)
+                        Text(review.preview.isEmpty ? "Message without a text preview" : review.preview).lineLimit(6)
+                        Text("The group gained a member or device. Send this message to the accounts and devices below?").sbFont(.small).foregroundStyle(sb.mutedFg)
+                        ForEach(review.recipients, id: \.self) { recipient in
+                            Text(recipient).font(.caption.monospaced())
+                        }
+                        Button("Send to these devices") { decideSend(review, send: true) }
+                            .buttonStyle(.sb(.primary, .small)).disabled(fetchingKeys)
+                        Button("Stop retrying", role: .destructive) { decideSend(review, send: false) }
+                            .buttonStyle(.borderless).disabled(fetchingKeys)
+                    } else {
+                        Text(review.applicant ? "Link applicant" : review.invitation ? "Group invitation" : "Group membership update")
+                            .sbFont(.body).bold()
+                        Text(review.title).lineLimit(2)
+                        Text(review.applicant ? "Unverified applicant" : "From \(review.sender)").sbFont(.small).lineLimit(1)
+                        Text(review.applicant ? "The applicant’s account is unverified. Looking up keys tells Songbird which account you checked. Delivery requires contact access. Any required admin approval is separate." : "These accounts need verification. Requesting keys tells Songbird which accounts you looked up and may reveal who shares a group. If verification succeeds, the invitation or update applies automatically.")
+                            .sbFont(.small).foregroundStyle(sb.mutedFg)
+                        ForEach(review.accounts, id: \.self) { account in
+                            Text(account).font(.caption.monospaced())
+                        }
+                        Button("Request these keys") {
+                            fetchingKeys = true
+                            Task {
+                                defer { fetchingKeys = false }
+                                if await model.run({ try await $0.requestGroupKeys(token: review.token) }) {
+                                    toast("Device keys checked.")
+                                }
+                                await reloadKeys()
+                            }
+                        }
+                        .buttonStyle(.sb(.primary, .small)).disabled(fetchingKeys)
+                    }
+                }
+                .listRowBackground(sb.bg)
+            }
+            if chats.isEmpty && keyReviews.isEmpty {
                 Group {
                     if scope == .archived {
                         EmptyState(icon: .archive, title: "No archived chats", message: "Archive a chat from its menu to move it out of your chat list. You can bring it back any time.")
@@ -68,7 +126,8 @@ struct ChatListPage: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(sb.bg)
-        .navigationTitle(scope == .archived ? "Archived" : "Message requests")
+        .navigationTitle(scope == .archived ? "Archived" : "Requests")
+        .task { await reloadKeys() }
         .toolbar {
             if scope == .archived {
                 ToolbarItem(placement: .topBarTrailing) {

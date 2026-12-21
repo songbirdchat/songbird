@@ -84,7 +84,12 @@ pub(crate) fn caps() -> Capabilities {
     Capabilities::new(
         None,
         Some(&[GROUP_CIPHERSUITE]),
-        Some(&[ExtensionType::Unknown(ROLES_EXTENSION)]),
+        Some(&[
+            ExtensionType::Unknown(ROLES_EXTENSION),
+            ExtensionType::LastResort,
+            #[cfg(feature = "private-groups")]
+            ExtensionType::Unknown(super::private::directory::BINDING),
+        ]),
         Some(&[ProposalType::SelfRemove]),
         Some(&[CredentialType::Basic]),
     )
@@ -152,8 +157,15 @@ impl<N: Net> Messenger<N> {
         self.store.put_secret("mls_state", &self.mls.snapshot()?)
     }
 
-    fn key_package(&self, last_resort: bool) -> Result<Vec<u8>> {
+    pub(super) fn key_package(&self, last_resort: bool) -> Result<Vec<u8>> {
         let mut b = KeyPackage::builder().leaf_node_capabilities(caps());
+        #[cfg(feature = "private-groups")]
+        {
+            b = b.key_package_extensions(super::private::directory::extensions(
+                &self.local,
+                &self.mls_signer,
+            )?);
+        }
         if last_resort {
             b = b.mark_as_last_resort();
         }
@@ -220,7 +232,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Every device of `account` as a validated KeyPackage, each device on its signed list.
-    async fn key_packages_of(&mut self, account: &[u8; 16]) -> Result<Vec<KeyPackage>> {
+    pub(super) async fn key_packages_of(&mut self, account: &[u8; 16]) -> Result<Vec<KeyPackage>> {
         let listed = self.devices_of(account, false).await?;
         let body = serde_json::json!({ "account": hex(account) })
             .to_string()
@@ -274,6 +286,12 @@ impl<N: Net> Messenger<N> {
 
     /// Creates a private channel (§6.10): admins post; subscribers join read-only by link.
     pub async fn create_channel(&mut self, gid: [u8; 16], title: &str) -> Result<[u8; 16]> {
+        #[cfg(feature = "private-groups")]
+        if N::PRIVATE_GROUPS_ONLY {
+            self.create_private_with(gid, title, &[], Policy::CHANNEL)
+                .await?;
+            return Ok(gid);
+        }
         self.create_with_policy(gid, title, &[], Policy::CHANNEL)
             .await
     }
@@ -286,6 +304,12 @@ impl<N: Net> Messenger<N> {
         title: &str,
         members: &[[u8; 16]],
     ) -> Result<[u8; 16]> {
+        #[cfg(feature = "private-groups")]
+        if N::PRIVATE_GROUPS_ONLY {
+            self.create_private_with(cid, title, members, super::private::enroll::ANNOUNCEMENT)
+                .await?;
+            return Ok(cid);
+        }
         let policy = Policy {
             send: songbird_groups::roles::Role::Admin,
             ..Policy::GROUP
@@ -304,6 +328,10 @@ impl<N: Net> Messenger<N> {
 
     /// Puts a group this device's account admins into a community it admins.
     pub async fn community_add_group(&mut self, cid: &[u8; 16], gid: &[u8; 16]) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if N::PRIVATE_GROUPS_ONLY {
+            return self.associate_private(*cid, *gid).await;
+        }
         let mut body = vec![1];
         body.extend_from_slice(cid);
         body.extend_from_slice(gid);
@@ -320,6 +348,10 @@ impl<N: Net> Messenger<N> {
 
     /// A community's groups, or `None` when `cid` is not a community this device can read.
     pub async fn community_groups(&mut self, cid: &[u8; 16]) -> Result<Option<Vec<[u8; 16]>>> {
+        #[cfg(feature = "private-groups")]
+        if N::PRIVATE_GROUPS_ONLY {
+            return self.associated_private(*cid);
+        }
         let mut body = vec![1];
         body.extend_from_slice(cid);
         let (status, answer) = self.net.api("POST", "/v1/communities/state", body).await?;
@@ -345,9 +377,7 @@ impl<N: Net> Messenger<N> {
     /// What kind of group this is, from its roles: (a channel, an announcement group — only
     /// admins send — and this account's role).
     pub fn group_kind(&self, gid: &[u8; 16]) -> Result<(bool, bool, songbird_groups::roles::Role)> {
-        let group = self.load_group(gid)?;
-        let roles =
-            songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)?;
+        let roles = self.group_roles(gid)?;
         let channel = roles.policy.flags & songbird_groups::roles::FLAG_CHANNEL != 0;
         let announcement = !channel && roles.policy.send >= songbird_groups::roles::Role::Admin;
         Ok((
@@ -364,6 +394,9 @@ impl<N: Net> Messenger<N> {
         members: &[[u8; 16]],
         policy: Policy,
     ) -> Result<[u8; 16]> {
+        if N::PRIVATE_GROUPS_ONLY {
+            return Err(Error::Verify);
+        }
         let ds = self.ds_key().await?;
         let roles = Roles::new(AccountId::from_bytes(self.local.account), policy);
         let cfg = MlsGroupCreateConfig::builder()
@@ -428,6 +461,12 @@ impl<N: Net> Messenger<N> {
 
     /// Adds every device of `accounts` (a commit; the server fans out the Welcome).
     pub async fn add_members(&mut self, gid: &[u8; 16], accounts: &[[u8; 16]]) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self
+                .change_private(*gid, super::private::admin::Change::Add(accounts))
+                .await;
+        }
         let mut kps = Vec::new();
         for a in accounts {
             kps.extend(self.key_packages_of(a).await?);
@@ -445,6 +484,12 @@ impl<N: Net> Messenger<N> {
     /// Removes every device of `accounts` from a group (an admin who outranks them; the server
     /// checks the roles rule, §6.6).
     pub async fn remove_members(&mut self, gid: &[u8; 16], accounts: &[[u8; 16]]) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self
+                .change_private(*gid, super::private::admin::Change::Remove(accounts))
+                .await;
+        }
         let mut devices = Vec::new();
         for a in accounts {
             devices.extend(self.devices_of(a, false).await?.into_iter().map(|(d, _)| d));
@@ -478,6 +523,10 @@ impl<N: Net> Messenger<N> {
             .map(|c| c.id)
             .collect();
         for gid in groups {
+            #[cfg(feature = "private-groups")]
+            if self.has_private_group(gid)? {
+                continue;
+            }
             if !self.is_group(&gid) {
                 continue;
             }
@@ -633,6 +682,10 @@ impl<N: Net> Messenger<N> {
     /// `POST /v1/groups/propose`); the next member to commit removes it (§6.7). The group is
     /// forgotten here at once.
     pub async fn leave_group(&mut self, gid: &[u8; 16]) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self.private_depart(*gid).await;
+        }
         let mut group = self.load_group(gid)?;
         let msg = group
             .leave_group_via_self_remove(&self.mls, &self.mls_signer)
@@ -668,7 +721,8 @@ impl<N: Net> Messenger<N> {
         text: &str,
         album: Option<crate::attachments::AlbumRef>,
     ) -> Result<[u8; 16]> {
-        self.send_files_with(gid, true, 0, files, text, album).await
+        self.send_files_with(gid, true, self.store.timer(gid)?, files, text, album)
+            .await
     }
 
     /// [`Self::send_group_files_in`]'s first half, with no network: see
@@ -680,11 +734,15 @@ impl<N: Net> Messenger<N> {
         text: &str,
         album: Option<crate::attachments::AlbumRef>,
     ) -> Result<[u8; 16]> {
-        self.store_files_with(gid, true, 0, files, text, album)
+        self.store_files_with(gid, true, self.store.timer(gid)?, files, text, album)
     }
 
     /// The accounts' devices in a group, as this device sees them.
     pub fn group_devices(&self, gid: &[u8; 16]) -> Result<Vec<[u8; 16]>> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return Ok(self.private_members(*gid)?.1.into_keys().collect());
+        }
         let group = MlsGroup::load(self.mls.storage(), &GroupId::from_slice(gid))
             .map_err(|_| Error::Storage)?
             .ok_or(Error::NoSession)?;
@@ -732,9 +790,12 @@ impl<N: Net> Messenger<N> {
     pub(crate) async fn send_group_data(
         &mut self,
         gid: &[u8; 16],
-        data: DataMessage,
+        mut data: DataMessage,
         preview: &str,
     ) -> Result<[u8; 16]> {
+        if matches!(data.kind, Some(data_message::Kind::Message(_))) {
+            data.expire_timer_s = self.store.timer(gid)?;
+        }
         let id = *random::<16>()?;
         let content = Content {
             version: songbird_content::VERSION,
@@ -801,6 +862,12 @@ impl<N: Net> Messenger<N> {
         content: Content,
         preview: &str,
     ) -> Result<[u8; 16]> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self.send_private_post(*gid, &content, preview).await;
+        } else if self.known_group_chat(*gid)? || self.private_left(*gid)? {
+            return Err(Error::NoSession);
+        }
         let id: [u8; 16] = content
             .message_id
             .as_slice()
@@ -945,6 +1012,10 @@ impl<N: Net> Messenger<N> {
         content: Content,
         silent: bool,
     ) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self.send_private_post(*gid, &content, "").await.map(|_| ());
+        }
         let (padded, _) = songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
         let mut payload = Zeroizing::new(Vec::with_capacity(16 + padded.len()));
         payload.extend_from_slice(&self.local.account);
@@ -1167,6 +1238,10 @@ impl<N: Net> Messenger<N> {
 
     /// The group's device → account pairs this device verified and keeps.
     pub(crate) fn account_cache(&self, gid: &[u8; 16]) -> Result<HashMap<[u8; 16], [u8; 16]>> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return Ok(self.private_members(*gid)?.1);
+        }
         Ok(self
             .store
             .secret(&format!("group_accounts.{}", hex(gid)))?
@@ -1205,6 +1280,10 @@ impl<N: Net> Messenger<N> {
     /// its account's device list), so [`Self::group_accounts`] has them all: a group created
     /// here never asked.
     pub async fn name_group_members(&mut self, gid: &[u8; 16]) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self.private_members(*gid).map(|_| ());
+        }
         let devices: BTreeSet<[u8; 16]> = self.group_devices(gid)?.into_iter().collect();
         self.member_accounts(gid, &devices).await.map(|_| ())
     }
@@ -1353,6 +1432,10 @@ impl<N: Net> Messenger<N> {
     pub async fn change_log(&mut self, gid: &[u8; 16]) -> Result<Vec<LoggedChange>> {
         use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
         use prost::Message as _;
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self.private_changes(*gid);
+        }
         let Some(key) = self.log_key(gid)? else {
             return Ok(Vec::new());
         };

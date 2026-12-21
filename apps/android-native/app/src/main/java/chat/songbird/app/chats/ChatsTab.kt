@@ -261,6 +261,10 @@ private fun ChatsBar(filter: ChatFilter) {
                 IconButton(Icon.More, "More options", { more = true })
                 DropdownMenu(expanded = more, onDismissRequest = { more = false }, containerColor = t.raised) {
                     Item("New group", Icon.Users) { more = false; Nav.sheet = Sheet.NewGroup }
+                    Item("Message and group requests", Icon.Inbox) {
+                        more = false
+                        Nav.push(Route.Requests)
+                    }
                     Item("Chat lists", Icon.Layers) { more = false; Nav.push(Route.Lists) }
                     Item("Starred messages", Icon.Star) { more = false; Nav.push(Route.Starred) }
                     Item("Mark all as read", Icon.Check) {
@@ -290,6 +294,10 @@ private fun ChatList(filter: ChatFilter, unreadOnly: Boolean, setUnread: (Boolea
     val model = AppModel
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
+    var groupRequests by remember { mutableStateOf(0) }
+    LaunchedEffect(refreshing, model.account) {
+        if (!refreshing) groupRequests = runCatching { model.core?.groupKeyReviews()?.size ?: 0 }.getOrDefault(0)
+    }
     var dismissed by remember { mutableStateOf(AppModel.prefs.getString(ANNOUNCEMENT_KEY, "") == ANNOUNCEMENT_ID) }
     val inbox = model.chats.filter { !it.archived && !it.request && !it.locked && !it.blocked }
     val shown = inbox.filter { filter.admits(it) && (!unreadOnly || it.hasUnread) }
@@ -332,7 +340,7 @@ private fun ChatList(filter: ChatFilter, unreadOnly: Boolean, setUnread: (Boolea
                     }
                 }
             }
-            val requests = model.chats.count { it.request }
+            val requests = model.chats.count { it.request } + groupRequests
             if (requests > 0 && plain) item(key = "requests") { RequestsNotice(requests) }
             if (pinned.isNotEmpty()) item(key = "pinned") { PinnedGrid(pinned, delete) }
             if (shown.isEmpty()) {
@@ -499,7 +507,7 @@ private fun RequestsNotice(count: Int) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Glyph(Icon.Inbox, 16.dp, t.mutedFg)
-        Text(if (count == 1) "1 message request" else "$count message requests", style = sbStyle(SBText.Preview, FontWeight.Medium), color = t.fg, modifier = Modifier.weight(1f))
+        Text(if (count == 1) "1 request" else "$count requests", style = sbStyle(SBText.Preview, FontWeight.Medium), color = t.fg, modifier = Modifier.weight(1f))
         Glyph(Icon.ChevronRight, 16.dp, t.mutedFg)
     }
 }

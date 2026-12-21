@@ -86,3 +86,9 @@ impl DeviceProvider {
         })
     }
 }
+
+#[cfg(feature = "benchmark-adds")]
+pub mod opportunistic;
+
+#[cfg(feature = "private-groups")]
+pub mod private;

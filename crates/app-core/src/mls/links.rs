@@ -28,7 +28,7 @@ pub enum Opened {
     Requested,
 }
 
-fn derive(secret: &[u8; 32], info: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+pub(super) fn derive(secret: &[u8; 32], info: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let mut out = Zeroizing::new([0u8; 32]);
     hkdf(b"songbird.v1/group-link", secret, &[info], out.as_mut())?;
     Ok(out)
@@ -54,7 +54,8 @@ impl<N: Net> Messenger<N> {
     }
 
     /// [`Self::create_link`] with limits the server enforces: the link stops working after
-    /// `ttl_s` seconds (0: never, at most a year) or `max_uses` joins (0: any) (§6.8).
+    /// `ttl_s` seconds or `max_uses` joins (§6.8). Zero selects the default
+    /// lifetime (one year for private groups) or no user-specified use limit.
     pub async fn create_link_with(
         &mut self,
         gid: &[u8; 16],
@@ -63,6 +64,10 @@ impl<N: Net> Messenger<N> {
         max_uses: u32,
     ) -> Result<String> {
         use aws_lc_rs::signature::KeyPair as _;
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self.private_link(*gid, approval, ttl_s, max_uses).await;
+        }
         let link = GroupLink {
             handle: *random::<16>()?,
             secret: *random::<32>()?,
@@ -123,6 +128,10 @@ impl<N: Net> Messenger<N> {
     /// The group's roles as this device sees them: its policy and every account whose role is
     /// not the default.
     pub fn group_roles(&self, gid: &[u8; 16]) -> Result<songbird_groups::roles::Roles> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return Ok(self.private_members(*gid)?.0);
+        }
         let group = self.load_group(gid)?;
         songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)
     }
@@ -197,6 +206,11 @@ impl<N: Net> Messenger<N> {
                 ..Default::default()
             };
             self.send_group_data(gid, data, "").await?;
+            // A private edit takes effect only at its authenticated log echo.
+            #[cfg(feature = "private-groups")]
+            if self.has_private_group(*gid)? {
+                continue;
+            }
             self.store
                 .put_secret(&format!("{key}.{}", hex(gid)), value.as_bytes())?;
         }
@@ -236,6 +250,10 @@ impl<N: Net> Messenger<N> {
             ..Default::default()
         };
         self.send_group_data(gid, data, "").await?;
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return Ok(());
+        }
         self.store
             .put_secret(&format!("group_photo.{}", hex(gid)), value.as_bytes())
     }
@@ -250,6 +268,14 @@ impl<N: Net> Messenger<N> {
 
     /// The link this device made for a group, if any.
     pub fn group_link(&self, gid: &[u8; 16]) -> Result<Option<String>> {
+        #[cfg(feature = "private-groups")]
+        if self
+            .store
+            .secret(&format!("pg3-register-{}", hex(gid)))?
+            .is_some()
+        {
+            return Ok(None);
+        }
         Ok(self
             .store
             .secret(&format!("group_link.{}", hex(gid)))?
@@ -258,6 +284,15 @@ impl<N: Net> Messenger<N> {
 
     /// Revokes a link: the server stops honouring it and its proof key leaves the roles.
     pub async fn revoke_link(&mut self, gid: &[u8; 16], url: &str) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            if self.group_link(gid)?.as_deref() != Some(url) {
+                return Err(Error::Verify);
+            }
+            return self
+                .change_private(*gid, super::private::admin::Change::Link(None))
+                .await;
+        }
         let link = GroupLink::parse(url).ok_or(Error::Malformed)?;
         let mut body = vec![1];
         body.extend_from_slice(gid);
@@ -295,6 +330,12 @@ impl<N: Net> Messenger<N> {
         roles: &songbird_groups::roles::Roles,
         line: super::client::LogLine,
     ) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self
+                .change_private(*gid, super::private::admin::Change::Roles(roles))
+                .await;
+        }
         let ds = self
             .store
             .secret("ds_key")?
@@ -312,6 +353,12 @@ impl<N: Net> Messenger<N> {
         reason = "one join, step by step as §6.8 lists it"
     )]
     pub async fn open_link(&mut self, url: &str) -> Result<Opened> {
+        #[cfg(feature = "private-groups")]
+        if N::PRIVATE_GROUPS_ONLY {
+            let link = GroupLink::parse(url.trim()).ok_or(Error::Malformed)?;
+            self.private_join(&link).await?;
+            return Ok(Opened::Requested);
+        }
         let link = GroupLink::parse(url.trim()).ok_or(Error::Malformed)?;
         let (status, answer) = self
             .net
@@ -428,6 +475,10 @@ impl<N: Net> Messenger<N> {
 
     /// Join requests waiting for a group (admins): (account, seconds waiting), oldest first.
     pub async fn join_requests(&mut self, gid: &[u8; 16]) -> Result<Vec<([u8; 16], u64)>> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self.private_requests(*gid).await;
+        }
         let mut body = vec![1];
         body.extend_from_slice(gid);
         let (status, answer) = self
@@ -449,11 +500,19 @@ impl<N: Net> Messenger<N> {
 
     /// Approves a request: adds the account's devices (the commit removes the request).
     pub async fn approve_request(&mut self, gid: &[u8; 16], account: &[u8; 16]) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self.answer_private(*gid, *account, true).await;
+        }
         self.add_members(gid, &[*account]).await
     }
 
     /// Declines a request.
     pub async fn decline_request(&mut self, gid: &[u8; 16], account: &[u8; 16]) -> Result<()> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return self.answer_private(*gid, *account, false).await;
+        }
         let mut body = vec![1];
         body.extend_from_slice(gid);
         body.extend_from_slice(account);

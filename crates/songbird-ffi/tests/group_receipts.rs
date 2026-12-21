@@ -53,7 +53,8 @@ async fn eventually<T, Fut: Future<Output = Option<T>>>(
 
 fn joined(gid: [u8; 16]) -> impl FnMut(&CoreEvent) -> Option<()> {
     move |e| {
-        matches!(e, CoreEvent::Received(Received::Joined { group }) if *group == gid).then_some(())
+        matches!(e, CoreEvent::Received(Received::GroupUpdated { group, .. }) if *group == gid)
+            .then_some(())
     }
 }
 
@@ -76,6 +77,7 @@ async fn group_ticks_wait_for_every_member_even_one_whose_app_was_closed() {
     let b = ben.register(&format!("ben{suffix}")).await;
     let c = cy.register(&format!("cy{suffix}")).await;
 
+    common::phone::group_contacts(&mut ana, &mut ben, &mut cy).await;
     let gid = listed(|| ana.core.create_group("Trip".into(), vec![b.id, c.id])).await;
     ben.event(30, joined(gid)).await;
     cy.event(30, joined(gid)).await;

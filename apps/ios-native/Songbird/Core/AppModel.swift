@@ -350,6 +350,9 @@ final class AppModel {
 
     // MARK: - Events
 
+    // A group commit can change roles without adding a chat message.
+    static let chatDetailsChanged = Notification.Name("Songbird.chatDetailsChanged")
+
     private func handle(_ event: CoreEvent) {
         switch event {
         case .typing(let chat, let account, let started):
@@ -379,7 +382,11 @@ final class AppModel {
             Task { await PhotoLibrary.save(author: author, id: id, idx: idx, video: video) }
         case .nudged(let account):
             nudged(by: account)
-        case .changed, .lagged, .chatChanged, .status, .published:
+        case .chatChanged(let chat):
+            NotificationCenter.default.post(name: Self.chatDetailsChanged, object: chat)
+        case .lagged:
+            NotificationCenter.default.post(name: Self.chatDetailsChanged, object: nil)
+        case .changed, .status, .published:
             break
         }
     }

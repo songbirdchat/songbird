@@ -101,6 +101,14 @@ impl<'a> Reader<'a> {
 /// # Errors
 /// [`PrefixError`] for anything but exactly one well-formed `PrivateMessage`.
 pub fn private_prefix(msg: &[u8]) -> Result<PrivatePrefix, PrefixError> {
+    private_parts(msg).map(|(prefix, _)| prefix)
+}
+
+/// Borrow the authenticated data without copying the encrypted body.
+///
+/// # Errors
+/// As for [`private_prefix`].
+pub fn private_parts(msg: &[u8]) -> Result<(PrivatePrefix, &[u8]), PrefixError> {
     let mut r = Reader { buf: msg };
     if u16::from_be_bytes(r.array()?) != MLS10 {
         return Err(PrefixError::Version);
@@ -111,17 +119,20 @@ pub fn private_prefix(msg: &[u8]) -> Result<PrivatePrefix, PrefixError> {
     let group: [u8; GROUP_ID_LEN] = r.vec()?.try_into().map_err(|_| PrefixError::GroupId)?;
     let epoch = u64::from_be_bytes(r.array()?);
     let [content_type] = r.array()?;
-    let _aad = r.vec()?;
+    let aad = r.vec()?;
     let _sender_data = r.vec()?;
     let _ciphertext = r.vec()?;
     if !r.buf.is_empty() {
         return Err(PrefixError::Trailing);
     }
-    Ok(PrivatePrefix {
-        group,
-        epoch,
-        content_type,
-    })
+    Ok((
+        PrivatePrefix {
+            group,
+            epoch,
+            content_type,
+        },
+        aad,
+    ))
 }
 
 #[cfg(test)]

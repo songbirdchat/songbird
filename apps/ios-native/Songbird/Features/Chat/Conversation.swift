@@ -143,7 +143,7 @@ struct ConversationScreen: View {
         return ink
     }
 
-    var body: some View {
+    @ViewBuilder private var conversationContent: some View {
         let ink = self.ink
         let live = model.conversation.chat == chatId ? model.conversation.messages : []
         let all = state.messages(live)
@@ -217,10 +217,18 @@ struct ConversationScreen: View {
             withAnimation(.linear(duration: 0.5)) { shaking.toggle() }
             Task { try? await Task.sleep(for: .milliseconds(520)); var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { shaking.toggle() } }
         }
+        .onReceive(NotificationCenter.default.publisher(for: AppModel.chatDetailsChanged)) { event in
+            guard chat?.isGroup == true, event.object == nil || event.object as? Data == chatId else { return }
+            Task { await state.refreshDetails(group: true) }
+        }
         .onChange(of: live.last?.id) { _, _ in
             if phase == .active { Task { try? await model.core?.markRead(chat: chatId) } }
             Task { await state.refreshDetails(group: chat?.isGroup ?? false) }
         }
+    }
+
+    private var messageActions: some View {
+        conversationContent
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), titleVisibility: .visible) {
             if deleting.allSatisfy({ $0.mine && $0.body != .deleted && Times.nowMs - $0.sentMs < 2 * 86_400_000 }) {
                 Button("Delete for everyone", role: .destructive) { delete(everyone: true) }
@@ -251,6 +259,10 @@ struct ConversationScreen: View {
                 act(same ? .react("") : .reactEmoticon(pick), [item.m])
             }
         }
+    }
+
+    var body: some View {
+        messageActions
         .sheet(item: $whoReacted) { open in
             // The message as it is now, so the sheet follows reactions as they come and go.
             let current = state.messages(model.conversation.chat == chatId ? model.conversation.messages : []).first { $0.id == open.id }
@@ -360,10 +372,10 @@ struct ConversationScreen: View {
             if let p = model.contactPresence[chatId] { return p.line }
             if chat.timerSecs > 0 { return "Disappearing messages: \(Times.timer(UInt64(chat.timerSecs)))" }
             return "Tap here for contact info"
-        case .channel, .announcement:
+        case .channel:
             let n = state.details?.members.count ?? 0
             return n == 1 ? "Channel · 1 follower" : "Channel · \(n) followers"
-        case .group:
+        case .group, .announcement:
             guard let members = state.details?.members, !members.isEmpty else { return "Tap here for group info" }
             let online = members.filter { !$0.me && model.contactPresence[$0.account]?.state == .online }.count
             let people = members.count == 1 ? "1 person" : "\(members.count) people"
@@ -449,6 +461,9 @@ struct ConversationScreen: View {
             }
             .background(.bar)
             .accessibilityLabel("You blocked this contact. Tap to unblock.")
+        } else if state.details?.removalPending == true {
+            Text("Sending paused until an admin removes an unlinked device.")
+                .sbFont(.small).padding(16).frame(maxWidth: .infinity).background(.bar)
         } else if let chat, chat.kind == .channel, let d = state.details, d.myRole == .readOnly || d.myRole == .member {
             // A channel's followers only read: the bar mutes or unmutes it.
             Button {

@@ -338,7 +338,7 @@ fun FindChannelsPage() {
                 when (val found = AppModel.ask { it.find(url) } ?: return@launch) {
                     is Found.Group -> { link = ""; Nav.open(found.group) }
                     is Found.Account -> { link = ""; Nav.open(found.account) }
-                    is Found.WaitingForApproval -> { link = ""; toast("You asked to join. An admin will let you in.") }
+                    is Found.WaitingForApproval -> { link = ""; toast("Request sent. Exchange contact access with an inviter to receive your invitation.") }
                 }
             } finally {
                 following = false

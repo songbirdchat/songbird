@@ -155,7 +155,7 @@ fields = ["fam", "auth", "sealed"]
 [[table]]
 name = "gavatar"
 schema = "crates/accounts/src/lib.rs"
-rows = ["Per MLS group: the current photo's random ID"]
+rows = ["Per legacy MLS group: the current photo's random ID"]
 fields = ["grp", "at", "replaced_at"]
 # `at` is written and never read.
 exact = ["at", "replaced_at"]
@@ -164,46 +164,46 @@ exact = ["at", "replaced_at"]
 name = "grp"
 schema = "crates/accounts/src/lib.rs"
 rows = [
-    "Per MLS group (`grp`)",
-    "Per MLS group, in its context (part of the group state above)",
-    "Per MLS group: the encrypted metadata",
-    "Per MLS group: the current photo's random ID",
-    "Per MLS group: the SHA-256 of the group access key",
+    "Per legacy MLS group (`grp`)",
+    "Per legacy MLS group, in its context (part of the group state above)",
+    "Per legacy MLS group: the encrypted metadata",
+    "Per legacy MLS group: the current photo's random ID",
+    "Per legacy MLS group: the SHA-256 of the group access key",
 ]
 fields = ["epoch", "state", "roster", "last", "rev", "meta", "meta_v", "devs", "avatar", "access"]
 
 [[table]]
 name = "grp_fanout"
 schema = "crates/accounts/src/lib.rs"
-rows = ["A commit's pending fan-out (`grp_fanout`)"]
+rows = ["A legacy commit's pending fan-out (`grp_fanout`)"]
 fields = ["body", "at"]
 exact = ["at"]
 
 [[table]]
 name = "grp_link"
 schema = "crates/accounts/src/lib.rs"
-rows = ["Per MLS group, its invite links (`grp_link`)"]
+rows = ["Per legacy MLS group, its invite links (`grp_link`)"]
 fields = ["grp", "sha", "max", "uses", "approval", "expires"]
 exact = ["expires"]
 
 [[table]]
 name = "grp_log"
 schema = "crates/accounts/src/lib.rs"
-rows = ["Per MLS group: change-log entries (`grp_log`)"]
+rows = ["Per legacy MLS group: change-log entries (`grp_log`)"]
 fields = ["entry", "at", "grp"]
 exact = ["at"]
 
 [[table]]
 name = "grp_prune"
 schema = "crates/accounts/src/lib.rs"
-rows = ["Prune marks (`grp_prune`)"]
+rows = ["Legacy prune marks (`grp_prune`)"]
 fields = ["n", "at", "gone"]
 exact = ["at"]
 
 [[table]]
 name = "grp_req"
 schema = "crates/accounts/src/lib.rs"
-rows = ["Per MLS group, its pending join requests (`grp_req`)"]
+rows = ["Per legacy MLS group, its pending join requests (`grp_req`)"]
 fields = ["at", "grp", "acct"]
 exact = ["at"]
 
@@ -526,3 +526,37 @@ name = "subtok"
 schema = "services/billing/src/store.rs"
 rows = ["**Billing's database**"]
 fields = ["n", "until"]
+
+[[table]]
+name = "pg_head"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Version 3 private group log"]
+fields = ["epoch", "seq", "rev", "access", "roles", "last"]
+
+[[table]]
+name = "pg_entry"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Version 3 private group log"]
+fields = ["epoch", "access", "body", "at"]
+exact = ["at"]
+
+[[table]]
+name = "pg_wake"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Version 3 private group log"]
+fields = ["handles", "rev", "at"]
+exact = ["at"]
+
+[[table]]
+name = "pg_link"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Version 3 link requests"]
+fields = ["grp", "sha", "max", "uses", "approval", "expires"]
+exact = ["expires"]
+
+[[table]]
+name = "pg_request"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Version 3 link requests"]
+fields = ["grp", "body", "at"]
+exact = ["at"]

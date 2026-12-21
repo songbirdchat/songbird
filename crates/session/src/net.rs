@@ -258,6 +258,9 @@ impl CoreNet {
         body: Option<Vec<u8>>,
         compact: Option<Read>,
     ) -> Result<Response, HttpError> {
+        if !signed_path_allowed(path) {
+            return Err(HttpError::Request);
+        }
         let request = |body| {
             let req = self.signed_request(method, path, body);
             if let Some(read) = compact {
@@ -315,6 +318,9 @@ impl CoreNet {
         body: Vec<u8>,
         progress: Option<songbird_app_core::messenger::Progress>,
     ) -> CoreResult<(u16, Vec<u8>)> {
+        if !signed_path_allowed(path) {
+            return Err(CoreError::Malformed);
+        }
         let (auth, _) = wire::sign_request(
             &self.signer.key,
             &self.signer.device,
@@ -389,7 +395,41 @@ fn read_body(read: Read, r: Response) -> CoreResult<(u16, ReadBody)> {
     ))
 }
 
+// The private protocol never retries behind device authentication.
+fn signed_path_allowed(path: &str) -> bool {
+    let base = path.split(['?', '#']).next().unwrap_or_default();
+    if base == songbird_proto::private_group::rpc::PATH {
+        return false;
+    }
+    !(matches!(base, "/v1/groups" | "/v1/communities" | "/v1/calls/group")
+        || base.starts_with("/v1/groups/")
+        || base.starts_with("/v1/communities/"))
+}
+
+fn private_request(url: String, body: Vec<u8>) -> Request {
+    let mut req = Request::new("POST", url);
+    req.response_limit = Some(songbird_proto::private_group::rpc::MAX_WIRE);
+    req.header("content-type", "application/octet-stream")
+        .body(body)
+        .unlinked()
+}
+
 impl Net for CoreNet {
+    const PRIVATE_GROUPS_ONLY: bool = true;
+
+    async fn private_log(&self, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
+        use songbird_proto::private_group::rpc::{Frame, PATH};
+        Frame::parse(&body).ok_or(CoreError::Malformed)?;
+        let deadline = api_deadline(body.len());
+        let req = private_request(self.api.url(PATH), body);
+        let r = self
+            .api
+            .send(req, deadline)
+            .await
+            .map_err(|e| network("POST", PATH, &e))?;
+        Ok((r.status, r.body))
+    }
+
     fn delay_transcripts(&self) -> bool {
         self.transcripts.is_some()
     }
@@ -432,6 +472,9 @@ impl Net for CoreNet {
     }
 
     async fn api(&self, method: &str, path: &str, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
+        if !signed_path_allowed(path) {
+            return Err(CoreError::Malformed);
+        }
         if matches!(
             path,
             "/v1/kt/keys" | "/v1/kt/lookup" | "/v1/kt/roots" | "/v1/kt/audit"
@@ -514,23 +557,13 @@ impl Net for CoreNet {
             .map_err(|_| CoreError::Network)
     }
 
-    async fn send_group(
+    fn send_group(
         &self,
-        idempotency_key: [u8; 16],
-        hints: SendHints,
-        body: Vec<u8>,
-    ) -> CoreResult<SendStatus> {
-        let client = self.delivery.client().ok_or(CoreError::Network)?;
-        self.delivery.count(body.len(), 0);
-        self.answered(client.send_with(
-            idempotency_key,
-            hints,
-            SendPayload::Shared {
-                devices: Vec::new(),
-                body: body.into(),
-            },
-        ))
-        .await
+        _idempotency_key: [u8; 16],
+        _hints: SendHints,
+        _body: Vec<u8>,
+    ) -> impl Future<Output = CoreResult<SendStatus>> {
+        std::future::ready(Err(CoreError::Verify))
     }
 
     async fn send(
@@ -589,19 +622,14 @@ impl Net for CoreNet {
         Ok(r.status == 204)
     }
 
-    async fn send_group_sealed(
+    fn send_group_sealed(
         &self,
-        idempotency_key: [u8; 16],
-        hints: SendHints,
-        body: Vec<u8>,
-        access: [u8; 16],
-    ) -> CoreResult<Sealed> {
-        let payload = SendPayload::Shared {
-            devices: Vec::new(),
-            body: body.into(),
-        };
-        self.put_sealed(idempotency_key, hints, payload, access)
-            .await
+        _idempotency_key: [u8; 16],
+        _hints: SendHints,
+        _body: Vec<u8>,
+        _access: [u8; 16],
+    ) -> impl Future<Output = CoreResult<Sealed>> {
+        std::future::ready(Err(CoreError::Verify))
     }
 }
 
@@ -718,6 +746,34 @@ mod tests {
                 Ok((404, _))
             ));
         }
+    }
+
+    #[test]
+    fn private_log_never_uses_device_headers_or_shared_connections() {
+        assert!(!signed_path_allowed("/v3/log?x"));
+        for path in [
+            "/v1/groups",
+            "/v1/groups/state",
+            "/v1/groups/avatar/fetch",
+            "/v1/calls/group",
+            "/v1/communities/state",
+        ] {
+            assert!(!signed_path_allowed(path));
+        }
+        assert!(signed_path_allowed("/v1/keypackages/fetch"));
+        assert!(signed_path_allowed("/v1/account/groups"));
+        let req = private_request("https://example.invalid/v3/log".into(), vec![1, 2]);
+        assert!(req.unlinked && !req.burst);
+        assert_eq!(
+            req.response_limit,
+            Some(songbird_proto::private_group::rpc::MAX_WIRE)
+        );
+        assert_eq!(req.method, "POST");
+        assert!(
+            req.headers
+                .iter()
+                .all(|(name, _)| matches!(name.as_str(), "content-type" | "content-length"))
+        );
     }
 
     #[test]

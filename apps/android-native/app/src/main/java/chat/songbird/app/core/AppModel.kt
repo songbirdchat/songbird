@@ -119,6 +119,8 @@ object AppModel {
     /** A call going on on another of this account's devices, which this one may carry on. */
     var elsewhere by mutableStateOf<CallElsewhere?>(null); private set
     var chats by mutableStateOf<List<ChatEntry>>(emptyList()); private set
+    // A group commit can change roles without adding a chat message.
+    var chatDetailsRevision by mutableIntStateOf(0); private set
     var conversation by mutableStateOf(ConversationView(null, emptyList(), emptyList())); private set
     var settings by mutableStateOf<AppSettings?>(null); private set
     var profile by mutableStateOf(Profile("", "", "", "", 0uL, null, ByteArray(0))); private set
@@ -393,7 +395,11 @@ object AppModel {
                 stopTyping(Id.of(event.message.author), chat)
                 LiveLocation.changed()
             }
-            is CoreEvent.ChatChanged, CoreEvent.Changed, CoreEvent.Lagged -> LiveLocation.changed()
+            is CoreEvent.ChatChanged, CoreEvent.Lagged -> {
+                chatDetailsRevision++
+                LiveLocation.changed()
+            }
+            CoreEvent.Changed -> LiveLocation.changed()
             is CoreEvent.Notice -> Notices.show(event.notice)
             is CoreEvent.Security -> securityAlert = event.alert
             is CoreEvent.SaveToPhotos -> scope.launch {

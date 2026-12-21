@@ -178,6 +178,12 @@ struct GroupView {
 }
 
 impl GroupView {
+    #[cfg(not(feature = "legacy-groups"))]
+    fn load(_: &Registry, _: &[u8; 16]) -> std::future::Ready<Result<Option<Self>, ()>> {
+        std::future::ready(Ok(None))
+    }
+
+    #[cfg(feature = "legacy-groups")]
     async fn load(registry: &Registry, group: &[u8; 16]) -> Result<Option<Self>, ()> {
         let Some(row) = registry.group(group).await.map_err(|_| ())? else {
             return Ok(None);
@@ -465,7 +471,7 @@ impl CallsApi {
     /// The group's live call. A pointer younger than [`YOUNG_CALL_MS`] is live (its starter may
     /// still be creating the room); an older one whose room LiveKit no longer has (its webhook
     /// was lost) is forgotten. A live call's records are kept for another lifetime.
-    async fn live(
+    pub(crate) async fn live(
         &self,
         records: &songbird_calls::Records<'_>,
         group: &[u8; 16],

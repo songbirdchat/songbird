@@ -225,3 +225,64 @@ fn registration() {
 const INVITE_TEXT: &str = "000G-40R4-0M30-E209-185G-R38E";
 const REQUEST: &str = "01 111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 02 000000070000001f 01 000102030405060708090a0b0c0d0e 2222222222222222222222222222222222222222222222222222222222222222 3333333333333333333333333333333333333333333333333333333333333333 44444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444 55555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555";
 const IDENTITY_TRANSCRIPT: &str = "736f6e67626972642e76312f72656769737465722d6964656e7469747900 0c 636861742e6578616d706c65 111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 2222222222222222222222222222222222222222222222222222222222222222 3333333333333333333333333333333333333333333333333333333333333333";
+
+#[test]
+fn private_group_requests() {
+    use songbird_proto::private_group::rpc::{self, Frame};
+
+    let vectors = include_str!("../../../docs/vectors/private-group-v3.txt");
+    let mut seen = [0_u8; 17];
+    for line in vectors
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let (name, data) = line.split_once(' ').unwrap();
+        let wire = unhex(data);
+        let frame = Frame::parse(&wire).unwrap();
+        let target = std::array::from_fn(|i| u8::try_from(i).unwrap());
+        assert_eq!(frame.target, target);
+        let kind = match name {
+            "call" => rpc::CALL,
+            "head" => rpc::HEAD,
+            "record" => rpc::RECORD,
+            "post" => rpc::POST,
+            "edit" => rpc::EDIT,
+            "add" => rpc::ADD,
+            "members" => rpc::MEMBERS,
+            "wake" => rpc::WAKE,
+            "create" => rpc::CREATE,
+            "void" => rpc::VOID,
+            "link" => rpc::LINK,
+            "join" => rpc::JOIN,
+            "requests" => rpc::REQUESTS,
+            "decline" => rpc::DECLINE,
+            "admit" | "admit-approved" => rpc::ADMIT,
+            "repair" => rpc::REPAIR,
+            "welcome" | "welcome-access" | "welcome-approval" | "welcome-both" => rpc::WELCOME,
+            _ => unreachable!("unknown request vector"),
+        };
+        assert_eq!(frame.kind, kind, "{name}");
+        *seen.get_mut(usize::from(kind) - 1).unwrap() += 1;
+        let fields: Vec<_> = data.split_ascii_whitespace().skip(3).map(unhex).collect();
+        let fields: Vec<&[u8]> = fields.iter().map(AsRef::as_ref).collect();
+        assert_eq!(rpc::encode(kind, target, &fields), wire, "{name}");
+        match kind {
+            rpc::RECORD => assert_eq!(rpc::record(target, 7, 9, &[0xaa; 16]), wire),
+            rpc::POST => assert_eq!(rpc::post(target, 7, 8, 9, &[0xbb; 64], &[0, 255]), wire),
+            _ => {}
+        }
+        for n in 0..18 {
+            assert!(Frame::parse(wire.get(..n).unwrap()).is_none());
+        }
+        let mut bad = wire.to_vec();
+        bad[0] = 2;
+        assert!(Frame::parse(&bad).is_none());
+        bad[0] = 3;
+        bad[1] = 0;
+        assert!(Frame::parse(&bad).is_none());
+        bad[1] = kind;
+        bad[2..18].fill(0);
+        assert!(Frame::parse(&bad).is_none());
+    }
+    assert_eq!(seen, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 4, 1]);
+}

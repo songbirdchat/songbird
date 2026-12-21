@@ -36,6 +36,7 @@ struct GroupInfoScreen: View {
     @State private var requests: [JoinRequest] = []
     @State private var editing = false
     @State private var adding = false
+    @State private var linking = false
     @State private var encryption = false
     @State private var polling = false
     @State private var member: GroupMember?
@@ -78,6 +79,9 @@ struct GroupInfoScreen: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 16)
 
+            if details?.removalPending == true {
+                Banner(tone: .info, icon: .lock, text: "Device removal pending. An unlinked device may still read messages until an admin updates this group’s keys. Sending is paused here.")
+            }
             if let about = details?.about, !about.isEmpty {
                 SBCard { Text(about).sbFont(.body).foregroundStyle(sb.fg).textSelection(.enabled) }.padding(.top, 16)
             }
@@ -135,7 +139,10 @@ struct GroupInfoScreen: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, 12)
                 SBGroup {
-                    if GroupAsk.mayAdd(d) && !d.channel {
+                    if GroupAsk.mayAdd(d) && !d.channel && !d.removalPending {
+                        if d.missingDevices {
+                            SBRow("Add my linked devices", icon: .userPlus) { linking = true }
+                        }
                         SBRow("Add members", icon: .userPlus) { adding = true }
                     }
                     ForEach(shown, id: \.account) { m in
@@ -174,8 +181,28 @@ struct GroupInfoScreen: View {
             }
         }
         .task { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: AppModel.chatDetailsChanged)) { event in
+            guard event.object == nil || event.object as? Data == chatId else { return }
+            Task {
+                details = try? await model.core?.groupInfo(group: chatId)
+                if details?.mayModerate != true { requests = [] }
+            }
+        }
         .sheet(isPresented: $editing) {
             if let d = details { GroupEditSheet(details: d, photo: photo) { Task { await load() } } }
+        }
+        .alert("Add your linked devices?", isPresented: $linking) {
+            Button("Cancel", role: .cancel) {}
+            Button("Add devices") {
+                guard let me = details?.members.first(where: { $0.me })?.account else { return }
+                Task {
+                    if await model.run({ try await $0.addMembers(group: chatId, accounts: [me]) }) {
+                        await load()
+                    }
+                }
+            }
+        } message: {
+            Text("All your currently linked devices will receive new messages. Group members can see the added devices.")
         }
         .sheet(isPresented: $adding) { AddMembersSheet(groupId: chatId, existing: Set(details?.members.map(\.account) ?? [])) { Task { await load() } } }
         .sheet(isPresented: $encryption) { GroupEncryptionSheet(members: details?.members.count ?? 0) }
@@ -194,6 +221,7 @@ struct GroupInfoScreen: View {
 
     /// Starts a call when the group lets this member; otherwise says who to ask.
     private func call(video: Bool) {
+        if details?.removalPending == true { toast("Waiting for device removal"); return }
         if let d = details, !GroupAsk.mayCall(d) {
             toast(GroupAsk.line(d, "start calls"))
             return
@@ -211,6 +239,7 @@ struct GroupInfoScreen: View {
 
     private func add() {
         guard let d = details else { return }
+        if d.removalPending { toast("Waiting for device removal"); return }
         if GroupAsk.mayAdd(d) { adding = true } else { toast(GroupAsk.line(d, "add members")) }
     }
 
@@ -519,12 +548,16 @@ struct GroupPermissionsPage: View {
     let changed: (GroupDetails) -> Void
     @Environment(\.sb) private var sb
 
+    @State private var saving = false
+    @State private var confirmed = false
+    @State private var revision = 0
+
     private static let fixed = "Set by Songbird for every group: admins pin and delete others' messages."
 
     var body: some View {
-        let admin = details.myRole.isAdmin
+        let admin = details.myRole.isAdmin && confirmed && !saving
         SBPage {
-            if !admin {
+            if !details.myRole.isAdmin {
                 Banner(tone: .info, icon: .lock, text: GroupAsk.line(details, "change these"))
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
@@ -559,6 +592,20 @@ struct GroupPermissionsPage: View {
         }
         .navigationTitle("Group permissions")
         .navigationBarTitleDisplayMode(.inline)
+        .onReceive(NotificationCenter.default.publisher(for: AppModel.chatDetailsChanged)) { event in
+            if event.object == nil || event.object as? Data == groupId { revision &+= 1 }
+        }
+        .onChange(of: AppModel.shared.storeGeneration) { _, _ in revision &+= 1 }
+        .task(id: revision) {
+            guard !saving else { return }
+            let current = try? await AppModel.shared.core?.groupInfo(group: groupId)
+            guard !Task.isCancelled, !saving else { return }
+            confirmed = current != nil
+            if let current {
+                details = current
+                changed(current)
+            }
+        }
     }
 
     /// "Members can …": on when the admins-only rule is off.
@@ -569,12 +616,24 @@ struct GroupPermissionsPage: View {
 
     private func rule(_ path: WritableKeyPath<GroupRules, Bool>) -> Binding<Bool> {
         Binding(get: { details.rules[keyPath: path] }, set: { on in
-            var rules = details.rules
+            guard confirmed, !saving, details.myRole.isAdmin else { return }
+            let prior = details.rules
+            var rules = prior
             rules[keyPath: path] = on
-            details.rules = rules
             let chosen = rules
+            let id = groupId
+            saving = true
+            confirmed = false
             Task {
-                if await AppModel.shared.run({ try await $0.setGroupRules(group: groupId, rules: chosen) }) { changed(details) }
+                // A failed write must never leave the requested rules on screen.
+                // Re-read the committed rules even when the response was lost.
+                defer {
+                    saving = false
+                    revision &+= 1
+                }
+                guard let current = await AppModel.shared.ask({ try await $0.groupInfo(group: id) }),
+                      current.myRole.isAdmin, current.rules == prior else { return }
+                await AppModel.shared.run { try await $0.setGroupRules(group: id, rules: chosen) }
             }
         })
     }
@@ -622,7 +681,7 @@ struct GroupLinkPage: View {
                 .padding(.top, 16)
                 .disabled(working)
             } else {
-                EmptyState(icon: .link, title: "No invite link", message: "Make a link anyone can use to join. Share it only with people you trust.") {
+                EmptyState(icon: .link, title: "No invite link", message: "Make a link people can use to request access. Share it only with people you trust.") {
                     Button("Create link") { Task { await make() } }
                         .buttonStyle(.sb(.primary, .medium, fill: false))
                         .disabled(working)
@@ -631,7 +690,7 @@ struct GroupLinkPage: View {
 
             SectionTitle("Link expires")
             Picker("Link expires", selection: choice(\.ttl, ttl) { ttl = $0 }) {
-                Text("Never").tag(UInt64(0))
+                Text("1 year").tag(UInt64(31536000))
                 Text("1 day").tag(UInt64(86400))
                 Text("7 days").tag(UInt64(7 * 86400))
             }
@@ -659,7 +718,7 @@ struct GroupLinkPage: View {
             }
             .padding(.top, 20)
             .disabled(!details.myRole.isAdmin || working)
-            Footnote("Anyone with the link sees the group's name and photo and can ask to join. The link itself never shows the group's messages.")
+            Footnote("People with the link can ask to join. They need contact access with an eligible inviter to receive the invitation.")
         }
         .navigationTitle("Invite via link")
         .navigationBarTitleDisplayMode(.inline)
@@ -668,7 +727,7 @@ struct GroupLinkPage: View {
             guard let t = details.linkTerms else { return }
             uses = t.maxUses
             let left = Double(t.expiresMs) / 1000 - Date().timeIntervalSince1970
-            ttl = t.expiresMs == 0 ? 0 : left > 86400 ? 7 * 86400 : 86400
+            ttl = left > 7 * 86400 ? 31536000 : left > 86400 ? 7 * 86400 : 86400
         }
         .confirmationDialog("Reset the invite link?", isPresented: $resetting, titleVisibility: .visible) {
             Button("Reset link", role: .destructive) { Task { await reset() } }

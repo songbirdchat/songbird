@@ -1246,6 +1246,10 @@ pub struct GroupLinkTerms {
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupDetails {
+    /// A signed device list no longer includes a current group device.
+    pub removal_pending: bool,
+    /// A signed device on this account still needs group admission.
+    pub missing_devices: bool,
     /// The group (16 bytes).
     pub id: Vec<u8>,
     /// Its title.
@@ -1277,6 +1281,8 @@ pub struct GroupDetails {
 impl From<core::GroupInfo> for GroupDetails {
     fn from(g: core::GroupInfo) -> Self {
         Self {
+            removal_pending: g.removal_pending,
+            missing_devices: g.missing_devices,
             id: g.id.to_vec(),
             title: g.title,
             about: g.about,
@@ -1304,6 +1310,26 @@ impl From<core::GroupInfo> for GroupDetails {
             may_moderate: g.may_moderate,
             receipts: g.receipts,
         }
+    }
+}
+
+/// Local requests for device verification or an expanded send audience.
+#[data]
+#[derive(Clone, PartialEq, Eq)]
+pub struct GroupKeyReview {
+    pub token: String,
+    pub title: String,
+    pub sender: String,
+    pub invitation: bool,
+    pub applicant: bool,
+    pub accounts: Vec<String>,
+    pub outgoing: bool,
+    pub preview: String,
+    pub recipients: Vec<String>,
+}
+impl std::fmt::Debug for GroupKeyReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GroupKeyReview(..)")
     }
 }
 
@@ -3371,6 +3397,43 @@ impl SongbirdCore {
     pub async fn revoke_group_link(&self, group: Vec<u8>) -> Result<(), CoreFailure> {
         let g = id16(&group, "the group")?;
         self.on_core(move |core| async move { core.revoke_group_link(g).await })
+            .await
+    }
+
+    /// Local inspection only.
+    pub async fn group_key_reviews(&self) -> Result<Vec<GroupKeyReview>, CoreFailure> {
+        self.on_core(move |core| async move { core.group_key_reviews().await })
+            .await
+            .map(|rs| {
+                rs.into_iter()
+                    .map(|r| GroupKeyReview {
+                        token: r.token,
+                        title: r.title,
+                        sender: r.sender,
+                        invitation: r.invitation,
+                        applicant: r.applicant,
+                        outgoing: r.outgoing,
+                        preview: r.preview,
+                        recipients: r.recipients,
+                        accounts: r
+                            .accounts
+                            .into_iter()
+                            .map(|id| format!("{:032x}", u128::from_be_bytes(id)))
+                            .collect(),
+                    })
+                    .collect()
+            })
+    }
+
+    /// Retry this draft with the displayed recipients or stop retrying.
+    pub async fn decide_group_send(&self, token: String, send: bool) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.decide_group_send(token, send).await })
+            .await
+    }
+
+    /// Fetch the exact account list shown for one review.
+    pub async fn request_group_keys(&self, token: String) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.request_group_keys(token).await })
             .await
     }
 

@@ -10,8 +10,7 @@
 //! - in the room, every participant says who they are with a hello signed by their device
 //!   identity key, checked against their account's signed device list. In a 1:1 call a hello
 //!   from anyone but the person called is ignored;
-//! - a group call takes the group's new epoch at every commit, and its verification code moves
-//!   with it;
+//! - a private group call ends when the group changes epoch;
 //! - a call link's call (PROTOCOL §8.7) has no hello and no shared secret: everyone
 //!   draws their own random sender key and sends it, in a Signal session, to each participant's
 //!   device that their sealed card names, new on every join and leave. The link's lobby holds
@@ -126,6 +125,17 @@ pub trait Room: Send + Sync {
     fn close(&self) -> BoxFuture<'static, (u64, u64)>;
 }
 
+/// Local media policy for this admission.
+#[derive(Debug, Clone, Copy)]
+pub struct MediaOptions {
+    /// Encrypt the data channel alongside media.
+    pub encrypt_data: bool,
+    /// Use smaller tracks from the start.
+    pub low_data: bool,
+    /// The verified role allows receiving only. Never publish a track.
+    pub listen_only: bool,
+}
+
 /// The media layer: joins rooms.
 pub trait CallMedia: Send + Sync + 'static {
     /// Joins `url`'s room with `token` as `identity`, every participant's media encrypted with
@@ -143,8 +153,7 @@ pub trait CallMedia: Send + Sync + 'static {
         token: String,
         identity: String,
         keys: KeySource,
-        encrypt_data: bool,
-        low_data: bool,
+        options: MediaOptions,
     ) -> BoxFuture<'static, Result<(Arc<dyn Room>, UnboundedReceiver<RoomEvent>), MediaError>>;
 }
 
@@ -467,6 +476,7 @@ struct Live {
     keys: Option<Arc<Mutex<Keys>>>,
     room: Option<Arc<dyn Room>>,
     muted: bool,
+    listen_only: bool,
     /// Participant identities whose hello checked out.
     known: HashMap<String, [u8; 16]>,
     /// Participants this device sent its hello to, each once.
@@ -493,13 +503,62 @@ struct Live {
     early_takeover: HashMap<String, Vec<u8>>,
 }
 
+// Two callers can start the same room. The peer's offer may arrive
+// after we already left it. Retire that ring under the same lock as
+// releasing the call slot, so a delayed offer cannot take it back.
+#[derive(Default)]
+struct CallSlot {
+    active: Option<Live>,
+    ended: std::collections::VecDeque<EndedRoom>,
+}
+
+struct EndedRoom {
+    group: [u8; 16],
+    call: [u8; 16],
+    until: std::time::Instant,
+}
+
+impl CallSlot {
+    fn claim(&mut self, live: Live, now: std::time::Instant) -> Result<(), CallError> {
+        if self.active.is_some() {
+            return Err(CallError::Busy);
+        }
+        self.ended.retain(|room| room.until > now);
+        if live.ringer.is_some()
+            && self
+                .ended
+                .iter()
+                .any(|room| Some(room.group) == live.group && room.call == live.call)
+        {
+            return Err(CallError::NoCall);
+        }
+        self.active = Some(live);
+        Ok(())
+    }
+
+    fn finish(&mut self, call: &[u8; 16], now: std::time::Instant) -> Option<Live> {
+        let live = self.active.take_if(|l| l.call == *call)?;
+        if let Some(group) = live.group {
+            if self.ended.len() >= 64 {
+                self.ended.pop_front();
+            }
+            self.ended.push_back(EndedRoom {
+                group,
+                call: *call,
+                until: now + Duration::from_millis(RING_MS),
+            });
+        }
+        Some(live)
+    }
+}
+
 struct Inner {
     actor: Actor,
     media: Option<Arc<dyn CallMedia>>,
     handle: Handle,
     me: [u8; 16],
     state: Arc<Observable<Option<CallState>>>,
-    live: Mutex<Option<Live>>,
+    live: Mutex<CallSlot>,
     /// Where each call's bytes are counted as it ends (network usage).
     traffic: Arc<crate::usage::Traffic>,
     /// "Use less data for calls", as the settings say now.
@@ -577,7 +636,7 @@ impl Calls {
                 handle,
                 me,
                 state,
-                live: Mutex::new(None),
+                live: Mutex::new(CallSlot::default()),
                 traffic,
                 low_data: std::sync::atomic::AtomicBool::new(false),
                 device,
@@ -644,6 +703,7 @@ impl Calls {
             .live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .active
             .as_mut()
             .map(f)
     }
@@ -690,10 +750,7 @@ impl Calls {
             .live
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if slot.is_some() {
-            return Err(CallError::Busy);
-        }
-        *slot = Some(live);
+        slot.claim(live, std::time::Instant::now())?;
         drop(slot);
         self.inner.state.set(Some(state));
         self.refresh_elsewhere();
@@ -709,6 +766,7 @@ impl Calls {
             keys: None,
             room: None,
             muted: false,
+            listen_only: false,
             known: HashMap::new(),
             greeted: HashSet::new(),
             ringer: None,
@@ -1156,9 +1214,9 @@ impl Calls {
 
     /// Mutes or unmutes this device's microphone (before joining too).
     pub fn set_muted(&self, muted: bool) {
-        let Some((call, room)) = self.with_live(|l| {
-            l.muted = muted;
-            (l.call, l.room.clone())
+        let Some((call, room, muted)) = self.with_live(|l| {
+            l.muted = l.listen_only || muted;
+            (l.call, l.room.clone(), l.muted)
         }) else {
             return;
         };
@@ -1189,6 +1247,7 @@ impl Calls {
             url,
             token,
             identity,
+            listen_only,
             ..
         } = ticket;
         // A call link's data channel carries only what app-core sealed.
@@ -1201,8 +1260,11 @@ impl Calls {
                 token,
                 identity,
                 key_source(keys),
-                encrypt_data,
-                low_data,
+                MediaOptions {
+                    encrypt_data,
+                    low_data,
+                    listen_only,
+                },
             )
             .await;
         let (room, events) = match joined {
@@ -1215,6 +1277,8 @@ impl Calls {
         };
         let muted = self.with_live(|l| {
             (l.call == call).then(|| {
+                l.listen_only = listen_only;
+                l.muted |= listen_only;
                 l.room = Some(Arc::clone(&room));
                 l.muted
             })
@@ -1226,8 +1290,14 @@ impl Calls {
             return;
         };
         room.set_muted(muted);
+        if listen_only {
+            self.update(&call, |s| {
+                s.muted = true;
+                s.hand = false;
+            });
+        }
         // Everyone already there learns who this device is; newcomers get it as they join.
-        if let Some(hello) = hello {
+        if !listen_only && let Some(hello) = hello {
             let r = Arc::clone(&room);
             self.inner.handle.spawn(async move {
                 let _ = r.send_data(HELLO_TOPIC, hello, None).await;
@@ -1415,7 +1485,7 @@ impl Calls {
     async fn greet(&self, call: [u8; 16], identity: String, again: bool) {
         let Some(room) = self
             .with_live(|l| {
-                (l.call == call && (l.greeted.insert(identity.clone()) || again))
+                (!l.listen_only && l.call == call && (l.greeted.insert(identity.clone()) || again))
                     .then(|| l.room.clone())
                     .flatten()
             })
@@ -1438,7 +1508,7 @@ impl Calls {
 
     /// Checks a participant's hello against their account's signed device list.
     async fn check_hello(&self, call: [u8; 16], identity: String, hello: Vec<u8>) {
-        let Some(peer) = self.with_live(|l| l.peer) else {
+        let Some((peer, group)) = self.with_live(|l| (l.peer, l.group)) else {
             return;
         };
         let who = identity.clone();
@@ -1446,7 +1516,7 @@ impl Calls {
         let account = self
             .inner
             .actor
-            .run(move |m| Box::pin(async move { m.verify_hello(&call, &who, &hello).await }))
+            .run(move |m| Box::pin(async move { m.verify_hello(group, &call, &who, &hello).await }))
             .await;
         let Ok(Ok(account)) = account else {
             // A hello that does not check out names nobody.
@@ -1472,51 +1542,28 @@ impl Calls {
         }
     }
 
-    /// A group changed (a commit): a call in it takes the new epoch.
+    /// A private room is scoped to one epoch. Never send new media
+    /// in an old room after an authenticated membership change.
     pub async fn group_changed(&self, gid: [u8; 16]) {
-        let Some((call, keys, room)) = self
-            .with_live(|l| {
-                (l.group == Some(gid))
-                    .then(|| Some((l.call, l.keys.clone()?, l.room.clone()?)))
-                    .flatten()
-            })
+        let Some((call, keys)) = self
+            .with_live(|l| (l.group == Some(gid)).then(|| (l.call, l.keys.clone())))
             .flatten()
         else {
             return;
         };
-        let Ok(Ok((secret, epoch))) = self
+        let Some(keys) = keys else { return };
+        let current = self
             .inner
             .actor
-            .with(move |m| m.group_call_secret(&gid, &call))
-            .await
-        else {
-            return;
-        };
-        let changed = keys.lock().is_ok_and(|mut k| match &mut *k {
-            Keys::Group {
-                secret: s,
-                epoch: e,
-            } if *e != epoch => {
-                *s = secret;
-                *e = epoch;
-                true
-            }
-            _ => false,
-        });
-        if !changed {
-            return;
-        }
-        let code = keys.lock().ok().and_then(|k| k.code());
-        self.update(&call, |s| s.code = code);
-        if let Ok(index) = room.install_keys(&key_source(&keys)) {
-            self.inner.handle.spawn(async move {
-                tokio::time::sleep(EPOCH_SWITCH).await;
-                room.send_with(index);
-            });
+            .with(move |m| m.group_call_secret(&gid, &call).map(|(_, epoch)| epoch))
+            .await;
+        let same = matches!(current,Ok(Ok(epoch)) if keys.lock().is_ok_and(|k|matches!(&*k,Keys::Group{epoch:old,..} if *old==epoch)));
+        if !same {
+            self.end(&call, EndReason::Hangup, false);
         }
     }
 
-    /// This device left a group (or was removed): a call in it ends.
+    /// Leave a room when this device loses membership.
     pub fn group_left(&self, gid: [u8; 16]) {
         if let Some(call) = self
             .with_live(|l| (l.group == Some(gid)).then_some(l.call))
@@ -1530,7 +1577,10 @@ impl Calls {
 
     /// Raises or lowers this device's hand (before joining too: it goes once in the room).
     pub fn set_hand(&self, raised: bool) {
-        let Some(call) = self.with_live(|l| l.call) else {
+        let Some(call) = self
+            .with_live(|l| (!l.listen_only).then_some(l.call))
+            .flatten()
+        else {
             return;
         };
         self.update(&call, |s| s.hand = raised);
@@ -2863,11 +2913,7 @@ impl Calls {
                 .live
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if slot.as_ref().is_some_and(|l| l.call == *call) {
-                slot.take()
-            } else {
-                None
-            }
+            slot.finish(call, std::time::Instant::now())
         };
         let Some(live) = live else {
             return;
@@ -2966,6 +3012,33 @@ fn link_error(e: songbird_app_core::Error) -> CallError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_group_offer_cannot_reclaim_a_finished_room() {
+        let now = std::time::Instant::now();
+        let group = [1; 16];
+        let call = [2; 16];
+        let mut slot = CallSlot::default();
+        let live = |id| Calls::new_live(id, None, Some(group));
+        slot.claim(live(call), now).unwrap();
+        assert!(slot.finish(&[3; 16], now).is_none());
+        assert!(slot.finish(&call, now).is_some());
+        // Both starters signed an offer. The peer's copy can arrive
+        // after the room closed, while its ring deadline is still valid.
+        let mut offer = live(call);
+        offer.ringer = Some([4; 16]);
+        assert!(slot.claim(offer, now).is_err());
+        slot.claim(live([3; 16]), now).unwrap();
+        assert!(slot.finish(&[3; 16], now).is_some());
+        let mut other = Calls::new_live(call, None, Some([5; 16]));
+        other.ringer = Some([4; 16]);
+        slot.claim(other, now).unwrap();
+        slot.finish(&call, now).unwrap();
+        let mut later = live(call);
+        later.ringer = Some([4; 16]);
+        slot.claim(later, now + Duration::from_millis(RING_MS))
+            .unwrap();
+    }
 
     #[test]
     fn both_sides_of_a_one_to_one_call_derive_the_same_keys_and_code() {

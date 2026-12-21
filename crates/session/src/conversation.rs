@@ -977,6 +977,19 @@ impl Core {
             notices,
             window,
         });
+        // Keep local history available immediately, even offline. Fetch
+        // unseen private log entries without blocking the first render.
+        {
+            let actor = s.actor.downgrade();
+            let views = std::sync::Arc::clone(&self.shared().views);
+            self.shared().handle.spawn(async move {
+                if let Some(actor) = actor.upgrade()
+                    && crate::groups::catch_up(&actor, chat).await
+                {
+                    views.touch();
+                }
+            });
+        }
         Ok(())
     }
 

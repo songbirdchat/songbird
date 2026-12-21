@@ -1,6 +1,4 @@
-//! The account's own administration: the two-step PIN, the server's report of what it holds,
-//! deleting the account, and a linked device logging itself out (the NSH app's
-//! `backend/account.rs` and `delete_account`).
+//! Account administration, two-step verification, export, deletion and device logout.
 
 use serde_json::Value;
 
@@ -213,7 +211,13 @@ impl Core {
     pub async fn delete_account(&self) -> Result<(), CoreError> {
         self.main_phone_only()?;
         let s = self.session()?;
-        let r = answers::call(&s.net, "DELETE", "/v1/account", None).await?;
+        let net = s.net.clone();
+        let r = s.actor.run(move |m|Box::pin(async move {
+            if !m.private_exit_complete().await? {
+                return Err(CoreError::Refused("Leave shared groups first. Transfer ownership if needed, then wait for group changes to finish.".into()));
+            }
+            answers::call(&net, "DELETE", "/v1/account", None).await
+        })).await??;
         if !(200..300).contains(&r.status) {
             return Err(explain(r.status, &r.body));
         }

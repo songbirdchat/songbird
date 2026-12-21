@@ -56,6 +56,7 @@ import chat.songbird.app.core.Route
 import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Times
 import chat.songbird.core.ChatEntry
+import chat.songbird.core.GroupKeyReview
 import chat.songbird.core.Unlock
 import chat.songbird.app.you.LockHero
 import chat.songbird.app.you.PadTextKey
@@ -105,11 +106,30 @@ fun ChatListPage(scope: ChatListScope) {
     val model = AppModel
     var deleting by remember { mutableStateOf<ChatEntry?>(null) }
     val archived = scope == ChatListScope.Archived
+    val job = rememberCoroutineScope()
+    var reviews by remember(scope) { mutableStateOf(emptyList<GroupKeyReview>()) }
+    var fetching by remember { mutableStateOf(false) }
+    suspend fun reloadKeys() {
+        reviews = runCatching { model.core?.groupKeyReviews().orEmpty() }
+            .onFailure { toast("Couldn’t load group requests.") }.getOrDefault(emptyList())
+    }
+    fun decideSend(review: GroupKeyReview, send: Boolean) {
+        fetching = true
+        job.launch {
+            try {
+                if (model.run { it.decideGroupSend(review.token, send) }) toast(if (send) "Message queued." else "Retry stopped.")
+                reloadKeys()
+            } finally {
+                fetching = false
+            }
+        }
+    }
+    LaunchedEffect(scope) { if (!archived) reloadKeys() }
     val chats = model.chats.filter { if (archived) it.archived && !it.request && !it.locked else it.request }
     val keep = model.settings?.keepArchived ?: true
     var menu by remember { mutableStateOf(false) }
     BarPage(
-        if (archived) "Archived" else "Message requests",
+        if (archived) "Archived" else "Requests",
         actions = {
             if (archived) {
                 Box {
@@ -137,7 +157,40 @@ fun ChatListPage(scope: ChatListScope) {
                     }
                 }
             }
-            if (chats.isEmpty()) {
+            items(reviews, key = { it.token }) { review ->
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (review.outgoing) {
+                        Text("Review queued message", style = sbStyle(SBText.Body, FontWeight.SemiBold), color = t.fg)
+                        Text(review.title, maxLines = 2, color = t.fg)
+                        Text(review.preview.ifEmpty { "Message without a text preview" }, maxLines = 6, color = t.fg)
+                        Text("The group gained a member or device. Send this message to the accounts and devices below?",
+                            style = sbStyle(SBText.Small), color = t.mutedFg)
+                        review.recipients.forEach { Text(it, style = sbStyle(SBText.Caption), color = t.fg) }
+                        SBButton("Send to these devices", { decideSend(review, true) }, size = ButtonSize.Small, fill = false, enabled = !fetching)
+                        SBButton("Stop retrying", { decideSend(review, false) }, size = ButtonSize.Small, fill = false, enabled = !fetching)
+                    } else {
+                        Text(if (review.applicant) "Link applicant" else if (review.invitation) "Group invitation" else "Group membership update",
+                            style = sbStyle(SBText.Body, FontWeight.SemiBold), color = t.fg)
+                        Text(review.title, maxLines = 2, color = t.fg)
+                        Text(if (review.applicant) "Unverified applicant" else "From ${review.sender}", style = sbStyle(SBText.Small), maxLines = 1, color = t.mutedFg)
+                        Text(if (review.applicant) "The applicant’s account is unverified. Looking up keys tells Songbird which account you checked. Delivery requires contact access. Any required admin approval is separate." else "These accounts need verification. Requesting keys tells Songbird which accounts you looked up and may reveal who shares a group. If verification succeeds, the invitation or update applies automatically.",
+                            style = sbStyle(SBText.Small), color = t.mutedFg)
+                        review.accounts.forEach { Text(it, style = sbStyle(SBText.Caption), color = t.fg) }
+                        SBButton("Request these keys", {
+                            fetching = true
+                            job.launch {
+                                try {
+                                    if (model.run { it.requestGroupKeys(review.token) }) toast("Device keys checked.")
+                                    reloadKeys()
+                                } finally {
+                                    fetching = false
+                                }
+                            }
+                        }, size = ButtonSize.Small, fill = false, enabled = !fetching)
+                    }
+                }
+            }
+            if (chats.isEmpty() && reviews.isEmpty()) {
                 item {
                     if (archived) EmptyState(Icon.Archive, "No archived chats", "Archive a chat from its menu to move it out of your chat list. You can bring it back any time.")
                     else EmptyState(Icon.Inbox, "No message requests", "When someone who isn't in your contacts writes to you, their first message waits here until you decide.")

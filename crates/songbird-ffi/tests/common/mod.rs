@@ -75,6 +75,8 @@ fn binary(var: &str, name: &str) -> Option<PathBuf> {
 /// The api and delivery, started for one test and stopped with it.
 pub struct Servers {
     children: Vec<Child>,
+    launch: Vec<(Command, std::net::SocketAddrV4)>,
+    database: String,
     pub endpoint: Endpoint,
     /// The api's admin port (`/metrics`).
     pub api_admin: u16,
@@ -82,7 +84,7 @@ pub struct Servers {
     pub token_secret: [u8; 32],
     /// The support key's private half.
     pub support_private: [u8; 32],
-    _dir: tempfile::TempDir,
+    config_dir: tempfile::TempDir,
 }
 
 impl Servers {
@@ -200,7 +202,7 @@ pub async fn servers() -> Option<Servers> {
 
 /// A development CA and a certificate for this machine's loopback address under it, as
 /// `songbird-admin ca dev-lan` makes for a LAN address: (CA PEM, cert path, key path).
-fn dev_tls(dir: &Path) -> (Vec<u8>, String, String) {
+fn dev_tls(dir: &Path, host: std::net::Ipv4Addr) -> (Vec<u8>, String, String) {
     use rcgen::{
         BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
         KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, SanType,
@@ -213,7 +215,7 @@ fn dev_tls(dir: &Path) -> (Vec<u8>, String, String) {
     let issuer = Issuer::new(ca, ca_key);
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
     let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
-    p.subject_alt_names = vec![SanType::IpAddress([127, 0, 0, 1].into())];
+    p.subject_alt_names = vec![SanType::IpAddress(host.into())];
     p.is_ca = IsCa::ExplicitNoCa;
     p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let cert = p.signed_by(&key, &issuer).unwrap();
@@ -237,6 +239,16 @@ pub async fn servers_with(tls: bool) -> Option<Servers> {
 /// The servers, with delivery's copy of the directory following the registry only every
 /// `poll_ms` (the slowest allowed is 10 s): a profile published just now isn't in it yet.
 pub async fn servers_polling(tls: bool, poll_ms: u64) -> Option<Servers> {
+    bound_servers(tls, poll_ms, std::net::Ipv4Addr::LOCALHOST).await
+}
+
+pub async fn bound_servers(
+    tls: bool,
+    poll_ms: u64,
+    bind_ip: std::net::Ipv4Addr,
+) -> Option<Servers> {
+    assert!(bind_ip.is_loopback() || (tls && bind_ip.is_private()));
+    let name = bind_ip.to_string();
     let surreal = env("SONGBIRD_TEST_SURREALDB")?;
     let surreal_user = env("SONGBIRD_TEST_SURREALDB_USER").unwrap_or_else(|| "root".into());
     let surreal_pass = env("SONGBIRD_TEST_SURREALDB_PASS")?;
@@ -289,6 +301,12 @@ pub async fn servers_polling(tls: bool, poll_ms: u64) -> Option<Servers> {
     let cluster_secret = secret(d, "cluster");
     // One franking key for delivery and the api: sealed sends are franked by the api.
     let franking = secret(d, "franking");
+    // Discard the private half. The lab only exercises submission and deduplication.
+    let moderation = random_hex_of(
+        &songbird_keys::provisioning::ProvisioningKey::generate()
+            .unwrap()
+            .public(),
+    );
     let link_port = free_port();
     let key_dir = d.join("mailbox-keys");
     std::fs::DirBuilder::new().create(&key_dir).unwrap();
@@ -311,7 +329,7 @@ format = "pretty"
 filter = "{log}"
 
 [api]
-listen = "127.0.0.1:{api_port}"
+listen = "{bind_ip}:{api_port}"
 server_name = "api.localhost"
 push_public_key = "{push_pub}"
 push_index_secret = {{ file = "{push_index}" }}
@@ -366,6 +384,8 @@ secret = {{ file = "{storage}" }}
 secret = {{ file = "{media}" }}
 [api.requests]
 secret = {{ file = "{requests}" }}
+[api.reports]
+moderation_key = "{moderation}"
 [api.send]
 stream = "{stream}"
 topic = "mailbox"
@@ -419,7 +439,7 @@ format = "pretty"
 filter = "{log}"
 
 [delivery]
-listen = "127.0.0.1:{delivery_port}"
+listen = "{bind_ip}:{delivery_port}"
 server_name = "{delivery_name}"
 franking_key = {{ file = "{franking}" }}
 [delivery.mailbox]
@@ -463,7 +483,7 @@ database = "{database}"
 pass = {{ env = "SB_TEST_SURREAL_PASS" }}
 timeout_ms = 30000
 "#,
-        delivery_name = if tls { "127.0.0.1" } else { "localhost" },
+        delivery_name = if tls { name.as_str() } else { "localhost" },
         master = secret(d, "mailbox-master"),
     );
     // Billing with no payment provider configured: its proofs resolve to no subscription.
@@ -497,7 +517,7 @@ secret = {{ file = "{tokens}" }}
     std::fs::write(d.join("billing.toml"), billing_toml).unwrap();
     let (mut api_toml, mut delivery_toml) = (api_toml, delivery_toml);
     let dev_ca = tls.then(|| {
-        let (ca, cert, key) = dev_tls(d);
+        let (ca, cert, key) = dev_tls(d, bind_ip);
         let section = format!("cert_chain = \"{cert}\"\nkey = {{ file = \"{key}\" }}\n");
         api_toml.push_str("[api.tls]\n");
         api_toml.push_str(&section);
@@ -519,7 +539,8 @@ secret = {{ file = "{tokens}" }}
     std::fs::write(d.join("api.toml"), api_toml).unwrap();
     std::fs::write(d.join("delivery.toml"), delivery_toml).unwrap();
     let start = |bin: &Path, config: &str| {
-        Command::new(bin)
+        let mut command = Command::new(bin);
+        command
             .arg("--config")
             .arg(d.join(config))
             .env("SB_TEST_SURREAL_PASS", &surreal_pass)
@@ -530,21 +551,22 @@ secret = {{ file = "{tokens}" }}
             .env("SB_TEST_LIVEKIT_SECRET", &livekit_secret)
             .env("SB_TEST_IGGY_PASS", &iggy_pass)
             .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap()
+            .stderr(Stdio::inherit());
+        command
     };
     let mut servers = Servers {
         children: Vec::new(),
+        launch: Vec::new(),
+        database,
         api_admin,
         endpoint: Endpoint {
             api: format!(
-                "{}://127.0.0.1:{api_port}",
+                "{}://{bind_ip}:{api_port}",
                 if tls { "https" } else { "http" }
             ),
             api_name: "api.localhost".into(),
-            ws_addr: format!("127.0.0.1:{delivery_port}"),
-            ws_name: if tls { "127.0.0.1" } else { "localhost" }.into(),
+            ws_addr: format!("{bind_ip}:{delivery_port}"),
+            ws_name: if tls { name.as_str() } else { "localhost" }.into(),
             billing: format!("http://127.0.0.1:{billing_port}"),
             proxy: None,
             content_relay: None,
@@ -552,7 +574,7 @@ secret = {{ file = "{tokens}" }}
         },
         token_secret,
         support_private,
-        _dir: dir,
+        config_dir: dir,
     };
     // One after the other: each defines the new database's schema, which conflicts at once.
     for (bin, config, port) in [
@@ -560,28 +582,95 @@ secret = {{ file = "{tokens}" }}
         (&delivery_bin, "delivery.toml", delivery_port),
         (&billing_bin, "billing.toml", billing_port),
     ] {
-        let mut child = start(bin, config);
-        let ready = timeout(Duration::from_secs(60), async {
-            while tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .is_err()
-            {
-                if let Some(status) = child.try_wait().unwrap() {
-                    return Err(status);
+        let ip = if port == billing_port {
+            std::net::Ipv4Addr::LOCALHOST
+        } else {
+            bind_ip
+        };
+        servers
+            .launch
+            .push((start(bin, config), std::net::SocketAddrV4::new(ip, port)));
+    }
+    servers.launch_all().await;
+    Some(servers)
+}
+
+impl Servers {
+    pub async fn launch_all(&mut self) {
+        assert!(self.children.is_empty());
+        for (command, address) in &mut self.launch {
+            let mut child = command.spawn().unwrap();
+            let ready = timeout(Duration::from_secs(60), async {
+                while tokio::net::TcpStream::connect(*address).await.is_err() {
+                    if let Some(status) = child.try_wait().unwrap() {
+                        return Err(status);
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(())
+            })
+            .await;
+            self.children.push(child); // killed with the others whatever happens next
+            let ready = ready
+                .unwrap_or_else(|_| panic!("test service didn't start listening within a minute"));
+            if let Err(status) = ready {
+                panic!("test service exited before listening: {status}");
             }
-            Ok(())
-        })
-        .await;
-        servers.children.push(child); // killed with the others whatever happens next
-        let ready = ready
-            .unwrap_or_else(|_| panic!("{config}'s server didn't start listening within a minute"));
-        if let Err(status) = ready {
-            panic!("{config}'s server exited before listening: {status}");
         }
     }
-    Some(servers)
+
+    pub fn stop_lab(&mut self) {
+        assert!(self.launch.iter().all(|(_, addr)| addr.ip().is_loopback()));
+        self.stop_children();
+    }
+
+    /// The device rehearsal stops only the children it launched. The
+    /// separate database restoration path still requires loopback.
+    #[cfg(feature = "dev-tls")]
+    pub fn pause_device_lab(&mut self, host: std::net::Ipv4Addr) {
+        assert!(host.is_private() && self.endpoint.dev_ca.is_some());
+        assert!(
+            self.launch
+                .iter()
+                .all(|(_, addr)| addr.ip().is_loopback() || *addr.ip() == host)
+        );
+        self.stop_children();
+    }
+
+    fn stop_children(&mut self) {
+        for mut c in self.children.drain(..) {
+            c.kill().unwrap();
+            c.wait().unwrap();
+        }
+    }
+
+    /// Only the ignored, loopback-only reset drill calls this. Keep endpoints,
+    /// signing keys, object store and the mailbox stream across the restart.
+    pub async fn restore_lab(&mut self) {
+        self.stop_lab();
+        let restored = format!("restore_{}", random_hex(8));
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/group-recovery/restore-lab.py");
+        assert!(
+            Command::new("python3")
+                .arg(script)
+                .args([&self.database, &restored])
+                .status()
+                .unwrap()
+                .success()
+        );
+        for name in ["api.toml", "delivery.toml"] {
+            let p = self.config_dir.path().join(name);
+            let config = std::fs::read_to_string(&p).unwrap();
+            let old = format!("database = \"{}\"", self.database);
+            assert_eq!(config.matches(&old).count(), 1);
+            std::fs::write(
+                p,
+                config.replace(&old, &format!("database = \"{restored}\"")),
+            )
+            .unwrap();
+        }
+        self.launch_all().await;
+    }
 }
 
 /// The first state `pick` takes, within `secs` (the current state counts).

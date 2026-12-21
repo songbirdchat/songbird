@@ -108,7 +108,10 @@ async fn stack() -> Option<Stack> {
             &[5; 32],
         )),
         metrics: ApiMetrics::default(),
+        #[cfg(not(feature = "private-groups"))]
         messages: None,
+        #[cfg(feature = "private-groups")]
+        messages: Some(private_messages()),
         registration: None,
         usernames: None,
         keys: None,
@@ -368,4 +371,117 @@ async fn account_deletion_disables_devices_and_queues_the_job() {
     }
     assert!(found);
     let _ = s.stop.send(true);
+}
+
+#[cfg(feature = "private-groups")]
+fn private_messages() -> songbird_api::messages::Messages {
+    use songbird_api::{
+        groups::Groups,
+        messages::{Messages, SendStack, rate_key},
+    };
+    use songbird_send::{Directory, LiveDirectory, Pusher};
+    #[cfg(feature = "legacy-groups")]
+    let groups = Groups::new(&[4; 32], songbird_groups::Limits::default()).unwrap();
+    #[cfg(not(feature = "legacy-groups"))]
+    let groups = Groups::new(&[4; 32]).unwrap();
+    Messages {
+        path: Box::new(SendStack {
+            directory: Arc::new(LiveDirectory::from(Directory::from_accounts([]))),
+            mailbox: Arc::new(songbird_mailbox::memory::MemoryMailbox::new(4, 1)),
+            router: songbird_router::LocalRouter::new(),
+            push: Pusher::disabled(),
+            metrics: songbird_send::SendMetrics::default(),
+            policy: songbird_send::Policy {
+                franking: Some(songbird_send::Franker::from_secret(&[9; 32]).unwrap()),
+                ..Default::default()
+            },
+        }),
+        limits: songbird_proto::Limits::DEFAULT,
+        sends_per_sec: 100,
+        send_burst: 100,
+        group_sends_per_sec: 10,
+        group_send_burst: 10,
+        rate_key: rate_key(&[7; 32]).unwrap(),
+        metrics: songbird_send::SendMetrics::default(),
+        groups: Some(groups),
+    }
+}
+
+#[cfg(feature = "private-groups")]
+#[path = "api_live/private_vectors.rs"]
+mod private_vectors;
+
+#[cfg(feature = "private-groups")]
+#[tokio::test]
+async fn anonymous_log_over_http() {
+    use songbird_accounts::private_log::Keys;
+    use songbird_api::client::unsigned_body;
+    use songbird_proto::private_group::{Class, POST_RECORD, rpc, statement};
+    let Some(s) = stack().await else { return };
+    let post = |data: Vec<u8>| unsigned_body(s.addr, SERVER, "POST", rpc::PATH, &[], data.into());
+    let g = [35; 16];
+    let signer = |n| Ed25519KeyPair::from_seed_unchecked(&[n; 32]).unwrap();
+    let roles = (1..=5)
+        .flat_map(|i| signer(i).public_key().as_ref().to_vec())
+        .collect::<Vec<_>>();
+    let read = [33; 16];
+    let hash = Keys::read_hash(&read);
+    let msg = [rpc::CREATE_PREFIX, &g, &hash, &roles].concat();
+    let proof = signer(5).sign(&msg);
+    let create = rpc::encode(rpc::CREATE, g, &[&hash, &roles, proof.as_ref()]);
+    let identified = unsigned_body(
+        s.addr,
+        SERVER,
+        "POST",
+        rpc::PATH,
+        &[("authorization", "rejected".into())],
+        create.clone().into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(identified.0, 400);
+    let mut bad = create.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert_eq!(post(bad).await.unwrap().0, 403);
+    assert_eq!(post(create).await.unwrap().0, 200);
+    let mut m = vec![0, 1, 0, 2, 16];
+    m.extend(g);
+    m.extend(0u64.to_be_bytes());
+    m.extend([1, 34, 3, 1]);
+    m.extend([42; 32]);
+    m.extend([1, 1, 1, 7]);
+    let input = statement(&g, 0, 0, 1, Class::Post, &m);
+    let write = |n| {
+        rpc::post(
+            g,
+            0,
+            0,
+            0,
+            &signer(n).sign(&input).as_ref().try_into().unwrap(),
+            &m,
+        )
+    };
+    assert_eq!(post(write(2)).await.unwrap().0, 403);
+    for _ in 0..2 {
+        assert_eq!(post(write(1)).await.unwrap().0, 200);
+    }
+    for (seq, k) in [(1, [3; 16]), (2, read)] {
+        let (code, b) = post(rpc::record(g, 0, seq, &k)).await.unwrap();
+        assert_eq!(code, 204);
+        assert!(b.is_empty());
+    }
+    let (code, b) = post(rpc::record(g, 0, 1, &read)).await.unwrap();
+    assert_eq!(code, 200);
+    let (receipt, record) = songbird_proto::envelope::Stamp::split(&b).unwrap();
+    assert_eq!(receipt.commitment, [42; 32]);
+    let key = songbird_send::Franker::from_secret(&[9; 32]).unwrap();
+    assert!(key.verify(&receipt, &[0; 16], &[0; 16]));
+    assert!(!key.verify(&receipt, &[1; 16], &[0; 16]));
+    assert_eq!(
+        record,
+        &[POST_RECORD.as_slice(), signer(1).sign(&input).as_ref(), &m].concat()
+    );
+    assert_eq!(post(rpc::record(g, 0, 1, &read)).await.unwrap().1, b);
+    assert!(s.app.registry.group(&g).await.unwrap().is_none());
+    s.stop.send(true).unwrap();
 }

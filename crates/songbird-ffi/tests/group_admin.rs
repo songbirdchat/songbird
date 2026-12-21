@@ -45,7 +45,8 @@ async fn eventually<T, Fut: Future<Output = Option<T>>>(
 
 fn joined(gid: [u8; 16]) -> impl FnMut(&CoreEvent) -> Option<()> {
     move |e| {
-        matches!(e, CoreEvent::Received(Received::Joined { group }) if *group == gid).then_some(())
+        matches!(e, CoreEvent::Received(Received::GroupUpdated { group, .. }) if *group == gid)
+            .then_some(())
     }
 }
 
@@ -145,6 +146,7 @@ async fn groups_contacts_and_the_rest_work_with_no_ui() {
     assert_eq!(ana.receives(b.id).await, again);
 
     // --- A group: members added and removed, a role, the policy.
+    common::phone::group_contacts(&mut ana, &mut ben, &mut cy).await;
     let gid = listed(|| ana.core.create_group("Team".into(), vec![b.id])).await;
     ben.event(30, joined(gid)).await;
     listed(|| ana.core.add_members(gid, vec![c.id])).await;
@@ -265,12 +267,41 @@ async fn groups_contacts_and_the_rest_work_with_no_ui() {
     let news = ana.core.group_info(ch).await.unwrap();
     assert!(news.channel);
     assert_eq!((news.title.as_str(), news.my_role), ("News", Role::Owner));
+    assert!(!news.receipts);
+    let channel_link = ana
+        .core
+        .create_group_link(ch, false, 86400, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        cy.core.join_by_link(channel_link).await.unwrap(),
+        Found::WaitingForApproval
+    );
+    cy.event(30, joined(ch)).await;
+    assert_eq!(
+        cy.core.group_info(ch).await.unwrap().my_role,
+        Role::ReadOnly
+    );
+    assert!(cy.core.send_text(ch, "denied".into(), None).await.is_err());
+    let announcement = ana.core.send_text(ch, "news".into(), None).await.unwrap();
+    cy.event(30, |e| matches!(e,CoreEvent::Received(Received::Message(m)) if m.id == announcement && m.chat == ch).then_some(())).await;
     let cid = ana
         .core
         .create_community("Club".into(), vec![c.id])
         .await
         .unwrap();
+    cy.event(30, joined(cid)).await;
+    assert!(cy.core.community_add_group(cid, gid).await.is_err());
     ana.core.community_add_group(cid, gid).await.unwrap();
+    eventually("community link verified by both groups", 30, || async {
+        cy.core
+            .community_groups(cid)
+            .await
+            .ok()??
+            .contains(&gid)
+            .then_some(())
+    })
+    .await;
     let groups = ana.core.community_groups(cid).await.unwrap().unwrap();
     assert!(groups.contains(&gid));
 

@@ -226,11 +226,12 @@ async fn people_ask_for_locations_and_see_everyone_sharing_on_one_map() {
     // shows both answers.
     cy.core.find(format!("ana{suffix}")).await.unwrap();
     ana.core.find(format!("cy{suffix}")).await.unwrap();
+    common::phone::group_contacts(&mut ana, &mut ben, &mut cy).await;
     let gid = listed(|| ana.core.create_group("Trip".into(), vec![b.id, c.id])).await;
     for phone in [&mut ben, &mut cy] {
         phone
             .event(30, |e| {
-                matches!(e, CoreEvent::Received(Received::Joined { group }) if *group == gid)
+                matches!(e, CoreEvent::Received(Received::GroupUpdated { group, .. }) if *group == gid)
                     .then_some(())
             })
             .await;

@@ -415,6 +415,9 @@ impl Service for Delivery {
             gate: gate.map(|(g, _)| g),
             // Group rosters come from the registry; a static development directory
             // has no groups, and group messages are refused as unavailable.
+            #[cfg(not(feature = "legacy-groups"))]
+            rosters: None,
+            #[cfg(feature = "legacy-groups")]
             rosters: follow.as_ref().map(|(registry, ..)| {
                 let r: Arc<dyn songbird_send::Rosters> =
                     Arc::new(songbird_send::RegistryRosters::new(
@@ -543,6 +546,10 @@ async fn load_directory(
     };
     let db = songbird_accounts::Db::connect(cfg).await?;
     let registry = Arc::new(songbird_accounts::Registry::connect(db).await?);
+    #[cfg(all(feature = "private-groups", not(feature = "legacy-groups")))]
+    if !registry.legacy_groups_empty().await? {
+        return Err("prelaunch groups remain, refusing to start on this registry".into());
+    }
     let version = registry.directory_version().await?;
     let generation = registry.store_generation().await?;
     let directory = Directory::from_registry(&registry).await?;

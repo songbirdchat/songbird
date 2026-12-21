@@ -2547,14 +2547,14 @@ async fn calls_ring_answer_and_agree_on_keys() {
     let hello = alice.core.call_hello(&call, &ticket.identity).unwrap();
     assert_eq!(
         bob.core
-            .verify_hello(&call, &ticket.identity, &hello)
+            .verify_hello(None, &call, &ticket.identity, &hello)
             .await
             .unwrap(),
         alice.account
     );
     assert!(
         bob.core
-            .verify_hello(&call, &bt.identity, &hello)
+            .verify_hello(None, &call, &bt.identity, &hello)
             .await
             .is_err()
     );
@@ -2562,7 +2562,7 @@ async fn calls_ring_answer_and_agree_on_keys() {
     forged[..16].copy_from_slice(&bob.account);
     assert!(
         bob.core
-            .verify_hello(&call, &ticket.identity, &forged)
+            .verify_hello(None, &call, &ticket.identity, &forged)
             .await
             .is_err()
     );

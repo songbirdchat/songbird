@@ -197,7 +197,7 @@ final class Nav {
             case .group(let group):
                 open(chat: group)
             case .waitingForApproval:
-                toast("You asked to join. An admin will let you in.")
+                toast("Request sent. Exchange contact access with an inviter to receive your invitation.")
             }
         }
     }

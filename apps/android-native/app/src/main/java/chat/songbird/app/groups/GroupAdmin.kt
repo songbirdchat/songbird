@@ -74,21 +74,28 @@ private const val FIXED = "Set by Songbird for every group: admins pin and delet
  * read-only, with who to ask.
  */
 @Composable
-internal fun GroupPermissionsPage(groupId: ByteArray, details: GroupDetails, changed: (GroupDetails) -> Unit, onBack: () -> Unit) {
-    var d by remember { mutableStateOf(details) }
-    val admin = d.myRole.isAdmin
+internal fun GroupPermissionsPage(groupId: ByteArray, d: GroupDetails, reload: () -> Unit, onBack: () -> Unit) {
+    var saving by remember { mutableStateOf(false) }
+    val admin = d.myRole.isAdmin && AppModel.ready && !saving
     val scope = rememberCoroutineScope()
     fun set(edit: (GroupRules) -> GroupRules) {
-        val before = d
-        val rules = edit(d.rules)
-        d = d.copy(rules = rules)
+        if (!admin || saving) return
+        saving = true
         scope.launch {
-            if (AppModel.run { it.setGroupRules(groupId, rules) }) changed(d) else d = before
+            try {
+                val current = AppModel.ask { it.groupInfo(groupId) } ?: return@launch
+                if (current.myRole.isAdmin && current.rules == d.rules) {
+                    AppModel.run { it.setGroupRules(groupId, edit(current.rules)) }
+                }
+            } finally {
+                saving = false
+                reload()
+            }
         }
     }
     InfoScaffold("Group permissions", onBack = onBack) {
         SBPage {
-            if (!admin) Banner(Tone.Info, GroupAsk.line(d, "change these"), Modifier.padding(horizontal = 16.dp).padding(top = 16.dp), icon = Icon.Lock)
+            if (!d.myRole.isAdmin) Banner(Tone.Info, GroupAsk.line(d, "change these"), Modifier.padding(horizontal = 16.dp).padding(top = 16.dp), icon = Icon.Lock)
             SectionTitle("Members can")
             SBGroup(inset = 16.dp) {
                 item { ToggleRow("Edit group info", !d.rules.adminsEdit, { on -> set { it.copy(adminsEdit = !on) } }, "Change the group's name, photo, description and disappearing messages.", enabled = admin) }
@@ -122,7 +129,7 @@ internal fun GroupPermissionsPage(groupId: ByteArray, details: GroupDetails, cha
 /** A change waiting for the reset to be confirmed (the limits, or approval). */
 private data class Pending(val ttl: ULong? = null, val uses: UInt? = null, val approval: Boolean? = null)
 
-private val ttlChoices = listOf(0uL to "Never", 86_400uL to "1 day", 604_800uL to "7 days")
+private val ttlChoices = listOf(31_536_000uL to "1 year", 86_400uL to "1 day", 604_800uL to "7 days")
 private val useChoices = listOf(0u to "No limit", 1u to "1", 10u to "10", 100u to "100")
 
 /**
@@ -164,7 +171,7 @@ private fun LinkBody(groupId: ByteArray, details: GroupDetails, update: (GroupDe
         val terms = details.linkTerms ?: return@LaunchedEffect
         uses = terms.maxUses
         val left = terms.expiresMs.toLong() - System.currentTimeMillis()
-        ttl = if (terms.expiresMs == 0uL) 0uL else if (left > 86_400_000L) 604_800uL else 86_400uL
+        ttl = if (left > 604_800_000L) 31_536_000uL else if (left > 86_400_000L) 604_800uL else 86_400uL
     }
 
     suspend fun make() {
@@ -232,7 +239,7 @@ private fun LinkBody(groupId: ByteArray, details: GroupDetails, update: (GroupDe
                 }
             }
         } else {
-            EmptyState(Icon.Link, "No invite link", "Make a link anyone can use to join. Share it only with people you trust.") {
+            EmptyState(Icon.Link, "No invite link", "Make a link people can use to request access. Share it only with people you trust.") {
                 SBButton("Create link", { scope.launch { make() } }, size = ButtonSize.Medium, fill = false, enabled = !working, busy = working)
             }
         }
@@ -260,7 +267,7 @@ private fun LinkBody(groupId: ByteArray, details: GroupDetails, update: (GroupDe
                 )
             }
         }
-        Footnote("Anyone with the link sees the group's name and photo and can ask to join. The link itself never shows the group's messages.")
+        Footnote("People with the link can ask to join. They need contact access with an eligible inviter to receive the invitation.")
     }
 
     pending?.let { p ->

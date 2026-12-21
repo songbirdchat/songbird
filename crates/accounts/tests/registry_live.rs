@@ -1381,3 +1381,697 @@ async fn rows_from_before_d0191_are_keyed_once() {
     assert_eq!(r.key_usernames(key).await.unwrap(), 0);
     assert_eq!(r.username_of(&a.account).await.unwrap(), Some(stored));
 }
+
+#[cfg(feature = "private-groups")]
+mod private_log {
+    mod reset;
+    use super::*;
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
+    use songbird_accounts::private_log::{Head, Keys, Position, ResultOfWrite};
+    use songbird_proto::private_group::{Class, statement};
+
+    const GROUP: [u8; 16] = [3; 16];
+    fn signer(n: u8) -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed_unchecked(&[n; 32]).unwrap()
+    }
+    fn keys(n: u8) -> Keys {
+        let public = |v| signer(v).public_key().as_ref().try_into().unwrap();
+        Keys {
+            read: Keys::read_hash(&[n; 16]),
+            post: public(n),
+            edit: public(n + 1),
+            add: public(n + 2),
+            members: public(n + 3),
+            admin: public(n + 4),
+        }
+    }
+    fn message(epoch: u64, class: Class, n: u8) -> Vec<u8> {
+        let mut b = vec![0, 1, 0, 2, 16];
+        b.extend(GROUP);
+        b.extend(epoch.to_be_bytes());
+        b.push(class.content_type());
+        b.extend([2, 3, class.code(), 1, 1, 1, n]);
+        b
+    }
+    fn sig(n: u8, statement: &[u8]) -> [u8; 64] {
+        signer(n).sign(statement).as_ref().try_into().unwrap()
+    }
+
+    #[tokio::test]
+    async fn anonymous_log_scopes_authorization_and_orders_writes() {
+        let Some(r) = registry().await else { return };
+        let k = keys(1);
+        r.new_private_group(&GROUP, &k).await.unwrap();
+        assert!(r.new_private_group(&GROUP, &keys(11)).await.is_err());
+        assert!(r.group(&GROUP).await.unwrap().is_none());
+        assert!(r.private_head(&GROUP, &[2; 16]).await.unwrap().is_none());
+        let pos = Position::default();
+        let Head { position, .. } = r.private_head(&GROUP, &[1; 16]).await.unwrap().unwrap();
+        assert_eq!(position, pos);
+        let b = message(0, Class::Post, 7);
+        let signed = statement(&GROUP, 0, 0, 1, Class::Post, &b);
+        let ok = sig(1, &signed);
+        let write = |s| r.private_post(&GROUP, pos, &b, s);
+        let wrong = sig(3, &signed);
+        assert!(write(&wrong).await.is_err());
+        assert!(
+            r.private_post(&GROUP, pos, &message(0, Class::Add, 8), &ok)
+                .await
+                .is_err()
+        );
+        assert!(
+            r.private_post(&GROUP, pos, &message(1, Class::Post, 8), &ok)
+                .await
+                .is_err()
+        );
+        let second = message(0, Class::Post, 8);
+        let other = sig(1, &statement(&GROUP, 0, 0, 1, Class::Post, &second));
+        let (a, b2) = tokio::join!(write(&ok), r.private_post(&GROUP, pos, &second, &other));
+        assert_ne!(a.is_ok(), b2.is_ok());
+        let (body, signature) = if a.is_ok() {
+            (&b, &ok)
+        } else {
+            (&second, &other)
+        };
+        assert_eq!(
+            r.private_post(&GROUP, pos, body, signature).await.unwrap(),
+            ResultOfWrite::Replay
+        );
+        assert_eq!(
+            r.private_head(&GROUP, &[1; 16])
+                .await
+                .unwrap()
+                .unwrap()
+                .position
+                .seq,
+            1
+        );
+        assert_eq!(
+            r.private_entry(&GROUP, 0, 1, &[1; 16])
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            body
+        );
+        assert!(
+            r.private_entry(&GROUP, 0, 1, &[2; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            r.private_entry(&GROUP, 1, 1, &[1; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            r.private_entry(&GROUP, 0, 2, &[1; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        r.db()
+            .exec("UPDATE pg_entry SET at = time::now() - 31d;", vec![])
+            .await
+            .unwrap();
+        assert!(
+            r.private_entry(&GROUP, 0, 1, &[1; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        r.purge_private_groups().await.unwrap();
+        assert_eq!(
+            r.db()
+                .query1("RETURN count(SELECT id FROM pg_entry);", vec![])
+                .await
+                .unwrap()
+                .as_i64(),
+            Some(0)
+        );
+    }
+    use songbird_accounts::private_log::Change;
+
+    #[tokio::test]
+    async fn private_log_rotation_never_delegates_admin_and_reopens_cleanly() {
+        let Some(cfg) = db_config("private") else {
+            return;
+        };
+        let r = Registry::connect(Db::connect(cfg.clone()).await.unwrap())
+            .await
+            .unwrap();
+        let k = keys(1);
+        r.new_private_group(&GROUP, &k).await.unwrap();
+        let pos = Position::default();
+        let add = message(0, Class::Add, 8);
+        let b = message(0, Class::Add, 9);
+        let next = Keys {
+            read: Keys::read_hash(&[2; 16]),
+            ..k
+        };
+        let first = Change {
+            class: Class::Add,
+            next,
+            body: &add,
+        };
+        let second = Change {
+            class: Class::Add,
+            body: &b,
+            ..first
+        };
+        let replace_admin = Change {
+            next: keys(11),
+            ..first
+        };
+        let sign = |c: Change<'_>| sig(3, &c.statement(&GROUP, pos).unwrap());
+        assert!(
+            r.private_commit(&GROUP, pos, &replace_admin, &sign(replace_admin), None)
+                .await
+                .is_err()
+        );
+        assert!(
+            r.private_commit(&GROUP, pos, &first, &sign(second), None)
+                .await
+                .is_err()
+        );
+        let sa = sign(first);
+        let sb = sign(second);
+        let (a, b) = tokio::join!(
+            r.private_commit(&GROUP, pos, &first, &sa, None),
+            r.private_commit(&GROUP, pos, &second, &sb, None)
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        let (winner, proof) = if a.is_ok() { (first, sa) } else { (second, sb) };
+        drop(r);
+        let r = Registry::connect(Db::connect(cfg).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            r.private_commit(&GROUP, pos, &winner, &proof, None)
+                .await
+                .unwrap(),
+            ResultOfWrite::Replay
+        );
+        assert!(r.private_head(&GROUP, &[1; 16]).await.unwrap().is_none());
+        let head = r.private_head(&GROUP, &[2; 16]).await.unwrap().unwrap();
+        assert_eq!(head.keys, next);
+        assert_eq!(
+            head.position,
+            Position {
+                epoch: 1,
+                rev: 1,
+                seq: 1
+            }
+        );
+        assert_eq!(
+            r.private_entry(&GROUP, 0, 1, &[1; 16])
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            winner.body
+        );
+        assert!(
+            r.private_entry(&GROUP, 0, 1, &[2; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        check_removal(&r, head.position, k).await;
+    }
+
+    async fn check_removal(r: &Registry, pos: Position, k: Keys) {
+        let removal = message(1, Class::Members, 4);
+        let change = Change {
+            class: Class::Members,
+            next: keys(11),
+            body: &removal,
+        };
+        let payload = change.statement(&GROUP, pos).unwrap();
+        let members = sig(4, &payload);
+        let admin = sig(5, &payload);
+        assert!(
+            r.private_commit(&GROUP, pos, &change, &members, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            r.private_commit(&GROUP, pos, &change, &members, Some(&sig(15, &payload)))
+                .await
+                .is_err()
+        );
+        let reuse = Change {
+            next: Keys {
+                post: k.post,
+                ..change.next
+            },
+            ..change
+        };
+        let p = reuse.statement(&GROUP, pos).unwrap();
+        assert!(
+            r.private_commit(&GROUP, pos, &reuse, &sig(4, &p), Some(&sig(5, &p)))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            r.private_commit(&GROUP, pos, &change, &members, Some(&admin))
+                .await
+                .unwrap(),
+            ResultOfWrite::Stored
+        );
+        let now = r.private_head(&GROUP, &[11; 16]).await.unwrap().unwrap();
+        assert_eq!(now.position.epoch, 2);
+        let m = message(2, Class::Post, 9);
+        let p = statement(&GROUP, 2, 2, 3, Class::Post, &m);
+        assert!(
+            r.private_post(&GROUP, now.position, &m, &sig(1, &p))
+                .await
+                .is_err()
+        );
+        r.private_post(&GROUP, now.position, &m, &sig(11, &p))
+            .await
+            .unwrap();
+        assert!(
+            r.private_entry(&GROUP, 2, 3, &[2; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            r.private_entry(&GROUP, 2, 3, &[11; 16])
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    #[tokio::test]
+    async fn private_log_rejects_stale_void_and_fences_old_proofs() {
+        let Some(r) = registry().await else { return };
+        let k = keys(1);
+        r.new_private_group(&GROUP, &k).await.unwrap();
+        let pos = Position::default();
+        let body = message(0, Class::Add, 8);
+        let change = Change {
+            class: Class::Add,
+            next: Keys {
+                read: Keys::read_hash(&[2; 16]),
+                ..k
+            },
+            body: &body,
+        };
+        let signed = sig(3, &change.statement(&GROUP, pos).unwrap());
+        r.private_commit(&GROUP, pos, &change, &signed, None)
+            .await
+            .unwrap();
+        let v = r
+            .private_void_target(&GROUP, 0, 1, &[1; 16])
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            r.private_void_target(&GROUP, 0, 1, &[2; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let payload = v.statement(&GROUP);
+        let admin = sig(5, &payload);
+        assert!(r.private_void(&GROUP, v, &sig(3, &payload)).await.is_err());
+        r.private_void(&GROUP, v, &admin).await.unwrap();
+        let h = r.private_head(&GROUP, &[1; 16]).await.unwrap().unwrap();
+        assert_eq!(
+            h.position,
+            Position {
+                epoch: 0,
+                rev: 2,
+                seq: 1
+            }
+        );
+        assert!(r.private_head(&GROUP, &[2; 16]).await.unwrap().is_none());
+        assert!(
+            r.private_commit(&GROUP, pos, &change, &signed, None)
+                .await
+                .is_err()
+        );
+        assert!(r.private_void(&GROUP, v, &admin).await.is_err());
+        let row = r
+            .private_entry(&GROUP, 0, 1, &[1; 16])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.as_ref(),
+            [payload.as_slice(), admin.as_slice()].concat()
+        );
+        let signed = sig(3, &change.statement(&GROUP, h.position).unwrap());
+        r.private_commit(&GROUP, h.position, &change, &signed, None)
+            .await
+            .unwrap();
+        assert!(r.private_void(&GROUP, v, &admin).await.is_err());
+        let head = r.private_head(&GROUP, &[2; 16]).await.unwrap().unwrap();
+        assert_eq!(
+            head.position,
+            Position {
+                epoch: 1,
+                rev: 3,
+                seq: 2
+            }
+        );
+    }
+    #[tokio::test]
+    async fn private_log_never_voids_across_a_later_write() {
+        let Some(r) = registry().await else { return };
+        let k = keys(1);
+        assert!(
+            r.new_private_group(&GROUP, &Keys { edit: k.add, ..k })
+                .await
+                .is_err()
+        );
+        r.new_private_group(&GROUP, &k).await.unwrap();
+        let pos = Position::default();
+        let body = message(0, Class::Add, 8);
+        let change = Change {
+            class: Class::Add,
+            next: Keys {
+                read: Keys::read_hash(&[2; 16]),
+                ..k
+            },
+            body: &body,
+        };
+        let signed = sig(3, &change.statement(&GROUP, pos).unwrap());
+        r.private_commit(&GROUP, pos, &change, &signed, None)
+            .await
+            .unwrap();
+        let v = r
+            .private_void_target(&GROUP, 0, 1, &[1; 16])
+            .await
+            .unwrap()
+            .unwrap();
+        let pos = Position {
+            epoch: 1,
+            seq: 1,
+            rev: 1,
+        };
+        let edit = message(1, Class::Edit, 4);
+        let signed = statement(&GROUP, 1, 1, 2, Class::Edit, &edit);
+        assert!(
+            r.private_edit(&GROUP, pos, &edit, &sig(1, &signed))
+                .await
+                .is_err()
+        );
+        assert!(
+            r.private_post(&GROUP, pos, &edit, &sig(2, &signed))
+                .await
+                .is_err()
+        );
+        r.private_edit(&GROUP, pos, &edit, &sig(2, &signed))
+            .await
+            .unwrap();
+        let admin = sig(5, &v.statement(&GROUP));
+        assert!(r.private_void(&GROUP, v, &admin).await.is_err());
+        assert_eq!(
+            r.private_entry(&GROUP, 1, 2, &[2; 16])
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            edit
+        );
+    }
+    #[tokio::test]
+    async fn private_wakes_are_scoped_bounded_expiring_and_invalidated() {
+        use aws_lc_rs::agreement::{PrivateKey, X25519};
+        use songbird_accounts::private_log::wake;
+        use songbird_accounts::push_token::{self, Registration};
+        let Some(r) = registry().await else { return };
+        let secret = PrivateKey::generate(&X25519).unwrap();
+        let public = secret
+            .compute_public_key()
+            .unwrap()
+            .as_ref()
+            .try_into()
+            .unwrap();
+        let reg = Registration::Apns {
+            token: vec![8; 32],
+            voip: None,
+        };
+        let k = keys(1);
+        r.new_private_group(&GROUP, &k).await.unwrap();
+        let pos = Position::default();
+        let bind = wake::context(&GROUP, pos.rev);
+        let a = push_token::seal(&public, &bind, &reg).unwrap();
+        let b = push_token::seal(&public, &bind, &reg).unwrap();
+        assert_ne!(a, b);
+        assert!(push_token::open(&secret, &wake::context(&GROUP, 1), &a).is_err());
+        assert!(push_token::open(&secret, &wake::context(&[7; 16], 0), &a).is_err());
+        assert!(r.private_wake(&GROUP, 0, &[2; 16], &a).await.is_err());
+        assert!(
+            r.private_wake(&GROUP, 0, &[1; 16], &[0; 8192])
+                .await
+                .is_err()
+        );
+        for x in [&a, &a, &b] {
+            r.private_wake(&GROUP, 0, &[1; 16], x).await.unwrap();
+        }
+        let handles = r.private_wakes(&GROUP, 0).await.unwrap();
+        assert_eq!(handles.len(), 2);
+        for x in handles {
+            assert_eq!(push_token::open(&secret, &bind, &x).unwrap(), reg);
+        }
+        r.db()
+            .exec("UPDATE pg_wake SET at=time::now() - 31d;", vec![])
+            .await
+            .unwrap();
+        assert!(r.private_wakes(&GROUP, 0).await.unwrap().is_empty());
+        r.purge_private_groups().await.unwrap();
+        r.private_wake(&GROUP, 0, &[1; 16], &a).await.unwrap();
+        let body = message(0, Class::Add, 8);
+        let change = Change {
+            class: Class::Add,
+            next: Keys {
+                read: Keys::read_hash(&[2; 16]),
+                ..k
+            },
+            body: &body,
+        };
+        r.private_commit(
+            &GROUP,
+            pos,
+            &change,
+            &sig(3, &change.statement(&GROUP, pos).unwrap()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(r.private_wake(&GROUP, 0, &[1; 16], &b).await.is_err());
+        assert!(r.private_wakes(&GROUP, 0).await.unwrap().is_empty());
+        assert!(r.private_wakes(&GROUP, 1).await.unwrap().is_empty());
+        assert_eq!(
+            r.db()
+                .query1("RETURN count(SELECT id FROM pg_wake);", vec![])
+                .await
+                .unwrap()
+                .as_i64(),
+            Some(0)
+        );
+    }
+
+    #[tokio::test]
+    async fn private_repair_survives_unknown_outcome_and_keeps_quarantined_writes() {
+        let Some(r) = registry().await else { return };
+        let k = keys(1);
+        r.new_private_group(&GROUP, &k).await.unwrap();
+        let p = Position::default();
+        let body = message(0, Class::Add, 8);
+        let add = Change {
+            class: Class::Add,
+            next: Keys {
+                read: Keys::read_hash(&[2; 16]),
+                ..k
+            },
+            body: &body,
+        };
+        r.private_commit(
+            &GROUP,
+            p,
+            &add,
+            &sig(3, &add.statement(&GROUP, p).unwrap()),
+            None,
+        )
+        .await
+        .unwrap();
+        let early = r
+            .private_repair_target(&GROUP, 0, 1, &[1; 16])
+            .await
+            .unwrap()
+            .unwrap();
+        let edit = message(1, Class::Edit, 9);
+        let pos = Position {
+            epoch: 1,
+            rev: 1,
+            seq: 1,
+        };
+        r.private_edit(
+            &GROUP,
+            pos,
+            &edit,
+            &sig(2, &statement(&GROUP, 1, 1, 2, Class::Edit, &edit)),
+        )
+        .await
+        .unwrap();
+        let fresh = message(0, Class::Members, 17);
+        let repair = Change {
+            class: Class::Members,
+            next: keys(11),
+            body: &fresh,
+        };
+        let bad = early.statement(&GROUP, &repair).unwrap();
+        assert!(
+            r.private_repair(&GROUP, early, &repair, &sig(4, &bad), &sig(5, &bad))
+                .await
+                .is_err()
+        );
+        assert!(
+            r.private_repair_target(&GROUP, 0, 1, &[2; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let target = r
+            .private_repair_target(&GROUP, 0, 1, &[1; 16])
+            .await
+            .unwrap()
+            .unwrap();
+        let input = target.statement(&GROUP, &repair).unwrap();
+        assert!(
+            r.private_repair(&GROUP, target, &repair, &sig(4, &input), &sig(3, &input))
+                .await
+                .is_err()
+        );
+        let apply = || async {
+            r.private_repair(&GROUP, target, &repair, &sig(4, &input), &sig(5, &input))
+                .await
+                .unwrap()
+        };
+        assert_eq!(apply().await, ResultOfWrite::Stored);
+        assert_eq!(apply().await, ResultOfWrite::Replay);
+        verify_repaired_branch(&r, &input, &edit).await;
+    }
+
+    async fn verify_repaired_branch(r: &Registry, input: &[u8], edit: &[u8]) {
+        assert!(r.private_head(&GROUP, &[2; 16]).await.unwrap().is_none());
+        let head = r.private_head(&GROUP, &[11; 16]).await.unwrap().unwrap();
+        assert_eq!(
+            head.position,
+            Position {
+                epoch: 1,
+                rev: 2,
+                seq: 2
+            }
+        );
+        assert_eq!(
+            r.private_entry(&GROUP, 1, 2, &[2; 16])
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            edit
+        );
+        let marker = r
+            .private_entry(&GROUP, 0, 1, &[1; 16])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            marker.as_ref(),
+            [input, &sig(4, input), &sig(5, input)].concat()
+        );
+        assert!(
+            r.private_repair_target(&GROUP, 0, 1, &[1; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let post = message(1, Class::Post, 7);
+        let proof = statement(&GROUP, 1, 2, 3, Class::Post, &post);
+        assert!(
+            r.private_post(&GROUP, head.position, &post, &sig(1, &proof))
+                .await
+                .is_err()
+        );
+        r.private_post(&GROUP, head.position, &post, &sig(11, &proof))
+            .await
+            .unwrap();
+        assert!(
+            r.private_entry(&GROUP, 1, 3, &[2; 16])
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "bench/group-membership/restart.sh coordinates an isolated on-disk database restart"]
+    async fn private_log_process_restart() {
+        let mut cfg = db_config("restart").unwrap();
+        assert!(cfg.addr.starts_with("127.0.0.1:"));
+        let run = std::env::var("SONGBIRD_GROUP_RESTART_RUN").unwrap();
+        assert!(run.len() == 32 && run.bytes().all(|v| v.is_ascii_hexdigit()));
+        cfg.database = format!("restart_{run}");
+        let r = Registry::connect(Db::connect(cfg).await.unwrap())
+            .await
+            .unwrap();
+        let k = keys(1);
+        let pos = Position::default();
+        let body = message(0, Class::Add, 8);
+        let change = Change {
+            class: Class::Add,
+            next: Keys {
+                read: Keys::read_hash(&[2; 16]),
+                ..k
+            },
+            body: &body,
+        };
+        let proof = sig(3, &change.statement(&GROUP, pos).unwrap());
+        match std::env::var("SONGBIRD_GROUP_RESTART_PHASE").unwrap().as_str() {
+            "write" => {
+                r.new_private_group(&GROUP, &k).await.unwrap();
+                assert_eq!(
+                    r.private_commit(&GROUP, pos, &change, &proof, None)
+                        .await
+                        .unwrap(),
+                    ResultOfWrite::Stored
+                );
+            }
+            "read" => {
+                let h = r.private_head(&GROUP, &[2; 16]).await.unwrap().unwrap();
+                assert_eq!(
+                    h.position,
+                    Position {
+                        epoch: 1,
+                        seq: 1,
+                        rev: 1
+                    }
+                );
+                assert_eq!(
+                    r.private_entry(&GROUP, 0, 1, &[1; 16])
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .as_ref(),
+                    body
+                );
+                assert_eq!(
+                    r.private_commit(&GROUP, pos, &change, &proof, None)
+                        .await
+                        .unwrap(),
+                    ResultOfWrite::Replay
+                );
+                assert!(r.private_head(&GROUP, &[1; 16]).await.unwrap().is_none());
+            }
+            _ => panic!("invalid restart phase"),
+        }
+    }
+}

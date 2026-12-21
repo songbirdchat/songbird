@@ -74,7 +74,7 @@ private fun deviceLine(d: Device): String = when {
 }
 
 /**
- * Linked devices (..3): the account's devices from the server's signed list, linking a new
+ * Linked devices: the account's devices from the server's signed list, linking a new
  * one from the main phone, renaming (a label on this device) and logging one out. How many may
  * be linked is the server's to say (PROTOCOL §4.6, the plan's limit), never this page's. Link
  * codes come only from the live camera, and always ask first.
@@ -273,7 +273,7 @@ private fun DeviceSheet(device: Device, canLogOut: Boolean, onDismiss: () -> Uni
                 core.removeDevice(device.id)
                 changed()
                 onDismiss()
-                toast("${device.name} was logged out")
+                toast("${device.name} was logged out. Group access ends when each group updates its keys.")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {

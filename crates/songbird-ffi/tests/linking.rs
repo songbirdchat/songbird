@@ -35,7 +35,8 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     };
     let data = tempfile::tempdir().unwrap();
     let ep = &stack.endpoint;
-    let mut ana = Phone::start("ana", data.path().join("ana"), ep).await;
+    let phone_key = random_key();
+    let mut ana = Phone::start_keyed("ana", data.path().join("ana"), ep, phone_key).await;
     let mut desk = Phone::start("ana's desktop", data.path().join("desk"), ep).await;
     let mut ben = Phone::start("ben", data.path().join("ben"), ep).await;
     let suffix = format!(
@@ -157,6 +158,42 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     ben.core.refresh_profile(a.id).await.unwrap();
     assert_eq!(ben.core.known(a.id).await.unwrap().name, "Ana");
 
+    // A group invite targets the whole signed device list. Each leaf
+    // receives a separate sealed Welcome but the account appears once.
+    for p in [&ana, &desk, &ben] {
+        p.core.set_app_focused(true);
+    }
+    let shared_group = ben
+        .core
+        .create_group("Devices".into(), vec![a.id])
+        .await
+        .unwrap();
+    for p in [&mut ana, &mut desk] {
+        p.event(30, |e| {
+            matches!(e,CoreEvent::Received(Received::GroupUpdated {group,..}) if *group==shared_group)
+                .then_some(())
+        })
+        .await;
+        assert_eq!(
+            p.core.group_info(shared_group).await.unwrap().members.len(),
+            2
+        );
+    }
+    for phone in [&ana, &ben] {
+        assert!(matches!(
+            phone.core.delete_account().await,
+            Err(CoreError::Refused(_))
+        ));
+        assert!(phone.core.account().get().is_some());
+    }
+    let shared = desk
+        .core
+        .send_text(shared_group, "both leaves".into(), None)
+        .await
+        .unwrap();
+    for p in [&mut ana, &mut ben] {
+        p.event(30,|e| matches!(e,CoreEvent::Received(Received::Message(m)) if m.id==shared && m.chat==shared_group && m.author==a.id).then_some(())).await;
+    }
     // With a two-step PIN, a second desktop needs it: the wrong one is refused, the right one
     // links. That desktop then logs itself out.
     let mut desk2 = Phone::start("ana's laptop", data.path().join("desk2"), ep).await;
@@ -264,12 +301,168 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     assert_eq!(alert, SecurityAlert::NewDevices { count: 1 });
     assert!(!desk.core.key_log_forked().get());
     ben.core.close_chat();
+    // Linking after enrollment transfers history, never a current leaf.
+    desk2.core.set_app_focused(true);
+    assert!(
+        desk2
+            .core
+            .send_text(shared_group, "before admission".into(), None)
+            .await
+            .is_err()
+    );
+    assert!(
+        ben.core
+            .add_members(shared_group, vec![a.id])
+            .await
+            .is_err()
+    );
+    assert!(
+        ana.core
+            .group_info(shared_group)
+            .await
+            .unwrap()
+            .missing_devices
+    );
+    ana.core
+        .add_members(shared_group, vec![a.id])
+        .await
+        .unwrap();
+    for (name, phone) in [
+        ("primary", &ana),
+        ("first desktop", &desk),
+        ("second desktop", &desk2),
+    ] {
+        timeout(Duration::from_secs(30), async {
+            loop {
+                for review in phone.core.group_key_reviews().await.unwrap() {
+                    assert!(review.accounts.iter().all(|id| *id == a.id || *id == b.id));
+                    phone.core.request_group_keys(review.token).await.unwrap();
+                }
+                if phone
+                    .core
+                    .group_info(shared_group)
+                    .await
+                    .is_ok_and(|info| info.members.len() == 2)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name} did not finish group admission"));
+    }
+    assert!(
+        !ana.core
+            .group_info(shared_group)
+            .await
+            .unwrap()
+            .missing_devices
+    );
+    let late = desk2
+        .core
+        .send_text(shared_group, "after admission".into(), None)
+        .await
+        .unwrap();
+    ben.event(30,|e|matches!(e,CoreEvent::Received(Received::Message(m)) if m.id==late && m.chat==shared_group && m.author==a.id).then_some(())).await;
+    assert!(
+        ana.core
+            .add_members(shared_group, vec![a.id])
+            .await
+            .is_err()
+    );
+    // The operator of the lost laptop cannot sign its own departure.
+    // Log it out while the group owner is absent, then require a fresh
+    // membership commit before the primary phone can send again.
+    ben.core.set_app_focused(false);
+    ben.core.go_offline().unwrap();
+    ana.core.remove_device(d2.device).await.unwrap();
+    // Prove account denial independently of anything the laptop does locally.
+    assert!(desk2.core.devices().await.is_err());
+    desk2.core.forget_this_device().unwrap();
+    assert!(
+        !ana.core
+            .devices()
+            .await
+            .unwrap()
+            .iter()
+            .any(|d| d.id == d2.device)
+    );
+    assert!(
+        ana.core
+            .group_info(shared_group)
+            .await
+            .unwrap()
+            .removal_pending
+    );
+    assert!(
+        ana.core
+            .send_text(shared_group, "wait".into(), None)
+            .await
+            .is_err()
+    );
+    assert!(
+        ana.core
+            .start_group_call(shared_group, false)
+            .await
+            .is_err()
+    );
+    ana.stop().await;
+    let mut ana = Phone::start_keyed("ana", data.path().join("ana"), ep, phone_key).await;
+    ana.core.set_app_focused(true);
+    assert!(
+        ana.core
+            .group_info(shared_group)
+            .await
+            .unwrap()
+            .removal_pending
+    );
+    ben.core.reconnect().unwrap();
+    ben.core.set_app_focused(true);
+    timeout(Duration::from_secs(60), async {
+        while ana
+            .core
+            .group_info(shared_group)
+            .await
+            .unwrap()
+            .removal_pending
+        {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("the owner rotates the group for the lost laptop");
+    let id = ana
+        .core
+        .send_text(shared_group, "remaining devices".into(), None)
+        .await
+        .unwrap();
+    for p in [&mut ben, &mut desk] {
+        p.event(30,|e|matches!(e,CoreEvent::Received(Received::Message(m)) if m.id==id && m.chat==shared_group).then_some(())).await;
+    }
+    ben.core
+        .remove_members(shared_group, vec![a.id])
+        .await
+        .unwrap();
+    for p in [&mut ana, &mut desk] {
+        p.event(30, |e| {
+            matches!(e,CoreEvent::Received(Received::RemovedFromGroup {group}) if *group==shared_group)
+                .then_some(())
+        })
+        .await;
+        assert!(
+            p.core
+                .send_text(shared_group, "removed".into(), None)
+                .await
+                .is_err()
+        );
+    }
+
     ana.core.clear_pin().await.unwrap();
     assert!(matches!(
         ana.core.forget_this_device(),
         Err(CoreError::Invalid(_))
     ));
-    desk2.core.forget_this_device().unwrap();
     assert_eq!(desk2.core.account().get(), None);
     assert_eq!(
         desk2.core.lifecycle().get(),
@@ -278,7 +471,6 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     // Logged out here, it can be linked again; the phone removes it from the list.
     assert!(desk2.core.link_code().await.is_ok());
     desk2.core.cancel_link().await;
-    ana.core.remove_device(d2.device).await.unwrap();
 
     // The account report says what the server holds, without message content.
     let report = ana.core.account_report().await.unwrap();
@@ -294,6 +486,8 @@ async fn the_phone_links_a_desktop_that_never_registers() {
         Err(CoreError::Invalid("this phone can't log itself out"))
     );
 
+    // A verified departure permits local deletion without a second leave.
+    ana.core.delete_chat(shared_group).await.unwrap();
     // Deleting the account erases it from the phone; the core stays up with no account.
     ana.core.delete_account().await.unwrap();
     assert_eq!(ana.core.account().get(), None);
@@ -306,6 +500,10 @@ async fn the_phone_links_a_desktop_that_never_registers() {
         ben.core.find(ana_name.clone()).await,
         Err(CoreError::Refused(_))
     ));
+
+    // Only the creator remains in this group.
+    ben.core.delete_account().await.unwrap();
+    assert_eq!(ben.core.account().get(), None);
 
     for p in [ana, desk, ben, desk2] {
         let Phone { core, .. } = p;

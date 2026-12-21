@@ -577,6 +577,9 @@ impl Profiles {
         let Ok(prefix) = songbird_proto::mls::private_prefix(body) else {
             return Outcome::Malformed("group");
         };
+        if !cfg!(feature = "legacy-groups") {
+            return Outcome::Unavailable;
+        }
         let Ok(stored) = registry.group_access(&group).await else {
             return Outcome::Unavailable;
         };
@@ -712,6 +715,9 @@ impl Profiles {
         events: Vec<(DeviceId, Vec<u8>)>,
     ) -> Outcome {
         let s = &self.settings;
+        if !cfg!(feature = "legacy-groups") {
+            return Outcome::Unavailable;
+        }
         let Ok(stored) = registry.group_access(&group).await else {
             return Outcome::Unavailable;
         };

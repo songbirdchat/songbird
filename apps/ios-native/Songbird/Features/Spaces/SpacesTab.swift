@@ -546,7 +546,7 @@ struct FindChannelsPage: View {
                 Nav.shared.open(chat: id)
             case .waitingForApproval:
                 link = ""
-                toast("You asked to join. An admin will let you in.")
+                toast("Request sent. Exchange contact access with an inviter to receive your invitation.")
             }
         }
     }

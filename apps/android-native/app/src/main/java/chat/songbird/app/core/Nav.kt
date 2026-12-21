@@ -273,7 +273,7 @@ object Nav {
             when (val found = AppModel.ask { it.find(text) } ?: return@launch) {
                 is Found.Account -> open(found.account)
                 is Found.Group -> open(found.group)
-                is Found.WaitingForApproval -> toast("You asked to join. An admin will let you in.")
+                is Found.WaitingForApproval -> toast("Request sent. Exchange contact access with an inviter to receive your invitation.")
             }
         }
     }

@@ -76,6 +76,15 @@ pub type Progress = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
     reason = "used through generics, never as a trait object"
 )]
 pub trait Net {
+    /// Native v3 clients discard old mailbox frames, including a backlog
+    /// delivered after the beta registry is retired.
+    const PRIVATE_GROUPS_ONLY: bool = false;
+
+    /// A v3 request must use a separate anonymous connection. Never fall back to signed HTTP.
+    async fn private_log(&self, _body: Vec<u8>) -> Result<(u16, Vec<u8>)> {
+        Err(Error::Network)
+    }
+
     /// A host with a delayed directory worker supplies a wakeup for queued proofs.
     fn defers_proofs(&self) -> bool {
         false
@@ -523,12 +532,41 @@ pub struct Messenger<N> {
     pub(crate) creating: bool,
     /// Told when a send leaves a message waiting in an outbox.
     pub(crate) waiting: OutboxWaiting,
+    #[cfg(feature = "private-groups")]
+    private_events: PrivateEvents,
     /// How many times the server refused the access key a waiting message was sent with, by
     /// its idempotency key: kept in memory, a restart only gives it its tries again.
     access_refused: std::collections::HashMap<[u8; 16], u32>,
     /// "Only send sealed": nothing that would name this account to a recipient goes
     /// identified. Set by the host from the synced setting.
     pub sealed_only: bool,
+}
+
+#[cfg(feature = "private-groups")]
+#[derive(Default)]
+struct PrivateEvents(Option<Box<dyn Fn(Received) + Send>>);
+
+#[cfg(feature = "private-groups")]
+impl std::fmt::Debug for PrivateEvents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PrivateEvents(..)")
+    }
+}
+
+#[cfg(feature = "private-groups")]
+impl<N: Net> Messenger<N> {
+    /// Observe private log effects after their local transaction commits.
+    pub fn on_private_event(&mut self, notify: impl Fn(Received) + Send + 'static) {
+        self.private_events.0 = Some(Box::new(notify));
+    }
+
+    pub(crate) fn private_event(&self, event: Received) {
+        if let Some(notify) = &self.private_events.0
+            && !matches!(event, Received::Nothing)
+        {
+            notify(event);
+        }
+    }
 }
 
 /// What a host is told when a send leaves a message waiting in an outbox while it may still be
@@ -735,6 +773,8 @@ impl<N: Net> Messenger<N> {
             mls_signer,
             creating: false,
             waiting: OutboxWaiting::default(),
+            #[cfg(feature = "private-groups")]
+            private_events: PrivateEvents::default(),
             access_refused: std::collections::HashMap::new(),
             sealed_only: false,
         })
@@ -971,7 +1011,10 @@ impl<N: Net> Messenger<N> {
         }
         let list = DeviceList { version, devices };
         let body = list.sign(&self.local.account, account_key)?;
-        let (status, _) = self.net.api("PUT", "/v1/devices/list", body).await?;
+        let (status, _) = self
+            .net
+            .api("PUT", "/v1/devices/list", body.clone())
+            .await?;
         if status != 204 {
             return Err(Error::Server(status));
         }
@@ -983,8 +1026,16 @@ impl<N: Net> Messenger<N> {
             .map_err(|_| Error::Malformed)?;
         self.store.pin_account(&self.local.account, &key)?;
         let pairs: Vec<_> = list.devices.iter().map(|(d, _, ik, _)| (*d, *ik)).collect();
-        self.store
+        #[cfg(feature = "private-groups")]
+        self.store.put_secret("pg3-own-list", &body)?;
+        let removed = self
+            .store
             .set_devices(&self.local.account, list.version, &pairs)?;
+        for d in removed {
+            let addr = (self.local.account, d);
+            self.sessions.remove(&addr);
+            self.store.save_sessions(&self.sessions, &addr)?;
+        }
         Ok(())
     }
 
@@ -1086,6 +1137,10 @@ impl<N: Net> Messenger<N> {
             .map(|(d, _)| d)
             .collect();
         let removed = self.store.set_devices(account, list.version, &pairs)?;
+        #[cfg(feature = "private-groups")]
+        if account == &self.local.account {
+            self.store.put_secret("pg3-own-list", &raw)?;
+        }
         // New devices on an account this device already knew: a security notice.
         let added = pairs.iter().filter(|(d, _)| !before.contains(d)).count();
         if !before.is_empty() && added > 0 {
@@ -1354,7 +1409,14 @@ impl<N: Net> Messenger<N> {
             })),
         };
         let bytes = content.encode_to_vec();
-        self.store.insert_message(
+        // A restart must never leave a sendable upload without its original audience.
+        let tx = self
+            .store
+            .db_ref()
+            .unchecked_transaction()
+            .map_err(|_| Error::Storage)?;
+        if !Store::write_message(
+            &tx,
             &MessageRow {
                 chat: *chat,
                 author: me,
@@ -1366,7 +1428,9 @@ impl<N: Net> Messenger<N> {
                 status: Status::Sending,
             },
             false,
-        )?;
+        )? {
+            return Err(Error::Verify);
+        }
         // The sender keeps its own files (encrypted at rest, in the store), from the start.
         for (i, b) in files.iter().enumerate() {
             self.store
@@ -1374,6 +1438,11 @@ impl<N: Net> Messenger<N> {
         }
         self.store
             .pending_media_put(&id, chat, is_group, &bytes, shown, sent_at)?;
+        #[cfg(feature = "private-groups")]
+        if is_group && self.has_private_group(*chat)? {
+            self.bind_private_upload(*chat, id)?;
+        }
+        tx.commit().map_err(|_| Error::Storage)?;
         Ok(id)
     }
 
@@ -1387,7 +1456,7 @@ impl<N: Net> Messenger<N> {
         files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
     ) -> Result<[u8; 16]> {
         let is_group = self.is_group(chat);
-        let timer = if is_group { 0 } else { self.store.timer(chat)? };
+        let timer = self.store.timer(chat)?;
         let files: Vec<(Vec<u8>, crate::attachments::FileMeta)> = files
             .into_iter()
             .map(|(b, meta)| (crate::metadata::strip(&b), meta))
@@ -1431,7 +1500,7 @@ impl<N: Net> Messenger<N> {
             return Err(Error::Malformed);
         }
         let is_group = self.is_group(chat);
-        let timer = if is_group { 0 } else { self.store.timer(chat)? };
+        let timer = self.store.timer(chat)?;
         let bytes = crate::metadata::strip(bytes);
         let (width, height) = crate::inline::dimensions(&bytes);
         let meta = crate::attachments::FileMeta {
@@ -1507,6 +1576,13 @@ impl<N: Net> Messenger<N> {
     /// without this `Messenger`; `None` once every file is uploaded or nothing is
     /// pending. The only network here is learning, once, how many devices will fetch it.
     pub async fn next_upload(&mut self, id: &[u8; 16]) -> Result<Option<UploadJob>> {
+        if self
+            .store
+            .message_expired(&self.local.account, id, now_ms())?
+        {
+            self.store.pending_media_done(id)?;
+            return Ok(None);
+        }
         let Some((chat, is_group, bytes, _)) = self.store.pending_media_get(id)? else {
             return Ok(None);
         };
@@ -1557,6 +1633,12 @@ impl<N: Net> Messenger<N> {
     /// the pending message (kept, so it is never uploaded twice). Nothing happens if the message
     /// was deleted or sent meanwhile.
     pub fn uploaded(&mut self, job: UploadJob, object: [u8; 32]) -> Result<()> {
+        if self
+            .store
+            .message_expired(&self.local.account, &job.id, now_ms())?
+        {
+            return self.store.pending_media_done(&job.id);
+        }
         let Some((_, _, bytes, _)) = self.store.pending_media_get(&job.id)? else {
             return Ok(());
         };
@@ -1893,16 +1975,14 @@ impl<N: Net> Messenger<N> {
     /// Whether this account may delete other people's messages in group `gid` for everyone:
     /// moderators and above (§6.6; every member checks it as the delete arrives).
     pub fn may_delete_others(&self, gid: &[u8; 16]) -> Result<bool> {
-        let group = self.load_group(gid)?;
-        let roles =
-            songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)?;
+        let roles = self.group_roles(gid)?;
         Ok(roles.may_delete_others(&songbird_types::AccountId::from_bytes(self.local.account)))
     }
 
     /// A received `Delete`: the author deletes their own; in a group, a moderator or above may
     /// delete anyone's message of that group too (§6.6, checked here as on the sender).
     fn apply_delete(
-        &mut self,
+        &self,
         chat: &[u8; 16],
         account: &[u8; 16],
         d: &schema::Delete,
@@ -1929,10 +2009,8 @@ impl<N: Net> Messenger<N> {
     /// Whether `account` may delete others' messages in group `gid`, by the roles this device
     /// holds (false for a chat that isn't a group).
     fn moderates(&self, gid: &[u8; 16], account: &[u8; 16]) -> bool {
-        self.load_group(gid)
-            .ok()
-            .and_then(|g| songbird_groups::ds::roles_in(g.extensions()).ok())
-            .is_some_and(|r| r.may_delete_others(&songbird_types::AccountId::from_bytes(*account)))
+        self.group_roles(gid)
+            .is_ok_and(|r| r.may_delete_others(&songbird_types::AccountId::from_bytes(*account)))
     }
 
     /// Deletes another member's message `id` in group `gid` for everyone. Only moderators and
@@ -2284,6 +2362,10 @@ impl<N: Net> Messenger<N> {
     /// # Errors
     /// The store's.
     pub fn outbox_waits(&self) -> Result<bool> {
+        #[cfg(feature = "private-groups")]
+        if !self.private_work()?.is_empty() {
+            return Ok(true);
+        }
         Ok(!self.store.outbox()?.is_empty() || !self.store.group_outbox()?.is_empty())
     }
 
@@ -2302,6 +2384,8 @@ impl<N: Net> Messenger<N> {
             self.deliver(idem, &chat, &id, &content).await?;
         }
         self.flush_group_outbox().await?;
+        #[cfg(feature = "private-groups")]
+        self.flush_private().await?;
         // Leaves whose commit failed when they arrived.
         self.commit_pending_all().await
     }
@@ -2963,6 +3047,13 @@ impl<N: Net> Messenger<N> {
 
     /// Whether `id` is one of this device's groups (else a 1:1 chat's account).
     pub fn is_group(&self, id: &[u8; 16]) -> bool {
+        #[cfg(feature = "private-groups")]
+        if self.known_group_chat(*id).unwrap_or(true)
+            || self.has_private_group(*id).unwrap_or(true)
+            || self.private_left(*id).unwrap_or(true)
+        {
+            return true;
+        }
         self.load_group(id).is_ok()
     }
 
@@ -2972,7 +3063,7 @@ impl<N: Net> Messenger<N> {
     /// Keeps `account`'s reaction `r` to `author`'s message `id` when it is newer than the one
     /// held.
     fn apply_reaction(
-        &mut self,
+        &self,
         author: &[u8; 16],
         id: &[u8; 16],
         account: &[u8; 16],
@@ -3010,7 +3101,7 @@ impl<N: Net> Messenger<N> {
     }
 
     pub(crate) fn apply_event(
-        &mut self,
+        &self,
         chat: &[u8; 16],
         account: &[u8; 16],
         data: &DataMessage,
@@ -3147,7 +3238,7 @@ impl<N: Net> Messenger<N> {
     /// share, in its own chat, while it lasts; an update older than one applied changes nothing
     /// (the store checks both).
     fn apply_live(
-        &mut self,
+        &self,
         chat: &[u8; 16],
         account: &[u8; 16],
         l: &schema::LiveLocation,
@@ -3182,7 +3273,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// A vote or a poll's closing (see [`Self::apply_event`]).
-    fn apply_poll(&mut self, account: &[u8; 16], data: &DataMessage) -> Result<Option<Received>> {
+    fn apply_poll(&self, account: &[u8; 16], data: &DataMessage) -> Result<Option<Received>> {
         let target = |t: Option<&schema::MessageRef>| {
             t.and_then(|t| {
                 Some((
@@ -3245,7 +3336,7 @@ impl<N: Net> Messenger<N> {
     /// A received answer to an event: kept when it names an event of this chat, a known answer
     /// and a newer counter than the one kept for that person.
     fn apply_rsvp(
-        &mut self,
+        &self,
         chat: &[u8; 16],
         account: &[u8; 16],
         r: &schema::Rsvp,
@@ -3832,6 +3923,21 @@ impl<N: Net> Messenger<N> {
         reason = "one match over the content kinds, read top to bottom"
     )]
     pub async fn receive(&mut self, envelope: &[u8]) -> Result<Received> {
+        #[cfg(feature = "private-groups")]
+        if let Some(sealed) = songbird_proto::private_group::welcome(envelope) {
+            return match self.receive_private_welcome(sealed).await {
+                Err(
+                    Error::Malformed
+                    | Error::Verify
+                    | Error::Duplicate
+                    | Error::TooFarAhead
+                    | Error::NoSession
+                    | Error::UnknownPrekey
+                    | Error::Server(404 | 410),
+                ) => Ok(Received::Nothing),
+                other => other,
+            };
+        }
         let (stamp, envelope) = match Stamp::split(envelope) {
             Ok((s, rest)) => (Some(s), rest),
             Err(_) if songbird_proto::envelope::is_reserved(envelope) => {
@@ -3842,6 +3948,9 @@ impl<N: Net> Messenger<N> {
         // MLS (commits, Welcomes, group messages) are `MLSMessage`s, version mls10 (0x0001):
         // they begin with a zero byte, which no sealed envelope does.
         if envelope.first() == Some(&0) {
+            if N::PRIVATE_GROUPS_ONLY {
+                return Ok(Received::Nothing);
+            }
             return self.receive_mls(envelope, stamp).await;
         }
         let Ok(inner) = Sessions::open(&self.local, envelope) else {
@@ -3872,15 +3981,23 @@ impl<N: Net> Messenger<N> {
                 Err(_) => {}
             }
         }
-        let Ok(dec) = self
+        let dec = match self
             .sessions
             .decrypt(&self.local, &mut self.prekeys, inner, identity)
-        else {
-            if let Some(e) = unreachable {
-                return Err(e);
+        {
+            Ok(dec) => dec,
+            Err(reason) => {
+                if let Some(e) = unreachable {
+                    return Err(e);
+                }
+                match reason {
+                    Error::Duplicate => dropped!("a previously used message counter"),
+                    Error::UnknownPrekey => dropped!("a message naming an unavailable prekey"),
+                    Error::NoSession => dropped!("no matching session opened the message"),
+                    _ => dropped!("a message that doesn't decrypt"),
+                }
+                return Ok(Received::Nothing);
             }
-            dropped!("a message that doesn't decrypt");
-            return Ok(Received::Nothing);
         };
         self.store
             .save_sessions(&self.sessions, &(account, device))?;
@@ -4208,6 +4325,32 @@ fn file_of_mut(m: &mut schema::Message, idx: usize) -> Option<&mut schema::Attac
     } else {
         m.inline_files.get_mut(idx)
     }
+}
+
+/// Drop every previous upload grant before sending files to an expanded
+/// group. Keep the metadata used to encrypt the locally retained copies.
+#[cfg(feature = "private-groups")]
+pub(crate) fn reset_uploads(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut content = Content::decode(bytes).map_err(|_| Error::Malformed)?;
+    let Some(Body::Data(DataMessage {
+        kind: Some(data_message::Kind::Message(m)),
+        ..
+    })) = content.body.as_mut()
+    else {
+        return Err(Error::Verify);
+    };
+    let count = files_of(m).len();
+    if count == 0 {
+        return Ok(None);
+    }
+    for i in 0..count {
+        let p = file_of_mut(m, i).ok_or(Error::Malformed)?;
+        p.object_id.clear();
+        p.key.clear();
+        p.digest.clear();
+        p.uploaded_at_ms = 0;
+    }
+    Ok(Some(content.encode_to_vec()))
 }
 
 /// The files of a stored message's content, in [`files_of`]'s numbering.
@@ -4585,5 +4728,68 @@ mod receipts {
             assert_eq!((g[1].0, g[1].1.len()), ([1; 16], 1));
             assert_eq!(g[2], ([2; 16], vec![[7; 16]]));
         }
+    }
+}
+
+#[cfg(feature = "private-groups")]
+impl<N: Net> Messenger<N> {
+    /// Only reserved mailbox frames reach here. Discard the trial ratchet
+    /// on failure, including when a remote Welcome cannot be fetched yet.
+    async fn receive_private_welcome(&mut self, sealed: &[u8]) -> Result<Received> {
+        use crate::mls::private::{Invitation, deferred};
+        let inner = Sessions::open(&self.local, sealed)?;
+        let address = (inner.account, inner.device);
+        if self.store.is_blocked(&address.0)? {
+            return Ok(Received::Nothing);
+        }
+        let identity = self
+            .devices_of(&address.0, false)
+            .await?
+            .into_iter()
+            .find(|(d, _)| *d == address.1)
+            .ok_or(Error::Verify)?
+            .1;
+        let mut sessions = self.sessions.clone();
+        let mut prekeys = Prekeys::decode(&self.prekeys.encode()?)?;
+        let mut msg = sessions.decrypt(&self.local, &mut prekeys, inner, Some(identity))?;
+        let invitation = Invitation::decode(&msg.plaintext)?;
+        msg.plaintext = match &invitation {
+            Invitation::Inline(_) => invitation.resolve(None)?,
+            Invitation::Remote(pointer) => {
+                crate::attachments::download_unconfirmed(&self.net, pointer).await?
+            }
+        };
+        let persist = |store: &Store, tx: &rusqlite::Transaction<'_>| {
+            Store::write_sessions(tx, &sessions, &address)?;
+            if msg.new_session {
+                store.save_prekeys(&prekeys)?;
+            }
+            Ok(())
+        };
+        let group = if msg.plaintext.starts_with(b"PG3U") {
+            crate::mls::private::admin::receive_control(&self.store, &msg, persist)?;
+            None
+        } else {
+            match self.admit_private(&msg, persist) {
+                Ok(group) => Some(group),
+                Err(Error::KeysPending) => {
+                    deferred::hold(&self.store, &msg, identity, persist)?;
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        self.sessions = sessions;
+        self.prekeys = prekeys;
+        if let Invitation::Remote(pointer) = &invitation {
+            crate::attachments::confirm_download(&self.net, pointer).await;
+        }
+        let Some(group) = group else {
+            return Ok(Received::Nothing);
+        };
+        Ok(Received::GroupUpdated {
+            group,
+            title: self.group_title(&group)?,
+        })
     }
 }

@@ -11,7 +11,7 @@ license.workspace = true
 # one place both meet.
 [dependencies]
 songbird-client.workspace = true
-songbird-delivery.workspace = true
+songbird-delivery = { workspace = true, features = ["legacy-groups"] }
 songbird-mailbox.workspace = true
 songbird-proto.workspace = true
 songbird-router.workspace = true
@@ -29,7 +29,7 @@ songbird-accounts.workspace = true
 songbird-jobs.workspace = true
 songbird-s3.workspace = true
 songbird-valkey.workspace = true
-songbird-api = { path = "../../services/api" }
+songbird-api = { path = "../../services/api", features = ["legacy-groups"] }
 # plans in every gate that builds an `App`.
 songbird-entitlements.workspace = true
 songbird-tokens.workspace = true
@@ -43,7 +43,10 @@ zeroize.workspace = true
 songbird-send.workspace = true
 songbird-keys.workspace = true
 songbird-content.workspace = true
-songbird-app-core.workspace = true
+# The client integration suite exercises the historical validator, like the API and delivery
+# fixtures above. Pair it with that client. The private-only release stack
+# runs separately through crates/songbird-ffi/tests/private_groups.rs.
+songbird-app-core = { path = "../../crates/app-core", default-features = false }
 # Key transparency in client integration tests: the real log, published by the worker's publisher.
 songbird-akd.workspace = true
 hyper.workspace = true

@@ -467,6 +467,9 @@ impl Sessions {
             return Err(Error::Verify);
         }
         // Existing sessions first (an initiation is repeated until answered).
+        // Keep looking through simultaneous sessions before classifying a reused
+        // counter. It does not authenticate the envelope.
+        let mut reused = false;
         if let Some(list) = self.map.get_mut(&addr) {
             for i in 0..list.len() {
                 let Some(s) = list.get_mut(i) else { break };
@@ -478,7 +481,9 @@ impl Sessions {
                 {
                     continue;
                 }
-                if let Ok(pt) = s.state.decrypt(msg) {
+                let result = s.state.decrypt(msg);
+                reused |= matches!(result, Err(Error::Duplicate));
+                if let Ok(pt) = result {
                     if i != 0 {
                         let s = list.remove(i);
                         list.insert(0, s);
@@ -491,6 +496,9 @@ impl Sessions {
                     });
                 }
             }
+        }
+        if reused {
+            return Err(Error::Duplicate);
         }
         let Some(init) = init else {
             return Err(Error::NoSession);
@@ -649,6 +657,30 @@ mod tests {
         let e3 = a.send(&b, b"3");
         assert_eq!(Sessions::open(&b.local, &e3).unwrap().kind, Kind::Message);
         assert_eq!(&*b.recv(&a, &e3).unwrap().plaintext, b"3");
+    }
+
+    #[test]
+    fn replay_is_distinct_from_missing_session_and_does_not_consume_a_new_message() {
+        let mut a = Dev::new(1, 1);
+        let mut b = Dev::new(2, 2);
+        let bundle = b.bundle();
+        a.sessions
+            .start(&a.local, b.local.account, &bundle)
+            .unwrap();
+        let first = a.send(&b, b"first");
+        b.recv(&a, &first).unwrap();
+        let counts = b.prekeys.counts();
+        assert_eq!(b.recv(&a, &first).unwrap_err(), Error::Duplicate);
+        assert_eq!(b.prekeys.counts(), counts);
+        let ack = b.send(&a, b"ack");
+        a.recv(&b, &ack).unwrap();
+        let msg = a.send(&b, b"next");
+        b.recv(&a, &msg).unwrap();
+        assert_eq!(b.recv(&a, &msg).unwrap_err(), Error::Duplicate);
+        let last = a.send(&b, b"last");
+        assert_eq!(&*b.recv(&a, &last).unwrap().plaintext, b"last");
+        b.sessions.remove(&(a.local.account, a.local.device));
+        assert_eq!(b.recv(&a, &last).unwrap_err(), Error::NoSession);
     }
 
     #[test]

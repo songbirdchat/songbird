@@ -252,6 +252,11 @@ fun ConversationScreen(chatId: ByteArray) {
     LaunchedEffect(Id.of(chatId)) {
         if (chat?.kind == ChatKind.DIRECT || chat == null) verified = runCatching { AppModel.core?.safetyNumber(chatId)?.verified }.getOrNull() ?: false
     }
+    if (group) {
+        LaunchedEffect(Id.of(chatId), AppModel.chatDetailsRevision, AppModel.ready) {
+            if (AppModel.ready) state.refreshDetails(true)
+        }
+    }
     LaunchedEffect(live.lastOrNull()?.let { MessageItem.keyOf(it) }) {
         if (AppModel.inFront) runCatching { AppModel.core?.markRead(chatId) }
         state.refreshDetails(group)
@@ -452,11 +457,11 @@ private fun subtitle(chatId: ByteArray, chat: ChatEntry?, state: ConversationSta
     return when (chat.kind) {
         ChatKind.DIRECT -> AppModel.contactPresence[Id.of(chatId)]?.let { presenceLine(it) }
             ?: if (chat.timerSecs > 0u) "Disappearing messages: ${Times.timer(chat.timerSecs.toULong())}" else "Tap here for contact info"
-        ChatKind.CHANNEL, ChatKind.ANNOUNCEMENT -> {
+        ChatKind.CHANNEL -> {
             val n = state.details?.members?.size ?: 0
             if (n == 1) "Channel · 1 follower" else "Channel · $n followers"
         }
-        ChatKind.GROUP -> {
+        ChatKind.GROUP, ChatKind.ANNOUNCEMENT -> {
             val members = state.details?.members
             if (members.isNullOrEmpty()) return "Tap here for group info"
             val online = members.count { !it.me && AppModel.contactPresence[Id.of(it.account)]?.state == PresenceState.ONLINE }
@@ -599,6 +604,9 @@ private fun Bottom(
             )
         }
         // A channel's followers only read: the bar mutes or unmutes it.
+        d?.removalPending == true -> Bar {
+            Text("Sending paused until an admin removes an unlinked device.", modifier = Modifier.fillMaxWidth().padding(16.dp), style = sbStyle(SBText.Small), color = t.mutedFg)
+        }
         chat != null && chat.kind == ChatKind.CHANNEL && d != null && (d.myRole == GroupRole.READ_ONLY || d.myRole == GroupRole.MEMBER) -> Bar {
             SBButton(
                 if (chat.muted) "Unmute" else "Mute",

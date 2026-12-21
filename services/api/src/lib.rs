@@ -38,11 +38,16 @@ pub mod admin;
 pub mod auth;
 pub mod calls;
 pub mod client;
+#[cfg(feature = "legacy-groups")]
 pub mod communities;
 mod compact;
 pub mod config;
 pub mod devices;
 pub mod gifs;
+#[cfg(feature = "legacy-groups")]
+pub mod groups;
+#[cfg(not(feature = "legacy-groups"))]
+#[path = "groups/v3.rs"]
 pub mod groups;
 pub mod keys;
 pub mod kt;
@@ -54,6 +59,8 @@ pub mod packs;
 pub mod places;
 pub mod plans;
 pub mod pmtiles;
+#[cfg(feature = "private-groups")]
+mod private_log;
 pub mod profiles;
 pub mod registration;
 pub mod reports;
@@ -449,6 +456,10 @@ impl App {
                 let (device, _) = self.authenticate_json(req).await?;
                 self.delete_account(device).await
             }
+            #[cfg(feature = "private-groups")]
+            (&Method::POST, songbird_proto::private_group::rpc::PATH) => {
+                self.private_log(req).await
+            }
             (&Method::PUT, "/v1/messages") => self.put_message(req).await,
             (_, p) if p == "/v1/storage" || p.starts_with("/v1/storage/") => {
                 self.storage(req).await
@@ -490,6 +501,7 @@ impl App {
             (&Method::POST, p) if p == "/v1/calls" || p.starts_with("/v1/calls/") => {
                 self.calls(req).await
             }
+            #[cfg(feature = "legacy-groups")]
             (
                 &Method::POST,
                 "/v1/groups"
@@ -1074,6 +1086,7 @@ impl App {
     }
 
     /// A device's account's standing (Good when the device is unknown: the request fails later).
+    #[cfg(feature = "legacy-groups")]
     async fn standing_of_device(&self, device: &DeviceId) -> songbird_entitlements::Standing {
         match self.registry.device(device).await {
             Ok(Some(r)) => self.plans.live.standing(&r.account),
@@ -1222,6 +1235,7 @@ impl App {
 
     /// `POST /v1/reports` ([`reports`]).
     /// `POST /v1/groups`, `/v1/groups/commit`, `/v1/groups/state` (`groups.rs`).
+    #[cfg(feature = "legacy-groups")]
     async fn groups(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let m = self.messages.as_ref().ok_or_else(unavailable)?;

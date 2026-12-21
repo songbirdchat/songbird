@@ -671,6 +671,7 @@ dependencies = [
  "fiat-crypto 0.3.0",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -4054,6 +4055,7 @@ dependencies = [
  "aws-lc-rs",
  "prost",
  "songbird-proto",
+ "songbird-types",
  "thiserror 2.0.21",
  "zeroize",
 ]
@@ -4095,6 +4097,7 @@ dependencies = [
  "curve25519-dalek 5.0.0",
  "serde_json",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

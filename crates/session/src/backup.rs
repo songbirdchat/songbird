@@ -1262,15 +1262,6 @@ async fn apply(
         shared.views.profile.set(me);
     }
     let Restored { records, media } = restored;
-    let groups: Vec<[u8; 16]> = records
-        .iter()
-        .filter_map(|r| match r {
-            Rec::Chat(c) if c.kind == i32::from(schema::ChatKind::Group) => {
-                c.chat_id.as_slice().try_into().ok()
-            }
-            _ => None,
-        })
-        .collect();
     let fresh = session
         .actor
         .with(move |m| import_into(&mut m.store, &records, &media))
@@ -1283,9 +1274,7 @@ async fn apply(
         &shared.views,
         fresh,
     );
-    for gid in &groups {
-        crate::groups::mark(&session.records, gid, true);
-    }
+    // A copy of history grants no membership. Only a verified Welcome can join.
     crate::services::apply_synced(
         &session.actor,
         &session.records,
@@ -1294,7 +1283,7 @@ async fn apply(
         &keys,
     )
     .await;
-    crate::groups::sync(&session.actor, &session.records).await;
+    crate::groups::sync(&session.actor).await;
     shared.views.touch();
     Ok(summary)
 }

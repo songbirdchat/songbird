@@ -1,9 +1,5 @@
-//! Groups, channels and communities (..): creating them, members and roles, the
-//! policy, info, invite links and join requests, the change log, and the account's groups
-//! following it to its other devices (PROTOCOL §6.3 rule 5, §10.2): every device keeps
-//! a synced record `g/<group, hex>` = `1` per group, and a device that finds one for a group it
-//! isn't in joins by external commit. Carried over from the NSH app's `backend/group_sync.rs`
-//! and its group screens' calls.
+//! Group and channel administration. Private groups enroll each device
+//! through a sealed Welcome and track the verified log in its own store.
 
 use songbird_groups::roles::{FLAG_APPROVAL, Role};
 use songbird_types::AccountId;
@@ -13,7 +9,6 @@ use crate::core::{Core, CoreError};
 use crate::kv;
 use crate::onboarding::Found;
 use crate::profile::{self, Names};
-use crate::records::Records;
 use crate::wire;
 
 /// The most members a group takes at creation (more can be added later, up to the server's
@@ -79,6 +74,10 @@ fn link_terms_key(gid: &[u8; 16]) -> String {
     reason = "what the info screen shows and offers: independent facts, not a state machine"
 )]
 pub struct GroupInfo {
+    /// An unlinked device still belongs to the last verified group epoch.
+    pub removal_pending: bool,
+    /// This account has signed devices outside the current group.
+    pub missing_devices: bool,
     /// The group.
     pub id: [u8; 16],
     /// Its title.
@@ -118,59 +117,39 @@ pub struct Change {
     pub text: String,
 }
 
-/// Records that the account is in `gid` (or no longer is).
-pub(crate) fn mark(records: &Records, gid: &[u8; 16], in_it: bool) {
-    let k = format!("g/{}", wire::hex(gid));
-    if records.get(&k).is_some() != in_it {
-        records.put(&k, in_it.then(|| "1".to_owned()));
-    }
-}
-
-/// Records every group this device is in, then joins those the account is in that this device
-/// isn't (by external commit). Answers whether it joined any.
-pub(crate) async fn sync(actor: &Actor, records: &Records) -> bool {
-    let wanted: Vec<[u8; 16]> = records
-        .under("g/")
-        .into_iter()
-        .filter_map(|(k, _)| wire::unhex_array(k.strip_prefix("g/")?))
-        .collect();
-    let mine = actor
-        .with(|m| {
-            m.store
-                .chats()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|c| c.group && m.in_group(&c.id).unwrap_or(false))
-                .map(|c| c.id)
-                .collect::<Vec<_>>()
-        })
-        .await
-        .unwrap_or_default();
-    for gid in &mine {
-        mark(records, gid, true);
-    }
-    let missing: Vec<[u8; 16]> = wanted.into_iter().filter(|g| !mine.contains(g)).collect();
-    if missing.is_empty() {
-        return false;
-    }
+pub(crate) async fn catch_up(actor: &Actor, g: [u8; 16]) -> bool {
     actor
         .run(move |m| {
             Box::pin(async move {
-                let mut joined = false;
-                for gid in missing {
-                    if m.in_group(&gid).unwrap_or(true) {
-                        continue;
-                    }
-                    match m.join_own_group(&gid).await {
-                        Ok(()) => joined = true,
-                        Err(e) => log::info!("an account's group wasn't joined here: {e}"),
-                    }
+                if m.has_private_group(g).unwrap_or(false) {
+                    m.refresh_private_group(g).await.unwrap_or(false)
+                } else {
+                    false
                 }
-                joined
             })
         })
         .await
         .unwrap_or(false)
+}
+
+/// Recover locally verified invitations and follow the private logs.
+pub(crate) async fn sync(actor: &Actor) -> bool {
+    let ids = actor
+        .with(|m| {
+            let _ = m.retry_private_invitations();
+            m.private_group_ids()
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let mut changed = false;
+    for g in ids {
+        // Yield the writer between groups. Failure in one group cannot
+        // prevent another group from recovering after a reconnect.
+        changed |= catch_up(actor, g).await;
+    }
+    changed
 }
 
 /// A change log line in words.
@@ -211,6 +190,7 @@ fn describe(
         Kind::DescriptionChanged => format!("{actor} changed the description"),
         Kind::AvatarChanged => format!("{actor} changed the group photo"),
         Kind::SettingsChanged => format!("{actor} changed the group's settings"),
+        Kind::RoleChanged if c.subjects.as_slice() == [*me] => format!("{actor} changed your role"),
         Kind::RoleChanged => format!("{actor} changed {them}'s role"),
         Kind::ChannelSubscribersChanged => format!("{actor} changed the subscribers"),
         Kind::DeviceJoined => format!("{actor} added a device"),
@@ -226,13 +206,138 @@ fn check_title(title: &str) -> Result<String, CoreError> {
     Ok(t)
 }
 
-impl Core {
-    /// After a group change: the synced group records follow, and the list is rebuilt.
-    fn group_changed(&self, gid: [u8; 16], in_it: bool) {
-        if let Ok(s) = self.session() {
-            mark(&s.records, &gid, in_it);
+/// A local preview. The proposed group name has not been verified yet.
+pub struct GroupKeyReview {
+    pub token: String,
+    pub title: String,
+    pub sender: String,
+    pub invitation: bool,
+    pub applicant: bool,
+    pub accounts: Vec<[u8; 16]>,
+    pub outgoing: bool,
+    pub preview: String,
+    pub recipients: Vec<String>,
+}
+impl std::fmt::Debug for GroupKeyReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GroupKeyReview(..)")
+    }
+}
+
+fn reviews(m: &crate::actor::Core) -> songbird_app_core::Result<Vec<GroupKeyReview>> {
+    let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
+    let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let mut list: Vec<_> = m
+        .private_key_reviews()?
+        .into_iter()
+        .filter(|r| {
+            !locked.contains(&wire::hex(&r.group))
+                && !locked.contains(&wire::hex(&r.sender))
+                && !r.accounts.iter().any(|a| locked.contains(&wire::hex(a)))
+        })
+        .map(|r| GroupKeyReview {
+            token: r.token,
+            title: r.title,
+            sender: profile::display_name(&names, &r.sender),
+            invitation: r.invitation,
+            applicant: r.applicant,
+            accounts: r.accounts,
+            outgoing: false,
+            preview: String::new(),
+            recipients: vec![],
+        })
+        .collect();
+    for r in m.private_send_reviews()? {
+        if locked.contains(&wire::hex(&r.group))
+            || r.recipients
+                .iter()
+                .any(|(a, _)| locked.contains(&wire::hex(a)))
+        {
+            continue;
         }
+        list.push(GroupKeyReview {
+            token: r.token,
+            title: r.title,
+            sender: String::new(),
+            invitation: false,
+            applicant: false,
+            accounts: vec![],
+            outgoing: true,
+            preview: r.preview,
+            recipients: r
+                .recipients
+                .iter()
+                .map(|(a, d)| {
+                    format!(
+                        "{} · {} / {}",
+                        profile::display_name(&names, a),
+                        wire::hex(a),
+                        wire::hex(d)
+                    )
+                })
+                .collect(),
+        });
+    }
+    Ok(list)
+}
+
+impl Core {
+    /// Inspect pending invitations and additions without contacting the directory.
+    ///
+    /// # Errors
+    /// The session or its encrypted store is unavailable.
+    pub async fn group_key_reviews(&self) -> Result<Vec<GroupKeyReview>, CoreError> {
+        Ok(self.session()?.actor.with(|m| reviews(m)).await??)
+    }
+
+    /// Fetch only the exact batch approved on the review screen.
+    ///
+    /// # Errors
+    /// A stale request, failed verification or a directory error.
+    pub async fn request_group_keys(&self, token: String) -> Result<(), CoreError> {
+        let session = self.session()?;
+        let result = session
+            .actor
+            .run(move |m| {
+                Box::pin(async move {
+                    if !reviews(m)?.iter().any(|r| !r.outgoing && r.token == token) {
+                        return Err(songbird_app_core::Error::Verify);
+                    }
+                    m.request_private_keys(&token).await
+                })
+            })
+            .await?;
         self.shared().views.touch();
+        Ok(result?)
+    }
+
+    /// Apply a decision only to the same visible message and devices.
+    ///
+    /// # Errors
+    /// The group is locked, the request changed, or the log is unavailable.
+    pub async fn decide_group_send(&self, token: String, send: bool) -> Result<(), CoreError> {
+        let session = self.session()?;
+        let result = session
+            .actor
+            .run(move |m| {
+                Box::pin(async move {
+                    if !reviews(m)?.iter().any(|r| r.outgoing && r.token == token) {
+                        return Err(songbird_app_core::Error::Verify);
+                    }
+                    let r = m
+                        .private_send_reviews()?
+                        .into_iter()
+                        .find(|r| r.token == token)
+                        .ok_or(songbird_app_core::Error::Verify)?;
+                    m.decide_private_send(r.group, &token, send).await
+                })
+            })
+            .await?;
+        self.shared().views.touch();
+        if let Some(id) = result? {
+            self.upload_and_send(vec![id])?;
+        }
+        Ok(())
     }
 
     /// Creates a group with `members`; the answer is its id.
@@ -249,11 +354,13 @@ impl Core {
             return Err(CoreError::Invalid("start a group with up to 256 people"));
         }
         let s = self.session()?;
-        let gid = s
-            .actor
-            .run(move |m| Box::pin(async move { m.create_group(&title, &members).await }))
+        let gid = wire::random::<16>();
+        s.actor
+            .run(move |m| {
+                Box::pin(async move { m.create_private_group(gid, &title, &members).await })
+            })
             .await??;
-        self.group_changed(gid, true);
+        self.shared().views.touch();
         Ok(gid)
     }
 
@@ -270,7 +377,7 @@ impl Core {
                 Box::pin(async move { m.create_channel(wire::random::<16>(), &title).await })
             })
             .await??;
-        self.group_changed(gid, true);
+        self.shared().views.touch();
         Ok(gid)
     }
 
@@ -294,7 +401,7 @@ impl Core {
                 })
             })
             .await??;
-        self.group_changed(cid, true);
+        self.shared().views.touch();
         Ok(cid)
     }
 
@@ -357,7 +464,19 @@ impl Core {
                         .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 });
                 let p = roles.policy;
+                let removal_pending = m.private_removal_pending(gid)?;
+                let missing_devices = if !removal_pending && m.has_private_group(gid)? {
+                    let devices = m.group_devices(&gid)?;
+                    m.store
+                        .devices(&me)?
+                        .iter()
+                        .any(|(d, _)| !devices.contains(d))
+                } else {
+                    false
+                };
                 Ok::<_, songbird_app_core::Error>(GroupInfo {
+                    removal_pending,
+                    missing_devices,
                     id: gid,
                     title: m.group_title(&gid)?,
                     about: m.group_about(&gid)?,
@@ -370,9 +489,17 @@ impl Core {
                         admins_call: p.call >= Role::Admin,
                         approval: p.flags & FLAG_APPROVAL != 0,
                     },
-                    link_terms: m
-                        .group_link(&gid)?
-                        .and_then(|_| kv::get::<LinkTerms>(&m.store, &link_terms_key(&gid))),
+                    link_terms: if m.has_private_group(gid)? {
+                        m.group_link_limits(&gid)?
+                            .map(|(expires_ms, max, approval)| LinkTerms {
+                                expires_ms,
+                                approval,
+                                max_uses: if max == u32::MAX { 0 } else { max },
+                            })
+                    } else {
+                        m.group_link(&gid)?
+                            .and_then(|_| kv::get::<LinkTerms>(&m.store, &link_terms_key(&gid)))
+                    },
                     link: m.group_link(&gid)?,
                     may_edit: roles.may_edit_info(&my),
                     may_manage_links: roles.may_manage_links(&my),
@@ -427,7 +554,7 @@ impl Core {
         s.actor
             .run(move |m| Box::pin(async move { m.leave_group(&gid).await }))
             .await??;
-        self.group_changed(gid, false);
+        self.shared().views.touch();
         Ok(())
     }
 
@@ -583,8 +710,8 @@ impl Core {
         Ok(Some(image))
     }
 
-    /// Makes an invite link (`approval`: joins wait for an admin; `ttl_s` 0: never expires;
-    /// `max_uses` 0: any).
+    /// Makes an invite link with optional admin approval. For private groups
+    /// a zero lifetime selects one year. Zero uses means no user-specified limit.
     ///
     /// # Errors
     /// [`CoreError`].
@@ -600,6 +727,10 @@ impl Core {
             .run(move |m| {
                 Box::pin(async move {
                     let url = m.create_link_with(&gid, approval, ttl_s, max_uses).await?;
+                    // Private groups keep the signed offer's terms with its grant.
+                    if m.has_private_group(gid)? {
+                        return Ok(url);
+                    }
                     let terms = LinkTerms {
                         approval,
                         expires_ms: if ttl_s == 0 {
@@ -649,7 +780,7 @@ impl Core {
             .await??;
         Ok(match opened {
             songbird_app_core::mls::links::Opened::Joined(group) => {
-                self.group_changed(group, true);
+                self.shared().views.touch();
                 Found::Group { group }
             }
             songbird_app_core::mls::links::Opened::Requested => Found::WaitingForApproval,

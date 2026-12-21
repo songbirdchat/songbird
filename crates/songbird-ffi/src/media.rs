@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use songbird_calls_media::{AudioSender, Call, Event, RemoteAudio, RemoteVideo, VideoSender};
-use songbird_session::{CallMedia, KeySource, MediaError, Room, RoomEvent};
+use songbird_session::{CallMedia, KeySource, MediaError, MediaOptions, Room, RoomEvent};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 /// Where this device's audio comes from.
@@ -37,6 +37,7 @@ pub enum AudioInput {
 /// The PCM sender of the room joined now, and whether it is muted.
 #[derive(Default)]
 struct Feed {
+    room: std::sync::Weak<Call>,
     sender: Option<AudioSender>,
     muted: bool,
 }
@@ -72,6 +73,7 @@ pub enum MediaEvent {
 /// The video of the room joined now.
 #[derive(Default)]
 struct Live {
+    listen_only: bool,
     call: Option<Arc<Call>>,
     /// The camera's track, once published.
     camera: Option<VideoSender>,
@@ -167,6 +169,9 @@ impl LiveKitMedia {
     pub async fn set_camera(&self, on: bool) -> Result<(), MediaError> {
         let call = {
             let mut l = self.live();
+            if on && l.listen_only {
+                return Err(MediaError("listen-only call".into()));
+            }
             l.camera_on = on;
             if let Some(cam) = &l.camera {
                 cam.set_muted(!on);
@@ -224,6 +229,9 @@ impl LiveKitMedia {
     pub async fn share_screen(&self, socket: std::path::PathBuf) -> Result<(), MediaError> {
         let call = {
             let l = self.live();
+            if l.listen_only {
+                return Err(MediaError("listen-only call".into()));
+            }
             if l.share.is_some() {
                 return Err(MediaError("the screen is shared already".into()));
             }
@@ -450,10 +458,10 @@ impl Room for LiveKitRoom {
 
     fn set_muted(&self, muted: bool) {
         self.call.set_microphone_muted(muted);
-        self.feed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .muted = muted;
+        let mut feed = self.feed.lock().unwrap_or_else(PoisonError::into_inner);
+        if feed.room.ptr_eq(&Arc::downgrade(&self.call)) {
+            feed.muted = muted;
+        }
     }
 
     fn install_keys(&self, keys: &KeySource) -> Result<u32, MediaError> {
@@ -482,7 +490,13 @@ impl Room for LiveKitRoom {
         let (call, feed) = (Arc::clone(&self.call), Arc::clone(&self.feed));
         forget(&self.live, &call);
         Box::pin(async move {
-            feed.lock().unwrap_or_else(PoisonError::into_inner).sender = None;
+            // The async close may finish after a subsequent join.
+            {
+                let mut current = feed.lock().unwrap_or_else(PoisonError::into_inner);
+                if current.room.ptr_eq(&Arc::downgrade(&call)) {
+                    *current = Feed::default();
+                }
+            }
             // Read before leaving: the transports' counters go with the room (network usage).
             let traffic = call.traffic().await;
             if let Err(e) = call.close().await {
@@ -622,9 +636,13 @@ impl CallMedia for LiveKitMedia {
         token: String,
         identity: String,
         keys: KeySource,
-        encrypt_data: bool,
-        low_data: bool,
+        options: MediaOptions,
     ) -> BoxFuture<'static, Result<(Arc<dyn Room>, UnboundedReceiver<RoomEvent>), MediaError>> {
+        let MediaOptions {
+            encrypt_data,
+            low_data,
+            listen_only,
+        } = options;
         let (input, feed, remote) = (self.input, Arc::clone(&self.feed), self.remote_tx.clone());
         let (live, media) = (Arc::clone(&self.live), self.media_tx.clone());
         Box::pin(async move {
@@ -637,17 +655,25 @@ impl CallMedia for LiveKitMedia {
             let call = Arc::new(call);
             // Before anything is published, so the microphone starts small.
             call.set_low_data(low_data);
-            match input {
-                AudioInput::Microphone => call.publish_microphone().await.map_err(err)?,
-                AudioInput::Pcm {
-                    sample_rate,
-                    channels,
-                } => {
-                    let sender = call
-                        .publish_audio(sample_rate, channels)
-                        .await
-                        .map_err(err)?;
-                    feed.lock().unwrap_or_else(PoisonError::into_inner).sender = Some(sender);
+            if listen_only {
+                feed.lock().unwrap_or_else(PoisonError::into_inner).sender = None;
+            } else {
+                match input {
+                    AudioInput::Microphone => call.publish_microphone().await.map_err(err)?,
+                    AudioInput::Pcm {
+                        sample_rate,
+                        channels,
+                    } => {
+                        let sender = call
+                            .publish_audio(sample_rate, channels)
+                            .await
+                            .map_err(err)?;
+                        *feed.lock().unwrap_or_else(PoisonError::into_inner) = Feed {
+                            room: Arc::downgrade(&call),
+                            sender: Some(sender),
+                            muted: true,
+                        };
+                    }
                 }
             }
             {
@@ -655,6 +681,7 @@ impl CallMedia for LiveKitMedia {
                 let mut l = live.lock().unwrap_or_else(PoisonError::into_inner);
                 *l = Live {
                     call: Some(Arc::clone(&call)),
+                    listen_only,
                     ..Live::default()
                 };
             }

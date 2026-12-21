@@ -47,6 +47,11 @@ enum ChatFilter: Hashable {
 struct ChatsTab: View {
     @State private var query = ""
     @State private var unreadOnly = false
+    @State private var groupRequests = 0
+
+    private func countGroupRequests() async {
+        groupRequests = (try? await AppModel.shared.core?.groupKeyReviews())?.count ?? 0
+    }
     @State private var deleting: ChatEntry?
     @State private var results: [SearchResult] = []
     /// The announcement dismissed on this device: its id.
@@ -146,6 +151,7 @@ struct ChatsTab: View {
                 }
                 Menu {
                     Button { Nav.shared.sheet = .newGroup } label: { Label("New group", image: Icon.users.rawValue) }
+                    Button { Nav.shared.push(.requests) } label: { Label("Message and group requests", image: Icon.inbox.rawValue) }
                     Button { Nav.shared.push(.lists) } label: { Label("Chat lists", image: Icon.layers.rawValue) }
                     Button { Nav.shared.push(.starred) } label: { Label("Starred messages", image: Icon.star.rawValue) }
                     Button {
@@ -168,7 +174,11 @@ struct ChatsTab: View {
             }
         }
         .confirmDeleteChat($deleting)
-        .refreshable { try? AppModel.shared.core?.reconnect() }
+        .task { await countGroupRequests() }
+        .refreshable {
+            try? AppModel.shared.core?.reconnect()
+            await countGroupRequests()
+        }
     }
 
     private var offline: Bool {
@@ -237,12 +247,12 @@ struct ChatsTab: View {
     // MARK: - Requests and footer
 
     @ViewBuilder private var requestsNotice: some View {
-        let count = model.chats.filter(\.request).count
+        let count = model.chats.filter(\.request).count + groupRequests
         if count > 0 && filter == .all && !unreadOnly {
             Button { Nav.shared.push(.requests) } label: {
                 HStack(spacing: 8) {
                     Glyph(.inbox, size: 16).foregroundStyle(sb.mutedFg)
-                    Text(count == 1 ? "1 message request" : "\(count) message requests")
+                    Text(count == 1 ? "1 request" : "\(count) requests")
                         .sbFont(.preview, .medium).foregroundStyle(sb.fg)
                     Spacer()
                     Glyph(.chevronRight, size: 16).foregroundStyle(sb.mutedFg)

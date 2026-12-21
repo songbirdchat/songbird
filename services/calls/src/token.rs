@@ -94,6 +94,30 @@ impl Minter {
         identity: &str,
         publish: Publish,
     ) -> Result<String, TokenError> {
+        self.participant_with_ttl(room, identity, publish, self.ttl)
+    }
+
+    pub(crate) fn private_participant(
+        &self,
+        room: &RoomId,
+        identity: &str,
+        publish: Publish,
+    ) -> Result<String, TokenError> {
+        self.participant_with_ttl(
+            room,
+            identity,
+            publish,
+            self.ttl.min(Duration::from_secs(60)),
+        )
+    }
+
+    fn participant_with_ttl(
+        &self,
+        room: &RoomId,
+        identity: &str,
+        publish: Publish,
+        ttl: Duration,
+    ) -> Result<String, TokenError> {
         let grants = VideoGrants {
             room_join: true,
             room: room.name(),
@@ -106,7 +130,7 @@ impl Minter {
             ..VideoGrants::default()
         };
         AccessToken::with_api_key(&self.api_key, &self.api_secret)
-            .with_ttl(self.ttl)
+            .with_ttl(ttl)
             .with_identity(identity)
             .with_grants(grants)
             .to_jwt()
@@ -160,6 +184,14 @@ mod tests {
         let c = TokenVerifier::with_api_key("devkey", &m.api_secret)
             .verify(&jwt)
             .unwrap();
+        let short = m
+            .private_participant(&room, "0011", Publish::Nothing)
+            .unwrap();
+        let private = TokenVerifier::with_api_key("devkey", &m.api_secret)
+            .verify(&short)
+            .unwrap();
+        assert_eq!(private.exp - private.nbf, 60);
+        assert_eq!(c.exp - c.nbf, 120);
         assert_eq!(c.sub, "0011");
         assert_eq!(c.name, "");
         assert_eq!(c.metadata, "");

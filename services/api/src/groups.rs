@@ -28,11 +28,17 @@
 //! (`grp_fanout`), stored under keys only the servers can derive (a member cannot pre-empt them
 //! with a send of its own), then forgotten; [`redrive`] finishes any a crash interrupted.
 
+#[cfg(feature = "private-groups")]
+pub mod private_welcome;
+
 use std::sync::Arc;
 use std::time::Duration;
 
-use aws_lc_rs::{digest, hkdf, hmac};
+use aws_lc_rs::hmac;
+mod common;
 use bytes::Bytes;
+pub use common::AddProofs;
+use common::sha256;
 use songbird_accounts::RegistryError;
 use songbird_groups::external::DsSigner;
 use songbird_groups::roles::Denied;
@@ -42,33 +48,6 @@ use songbird_types::{AccountId, DeviceId};
 
 use crate::devices::Outcome;
 
-/// What a group add may need to carry: the `Group-Add-Access-Key` header (the XOR of
-/// the access keys of every added account that takes adds from contacts only) and the
-/// `Group-Add-Approval` header (a parent's approvals for supervised children:
-/// comma-separated hex of `expires_s u64 | signature [64]`, at most 8).
-#[derive(Debug, Clone, Default)]
-pub struct AddProofs {
-    /// The combined access key.
-    pub add_key: Option<[u8; 16]>,
-    /// Approvals: expiry and signature.
-    pub approvals: Vec<(u64, [u8; 64])>,
-}
-
-impl AddProofs {
-    /// Parses the approvals header (malformed entries are ignored: they approve nothing).
-    #[must_use]
-    pub fn approvals_from(header: Option<&str>) -> Vec<(u64, [u8; 64])> {
-        header
-            .map(|h| {
-                h.split(',')
-                    .take(8)
-                    .filter_map(|x| hex::decode(x.trim()).ok())
-                    .filter_map(|b| songbird_proto::supervision::split_approval(&b).ok())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-}
 use crate::messages::Messages;
 
 /// Request format version.
@@ -119,21 +98,11 @@ impl Groups {
     /// name the service.
     #[must_use]
     pub fn new(cluster_secret: &[u8; 32], mut limits: Limits) -> Option<Self> {
-        let derive = |label: &[u8]| {
-            let mut k = [0u8; 32];
-            hkdf::Salt::new(hkdf::HKDF_SHA256, b"songbird.v1/groups")
-                .extract(cluster_secret)
-                .expand(&[label], hkdf::HKDF_SHA256)
-                .ok()?
-                .fill(&mut k)
-                .ok()?;
-            Some(k)
-        };
-        let k = derive(b"group-fanout")?;
-        let ds = DsSigner::from_seed(&derive(b"external-sender")?)?;
+        let k = common::derive(cluster_secret, b"group-fanout")?;
+        let ds = DsSigner::from_seed(&*common::derive(cluster_secret, b"external-sender")?)?;
         limits.external_sender = Some(ds.public_key());
         Some(Self {
-            key: hmac::Key::new(hmac::HMAC_SHA256, &k),
+            key: hmac::Key::new(hmac::HMAC_SHA256, k.as_ref()),
             ds: Arc::new(ds),
             limits,
             commits_per_sec: 2,
@@ -154,20 +123,6 @@ impl Groups {
 
     fn idempotency(&self, kind: &[u8], group: &[u8; 16], epoch: u64) -> [u8; 16] {
         self.idempotency_of(kind, group, &epoch.to_be_bytes())
-    }
-
-    /// A fan-out key only servers can derive: HMAC over a length-framed kind, the group and
-    /// `data` (the epoch for commits and Welcomes, the message's hash for proposals).
-    fn idempotency_of(&self, kind: &[u8], group: &[u8; 16], data: &[u8]) -> [u8; 16] {
-        let mut ctx = hmac::Context::with_key(&self.key);
-        ctx.update(&[u8::try_from(kind.len()).unwrap_or(u8::MAX)]);
-        ctx.update(kind);
-        ctx.update(group);
-        ctx.update(data);
-        let tag = ctx.sign();
-        let mut out = [0u8; 16];
-        out.copy_from_slice(tag.as_ref().get(..16).unwrap_or(&[0; 16]));
-        out
     }
 
     /// The `valkey-hot` record of a device's commit budget (a keyed hash, no device ID).
@@ -196,13 +151,6 @@ struct Plan {
     members: Vec<[u8; 16]>,
     welcome: Option<Vec<u8>>,
     added: Vec<[u8; 16]>,
-}
-
-fn sha256(b: &[u8]) -> [u8; 32] {
-    let d = digest::digest(&digest::SHA256, b);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(d.as_ref());
-    out
 }
 
 /// The registry's roster; an unreadable one names nobody.
@@ -973,6 +921,11 @@ pub async fn redrive(
         {
             tracing::warn!("lapsed group invites could not be purged yet");
         }
+        #[cfg(feature = "private-groups")]
+        if ticks.is_multiple_of(PURGE_EVERY_TICKS) && registry.purge_private_groups().await.is_err()
+        {
+            tracing::warn!("expired private group entries could not be purged yet");
+        }
         ticks = ticks.wrapping_add(1);
     }
 }
@@ -1607,3 +1560,5 @@ fn joined_accounts(m: &Messages, added: &[DeviceId]) -> Vec<[u8; 16]> {
     joined.dedup();
     joined
 }
+#[cfg(feature = "private-groups")]
+pub mod private_calls;

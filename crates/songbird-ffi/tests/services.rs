@@ -312,13 +312,16 @@ async fn the_services_work_end_to_end_with_no_ui() {
     // --- Groups: created, a place, a contact and an event reach every member.
     cy.core.find(ana_name.clone()).await.unwrap();
     ana.core.find(cy_name.clone()).await.unwrap();
+    common::phone::group_contacts(&mut ana, &mut ben, &mut cy).await;
     let gid = listed(|| ana.core.create_group("Weekend".into(), vec![b.id, c.id])).await;
     ben.event(30, |e| {
-        matches!(e, CoreEvent::Received(Received::Joined { group }) if *group == gid).then_some(())
+        matches!(e, CoreEvent::Received(Received::GroupUpdated { group, .. }) if *group == gid)
+            .then_some(())
     })
     .await;
     cy.event(30, |e| {
-        matches!(e, CoreEvent::Received(Received::Joined { group }) if *group == gid).then_some(())
+        matches!(e, CoreEvent::Received(Received::GroupUpdated { group, .. }) if *group == gid)
+            .then_some(())
     })
     .await;
     let info = ana.core.group_info(gid).await.unwrap();
@@ -362,6 +365,11 @@ async fn the_services_work_end_to_end_with_no_ui() {
     // Answers to the event reach everyone; each person's last answer counts.
     ben.core.rsvp(gid, a.id, hike, Rsvp::Maybe).await.unwrap();
     ben.core.rsvp(gid, a.id, hike, Rsvp::Going).await.unwrap();
+    cy.event(30, |e| {
+        matches!(e,CoreEvent::Received(Received::Message(m)) if m.chat == gid && m.id == hike)
+            .then_some(())
+    })
+    .await;
     cy.core.rsvp(gid, a.id, hike, Rsvp::Declined).await.unwrap();
     let answers = |m: &MessageItem| match &m.body {
         MessageBody::Event {
@@ -400,6 +408,37 @@ async fn the_services_work_end_to_end_with_no_ui() {
             .map(|_| ())
     })
     .await;
+
+    // A group upload is already in local history before the MLS send.
+    // The completed object must reach both devices with the original id.
+    ana.core.set_timer(gid, 86400).await.unwrap();
+    ben.event(30, |e| matches!(e, CoreEvent::Received(Received::TimerChanged { chat, secs:86400, .. }) if *chat == gid).then_some(())).await;
+    let bytes = vec![19u8; 128_000];
+    let file = ana
+        .core
+        .send_files(
+            gid,
+            vec![OutgoingFile {
+                bytes: bytes.clone(),
+                mime: "application/octet-stream".into(),
+                name: "group.bin".into(),
+                ..OutgoingFile::default()
+            }],
+            "group file".into(),
+        )
+        .await
+        .unwrap()[0];
+    for phone in [&mut ben, &mut cy] {
+        phone.event(30, |e| matches!(e, CoreEvent::Received(Received::Message(m)) if m.id == file && m.chat == gid).then_some(())).await;
+        assert_eq!(phone.core.file(a.id, file, 0).await.unwrap(), bytes);
+    }
+    assert!(matches!(
+        ana.core.message(a.id, file).await.unwrap().unwrap().status,
+        songbird_session::Status::Sent
+            | songbird_session::Status::Delivered
+            | songbird_session::Status::Read
+    ));
+    ana.core.set_timer(gid, 0).await.unwrap();
 
     // --- Contacts: saved as records, A to Z.
     let id = ana

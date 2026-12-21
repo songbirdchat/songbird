@@ -485,3 +485,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(feature = "private-groups")]
+pub mod private_wake;

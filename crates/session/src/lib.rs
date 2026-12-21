@@ -81,7 +81,7 @@ pub use crate::backup::{
 };
 pub use crate::calls::{
     CallError, CallMedia, CallPhase, CallState, Calls, EndReason, KeySource, LinkCall,
-    LiveElsewhere, LobbyGuest, MediaError, Participant, Room, RoomEvent,
+    LiveElsewhere, LobbyGuest, MediaError, MediaOptions, Participant, Room, RoomEvent,
 };
 pub use crate::calls_log::{CallDirection, CallLinkInfo, CallRecord, MAX_HISTORY, MAX_LINK_NAME};
 pub use crate::chats::MAX_LIST_CHARS;
@@ -101,13 +101,15 @@ pub use crate::core::{
 };
 pub use crate::delivery::{Delivery, Link, PROXY_WEB_DOMAINS, proxy_address};
 pub use crate::endpoint::{Endpoint, EndpointError};
-pub use crate::groups::{Change, GroupInfo, GroupPolicy, Member};
+pub use crate::groups::{Change, GroupInfo, GroupKeyReview, GroupPolicy, Member};
 pub use crate::groups::{
     MAX_ABOUT_CHARS as MAX_GROUP_ABOUT_CHARS, MAX_START_MEMBERS,
     MAX_TITLE_CHARS as MAX_GROUP_TITLE_CHARS,
 };
 pub use crate::help::{Article, help_article, search_help};
 pub use crate::history::HistoryState;
+#[cfg(feature = "benchmark-meter")]
+pub use crate::http::Request as MeterRequest;
 pub use crate::http::{Http, HttpError};
 pub use crate::leaving::{Factors, PasskeyRegistration};
 pub use crate::link::{

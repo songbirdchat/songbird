@@ -57,6 +57,8 @@ pub mod groups;
 pub mod journal;
 pub mod kt;
 pub mod packs;
+#[cfg(feature = "private-groups")]
+pub mod private_log;
 pub mod profile;
 pub mod recovery;
 pub mod reports;
@@ -880,6 +882,44 @@ pub struct Registry {
     db: Db,
 }
 
+#[cfg(feature = "private-groups")]
+const PRIVATE_GROUP_SCHEMA: &str = "
+DEFINE TABLE IF NOT EXISTS pg_head SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS epoch ON pg_head TYPE int;
+DEFINE FIELD IF NOT EXISTS seq ON pg_head TYPE int;
+DEFINE FIELD IF NOT EXISTS rev ON pg_head TYPE int;
+DEFINE FIELD IF NOT EXISTS access ON pg_head TYPE bytes;
+DEFINE FIELD IF NOT EXISTS roles ON pg_head TYPE bytes;
+DEFINE FIELD IF NOT EXISTS last ON pg_head TYPE bytes;
+DEFINE TABLE IF NOT EXISTS pg_entry SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS epoch ON pg_entry TYPE int;
+DEFINE FIELD IF NOT EXISTS access ON pg_entry TYPE bytes;
+DEFINE FIELD IF NOT EXISTS body ON pg_entry TYPE bytes;
+DEFINE FIELD IF NOT EXISTS at ON pg_entry TYPE datetime;
+DEFINE INDEX IF NOT EXISTS pg_entry_at ON pg_entry FIELDS at;
+DEFINE TABLE IF NOT EXISTS pg_link SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS grp ON pg_link TYPE bytes;
+DEFINE FIELD IF NOT EXISTS sha ON pg_link TYPE bytes;
+DEFINE FIELD IF NOT EXISTS max ON pg_link TYPE int;
+DEFINE FIELD IF NOT EXISTS uses ON pg_link TYPE int;
+DEFINE FIELD IF NOT EXISTS approval ON pg_link TYPE bool;
+DEFINE FIELD IF NOT EXISTS expires ON pg_link TYPE datetime;
+DEFINE INDEX IF NOT EXISTS pg_link_grp ON pg_link FIELDS grp;
+DEFINE INDEX IF NOT EXISTS pg_link_exp ON pg_link FIELDS expires;
+
+DEFINE TABLE IF NOT EXISTS pg_request SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS grp ON pg_request TYPE bytes;
+DEFINE FIELD IF NOT EXISTS body ON pg_request TYPE bytes;
+DEFINE FIELD IF NOT EXISTS at ON pg_request TYPE datetime;
+DEFINE INDEX IF NOT EXISTS pg_request_grp ON pg_request FIELDS grp;
+DEFINE INDEX IF NOT EXISTS pg_request_at ON pg_request FIELDS at;
+DEFINE TABLE IF NOT EXISTS pg_wake SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS handles ON pg_wake TYPE array<bytes>;
+DEFINE FIELD IF NOT EXISTS rev ON pg_wake TYPE int;
+DEFINE FIELD IF NOT EXISTS at ON pg_wake TYPE datetime;
+DEFINE INDEX IF NOT EXISTS pg_wake_at ON pg_wake FIELDS at;
+";
+
 impl Registry {
     /// Connects and creates the schema if missing.
     ///
@@ -887,6 +927,8 @@ impl Registry {
     /// [`RegistryError`].
     pub async fn connect(db: Db) -> Result<Self, RegistryError> {
         db.exec(SCHEMA, Vec::new()).await?;
+        #[cfg(feature = "private-groups")]
+        db.exec(PRIVATE_GROUP_SCHEMA, Vec::new()).await?;
         Ok(Self { db })
     }
 

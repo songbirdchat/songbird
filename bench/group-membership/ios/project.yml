@@ -1,0 +1,25 @@
+name: SongbirdGroupBench
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  SongbirdGroupBench:
+    type: application
+    platform: iOS
+    sources: [Meter.swift, Meter.h]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.groupmeter
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Songbird Group Bench
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect to the paired Songbird Group Bench simulator on Wi-Fi for a one-time synthetic group test."
+        "RUST_TARGET[sdk=iphoneos*]": aarch64-apple-ios
+        "RUST_TARGET[sdk=iphonesimulator*]": aarch64-apple-ios-sim
+        TARGETED_DEVICE_FAMILY: "1"
+        DEVELOPMENT_TEAM: 69QGT49729
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Meter.h
+        OTHER_LDFLAGS: $(inherited) -lc++ -framework Security -framework SystemConfiguration -framework CoreFoundation -lz $(PROJECT_DIR)/../../../target/group-bench-build/$(RUST_TARGET)/release/libsongbird_group_bench.a

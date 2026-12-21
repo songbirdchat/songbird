@@ -1677,16 +1677,22 @@ mod tests {
                 None => std::thread::sleep(Duration::from_millis(5)),
             }
         }
+        // The account feeder is a separate task gated on Ready. Stopping
+        // the runtime before it runs can cancel the first account update.
+        let account = loop {
+            if let Some(update) = core.accounts.pop_event() {
+                break update;
+            }
+            assert!(std::time::Instant::now() < deadline, "no account update");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(account, AccountUpdate { account: None });
         core.stop();
         assert_eq!(core.state(), CoreState::Stopped);
         while let Some(state) = core.states.pop_event() {
             seen.push(state);
         }
         assert_eq!(seen.last(), Some(&CoreState::Stopped));
-        assert_eq!(
-            core.accounts.pop_event(),
-            Some(AccountUpdate { account: None })
-        );
         // Stopped, the process can start a core again.
         let again = SongbirdCore::start(answer(vec![3; 32], ""), config(dir.path())).unwrap();
         again.stop();

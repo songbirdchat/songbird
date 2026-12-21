@@ -1,0 +1,60 @@
+[package]
+name = "songbird-group-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+songbird-app-core = { path = "../../crates/app-core", features = ["benchmark-adds", "private-groups"] }
+openmls = { version = "0.9.2", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }
+
+songbird-groups = { path = "../../crates/groups" }
+songbird-types = { path = "../../crates/types" }
+#. Isolated live trial with per-run, mutually authenticated TLS.
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+boltffi = "=0.32.1"
+
+[profile.release]
+debug = false
+incremental = false
+
+[lints.rust]
+unsafe_code = "deny"
+
+[features]
+device-session = ["log-meter", "songbird-session/dev-tls"]
+log-meter = ["dep:songbird-session", "dep:tokio"]
+
+[dependencies.songbird-session]
+path = "../../crates/session"
+optional = true
+features = ["sealed-pool", "benchmark-meter"]
+
+[dependencies.tokio]
+version = "1.54.1"
+optional = true
+features = ["rt", "net", "time"]
+
+#. Local-only registry integration test, never linked into the phone.
+[dev-dependencies]
+songbird-accounts = { path = "../../crates/accounts", features = ["private-groups"] }
+songbird-surreal = { path = "../../crates/surreal" }
+songbird-proto = { path = "../../crates/proto" }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
+tokio = { version = "=1.54.1", features = ["rt", "net", "time", "macros"] }
+#. Exercise the service admission and mailbox path in-process, without live push.
+songbird-api = { path = "../../services/api", features = ["private-groups"] }
+songbird-send = { path = "../../crates/send" }
+songbird-router = { path = "../../crates/router" }
+songbird-mailbox = { path = "../../crates/mailbox" }
+tempfile = "3"
+songbird-push = { path = "../../services/push", features = ["private-groups"] }
+songbird-push-providers = { path = "../../crates/push-providers" }

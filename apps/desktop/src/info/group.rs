@@ -1391,6 +1391,8 @@ mod tests {
         GroupInfo {
             id: [1; 16],
             title: "Trip".to_owned(),
+            removal_pending: false,
+            missing_devices: false,
             about: String::new(),
             channel: false,
             my_role,

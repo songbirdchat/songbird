@@ -36,6 +36,9 @@ use songbird_types::DeviceId;
 /// deployment has (a send-only Iggy client and a publish-only Valkey router; in-process stores in
 /// tests) without making the whole application generic. Not a hot path.
 pub trait Submit: Send + Sync + 'static {
+    /// A shared report receipt carries neither sender nor recipient.
+    fn private_stamp(&self, commitment: &[u8; 32]) -> Option<songbird_proto::envelope::Stamp>;
+
     /// Check, store, route; the `SendResult` status.
     fn submit<'a>(
         &'a self,
@@ -98,6 +101,18 @@ impl<M, R> std::fmt::Debug for SendStack<M, R> {
 }
 
 impl<M: StoreSend, R: Router> Submit for SendStack<M, R> {
+    fn private_stamp(&self, commitment: &[u8; 32]) -> Option<songbird_proto::envelope::Stamp> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some(self.policy.franking.as_ref()?.stamp(
+            commitment,
+            now.as_millis().try_into().ok()?,
+            &[0; 16],
+            &[0; 16],
+        ))
+    }
+
     fn ephemeral<'a>(
         &'a self,
         events: Vec<(DeviceId, bytes::Bytes)>,

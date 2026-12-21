@@ -10,6 +10,8 @@ license.workspace = true
 [features]
 # experiment: retain up to four independently scoped sealed connections.
 sealed-pool = []
+# Expose the existing HTTP request type only to the membership benchmark.
+benchmark-meter = []
 testflight-kt = ["songbird-app-core/testflight-kt"]
 # Development builds only: an endpoint may carry a development machine's CA,
 # pinned to its private addresses. Release builds leave it off and refuse such an endpoint.

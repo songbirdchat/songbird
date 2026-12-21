@@ -20,6 +20,10 @@ use crate::{Error, Result};
 impl<N: Net> Messenger<N> {
     /// Whether this device is in group `gid`.
     pub fn in_group(&self, gid: &[u8; 16]) -> Result<bool> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid)? {
+            return Ok(true);
+        }
         Ok(
             MlsGroup::load(self.mls.storage(), &GroupId::from_slice(gid))
                 .map_err(|_| Error::Storage)?

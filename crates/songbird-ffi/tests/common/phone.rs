@@ -33,6 +33,33 @@ pub struct Phone {
 /// The sample rate the test media sends and reads.
 pub const RATE: u32 = 48_000;
 
+/// Closed profiles need contact access. Establish all three bindings before
+/// the group scenario, leaving unfamiliar-member consent to `private_groups`.
+pub async fn group_contacts(a: &mut Phone, b: &mut Phone, c: &mut Phone) {
+    async fn exchange(from: &Phone, to: &mut Phone) {
+        let sender = from.core.account().get().unwrap().id;
+        let recipient = to.core.account().get().unwrap().id;
+        let id = from
+            .core
+            .send_text(recipient, "contact".into(), None)
+            .await
+            .unwrap();
+        to.event(30, |e| matches!(e, CoreEvent::Received(Received::Message(m)) if m.id == id && m.author == sender).then_some(())).await;
+        to.core.accept_request(sender).await.unwrap();
+    }
+    for p in [&*a, &*b, &*c] {
+        p.core.set_app_focused(true);
+        p.core
+            .set_profile(p.name.to_owned(), String::new())
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    exchange(b, a).await;
+    exchange(c, a).await;
+    exchange(c, b).await;
+}
+
 impl Phone {
     /// Stops the core and waits for it, as the app does at the end of the process. A core only
     /// dropped stops in the background, and its threads (libwebrtc's among them) can still run
@@ -235,9 +262,19 @@ pub fn tone(media: &Arc<LiveKitMedia>) -> tokio::task::JoinHandle<()> {
 /// or concealment, after the first second (the decoder conceals lost frames by repeating the
 /// last good audio for a moment).
 pub async fn hears_tone(media: &LiveKitMedia, secs: u64) -> bool {
+    hears_participant(media, secs, None).await
+}
+
+/// A previous room may still have tracks in the receiver.
+pub async fn hears_participant(media: &LiveKitMedia, secs: u64, expected: Option<&str>) -> bool {
     let mut tracks = media.remote_audio().expect("remote audio is read once");
     timeout(Duration::from_secs(secs), async {
-        let (_, audio) = tracks.recv().await?;
+        let audio = loop {
+            let (identity, audio) = tracks.recv().await?;
+            if expected.is_none_or(|id| id == identity) {
+                break audio;
+            }
+        };
         let mut frames = Box::pin(audio.frames(RATE, 1));
         let mut skip = 100;
         while let Some(f) = frames.next().await {

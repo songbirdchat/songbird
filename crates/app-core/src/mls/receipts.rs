@@ -39,6 +39,12 @@ impl<N: Net> Messenger<N> {
     /// The receipt rule for this device in group `gid` (`None`: not a group of this device's).
     /// A group whose accounts aren't all named yet counts its devices: never fewer people.
     pub(crate) fn group_receipt_rule(&self, gid: &[u8; 16]) -> Option<tiers::Receipts> {
+        #[cfg(feature = "private-groups")]
+        if self.has_private_group(*gid).ok()? {
+            let (roles, devices) = self.private_members(*gid).ok()?;
+            let people = devices.into_values().collect::<BTreeSet<_>>().len();
+            return Some(tiers::receipts(Tier::of(&roles.policy, people)));
+        }
         let group = self.load_group(gid).ok()?;
         let people = match self.group_accounts(gid) {
             Ok(Some(accounts)) => accounts.len(),
@@ -190,6 +196,18 @@ impl<N: Net> Messenger<N> {
         from: &[u8; 16],
         g: &GroupReceipt,
     ) -> Result<Received> {
+        if self.group_accounts(gid)?.is_none() {
+            let _ = self.name_group_members(gid).await;
+        }
+        self.record_group_receipt(gid, from, g)
+    }
+
+    pub(crate) fn record_group_receipt(
+        &self,
+        gid: &[u8; 16],
+        from: &[u8; 16],
+        g: &GroupReceipt,
+    ) -> Result<Received> {
         if g.group_id.as_slice() != gid.as_slice() || *from == self.local.account {
             return Ok(Received::Nothing);
         }
@@ -203,13 +221,15 @@ impl<N: Net> Messenger<N> {
         let Ok(ephemeral) = <[u8; 32]>::try_from(g.ephemeral.as_slice()) else {
             return Ok(Received::Nothing);
         };
-        let key = open_key(
+        let Ok(key) = open_key(
             &self.local.identity,
             &ephemeral,
             gid,
             from,
             &self.local.device,
-        )?;
+        ) else {
+            return Ok(Received::Nothing);
+        };
         let Some(batch) = open(&key, &part.sealed)
             .and_then(|b| GroupReceiptBatch::decode(b.as_slice()).ok())
             .filter(|b| songbird_content::validate::group_receipt_batch(b).is_ok())
@@ -217,9 +237,6 @@ impl<N: Net> Messenger<N> {
             dropped!("a group receipt that doesn't open");
             return Ok(Received::Nothing);
         };
-        if self.group_accounts(gid)?.is_none() {
-            let _ = self.name_group_members(gid).await;
-        }
         let members = self.group_accounts(gid)?.unwrap_or_default();
         let me = self.local.account;
         let mut last = Received::Nothing;

@@ -40,6 +40,7 @@ pub mod invite_link;
 pub mod keys;
 pub mod media;
 pub mod mls;
+pub mod private_group;
 pub mod profile;
 pub mod registration;
 pub mod report;

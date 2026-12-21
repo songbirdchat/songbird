@@ -14,6 +14,12 @@ path = "src/lib.rs"
 name = "songbird-api"
 path = "src/main.rs"
 
+[features]
+default = ["private-groups"]
+legacy-groups = ["dep:songbird-groups"]
+#. Fresh installations use the anonymous capability log.
+private-groups = ["songbird-accounts/private-groups"]
+
 [dependencies]
 songbird-service.workspace = true
 songbird-types.workspace = true
@@ -31,7 +37,7 @@ songbird-router.workspace = true
 songbird-pow.workspace = true
 songbird-keys.workspace = true
 songbird-akd.workspace = true
-songbird-groups.workspace = true
+songbird-groups = { workspace = true, optional = true }
 songbird-calls.workspace = true
 postcard.workspace = true
 akd.workspace = true

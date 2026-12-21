@@ -296,6 +296,9 @@ jobs:
           # These share the job streams (one consumer group; some wipe them): one crate at a
           # time, one test at a time.
           cargo nextest run --locked --profile ci -p songbird-api -j 1
+          cargo test --locked -p songbird-accounts --features private-groups --test registry_live private_log:: -- --test-threads=1
+          sh bench/group-recovery/check-server.sh
+          cargo test --locked --manifest-path bench/group-membership/Cargo.toml --lib fresh_group_ -- --ignored --test-threads=1
           cargo nextest run --locked --profile ci -p songbird-jobs -j 1
           cargo nextest run --locked --profile ci -p songbird-push -j 1
       - if: failure()
@@ -374,6 +377,7 @@ jobs:
           export SONGBIRD_TEST_LIVEKIT_KEY="$LIVEKIT_API_KEY"
           export SONGBIRD_TEST_LIVEKIT_SECRET="$LIVEKIT_API_SECRET"
           export SONGBIRD_REQUIRE_STACK=1
+          # All native group scenarios run against the launch services.
           cargo test --locked
           # Development TLS: the servers serve TLS under a development CA that the
           # core pins; a development build's feature, so a run of its own.

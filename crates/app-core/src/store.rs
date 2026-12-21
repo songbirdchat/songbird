@@ -544,6 +544,13 @@ impl Store {
         .map_err(|_| Error::Storage)?;
         let mut s = Self { db };
         s.migrate()?;
+        #[cfg(feature = "private-groups")]
+        s.db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS pg3_retired(
+            g BLOB NOT NULL,account BLOB NOT NULL,device BLOB NOT NULL,
+            identity BLOB NOT NULL,owner BLOB NOT NULL,PRIMARY KEY(g,device));",
+        )
+        .map_err(|_| Error::Storage)?;
         Ok(s)
     }
 
@@ -1000,8 +1007,13 @@ impl Store {
         };
         let tx = db(self.db.transaction())?;
         let mut out = Vec::with_capacity(gone.len());
+        let mut chats = std::collections::BTreeSet::new();
         for (chat, author, id) in gone {
+            chats.insert(chat.clone());
             for table in [
+                "receipts",
+                "audiences",
+                "rsvps",
                 "files",
                 "reactions",
                 "poll_votes",
@@ -1023,6 +1035,7 @@ impl Store {
                 "DELETE FROM pins WHERE author = ?1 AND id = ?2",
                 params![author, id],
             ))?;
+            Self::cancel_unsent(&tx, &author, &id)?;
             db(tx.execute(
                 "DELETE FROM messages WHERE author = ?1 AND id = ?2",
                 params![author, id],
@@ -1034,6 +1047,9 @@ impl Store {
             ) {
                 out.push((c, a, i));
             }
+        }
+        for chat in chats {
+            Self::refresh_preview(&tx, &chat)?;
         }
         db(tx.commit())?;
         Ok(out)
@@ -1305,7 +1321,15 @@ impl Store {
             ))?;
         }
         db(tx.execute("DELETE FROM location_replies WHERE chat = ?1", [&chat[..]]))?;
-        for table in ["messages", "pins", "outbox", "chat_notices"] {
+        Self::cancel_private(&tx, chat, None)?;
+        db(tx.execute("DELETE FROM group_outbox WHERE gid = ?1", [&chat[..]]))?;
+        for table in [
+            "messages",
+            "pins",
+            "outbox",
+            "pending_media",
+            "chat_notices",
+        ] {
             db(tx.execute(&format!("DELETE FROM {table} WHERE chat = ?1"), [&chat[..]]))?;
         }
         if keep {
@@ -1332,6 +1356,7 @@ impl Store {
                 |r| r.get(0),
             )
             .optional())?;
+        Self::cancel_unsent(&tx, author, id)?;
         for table in [
             "files",
             "reactions",
@@ -1356,23 +1381,82 @@ impl Store {
             "DELETE FROM location_replies WHERE responder = ?1 AND reply = ?2",
             params![&author[..], &id[..]],
         ))?;
-        // Nothing deleted is sent later: not a 1:1 or group message waiting for the server, and
-        // not a photo still to upload (it would have gone at the next flush).
-        for table in ["outbox", "group_outbox", "pending_media"] {
-            db(tx.execute(
-                &format!("DELETE FROM {table} WHERE message = ?1"),
-                [&id[..]],
-            ))?;
-        }
-        // The list's preview never keeps a deleted message's text.
         if let Some(chat) = chat {
-            db(tx.execute(
-                "UPDATE chats SET preview = COALESCE((SELECT text FROM messages WHERE chat = ?1
-                     ORDER BY sent_ms DESC, rowid DESC LIMIT 1), '') WHERE id = ?1",
-                [&chat],
-            ))?;
+            Self::refresh_preview(&tx, &chat)?;
         }
         db(tx.commit())
+    }
+
+    fn refresh_preview(tx: &rusqlite::Transaction<'_>, chat: &[u8]) -> Result<()> {
+        db(tx.execute(
+            "UPDATE chats SET preview = COALESCE((SELECT text FROM messages WHERE chat = ?1
+                 ORDER BY sent_ms DESC, rowid DESC LIMIT 1), '') WHERE id = ?1",
+            [chat],
+        ))?;
+        Ok(())
+    }
+
+    fn cancel_unsent(tx: &rusqlite::Transaction<'_>, author: &[u8], id: &[u8]) -> Result<()> {
+        // A received message with a matching ID must never cancel a local send.
+        let Some(chat) = db(tx
+            .query_row(
+                "SELECT chat FROM messages WHERE author=?1 AND id=?2 AND status IN (0,-1)",
+                params![author, id],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional())?
+        else {
+            return Ok(());
+        };
+        Self::cancel_private(tx, &chat, Some(id))?;
+        for table in ["outbox", "pending_media"] {
+            db(tx.execute(
+                &format!("DELETE FROM {table} WHERE message = ?1 AND chat = ?2"),
+                params![id, chat],
+            ))?;
+        }
+        db(tx.execute(
+            "DELETE FROM group_outbox WHERE message=?1 AND gid=?2",
+            params![id, chat],
+        ))?;
+        Ok(())
+    }
+
+    // Keep an outstanding signed-slot digest for a lost acknowledgement.
+    // The local client cannot open its own echo. Forget all retry material.
+    fn cancel_private(
+        tx: &rusqlite::Transaction<'_>,
+        chat: &[u8],
+        id: Option<&[u8]>,
+    ) -> Result<()> {
+        if db(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pg3_pending')",
+            [],
+            |r| r.get::<_, bool>(0),
+        ))? {
+            db(tx.execute(
+                "DELETE FROM pg3_pending WHERE g=?1 AND (?2 IS NULL OR id=?2) AND echo IS NULL",
+                params![chat, id],
+            ))?;
+            db(tx.execute(
+                "UPDATE pg3_pending SET body=NULL, wire=NULL, audience=zeroblob(0)
+                 WHERE g=?1 AND (?2 IS NULL OR id=?2)",
+                params![chat, id],
+            ))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn message_expired(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        now: u64,
+    ) -> Result<bool> {
+        db(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE author=?1 AND id=?2 AND expires_ms>0 AND expires_ms<=?3)",
+            params![author,id,sql_ms(now)], |row|row.get(0),
+        ))
     }
 
     /// Whether this account blocked `account`.
@@ -2030,6 +2114,15 @@ impl Store {
         addr: &([u8; 16], [u8; 16]),
     ) -> Result<()> {
         let tx = db(self.db.transaction())?;
+        Self::write_sessions(&tx, sessions, addr)?;
+        db(tx.commit())
+    }
+
+    pub(crate) fn write_sessions(
+        tx: &rusqlite::Transaction<'_>,
+        sessions: &Sessions,
+        addr: &([u8; 16], [u8; 16]),
+    ) -> Result<()> {
         db(tx.execute(
             "DELETE FROM sessions WHERE account = ?1 AND device = ?2",
             params![&addr.0[..], &addr.1[..]],
@@ -2045,7 +2138,7 @@ impl Store {
                 ],
             ))?;
         }
-        db(tx.commit())
+        Ok(())
     }
 
     /// Every session.
@@ -2198,6 +2291,11 @@ impl Store {
             .into_iter()
             .filter(|d| !devices.iter().any(|(n, _)| n == d))
             .collect();
+        let tx = db(self.db.unchecked_transaction())?;
+        #[cfg(feature = "private-groups")]
+        if !removed.is_empty() {
+            self.retain_private_bindings(account, &removed)?;
+        }
         db(self
             .db
             .execute("DELETE FROM devices WHERE account = ?1", [&account[..]]))?;
@@ -2211,6 +2309,7 @@ impl Store {
             "UPDATE accounts SET list_version = ?2 WHERE account = ?1",
             params![&account[..], sql_ms(version)],
         ))?;
+        db(tx.commit())?;
         Ok(removed)
     }
 
@@ -2293,6 +2392,16 @@ impl Store {
     /// whether it was new. Updates the chat's preview and, for incoming ones, its unread count.
     pub fn insert_message(&mut self, m: &MessageRow, incoming: bool) -> Result<bool> {
         let tx = db(self.db.transaction())?;
+        let inserted = Self::write_message(&tx, m, incoming)?;
+        db(tx.commit())?;
+        Ok(inserted)
+    }
+
+    pub(crate) fn write_message(
+        tx: &rusqlite::Transaction<'_>,
+        m: &MessageRow,
+        incoming: bool,
+    ) -> Result<bool> {
         // A disappearing message goes `expire_timer_s` after it is stored here (PROTOCOL §5.9).
         let timer =
             <songbird_content::schema::Content as prost::Message>::decode(m.content.as_slice())
@@ -2348,7 +2457,7 @@ impl Store {
             }
             if let Some((author, id, answer)) = answer {
                 put_reply(
-                    &tx,
+                    tx,
                     &author,
                     &id,
                     &m.author,
@@ -2359,7 +2468,7 @@ impl Store {
                 )?;
             }
         }
-        db(tx.commit())?;
+
         Ok(n == 1)
     }
 
