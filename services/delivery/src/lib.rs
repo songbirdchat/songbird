@@ -1,8 +1,8 @@
 //! Songbird `delivery` service: the WebSocket server that authenticates devices, stores
 //! envelopes, routes them and streams them in order.
 //!
-//! Compio owns each delivery connection, including TLS, the WebSocket protocol
-//! and session deadlines. The backend runtime handles storage and routing.
+//! Mailbox and routing traits support both in-process tests and deployments with
+//! persistent storage, thread-per-core execution and Valkey routing.
 //!
 //! - [`server`]: listener, accept-rate limit and connection cap, TLS, HTTP upgrade, graceful
 //!   drain on shutdown.
@@ -14,7 +14,6 @@
 #![forbid(unsafe_code)]
 
 pub mod bucket;
-pub mod completion;
 pub mod config;
 pub mod internal;
 pub mod metrics;

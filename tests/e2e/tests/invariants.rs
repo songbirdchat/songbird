@@ -564,7 +564,7 @@ async fn inv8_store_unavailable_rejects_retryably_and_keeps_sockets() {
         inner: songbird_e2e::test_mailbox().await,
         down: AtomicBool::new(true),
     };
-    let s = start_with(flaky, 2, |_| {});
+    let s = start_with(flaky, 2, |_| {}).await;
     let (alice, _a) = s.connect(0).await;
     let (_b, mut bev) = s.connect(1).await;
     let k = key();
@@ -853,7 +853,7 @@ fn cfg_tls_for_raw<M: Mailbox>(
 /// resume point, so reused `seq`s are not dropped, and it tells the app to resend.
 #[tokio::test]
 async fn store_generation_change_resets_resume_point() {
-    let s = start_with(MemoryMailbox::new(100, 2), 2, |_| {});
+    let s = start_with(MemoryMailbox::new(100, 2), 2, |_| {}).await;
     let (alice, _a) = s.connect(0).await;
     alice
         .send(key(), vec![to(s.device(1), "after restore")])
@@ -931,7 +931,7 @@ async fn unacked_window_bounds_in_flight() {
 #[tokio::test]
 async fn send_path_device_lists_and_shared_bodies() {
     // Account A: devices 0, 1. Account B: devices 2, 3, 4.
-    let s = songbird_e2e::start_accounts(songbird_e2e::test_mailbox().await, &[2, 3], |_| {});
+    let s = songbird_e2e::start_accounts(songbird_e2e::test_mailbox().await, &[2, 3], |_| {}).await;
     let (a0, _a0e) = s.connect(0).await;
     let (_a1, mut a1e) = s.connect(1).await;
     let (_b2, mut b2e) = s.connect(2).await;

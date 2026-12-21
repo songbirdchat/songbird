@@ -13,7 +13,6 @@ members = [
     "crates/client",
     "crates/surreal",
     "crates/valkey",
-    "crates/compio-clients",
     "crates/jobs",
     "crates/accounts",
     "crates/s3",
@@ -127,7 +126,6 @@ hex = "0.4.3"
 http-body-util = "0.1.5"
 axum = { version = "0.8.9", default-features = false }
 tower-service = "0.3.3"
-compio = { version = "0.19.2", default-features = false, features = ["net", "time", "bytes", "polling"] }
 hyper = { version = "1.12.0", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 mimalloc = { version = "0.1.52", default-features = false }

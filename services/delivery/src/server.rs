@@ -14,12 +14,15 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use songbird_mailbox::Mailbox;
 use songbird_proto::CloseCode;
 use songbird_router::Router;
-use std::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio_rustls::TlsAcceptor;
 
 use crate::bucket::Bucket;
-use crate::completion::{self, Socket};
 use crate::config::TlsSettings;
+use crate::ws::{self, Socket, UpgradeError};
 use crate::{Shared, session};
 
 /// TLS setup failed.
@@ -41,6 +44,11 @@ pub enum TlsError {
 ///
 /// # Errors
 /// [`TlsError`].
+pub fn tls_acceptor(t: &TlsSettings) -> Result<TlsAcceptor, TlsError> {
+    tls_config(t).map(TlsAcceptor::from)
+}
+
+/// Shared TLS policy and resumption state for either socket driver.
 pub fn tls_config(t: &TlsSettings) -> Result<Arc<ServerConfig>, TlsError> {
     let chain_file =
         std::fs::File::open(&t.cert_chain).map_err(|e| TlsError::Chain(e.to_string()))?;
@@ -68,42 +76,136 @@ pub fn tls_config(t: &TlsSettings) -> Result<Arc<ServerConfig>, TlsError> {
     Ok(Arc::new(cfg))
 }
 
-/// Bridge the async integration harness to a dedicated Compio worker.
-/// Hand off the listener before accepting any connections.
-pub async fn serve<M: Mailbox, R: Router>(
+/// Serves `listener` until `shutdown` turns true, then drains: stops accepting, tells every
+/// session to close with 4200 within the drain window, and waits for them. One core's share of
+/// the node (see [`serve_core`]); this is the single-core form.
+pub async fn serve<M, R>(
     listener: TcpListener,
-    tls: Option<Arc<ServerConfig>>,
+    tls: Option<TlsAcceptor>,
     shared: Arc<Shared<M, R>>,
     shutdown: watch::Receiver<bool>,
-) {
-    let result =
-        tokio::task::spawn_blocking(move || serve_worker(listener, tls, shared, shutdown)).await;
-    if !matches!(result, Ok(Ok(()))) {
-        tracing::error!("delivery worker failed");
-    }
-}
-
-/// Single-core entry point for embedded servers and allocation measurements.
-/// Enter the backend runtime on this thread before calling.
-///
-/// # Errors
-/// Returns the worker startup or listener registration error.
-pub fn serve_worker<M: Mailbox, R: Router>(
-    listener: TcpListener,
-    tls: Option<Arc<ServerConfig>>,
-    shared: Arc<Shared<M, R>>,
-    shutdown: watch::Receiver<bool>,
-) -> std::io::Result<()> {
+) where
+    M: Mailbox,
+    R: Router,
+{
     let core = songbird_runtime::Core {
         index: 0,
         count: 1,
         cpu: None,
     };
-    completion::serve(listener, tls, shared, shutdown, core, || {})
+    serve_core(listener, tls, shared, shutdown, core).await;
 }
 
-pub(crate) async fn connected<M: Mailbox, R: Router>(
-    mut ws: Socket,
+/// [`serve`] on one core of a thread-per-core node: this core's own `SO_REUSEPORT` listener, its
+/// share of the accept-rate limit (the node's rate divided by the cores), and the node-wide
+/// connection cap. The hourly expiry sweep runs on core 0 only.
+pub async fn serve_core<M, R>(
+    listener: TcpListener,
+    tls: Option<TlsAcceptor>,
+    shared: Arc<Shared<M, R>>,
+    mut shutdown: watch::Receiver<bool>,
+    core: songbird_runtime::Core,
+) where
+    M: Mailbox,
+    R: Router,
+{
+    let s = &shared.config.session;
+    let mut accepts = accept_bucket(s, core.count);
+    let sweeps = core.index == 0;
+    let (drain_tx, drain_rx) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    // Hourly expiry sweep: nothing undelivered outlives MAX_ENVELOPE_AGE (invariant 3). The
+    // worker service takes this over with the SurrealDB store.
+    let mut expiry = tokio::time::interval(Duration::from_hours(1));
+    expiry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = expiry.tick(), if sweeps => {
+                if shared.mailbox.expire_older_than(songbird_mailbox::MAX_ENVELOPE_AGE).await.is_err() {
+                    shared.metrics.mailbox_errors.inc();
+                }
+            }
+            _ = async { shutdown.wait_for(|d| *d).await.is_ok() } => break,
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+            accepted = listener.accept() => {
+                let Ok((tcp, _peer)) = accepted else {
+                    // Out of file descriptors or similar: back off instead of spinning.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
+                let refuse = admission(&mut accepts, &shared);
+                let _ = tcp.set_nodelay(true);
+                tasks.spawn(connection(tcp, tls.clone(), Arc::clone(&shared), drain_rx.clone(), refuse));
+            }
+        }
+    }
+    drop(listener);
+    let _ = drain_tx.send(true);
+    while tasks.join_next().await.is_some() {}
+}
+
+async fn connection<S: AsyncRead + AsyncWrite + Unpin + 'static, M, R>(
+    tcp: S,
+    tls: Option<TlsAcceptor>,
+    shared: Arc<Shared<M, R>>,
+    drain: watch::Receiver<bool>,
+    refuse: Option<Duration>,
+) where
+    M: Mailbox,
+    R: Router,
+{
+    let timeout = shared.config.session.handshake_timeout();
+    match tls {
+        None => {
+            let binding = songbird_proto::auth::NO_CHANNEL_BINDING;
+            upgraded(tcp, shared, drain, refuse, binding).await;
+        }
+        Some(acceptor) => match tokio::time::timeout(timeout, acceptor.accept(tcp)).await {
+            Ok(Ok(stream)) => {
+                // RFC 9266 tls-exporter: the device signs this, binding its authentication to
+                // this TLS session.
+                let Ok(binding) = stream.get_ref().1.export_keying_material(
+                    [0u8; songbird_proto::auth::CHANNEL_BINDING_LEN],
+                    songbird_proto::auth::EXPORTER_LABEL,
+                    None,
+                ) else {
+                    shared.metrics.handshake_failures.inc();
+                    return;
+                };
+                upgraded(stream, shared, drain, refuse, binding).await;
+            }
+            _ => {
+                shared.metrics.handshake_failures.inc();
+            }
+        },
+    }
+}
+
+async fn upgraded<S, M, R>(
+    stream: S,
+    shared: Arc<Shared<M, R>>,
+    drain: watch::Receiver<bool>,
+    refuse: Option<Duration>,
+    binding: [u8; songbird_proto::auth::CHANNEL_BINDING_LEN],
+) where
+    S: AsyncRead + AsyncWrite + Unpin + 'static,
+    M: Mailbox,
+    R: Router,
+{
+    let cfg = ws::ws_config(&shared.config.session, shared.limits.max_message_bytes());
+    let timeout = shared.config.session.handshake_timeout();
+    let ws = match ws::upgrade(stream, ws::SONGBIRD, cfg, timeout).await {
+        Ok(socket) => socket,
+        Err(UpgradeError::Timeout | UpgradeError::Io | UpgradeError::Rejected(_)) => {
+            shared.metrics.handshake_failures.inc();
+            return;
+        }
+    };
+    connected(ws, shared, drain, refuse, binding).await;
+}
+
+pub(crate) async fn connected<S: Socket, M: Mailbox, R: Router>(
+    mut ws: S,
     shared: Arc<Shared<M, R>>,
     drain: watch::Receiver<bool>,
     refuse: Option<Duration>,
@@ -115,7 +217,7 @@ pub(crate) async fn connected<M: Mailbox, R: Router>(
             .unwrap_or(u32::MAX)
             .max(1_000);
         let reason = songbird_proto::close::retry_reason(ms);
-        let _ = compio::time::timeout(
+        let _ = tokio::time::timeout(
             Duration::from_secs(2),
             ws.close(CloseCode::Overloaded.code(), &reason),
         )

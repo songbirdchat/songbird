@@ -47,8 +47,6 @@ confidence-threshold = 0.93
 # the Valkey client).
 exceptions = [
     { allow = ["Zlib"], crate = "foldhash" },
-    # Compio executor dependency, also used by the desktop.
-    { allow = ["Zlib"], crate = "slotmap" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
     { allow = ["BSL-1.0"], crate = "xxhash-rust" },

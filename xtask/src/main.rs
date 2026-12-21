@@ -921,8 +921,8 @@ fn autobahn(args: &[String]) -> Result {
         "--bin",
         "songbird-delivery-autobahn",
     ]);
-    if !args.is_empty() && args != ["--compio"] {
-        return Err("usage: cargo xtask autobahn [--compio]".into());
+    if !args.is_empty() {
+        return Err("usage: cargo xtask autobahn".into());
     }
     run(&mut build)?;
     let dir = PathBuf::from("target/autobahn");

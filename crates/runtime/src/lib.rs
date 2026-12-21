@@ -140,7 +140,8 @@ where
     start_threads(cfg, move |core| run_worker(core, &f))
 }
 
-/// Start pinned workers with a caller-provided loop (e.g. a Compio executor).
+/// Start pinned workers with a caller-provided loop.
+/// This lets services report reactor startup errors.
 ///
 /// # Errors
 /// Same worker count, affinity and thread creation errors as [`start`].

@@ -34,12 +34,13 @@ use tokio::sync::watch;
 #[global_allocator]
 static GLOBAL: songbird_alloc_count::Counting = songbird_alloc_count::Counting;
 
-///. Count the full server path including Compio submissions, timers
-/// and Sockudo's cancellable receives. The old 5.5 budget covered five
-/// application allocations plus amortised buffer growth on Tokio. With
-/// Compio polling, two Linux runs measured 26.68 and 26.83 allocations per
-/// message. Allow for scheduling variation while keeping the same workload.
-const BUDGET_PER_MESSAGE: f64 = 28.0;
+/// Allocations per message on the server, measured (DHAT attributes each):
+/// the send path makes five, one each: the decoded recipient list (`frame.rs`), the store
+/// request handed to the mailbox, the in-memory mailbox's idempotency record and recipient list,
+/// and the `seq` list it returns. The delivery path (route, socket write, ACK) makes none. The
+/// fraction above five is amortised buffer growth. A new allocation anywhere on the path fails
+/// this budget.
+const BUDGET_PER_MESSAGE: f64 = 5.5;
 
 fn client_config(addr: std::net::SocketAddr) -> ClientConfig {
     let mut c = ClientConfig::new(addr.to_string(), SERVER_NAME);
@@ -82,10 +83,13 @@ fn server_allocations_per_message_stay_within_budget() {
             .enable_all()
             .build()
             .unwrap();
-        let _backend = rt.enter();
-        songbird_alloc_count::count_this_thread(true);
-        server::serve_worker(listener, None, server_shared, stop_rx).unwrap();
-        songbird_alloc_count::count_this_thread(false);
+        rt.block_on(async move {
+            let shared = server_shared;
+            songbird_alloc_count::count_this_thread(true);
+            let l = tokio::net::TcpListener::from_std(listener).unwrap();
+            server::serve(l, None, shared, stop_rx).await;
+            songbird_alloc_count::count_this_thread(false);
+        });
     });
 
     let rt = tokio::runtime::Builder::new_multi_thread()

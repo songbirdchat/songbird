@@ -289,71 +289,6 @@ notes = "workspace dependency refresh, reviewed pending audit of this version"
 version = "8.0.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.compio]]
-version = "0.19.2"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.compio-buf]]
-version = "0.8.3"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.compio-driver]]
-version = "0.12.6"
-criteria = "safe-to-deploy"
-notes = "workspace dependency refresh, reviewed pending audit of this version"
-
-[[exemptions.compio-executor]]
-version = "0.1.4"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.compio-io]]
-version = "0.10.1"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.compio-log]]
-version = "0.2.1"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.compio-macros]]
-version = "0.2.2"
-criteria = "safe-to-deploy"
-notes = "reviewed exact version for the native Sockudo Compio feature, pending audit."
-
-[[exemptions.compio-net]]
-version = "0.12.5"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.compio-quic]]
-version = "0.8.2"
-criteria = "safe-to-deploy"
-notes = "reviewed exact version for the native Sockudo Compio feature, pending audit."
-
-[[exemptions.compio-runtime]]
-version = "0.12.6"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.compio-send-wrapper]]
-version = "0.7.2"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.compio-tls]]
-version = "0.10.0"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.concurrent-queue]]
-version = "2.5.0"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
 [[exemptions.const-oid]]
 version = "0.9.6"
 criteria = "safe-to-deploy"
@@ -398,11 +333,6 @@ version = "0.2.6"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
-[[exemptions.crc16]]
-version = "0.4.0"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
 [[exemptions.crc32fast]]
 version = "1.5.6"
 criteria = "safe-to-deploy"
@@ -422,24 +352,9 @@ version = "0.9.21"
 criteria = "safe-to-deploy"
 notes = "in the server build (OpenMLS core, group state); audit backlog"
 
-[[exemptions.crossbeam-queue]]
-version = "0.3.14"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
 [[exemptions.crossbeam-utils]]
 version = "0.8.23"
 criteria = "safe-to-deploy"
-
-[[exemptions.crossfire]]
-version = "3.1.23"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
-[[exemptions.crossfire-utils]]
-version = "0.1.1"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.crypto-bigint]]
 version = "0.5.5"
@@ -628,11 +543,6 @@ criteria = "safe-to-deploy"
 version = "1.2.3"
 criteria = "safe-to-deploy"
 
-[[exemptions.futures-rustls]]
-version = "0.26.0"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
 [[exemptions.futures-task]]
 version = "0.3.21"
 criteria = "safe-to-deploy"
@@ -640,11 +550,6 @@ criteria = "safe-to-deploy"
 [[exemptions.futures-util]]
 version = "0.3.21"
 criteria = "safe-to-deploy"
-
-[[exemptions.generator]]
-version = "0.8.17"
-criteria = "safe-to-deploy"
-notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.generic-array]]
 version = "0.14.5"
@@ -707,11 +612,6 @@ notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves
 version = "0.3.7"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
-[[exemptions.hermit-abi]]
-version = "0.5.3"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.hkdf]]
 version = "0.12.4"
@@ -828,11 +728,6 @@ notes = "image-webp, image's own pure-Rust WebP codec, encodes animated stickers
 [[exemptions.inout]]
 version = "0.2.6"
 criteria = "safe-to-deploy"
-
-[[exemptions.io-uring]]
-version = "0.7.17"
-criteria = "safe-to-deploy"
-notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.ipnet]]
 version = "2.12.3"
@@ -1094,19 +989,9 @@ criteria = "safe-to-deploy"
 version = "0.4.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.local-event]]
-version = "0.1.3"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
 [[exemptions.log]]
 version = "0.4.35"
 criteria = "safe-to-deploy"
-
-[[exemptions.loom]]
-version = "0.7.3"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.matchit]]
 version = "0.8.4"
@@ -1140,11 +1025,6 @@ notes = "workspace dependency refresh, reviewed pending audit of this version"
 version = "0.3.8"
 criteria = "safe-to-deploy"
 notes = "workspace dependency refresh, reviewed pending audit of this version"
-
-[[exemptions.mod_use]]
-version = "0.2.3"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.module-lattice]]
 version = "0.2.7"
@@ -1297,16 +1177,6 @@ notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves
 version = "0.18.1"
 criteria = "safe-to-deploy"
 notes = "the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; the PNG codec"
-
-[[exemptions.pointers]]
-version = "0.5.0"
-criteria = "safe-to-deploy"
-notes = "workspace dependency refresh, reviewed pending audit of this version"
-
-[[exemptions.polling]]
-version = "3.12.0"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.poly1305]]
 version = "0.8.0"
@@ -1486,11 +1356,6 @@ notes = "workspace dependency refresh, reviewed pending audit of this version"
 version = "0.5.18"
 criteria = "safe-to-deploy"
 
-[[exemptions.redox_syscall]]
-version = "0.9.5"
-criteria = "safe-to-deploy"
-notes = "workspace dependency refresh, reviewed pending audit of this version"
-
 [[exemptions.ref-cast]]
 version = "1.0.27"
 criteria = "safe-to-deploy"
@@ -1621,11 +1486,6 @@ notes = "workspace dependency refresh, reviewed pending audit of this version"
 version = "1.2.3"
 criteria = "safe-to-deploy"
 
-[[exemptions.scoped-tls]]
-version = "1.0.1"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
 [[exemptions.sec1]]
 version = "0.7.3"
 criteria = "safe-to-deploy"
@@ -1709,11 +1569,6 @@ version = "1.0.5"
 criteria = "safe-to-deploy"
 notes = "workspace dependency refresh, reviewed pending audit of this version"
 
-[[exemptions.slotmap]]
-version = "1.1.1"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
 [[exemptions.smallvec]]
 version = "1.16.7"
 criteria = "safe-to-deploy"
@@ -1768,11 +1623,6 @@ version = "1.0.3"
 criteria = "safe-to-deploy"
 notes = "workspace dependency refresh, reviewed pending audit of this version"
 
-[[exemptions.synchrony]]
-version = "0.1.9"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
 [[exemptions.synstructure]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
@@ -1784,11 +1634,6 @@ criteria = "safe-to-deploy"
 [[exemptions.terminal_size]]
 version = "0.1.17"
 criteria = "safe-to-deploy"
-
-[[exemptions.thin-cell]]
-version = "0.2.2"
-criteria = "safe-to-deploy"
-notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.time]]
 version = "0.3.55"
@@ -1970,11 +1815,6 @@ notes = "the image crate's gif feature, pure Rust, reads GIFs people turn into a
 version = "4.3.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.widestring]]
-version = "1.2.1"
-criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
-
 [[exemptions.winapi-util]]
 version = "0.1.9"
 criteria = "safe-to-deploy"
@@ -1994,12 +1834,12 @@ criteria = "safe-to-deploy"
 [[exemptions.windows-link]]
 version = "0.100.0"
 criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+notes = "still required by jni, reviewed pending audit of this version"
 
 [[exemptions.windows-link]]
 version = "0.101.0"
 criteria = "safe-to-deploy"
-notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+notes = "still required by Tokio, reviewed pending audit of this version"
 
 [[exemptions.windows-result]]
 version = "0.4.1"

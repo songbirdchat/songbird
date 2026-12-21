@@ -105,7 +105,7 @@ async fn registered_accounts_connect_and_talk_without_an_operator() {
     // Delivery, starting with an empty directory and following the registry.
     let mut cfg = settings();
     cfg.listen = "127.0.0.1:0".parse().unwrap();
-    let listener = std::net::TcpListener::bind(cfg.listen).unwrap();
+    let listener = tokio::net::TcpListener::bind(cfg.listen).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,

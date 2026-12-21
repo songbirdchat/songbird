@@ -464,9 +464,7 @@ impl Service for Delivery {
             Some(i) => Some(start_internal(i, Arc::clone(&shared), stop_rx.clone()).await?),
             None => None,
         };
-        // The mailbox's tasks stay on this (main) thread's runtime; the cores reach them through
-        // channels.
-        let tls = self.tls;
+        let tls = self.tls.map(tokio_rustls::TlsAcceptor::from);
         let worker_shared = shared.clone();
         let worker_config = songbird_runtime::Config {
             workers: cores,
@@ -486,36 +484,43 @@ impl Service for Delivery {
                 stop_rx.clone(),
             ))
         };
-        let workers = {
-            let backend = tokio::runtime::Handle::current();
-            // Registration can fail on an unsupported driver. Report healthy only
-            // after every worker has registered its listener.
-            let (started, mut ready) = tokio::sync::mpsc::channel(cores);
-            let workers = songbird_runtime::start_threads(worker_config, move |core| {
-                let Some((listener, tls, shared, stop)) = prepare(core) else {
-                    let _ = started.try_send(Err(std::io::Error::other("missing listener")));
-                    return;
-                };
-                // Backend SDKs can spawn or arm deadlines while polled by a
-                // session. Socket operations and session timers use Compio.
-                let _guard = backend.enter();
-                let notify = || {
-                    let _ = started.try_send(Ok(()));
-                };
-                if let Err(e) =
-                    songbird_delivery::completion::serve(listener, tls, shared, stop, core, notify)
-                {
+        // A worker can fail to register its listener. Do not mark the node
+        // ready until every per-core Tokio reactor is accepting connections.
+        let (started, mut ready) = tokio::sync::mpsc::channel(cores);
+        let workers = songbird_runtime::start_threads(worker_config, move |core| {
+            let Some((listener, tls, shared, stop)) = prepare(core) else {
+                let _ = started.try_send(Err(std::io::Error::other("missing listener")));
+                return;
+            };
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
                     let _ = started.try_send(Err(e));
+                    return;
                 }
-            })?;
-            for _ in 0..cores {
-                ready
-                    .recv()
-                    .await
-                    .ok_or("Compio workers stopped at startup")??;
-            }
-            workers
-        };
+            };
+            runtime.block_on(async {
+                match tokio::net::TcpListener::from_std(listener) {
+                    Ok(listener) => {
+                        if started.try_send(Ok(())).is_ok() {
+                            server::serve_core(listener, tls, shared, stop, core).await;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = started.try_send(Err(e));
+                    }
+                }
+            });
+        })?;
+        for _ in 0..cores {
+            ready
+                .recv()
+                .await
+                .ok_or("delivery worker stopped at startup")??;
+        }
         let serve = tokio::task::spawn_blocking(move || workers.join());
         ctx.health.set_ready(true);
         // A fenced Iggy writer (another node took the partitions over) makes this node unready.
