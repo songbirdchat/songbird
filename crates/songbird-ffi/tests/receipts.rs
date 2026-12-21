@@ -52,11 +52,16 @@ async fn a_receipt_reaches_a_sender_whose_devices_changed() {
     ana.receives(b.id).await;
 
     // Ben links a desktop. Ana's copy of his devices is now one short.
-    let desk = Phone::start("ben's desktop", data.path().join("desk"), ep).await;
+    let mut desk = Phone::start("ben's desktop", data.path().join("desk"), ep).await;
     let code = desk.core.link_code().await.unwrap();
     let (accepted, linked) = tokio::join!(desk.core.accept_link(), ben.core.link_device(code));
     linked.unwrap();
     assert!(matches!(accepted.unwrap(), LinkStep::Linked(_)));
+    // Linked answers before the desktop has published its keys. Until it has, Ana's receipt
+    // waits for them (tested in `client_sessions`), a different case from the one this test is
+    // about: a changed list, a 409.
+    desk.event(30, |e| (*e == CoreEvent::Published).then_some(()))
+        .await;
 
     // Ben writes from his phone; Ana's receipt meets the changed list and still arrives.
     let sent = ben

@@ -78,7 +78,7 @@ fun RootView() {
         }
         // The synced app icon on this device's launcher, and the main one back when Plus ends.
         val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-        LaunchedEffect(AppModel.settings?.appIcon, AppModel.plan?.tier, AppModel.onboarded) {
+        LaunchedEffect(AppModel.settings?.appIcon, AppModel.plan?.tier, AppModel.onboarded, AppModel.ready) {
             chat.songbird.app.you.AppIcons.sync(context)
         }
         // While the lock is up, everything beneath it (this window, and the sheets and dialogs

@@ -14,7 +14,9 @@ use boltffi::{EventSubscription, data, export};
 use songbird_session as core;
 use songbird_session::Core;
 
-use crate::{AccountInfo, CoreFailure, MessageStatus, STREAM_BUFFER, SongbirdCore, feed, id16};
+use crate::{
+    AccountInfo, CoreFailure, MessageStatus, STREAM_BUFFER, SongbirdCore, feed_opened, id16,
+};
 
 // ---------------------------------------------------------------------- the chat list
 
@@ -1879,55 +1881,55 @@ impl Streams {
     }
 
     pub(crate) fn feed(&self, core: &Core) {
-        feed(
+        feed_opened(
             core,
             core.call_history().changes(),
             &self.calls,
             CallHistory::from,
         );
-        feed(core, core.chats().changes(), &self.chats, |c| ChatList {
+        feed_opened(core, core.chats().changes(), &self.chats, |c| ChatList {
             chats: c.into_iter().map(ChatEntry::from).collect(),
         });
-        feed(
+        feed_opened(
             core,
             core.conversation().changes(),
             &self.conversation,
             ConversationView::from,
         );
-        feed(
+        feed_opened(
             core,
             core.settings().changes(),
             &self.settings,
             AppSettings::from,
         );
-        feed(core, core.profile().changes(), &self.profile, Profile::from);
-        feed(core, core.contacts().changes(), &self.contacts, |c| {
+        feed_opened(core, core.profile().changes(), &self.profile, Profile::from);
+        feed_opened(core, core.contacts().changes(), &self.contacts, |c| {
             ContactList {
                 contacts: c.into_iter().map(Contact::from).collect(),
             }
         });
-        feed(core, core.sync_problem().changes(), &self.sync, |problem| {
+        feed_opened(core, core.sync_problem().changes(), &self.sync, |problem| {
             SyncProblem { problem }
         });
-        feed(
+        feed_opened(
             core,
             core.key_log_forked().changes(),
             &self.key_log,
             |forked| KeyLogState { forked },
         );
-        feed(
+        feed_opened(
             core,
             core.presence().changes(),
             &self.presence,
             PresenceChoice::from,
         );
-        feed(
+        feed_opened(
             core,
             core.contact_presence().changes(),
             &self.contact_presence,
             PresenceList::from,
         );
-        feed(core, core.uploads().changes(), &self.uploads, |u| {
+        feed_opened(core, core.uploads().changes(), &self.uploads, |u| {
             UploadList {
                 uploads: u.into_iter().map(UploadEntry::from).collect(),
             }

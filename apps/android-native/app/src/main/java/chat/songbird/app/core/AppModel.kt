@@ -298,7 +298,11 @@ object AppModel {
             Notices.updateBadge()
         }
         read(core.conversations()) { conversation = it }
-        adopt(core.settings())
+        // Starting again, what the screens show stays until the store is open: a core still
+        // opening it has only blanks (default settings, the free plan), which the app would act
+        // on, switching the launcher icon to the main one and back.
+        val fresh = !restarting
+        if (fresh) adopt(core.settings())
         read(core.settingsChanges()) { adopt(it) }
         read(core.profiles()) { p ->
             val mine = me
@@ -317,13 +321,13 @@ object AppModel {
         read(core.uploadLists()) { uploads = it.uploads }
         read(core.backupStates()) { backup = it }
         read(core.transferStages()) { transfer = it }
-        plan = core.plan()
+        if (fresh) plan = core.plan()
         read(core.planStates()) { plan = it }
-        stickerShelf = core.stickerShelf()
+        if (fresh) stickerShelf = core.stickerShelf()
         read(core.stickerShelfStates()) { stickerShelf = it }
         // A Play purchase not yet redeemed by the core is handed to it again.
         chat.songbird.app.plans.PlayStore.start()
-        presence = core.presence()
+        if (fresh) presence = core.presence()
         read(core.presenceChanges()) { presence = it }
         read(core.contactPresences()) { l ->
             contactPresence.clear()

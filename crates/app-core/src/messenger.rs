@@ -535,6 +535,11 @@ pub const NETWORK_RETRY_MS: u32 = 2_000;
 const ACCESS_TRIES: u32 = 3;
 const ACCESS_RETRY_MS: u32 = 1_000;
 
+/// The first wait (ms) before a send that met a device with no keys yet (linked moments ago)
+/// is tried again: a linked device publishes its keys first thing, within a second or
+/// two. The outbox doubles it while the send still waits, up to two minutes.
+const KEYS_RETRY_MS: u32 = 1_000;
+
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1100,6 +1105,14 @@ impl<N: Net> Messenger<N> {
                 return Err(Error::Verify);
             }
             self.sessions.start(&self.local, *account, &bundle)?;
+        }
+        // A listed device the server holds no bundle for: linked moments ago, its keys not
+        // published yet. Told apart from a session that can't send.
+        if missing
+            .iter()
+            .any(|(d, _)| !self.sessions.has(&(*account, *d)))
+        {
+            return Err(Error::KeysPending);
         }
         Ok(())
     }
@@ -2250,6 +2263,27 @@ impl<N: Net> Messenger<N> {
         self.commit_pending_all().await
     }
 
+    /// [`Self::ensure_sessions`] for a message: `false` when a device of `to` linked moments ago
+    /// hasn't published its keys, the message then waiting in the outbox (still Sending) to be
+    /// tried again shortly, the outbox's waits doubling while it still waits.
+    async fn sessions_or_wait(
+        &mut self,
+        to: &[u8; 16],
+        devices: &[([u8; 16], [u8; 32])],
+    ) -> Result<bool> {
+        match self.ensure_sessions(to, devices).await {
+            Ok(()) => Ok(true),
+            Err(Error::KeysPending) => {
+                log::info!(
+                    "a message waits in the outbox: a device of its recipient has no keys yet"
+                );
+                self.left_waiting(KEYS_RETRY_MS);
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     async fn deliver(
         &mut self,
         idem: [u8; 16],
@@ -2287,7 +2321,10 @@ impl<N: Net> Messenger<N> {
         let mut force = false;
         for _ in 0..=MISMATCH_RETRIES {
             let devices = self.devices_of(to, force).await?;
-            self.ensure_sessions(to, &devices).await?;
+            // A device of theirs with no keys yet: the message waits in the outbox.
+            if !self.sessions_or_wait(to, &devices).await? {
+                return Ok(());
+            }
             let mut recipients = Vec::with_capacity(devices.len());
             for (d, _) in &devices {
                 recipients.push((*d, self.sessions.encrypt(&self.local, &(*to, *d), &padded)?));
@@ -3580,6 +3617,7 @@ impl<N: Net> Messenger<N> {
         }
         let mut kept = Vec::new();
         let mut first_error = None;
+        let mut keys_pending = false;
         for (author, ids) in receipts::by_author(&pending) {
             let result = match self
                 .send_receipt(&author, &ids, receipt_message::Kind::Delivered)
@@ -3595,6 +3633,7 @@ impl<N: Net> Messenger<N> {
                     log::info!("a delivered receipt was dropped: its author is gone");
                 }
                 Err(e) => {
+                    keys_pending |= e == Error::KeysPending;
                     kept.extend(ids.iter().map(|id| (author, *id)));
                     first_error.get_or_insert(e);
                 }
@@ -3602,6 +3641,11 @@ impl<N: Net> Messenger<N> {
         }
         self.store
             .put_secret(receipts::KEY, &receipts::encode(&kept))?;
+        // An author's device with no keys yet: tried again shortly with the outbox, not at the
+        // next tick a minute away.
+        if keys_pending {
+            self.left_waiting(KEYS_RETRY_MS);
+        }
         first_error.map_or(Ok(()), Err)
     }
 

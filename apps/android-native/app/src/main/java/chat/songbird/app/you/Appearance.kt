@@ -167,7 +167,8 @@ object AppIcons {
      * device that hasn't read it yet never undoes the choice for every device.
      */
     suspend fun sync(c: Context) {
-        if (!AppModel.onboarded) return
+        // Only with the store open: a core still starting has only the default settings.
+        if (!AppModel.onboarded || !AppModel.ready) return
         val settings = AppModel.settings ?: return
         val chosen = settings.appIcon.toInt().takeIf { it < all.size } ?: 0
         var want = chosen

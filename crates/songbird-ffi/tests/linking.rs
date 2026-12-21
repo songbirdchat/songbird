@@ -191,6 +191,7 @@ async fn the_phone_links_a_desktop_that_never_registers() {
 
     // The phone's chats come over to the laptop, and a message Ben sends the moment it
     // is linked, before his server may know the laptop, reaches it too: directly or with them.
+    // It may meet the laptop before its keys are published: the send then waits, not fails
     let at_link = ben
         .core
         .send_text(a.id, "right as it linked".into(), None)

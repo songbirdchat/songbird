@@ -143,11 +143,11 @@ struct ConversationScreen: View {
         return ink
     }
 
-    var body: some View {
+    private var conversationContent: some View {
         let ink = self.ink
         let live = model.conversation.chat == chatId ? model.conversation.messages : []
         let all = state.messages(live)
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if state.searching {
                 ChatSearchBar(state: state)
             } else if let first = state.pinned.first {
@@ -205,6 +205,12 @@ struct ConversationScreen: View {
         // Only while it is still this chat: a chat opened over it (a notification, a link)
         // may already be in the view, and closing would empty its screen.
         .onDisappear { if model.conversation.chat == nil || model.conversation.chat == chatId { try? model.core?.closeChat() } }
+        // A core started again (the app back in front) has no chat open: the one shown
+        // opens again in it, at once, so the conversation never empties.
+        .onChange(of: model.ready) { was, now in
+            guard now, !was, model.conversation.chat == chatId else { return }
+            Task { try? await model.core?.openChat(chat: chatId, window: 80) }
+        }
         .modifier(Shake(amount: shaking ? 1 : 0))
         .onChange(of: model.nudge?.at) { _, _ in
             // Under Reduce Motion the buzz carries it, without the swing.
@@ -216,6 +222,10 @@ struct ConversationScreen: View {
             if phase == .active { Task { try? await model.core?.markRead(chat: chatId) } }
             Task { await state.refreshDetails(group: chat?.isGroup ?? false) }
         }
+    }
+
+    var body: some View {
+        conversationContent
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), titleVisibility: .visible) {
             if deleting.allSatisfy({ $0.mine && $0.body != .deleted && Times.nowMs - $0.sentMs < 2 * 86_400_000 }) {
                 Button("Delete for everyone", role: .destructive) { delete(everyone: true) }

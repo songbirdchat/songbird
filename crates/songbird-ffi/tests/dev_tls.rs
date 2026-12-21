@@ -102,6 +102,12 @@ async fn cores_reach_a_development_backend_over_its_pinned_ca() {
             .is_err(),
         "a core without the development CA reached the backend"
     );
+
+    // Stopped, not dropped: a dropped core's threads can still run as the process exits,
+    // which then crashes.
+    cy.stop().await;
+    ana.stop().await;
+    ben.stop().await;
 }
 
 /// The backend `scripts/dev-app-backend.sh --lan` runs, on this Mac's LAN address, with the CA
@@ -149,4 +155,6 @@ async fn a_core_reaches_the_lan_backend_the_script_runs() {
             got.body
         );
     }
+    ana.stop().await;
+    ben.stop().await;
 }

@@ -13,7 +13,7 @@ use boltffi::{EventSubscription, data, export};
 use songbird_session as core;
 use songbird_session::Core;
 
-use crate::{CoreFailure, STREAM_BUFFER, SongbirdCore, feed};
+use crate::{CoreFailure, STREAM_BUFFER, SongbirdCore, feed_opened};
 
 /// Where backups go.
 #[data]
@@ -351,13 +351,13 @@ impl Streams {
     }
 
     pub(crate) fn feed(&self, core: &Core) {
-        feed(
+        feed_opened(
             core,
             core.backup_status().changes(),
             &self.backups,
             BackupState::from,
         );
-        feed(
+        feed_opened(
             core,
             core.transfer_state().changes(),
             &self.transfers,

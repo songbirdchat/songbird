@@ -12,7 +12,7 @@ use boltffi::{EventSubscription, data, export};
 use songbird_session as core;
 use songbird_session::Core;
 
-use crate::{CoreFailure, STREAM_BUFFER, SongbirdCore, feed};
+use crate::{CoreFailure, STREAM_BUFFER, SongbirdCore, feed_opened};
 
 /// A help article: shipped in the app, read without asking a server.
 #[data]
@@ -227,7 +227,7 @@ impl Streams {
     }
 
     pub(crate) fn feed(&self, core: &Core) {
-        feed(core, core.plan().changes(), &self.plans, PlanInfo::from);
+        feed_opened(core, core.plan().changes(), &self.plans, PlanInfo::from);
     }
 }
 

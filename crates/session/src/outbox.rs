@@ -6,6 +6,10 @@
 //! messenger now says when a send leaves a message waiting; this task then tries the outbox again
 //! after the server's wait, doubling it while messages still wait (up to two minutes), for as
 //! long as the link is up. Offline, it stops: the next connect flushes the outbox itself.
+//!
+//! A send that meets a device with no keys yet (linked moments ago) waits the same way, and so
+//! do the delivered receipts waiting for one: they go with the outbox, not at the next minute's
+//! tick.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,7 +52,13 @@ pub(crate) fn start(
                             if let Err(e) = m.flush_queued().await {
                                 log::info!("the outbox didn't empty: {e}");
                             }
+                            if m.receipts_waiting().unwrap_or(false)
+                                && let Err(e) = m.flush_receipts().await
+                            {
+                                log::info!("delivered receipts wait to go again: {e}");
+                            }
                             m.outbox_waits().unwrap_or(false)
+                                || m.receipts_waiting().unwrap_or(false)
                         })
                     })
                     .await;
