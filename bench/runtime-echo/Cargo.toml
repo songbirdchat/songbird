@@ -10,7 +10,7 @@ description = "WebSocket echo on per-core Tokio (epoll) against per-core compio 
 
 [dependencies]
 songbird-runtime = { path = "../../crates/runtime" }
-sockudo-ws = { version = "=3.1.1", default-features = false, features = ["simd", "tokio-runtime", "compio-runtime"] }
+sockudo-ws = { version = "3.1.1", default-features = false, features = ["simd", "tokio-runtime", "compio-runtime"] }
 tokio = { version = "1", features = ["rt", "net", "time", "macros"] }
 compio = { version = "0.19", features = ["net", "runtime", "macros", "io-uring"] }
 mimalloc = { version = "0.1", default-features = false }

@@ -7,8 +7,8 @@ description = "calls E2EE harness: LiveKit's Rust SDK with E2EE on, keys from So
 
 [dependencies]
 # LiveKit's client SDK (libwebrtc, prebuilt; downloaded at build time).
-livekit = { version = "=0.11.0" }
-livekit-api = { version = "=0.10.2", default-features = false, features = ["access-token"] }
+livekit = { version = "0.11.0" }
+livekit-api = { version = "0.10.2", default-features = false, features = ["access-token"] }
 # The key schedule (PROTOCOL §8.2) and real MLS groups for the rotation test.
 songbird-content = { path = "../../crates/content" }
 songbird-groups-harness = { path = "../../tests/groups" }

@@ -15,14 +15,14 @@ use songbird_mailbox::Mailbox;
 use songbird_proto::CloseCode;
 use songbird_router::Router;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 
 use crate::bucket::Bucket;
 use crate::config::TlsSettings;
-use crate::ws::{self, UpgradeError};
+use crate::ws::{self, Socket, UpgradeError};
 use crate::{Shared, session};
 
 /// TLS setup failed.
@@ -45,6 +45,11 @@ pub enum TlsError {
 /// # Errors
 /// [`TlsError`].
 pub fn tls_acceptor(t: &TlsSettings) -> Result<TlsAcceptor, TlsError> {
+    tls_config(t).map(TlsAcceptor::from)
+}
+
+/// Shared TLS policy and resumption state for either socket driver.
+pub fn tls_config(t: &TlsSettings) -> Result<Arc<ServerConfig>, TlsError> {
     let chain_file =
         std::fs::File::open(&t.cert_chain).map_err(|e| TlsError::Chain(e.to_string()))?;
     let chain: Vec<CertificateDer<'static>> =
@@ -68,7 +73,7 @@ pub fn tls_acceptor(t: &TlsSettings) -> Result<TlsAcceptor, TlsError> {
     cfg.session_storage = rustls::server::ServerSessionMemoryCache::new(64 * 1024);
     cfg.ticketer =
         rustls::crypto::aws_lc_rs::Ticketer::new().map_err(|e| TlsError::Config(e.to_string()))?;
-    Ok(TlsAcceptor::from(Arc::new(cfg)))
+    Ok(Arc::new(cfg))
 }
 
 /// Serves `listener` until `shutdown` turns true, then drains: stops accepting, tells every
@@ -105,12 +110,7 @@ pub async fn serve_core<M, R>(
     R: Router,
 {
     let s = &shared.config.session;
-    let cores = u32::try_from(core.count.max(1)).unwrap_or(u32::MAX);
-    let mut accepts = Bucket::new(
-        s.accepts_per_sec.div_ceil(cores),
-        s.accept_burst.div_ceil(cores),
-        std::time::Instant::now(),
-    );
+    let mut accepts = accept_bucket(s, core.count);
     let sweeps = core.index == 0;
     let (drain_tx, drain_rx) = watch::channel(false);
     let mut tasks = JoinSet::new();
@@ -133,12 +133,8 @@ pub async fn serve_core<M, R>(
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
-                let open = usize::try_from(shared.metrics.connections_open.get()).unwrap_or(0);
-                let refuse = match accepts.take(std::time::Instant::now()) {
-                    Err(wait) => Some(wait),
-                    Ok(()) if open >= s.max_connections => Some(Duration::from_secs(5)),
-                    Ok(()) => None,
-                };
+                let refuse = admission(&mut accepts, &shared);
+                let _ = tcp.set_nodelay(true);
                 tasks.spawn(connection(tcp, tls.clone(), Arc::clone(&shared), drain_rx.clone(), refuse));
             }
         }
@@ -148,8 +144,8 @@ pub async fn serve_core<M, R>(
     while tasks.join_next().await.is_some() {}
 }
 
-async fn connection<M, R>(
-    tcp: TcpStream,
+async fn connection<S: AsyncRead + AsyncWrite + Unpin + 'static, M, R>(
+    tcp: S,
     tls: Option<TlsAcceptor>,
     shared: Arc<Shared<M, R>>,
     drain: watch::Receiver<bool>,
@@ -158,7 +154,6 @@ async fn connection<M, R>(
     M: Mailbox,
     R: Router,
 {
-    let _ = tcp.set_nodelay(true);
     let timeout = shared.config.session.handshake_timeout();
     match tls {
         None => {
@@ -193,26 +188,36 @@ async fn upgraded<S, M, R>(
     refuse: Option<Duration>,
     binding: [u8; songbird_proto::auth::CHANNEL_BINDING_LEN],
 ) where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + 'static,
     M: Mailbox,
     R: Router,
 {
     let cfg = ws::ws_config(&shared.config.session, shared.limits.max_message_bytes());
     let timeout = shared.config.session.handshake_timeout();
-    let mut ws = match ws::upgrade(stream, ws::SONGBIRD, cfg, timeout).await {
-        Ok(ws) => ws,
+    let ws = match ws::upgrade(stream, ws::SONGBIRD, cfg, timeout).await {
+        Ok(socket) => socket,
         Err(UpgradeError::Timeout | UpgradeError::Io | UpgradeError::Rejected(_)) => {
             shared.metrics.handshake_failures.inc();
             return;
         }
     };
+    connected(ws, shared, drain, refuse, binding).await;
+}
+
+pub(crate) async fn connected<S: Socket, M: Mailbox, R: Router>(
+    mut ws: S,
+    shared: Arc<Shared<M, R>>,
+    drain: watch::Receiver<bool>,
+    refuse: Option<Duration>,
+    binding: [u8; songbird_proto::auth::CHANNEL_BINDING_LEN],
+) {
     if let Some(wait) = refuse {
         shared.metrics.connections_refused.inc();
         let ms = u32::try_from(wait.as_millis())
             .unwrap_or(u32::MAX)
             .max(1_000);
         let reason = songbird_proto::close::retry_reason(ms);
-        let _ = tokio::time::timeout(
+        let _ = S::timeout(
             Duration::from_secs(2),
             ws.close(CloseCode::Overloaded.code(), &reason),
         )
@@ -223,4 +228,25 @@ async fn upgraded<S, M, R>(
     shared.metrics.connections_open.inc();
     session::run(ws, Arc::clone(&shared), drain, binding).await;
     shared.metrics.connections_open.dec();
+}
+
+pub(crate) fn accept_bucket(s: &crate::config::SessionConfig, count: usize) -> Bucket {
+    let cores = u32::try_from(count.max(1)).unwrap_or(u32::MAX);
+    Bucket::new(
+        s.accepts_per_sec.div_ceil(cores),
+        s.accept_burst.div_ceil(cores),
+        std::time::Instant::now(),
+    )
+}
+
+pub(crate) fn admission<M: Mailbox, R: Router>(
+    accepts: &mut Bucket,
+    shared: &Shared<M, R>,
+) -> Option<Duration> {
+    let open = usize::try_from(shared.metrics.connections_open.get()).unwrap_or(0);
+    match accepts.take(std::time::Instant::now()) {
+        Err(wait) => Some(wait),
+        Ok(()) if open >= shared.config.session.max_connections => Some(Duration::from_secs(5)),
+        Ok(()) => None,
+    }
 }

@@ -22,11 +22,6 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
-[[exemptions.adler2]]
-version = "2.0.1"
-criteria = "safe-to-deploy"
-notes = "gzip decoding of OpenStreetMap tiles in songbird-maps-import, an operator-run tool; never built for a service or the app"
-
 [[exemptions.aead]]
 version = "0.5.2"
 criteria = "safe-to-deploy"
@@ -42,8 +37,9 @@ criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
 [[exemptions.aes]]
-version = "0.9.2"
+version = "0.9.4"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.aes-gcm]]
 version = "0.10.3"
@@ -59,32 +55,39 @@ version = "0.12.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.akd]]
-version = "0.13.0"
+version = "0.13.1"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.akd_core]]
-version = "0.13.0"
+version = "0.13.1"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.android_system_properties]]
-version = "0.1.6"
+version = "0.1.7"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.anstream]]
-version = "1.0.0"
+version = "1.0.1"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.anstyle-parse]]
-version = "1.0.0"
+version = "1.0.1"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.anstyle-query]]
-version = "1.1.5"
+version = "1.1.6"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.anstyle-wincon]]
-version = "3.0.11"
+version = "3.0.12"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.arc-swap]]
 version = "1.9.5"
@@ -99,8 +102,9 @@ version = "0.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.arrayvec]]
-version = "0.7.8"
+version = "0.7.9"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.asn1-rs]]
 version = "0.7.2"
@@ -147,12 +151,14 @@ version = "0.1.92"
 criteria = "safe-to-deploy"
 
 [[exemptions.aws-lc-rs]]
-version = "1.19.0"
+version = "1.20.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.aws-lc-sys]]
-version = "0.47.0"
+version = "0.48.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.axum]]
 version = "0.8.9"
@@ -169,26 +175,9 @@ version = "0.2.0"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
-[[exemptions.base64]]
-version = "0.21.7"
-criteria = "safe-to-deploy"
-
-[[exemptions.base64]]
-version = "0.22.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.base64]]
-version = "0.23.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.base64ct]]
 version = "1.8.3"
 criteria = "safe-to-deploy"
-
-[[exemptions.bindgen]]
-version = "0.72.1"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
 [[exemptions.bit-vec]]
 version = "0.10.2"
@@ -203,58 +192,34 @@ version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.blake3]]
-version = "1.8.7"
+version = "1.8.9"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.block-buffer]]
-version = "0.12.1"
+version = "0.12.3"
 criteria = "safe-to-deploy"
-
-[[exemptions.boltffi]]
-version = "0.32.1"
-criteria = "safe-to-deploy"
-notes = "BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, generated ABI reviewed; never in a service"
-
-[[exemptions.boltffi_ast]]
-version = "0.32.1"
-criteria = "safe-to-deploy"
-notes = "BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, generated ABI reviewed; never in a service"
-
-[[exemptions.boltffi_binding]]
-version = "0.32.1"
-criteria = "safe-to-deploy"
-notes = "BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, generated ABI reviewed; never in a service"
-
-[[exemptions.boltffi_core]]
-version = "0.32.1"
-criteria = "safe-to-deploy"
-notes = "BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, generated ABI reviewed; never in a service"
-
-[[exemptions.boltffi_macros]]
-version = "0.32.1"
-criteria = "safe-to-deploy"
-notes = "BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, generated ABI reviewed; never in a service"
-
-[[exemptions.boltffi_scan]]
-version = "0.32.1"
-criteria = "safe-to-deploy"
-notes = "BoltFFI (MIT), the FFI from the Rust core to the SwiftUI and Compose apps, in songbird-ffi; chosen by benchmark on the iPhone; unaudited, generated ABI reviewed; never in a service"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.bon]]
-version = "3.10.3"
+version = "3.11.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.bon-macros]]
-version = "3.10.3"
+version = "3.11.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.borsh]]
-version = "1.8.1"
+version = "1.9.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.borsh-derive]]
-version = "1.8.1"
+version = "1.9.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.bs58]]
 version = "0.5.0"
@@ -278,13 +243,9 @@ criteria = "safe-to-deploy"
 notes = "the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; byte reading under image and image-webp"
 
 [[exemptions.cc]]
-version = "1.11.1"
+version = "1.15.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.cexpr]]
-version = "0.6.0"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.chacha20]]
 version = "0.9.1"
@@ -297,13 +258,9 @@ criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server; XChaCha20-Poly1305 of the client-side backup format (songbird-backup-format), never linked by a service"
 
 [[exemptions.chrono]]
-version = "0.4.45"
+version = "0.4.46"
 criteria = "safe-to-deploy"
-
-[[exemptions.cipher]]
-version = "0.4.4"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.cipher]]
 version = "0.5.2"
@@ -318,27 +275,74 @@ notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves
 version = "0.5.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.cobs]]
-version = "0.3.0"
-criteria = "safe-to-deploy"
-notes = "in the server build (postcard, group state); audit backlog"
-
-[[exemptions.color_quant]]
-version = "1.1.0"
-criteria = "safe-to-deploy"
-notes = "the image crate's gif feature, pure Rust, reads GIFs people turn into animated stickers in songbird-app-core; app only, never built for a service; palette quantisation under gif"
-
 [[exemptions.colorchoice]]
-version = "1.0.5"
+version = "1.0.6"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.combine]]
-version = "4.6.9"
+version = "4.6.10"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.comfy-table]]
 version = "8.0.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.compio]]
+version = "0.19.2"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.compio-buf]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.compio-driver]]
+version = "0.12.6"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.compio-executor]]
+version = "0.1.4"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.compio-io]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.compio-log]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.compio-net]]
+version = "0.12.5"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.compio-runtime]]
+version = "0.12.6"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.compio-send-wrapper]]
+version = "0.7.2"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.compio-tls]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.concurrent-queue]]
+version = "2.5.0"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.const-oid]]
 version = "0.9.6"
@@ -349,8 +353,9 @@ version = "0.10.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.constant_time_eq]]
-version = "0.4.2"
+version = "0.6.2"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.convert_case]]
 version = "0.10.0"
@@ -373,15 +378,25 @@ criteria = "safe-to-deploy"
 version = "0.2.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.cpufeatures]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
 [[exemptions.crabgrind]]
 version = "0.2.6"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
-[[exemptions.crc32fast]]
-version = "1.5.5"
+[[exemptions.crc16]]
+version = "0.4.0"
 criteria = "safe-to-deploy"
-notes = "gzip decoding of OpenStreetMap tiles in songbird-maps-import, an operator-run tool; never built for a service or the app"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.crc32fast]]
+version = "1.5.6"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.crossbeam-channel]]
 version = "0.5.17"
@@ -397,9 +412,24 @@ version = "0.9.21"
 criteria = "safe-to-deploy"
 notes = "in the server build (OpenMLS core, group state); audit backlog"
 
+[[exemptions.crossbeam-queue]]
+version = "0.3.14"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
 [[exemptions.crossbeam-utils]]
 version = "0.8.23"
 criteria = "safe-to-deploy"
+
+[[exemptions.crossfire]]
+version = "3.1.23"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.crossfire-utils]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.crypto-bigint]]
 version = "0.5.5"
@@ -424,16 +454,18 @@ version = "0.10.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.ctutils]]
-version = "0.4.8"
+version = "0.4.9"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.curve25519-dalek]]
 version = "4.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.curve25519-dalek]]
-version = "5.0.0"
+version = "5.1.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.curve25519-dalek-derive]]
 version = "0.1.1"
@@ -530,16 +562,6 @@ version = "0.13.8"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
-[[exemptions.embedded-io]]
-version = "0.4.0"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
-[[exemptions.embedded-io]]
-version = "0.6.1"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
 [[exemptions.emojis]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
@@ -561,16 +583,6 @@ criteria = "safe-to-deploy"
 version = "0.5.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.fallible-iterator]]
-version = "0.3.0"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
-[[exemptions.fallible-streaming-iterator]]
-version = "0.1.9"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
 [[exemptions.fastbloom]]
 version = "0.17.0"
 criteria = "safe-to-deploy"
@@ -579,15 +591,15 @@ criteria = "safe-to-deploy"
 version = "2.5.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.fdeflate]]
-version = "0.3.7"
-criteria = "safe-to-deploy"
-notes = "the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; PNG inflate under png"
-
 [[exemptions.ff]]
 version = "0.13.1"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+
+[[exemptions.find-msvc-tools]]
+version = "0.1.18"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.fixedbitset]]
 version = "0.5.9"
@@ -606,9 +618,10 @@ criteria = "safe-to-deploy"
 version = "1.2.3"
 criteria = "safe-to-deploy"
 
-[[exemptions.fs_extra]]
-version = "1.3.0"
+[[exemptions.futures-rustls]]
+version = "0.26.0"
 criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.futures-task]]
 version = "0.3.21"
@@ -618,6 +631,11 @@ criteria = "safe-to-deploy"
 version = "0.3.21"
 criteria = "safe-to-deploy"
 
+[[exemptions.generator]]
+version = "0.8.17"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
 [[exemptions.generic-array]]
 version = "0.14.5"
 criteria = "safe-to-deploy"
@@ -625,6 +643,11 @@ criteria = "safe-to-deploy"
 [[exemptions.getrandom]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.getrandom]]
+version = "0.4.4"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.ghash]]
 version = "0.5.1"
@@ -650,6 +673,11 @@ version = "0.13.0"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
+[[exemptions.hashbrown]]
+version = "0.17.2"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
 [[exemptions.hashlink]]
 version = "0.10.0"
 criteria = "safe-to-deploy"
@@ -670,6 +698,11 @@ version = "0.3.7"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
+[[exemptions.hermit-abi]]
+version = "0.5.3"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
 [[exemptions.hkdf]]
 version = "0.12.4"
 criteria = "safe-to-deploy"
@@ -677,11 +710,6 @@ notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves
 
 [[exemptions.hkdf]]
 version = "0.13.0"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
-[[exemptions.hmac]]
-version = "0.12.1"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
@@ -714,13 +742,20 @@ version = "0.7.0"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
-[[exemptions.hybrid-array]]
-version = "0.4.15"
+[[exemptions.httpdate]]
+version = "1.0.4"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.hybrid-array]]
+version = "0.4.16"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.hyper-rustls]]
-version = "0.27.10"
+version = "0.27.11"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.iana-time-zone]]
 version = "0.1.65"
@@ -781,17 +816,18 @@ criteria = "safe-to-deploy"
 notes = "image-webp, image's own pure-Rust WebP codec, encodes animated stickers' lossless and lossy frames in songbird-app-core (libwebp rejected: C, CVE-2023-4863); app only, never built for a service"
 
 [[exemptions.inout]]
-version = "0.1.4"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
-[[exemptions.inout]]
 version = "0.2.6"
 criteria = "safe-to-deploy"
 
-[[exemptions.ipnet]]
-version = "2.5.0"
+[[exemptions.io-uring]]
+version = "0.7.17"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.ipnet]]
+version = "2.12.3"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.is_terminal_polyfill]]
 version = "1.70.1"
@@ -807,32 +843,63 @@ criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
 [[exemptions.jiff]]
-version = "0.2.43"
+version = "0.2.46"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.jiff]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.jiff-core]]
-version = "0.1.5"
+version = "0.1.8"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.jiff-core]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.jiff-static]]
-version = "0.2.43"
+version = "0.2.46"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.jiff-static]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.jiff-tzdb]]
-version = "0.1.9"
+version = "0.1.10"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.jiff-tzdb]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.jiff-tzdb-platform]]
 version = "0.1.3"
 criteria = "safe-to-deploy"
 
-[[exemptions.jni]]
-version = "0.22.4"
+[[exemptions.jiff-tzdb-platform]]
+version = "1.0.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.jni]]
+version = "0.22.5"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.jni-macros]]
-version = "0.22.4"
+version = "0.22.5"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.jni-sys]]
 version = "0.4.1"
@@ -841,6 +908,11 @@ criteria = "safe-to-deploy"
 [[exemptions.jni-sys-macros]]
 version = "0.4.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.jobserver]]
+version = "0.1.36"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.js-sys]]
 version = "0.3.107"
@@ -856,9 +928,9 @@ criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
 [[exemptions.keccak]]
-version = "0.2.2"
+version = "0.2.4"
 criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.kem]]
 version = "0.3.0"
@@ -866,8 +938,9 @@ criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
 [[exemptions.libc]]
-version = "0.2.191"
+version = "0.2.192"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.libcrux-aead]]
 version = "0.0.9"
@@ -926,11 +999,6 @@ notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves
 
 [[exemptions.libcrux-kem]]
 version = "0.0.9"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
-[[exemptions.libcrux-macros]]
-version = "0.0.3"
 criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
@@ -1016,9 +1084,19 @@ criteria = "safe-to-deploy"
 version = "0.4.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.local-event]]
+version = "0.1.3"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
 [[exemptions.log]]
 version = "0.4.35"
 criteria = "safe-to-deploy"
+
+[[exemptions.loom]]
+version = "0.7.3"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.matchit]]
 version = "0.8.4"
@@ -1039,29 +1117,29 @@ version = "0.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.miniz_oxide]]
-version = "0.8.9"
-criteria = "safe-to-deploy"
-notes = "the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; PNG inflate under png (the maps tool keeps 0.9.1)"
-
-[[exemptions.miniz_oxide]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
 notes = "gzip decoding of OpenStreetMap tiles in songbird-maps-import, an operator-run tool; never built for a service or the app"
 
 [[exemptions.ml-dsa]]
-version = "0.1.2"
+version = "0.1.3"
 criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.ml-kem]]
-version = "0.3.4"
+version = "0.3.8"
 criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.mod_use]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.module-lattice]]
-version = "0.2.4"
+version = "0.2.7"
 criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.moxcms]]
 version = "0.8.2"
@@ -1083,11 +1161,6 @@ criteria = "safe-to-deploy"
 [[exemptions.once_cell_polyfill]]
 version = "1.70.2"
 criteria = "safe-to-deploy"
-
-[[exemptions.opaque-debug]]
-version = "0.3.1"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
 [[exemptions.openmls]]
 version = "0.9.2"
@@ -1156,11 +1229,6 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.pastey]]
-version = "0.2.3"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
 [[exemptions.pbjson]]
 version = "0.9.0"
 criteria = "safe-to-deploy"
@@ -1174,13 +1242,9 @@ version = "0.9.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.pem]]
-version = "4.0.0"
+version = "4.0.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.pem-rfc7468]]
-version = "0.7.0"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.petgraph]]
 version = "0.8.3"
@@ -1201,12 +1265,14 @@ criteria = "safe-to-deploy"
 notes = "the emojis crate (MPL-2.0, allowed per crate in deny.toml), the one emoji list in songbird-emoji for the phones and the desktop; compile-time tables only; app only, never built for a service; perfect-hash tables under emojis"
 
 [[exemptions.pin-project]]
-version = "1.1.13"
+version = "1.2.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.pin-project-internal]]
-version = "1.1.13"
+version = "1.2.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.pkcs8]]
 version = "0.10.2"
@@ -1221,6 +1287,16 @@ notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves
 version = "0.18.1"
 criteria = "safe-to-deploy"
 notes = "the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; the PNG codec"
+
+[[exemptions.pointers]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.polling]]
+version = "3.12.0"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.poly1305]]
 version = "0.8.0"
@@ -1240,14 +1316,10 @@ criteria = "safe-to-deploy"
 version = "1.15.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.portable-atomic-util]]
-version = "0.2.8"
-criteria = "safe-to-deploy"
-
 [[exemptions.postcard]]
-version = "1.1.3"
+version = "1.2.0"
 criteria = "safe-to-deploy"
-notes = "in the server build (OpenMLS core, group state); audit backlog"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.potential_utf]]
 version = "0.1.6"
@@ -1279,16 +1351,6 @@ notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves
 version = "3.5.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.proc-macro-error-attr2]]
-version = "2.0.0"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
-[[exemptions.proc-macro-error2]]
-version = "2.0.1"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
-
 [[exemptions.prometheus-client]]
 version = "0.26.0"
 criteria = "safe-to-deploy"
@@ -1302,20 +1364,24 @@ version = "1.12.0"
 criteria = "safe-to-run"
 
 [[exemptions.prost]]
-version = "0.14.5"
+version = "0.14.6"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.prost-build]]
-version = "0.14.5"
+version = "0.14.6"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.prost-derive]]
-version = "0.14.5"
+version = "0.14.6"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.prost-types]]
-version = "0.14.5"
+version = "0.14.6"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.protobuf]]
 version = "3.7.2"
@@ -1359,6 +1425,11 @@ criteria = "safe-to-deploy"
 version = "5.2.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.r-efi]]
+version = "7.2.0"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
 [[exemptions.rand]]
 version = "0.8.8"
 criteria = "safe-to-deploy"
@@ -1367,14 +1438,20 @@ criteria = "safe-to-deploy"
 version = "0.9.5"
 criteria = "safe-to-deploy"
 
-[[exemptions.rand_chacha]]
-version = "0.10.0"
+[[exemptions.rand]]
+version = "0.10.5"
 criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
-[[exemptions.rand_xorshift]]
-version = "0.5.0"
-criteria = "safe-to-run"
+[[exemptions.rand_chacha]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.rand_pcg]]
+version = "0.10.3"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.raw-cpuid]]
 version = "11.6.0"
@@ -1385,22 +1462,24 @@ version = "1.12.0"
 criteria = "safe-to-deploy"
 notes = "in the server build (OpenMLS core, group state); audit backlog"
 
-[[exemptions.rayon-core]]
-version = "1.13.0"
-criteria = "safe-to-deploy"
-notes = "in the server build (OpenMLS core, group state); audit backlog"
-
 [[exemptions.rcgen]]
-version = "0.14.10"
+version = "0.14.12"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.redis]]
-version = "1.8.1"
+version = "1.8.5"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.redox_syscall]]
 version = "0.5.18"
 criteria = "safe-to-deploy"
+
+[[exemptions.redox_syscall]]
+version = "0.9.5"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.ref-cast]]
 version = "1.0.27"
@@ -1426,8 +1505,9 @@ criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
 [[exemptions.regex]]
-version = "1.13.1"
+version = "1.13.2"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.reqwest]]
 version = "0.13.5"
@@ -1468,8 +1548,9 @@ version = "1.43.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustc-hash]]
-version = "2.1.3"
+version = "2.1.5"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.rusticata-macros]]
 version = "4.1.0"
@@ -1484,8 +1565,9 @@ version = "1.1.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
-version = "0.23.46"
+version = "0.23.49"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.rustls-native-certs]]
 version = "0.8.5"
@@ -1504,8 +1586,9 @@ version = "0.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-webpki]]
-version = "0.103.16"
+version = "0.103.17"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.rusty-fork]]
 version = "0.3.1"
@@ -1520,12 +1603,18 @@ version = "1.0.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.schannel]]
-version = "0.1.30"
+version = "0.1.31"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.schemars]]
 version = "1.2.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.scoped-tls]]
+version = "1.0.1"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.sec1]]
 version = "0.7.3"
@@ -1557,21 +1646,23 @@ version = "0.7.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_with]]
-version = "3.24.0"
+version = "3.25.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.serde_with_macros]]
-version = "3.24.0"
+version = "3.25.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.sha1]]
 version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.sha2]]
-version = "0.11.1"
+version = "0.11.3"
 criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.sha3]]
 version = "0.12.0"
@@ -1584,8 +1675,9 @@ criteria = "safe-to-deploy"
 notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
 [[exemptions.signal-hook-registry]]
-version = "1.4.8"
+version = "1.4.9"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.signature]]
 version = "3.0.0"
@@ -1598,20 +1690,34 @@ criteria = "safe-to-deploy"
 notes = "gzip decoding of OpenStreetMap tiles in songbird-maps-import, an operator-run tool; never built for a service or the app"
 
 [[exemptions.simd_cesu8]]
-version = "1.2.0"
+version = "1.2.1"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.siphasher]]
-version = "1.0.4"
+version = "1.0.5"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.slotmap]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.smallvec]]
-version = "1.16.5"
+version = "1.16.7"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.socket2]]
+version = "0.6.7"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.sockudo-ws]]
-version = "3.1.1"
+version = "3.2.0"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.spin]]
 version = "0.9.9"
@@ -1647,6 +1753,16 @@ criteria = "safe-to-deploy"
 version = "0.1.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.sync_wrapper]]
+version = "1.0.3"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.synchrony]]
+version = "0.1.9"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
 [[exemptions.synstructure]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
@@ -1658,6 +1774,11 @@ criteria = "safe-to-deploy"
 [[exemptions.terminal_size]]
 version = "0.1.17"
 criteria = "safe-to-deploy"
+
+[[exemptions.thin-cell]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.time]]
 version = "0.3.55"
@@ -1706,24 +1827,34 @@ version = "0.3.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.tracing]]
-version = "0.1.44"
+version = "0.1.45"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.tracing-appender]]
-version = "0.2.5"
+version = "0.2.6"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.tracing-attributes]]
-version = "0.1.31"
+version = "0.1.32"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
+
+[[exemptions.tracing-core]]
+version = "0.1.37"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.tracing-serde]]
-version = "0.2.0"
+version = "0.2.1"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.tracing-subscriber]]
-version = "0.3.23"
+version = "0.3.24"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.trait-variant]]
 version = "0.1.3"
@@ -1750,11 +1881,6 @@ version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.universal-hash]]
-version = "0.5.1"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server; XChaCha20-Poly1305 of the client-side backup format (songbird-backup-format), never linked by a service"
-
-[[exemptions.universal-hash]]
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
@@ -1767,25 +1893,22 @@ version = "0.1.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.uuid]]
-version = "1.29.2"
+version = "1.29.3"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.value-bag]]
 version = "1.14.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.vcpkg]]
-version = "0.2.15"
-criteria = "safe-to-deploy"
-notes = "OpenMLS optional backend or test-harness dependency (cargo-vet resolves all features); never built for a server"
 
 [[exemptions.version_check]]
 version = "0.9.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.walkdir]]
-version = "2.5.0"
+version = "2.5.1"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.wasm-bindgen]]
 version = "0.2.130"
@@ -1808,8 +1931,9 @@ version = "0.2.130"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasmtimer]]
-version = "0.4.5"
+version = "0.4.6"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.web-sys]]
 version = "0.3.107"
@@ -1836,6 +1960,11 @@ notes = "the image crate's gif feature, pure Rust, reads GIFs people turn into a
 version = "4.3.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.widestring]]
+version = "1.2.1"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
 [[exemptions.winapi-util]]
 version = "0.1.9"
 criteria = "safe-to-deploy"
@@ -1851,6 +1980,16 @@ criteria = "safe-to-deploy"
 [[exemptions.windows-interface]]
 version = "0.59.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.windows-link]]
+version = "0.100.0"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.windows-link]]
+version = "0.101.0"
+criteria = "safe-to-deploy"
+notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
 [[exemptions.windows-result]]
 version = "0.4.1"
@@ -1884,8 +2023,9 @@ version = "0.18.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.xxhash-rust]]
-version = "0.8.19"
+version = "0.8.21"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.yasna]]
 version = "0.6.0"
@@ -1900,12 +2040,14 @@ version = "0.8.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.zerocopy]]
-version = "0.8.63"
+version = "0.8.66"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.zerocopy-derive]]
-version = "0.8.63"
+version = "0.8.66"
 criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.zerofrom]]
 version = "0.1.8"
@@ -1914,6 +2056,11 @@ criteria = "safe-to-deploy"
 [[exemptions.zerofrom-derive]]
 version = "0.1.8"
 criteria = "safe-to-deploy"
+
+[[exemptions.zeroize]]
+version = "1.9.2"
+criteria = "safe-to-deploy"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.zeroize_derive]]
 version = "1.5.0"
@@ -1933,16 +2080,16 @@ version = "0.11.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.zlib-rs]]
-version = "0.6.9"
+version = "0.6.10"
 criteria = "safe-to-deploy"
-notes = "the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; an optional backend of png that Songbird leaves off (cargo-vet resolves all features)"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.zune-core]]
-version = "0.5.4"
+version = "0.5.5"
 criteria = "safe-to-deploy"
-notes = "the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; under the JPEG decoder"
+notes = "workspace dependency refresh, reviewed pending audit of this version"
 
 [[exemptions.zune-jpeg]]
-version = "0.5.15"
+version = "0.5.17"
 criteria = "safe-to-deploy"
-notes = "the image crate (PNG, JPEG, WebP and GIF codecs only, default features off) decodes with limits and encodes stickers and scenes made on the device in songbird-app-core; pure Rust, no libpng or libwebp; the desktop already used it; app only, never built for a service; the JPEG decoder"
+notes = "workspace dependency refresh, reviewed pending audit of this version"

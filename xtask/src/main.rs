@@ -49,7 +49,7 @@ cargo xtask <command>
                         fails unless every binary is bit-identical
   dev-env [--force]     write .env with fresh random secrets for docker compose (local only)
   compose up|down|ps    docker compose for local development and CI integration tests
-  autobahn              Autobahn WebSocket conformance suite against the delivery service's
+  autobahn [--compio]   Autobahn WebSocket conformance suite against the delivery service's
                           WebSocket layer (docker or podman); fails on any unexpected result
 ";
 
@@ -96,7 +96,7 @@ fn main() -> ExitCode {
         "release" => release(rest),
         "dev-env" => dev_env(rest.iter().any(|a| a == "--force")),
         "compose" => compose(rest),
-        "autobahn" => autobahn(),
+        "autobahn" => autobahn(rest),
         "help" | "--help" | "-h" => {
             print!("{HELP}");
             Ok(())
@@ -903,9 +903,10 @@ fn autobahn_pass(
     Ok(autobahn_results(&index))
 }
 
-fn autobahn() -> Result {
+fn autobahn(args: &[String]) -> Result {
     let rt = container_runtime()?;
-    run(cargo().args([
+    let mut build = cargo();
+    build.args([
         "build",
         "--release",
         "--locked",
@@ -913,7 +914,15 @@ fn autobahn() -> Result {
         "songbird-delivery",
         "--bin",
         "songbird-delivery-autobahn",
-    ]))?;
+    ]);
+    match args {
+        [] => {}
+        [flag] if flag == "--compio" => {
+            build.args(["--features", "compio-ws"]);
+        }
+        _ => return Err("usage: cargo xtask autobahn [--compio]".into()),
+    }
+    run(&mut build)?;
     let dir = PathBuf::from("target/autobahn");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

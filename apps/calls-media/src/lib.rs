@@ -1331,7 +1331,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             aws.kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>(),
         );
-        let _ = rustls::ClientConfig::builder()
+        let _ = rustls::ClientConfig::builder_with_provider(std::sync::Arc::clone(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
     }

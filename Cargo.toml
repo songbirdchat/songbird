@@ -13,6 +13,7 @@ members = [
     "crates/client",
     "crates/surreal",
     "crates/valkey",
+    "crates/compio-clients",
     "crates/jobs",
     "crates/accounts",
     "crates/s3",
@@ -76,7 +77,7 @@ openmls = { version = "0.9.2", default-features = false, features = ["draft-ietf
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 # Animated stickers: `image` encodes one lossless frame; its own WebP crate also encodes
 # lossy VP8 frames, muxed into an animation here. Already in the tree through `image`.
-image-webp = "=0.2.5"
+image-webp = "0.2.5"
 songbird-types = { path = "crates/types" }
 songbird-design-tokens = { path = "crates/design-tokens" }
 songbird-session = { path = "crates/session" }
@@ -113,7 +114,7 @@ songbird-aws-lc-ext = { path = "crates/aws-lc-ext" }
 songbird-calls = { path = "services/calls" }
 
 anyhow = "1.0.104"
-aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 futures-core = "0.3.34"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 futures-sink = "0.3.34"
@@ -124,8 +125,9 @@ clap = { version = "4.6.7", default-features = false, features = ["std", "derive
 getrandom = "0.4.3"
 hex = "0.4.3"
 http-body-util = "0.1.5"
-axum = { version = "=0.8.9", default-features = false }
+axum = { version = "0.8.9", default-features = false }
 tower-service = "0.3.3"
+compio = { version = "0.19.2", default-features = false, features = ["net", "time", "bytes", "polling"] }
 hyper = { version = "1.12.0", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 mimalloc = { version = "0.1.52", default-features = false }
@@ -135,8 +137,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
-# Apache Iggy client SDK (owner decision); pinned with the server image (0.10.0).
-iggy = "=0.12.0"
+# Apache Iggy client SDK (owner decision); tested with server image 0.10.0.
+iggy = "0.12.0"
 secrecy = "0.10"
 # Thread-per-core runtime: SO_REUSEPORT listeners and CPU pinning, both already in the
 # dependency graph (no new crates).
@@ -144,13 +146,13 @@ socket2 = { version = "0.6.5", features = ["all"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "thread"] }
 # Device directory (fastest and best p99 of papaya, scc, dashmap); already in the graph
 # through the Iggy SDK.
-papaya = "=0.2.5"
+papaya = "0.2.5"
 # Hot-swapped read-mostly state (the device directory reloaded from SurrealDB): readers
 # take no lock.
 arc-swap = "1.9.5"
 # Valkey client for cross-node routing; TLS through rustls with the process's aws-lc-rs
 # provider; default features (scripting, streams, geo, bignum, ACL helpers) off.
-redis = { version = "=1.8.1", default-features = false, features = ["tokio-comp", "tokio-rustls-comp"] }
+redis = { version = "1.8.1", default-features = false, features = ["tokio-comp", "tokio-rustls-comp"] }
 time = { version = "0.3.55", features = ["std"] }
 tokio = { version = "1.54.1", default-features = false }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
@@ -165,27 +167,27 @@ zeroize = "1.9.1"
 serde_json = "1.0.154"
 # Compact, specified binary serde format for the MLS delivery service's stored group state:
 # OpenMLS stores state as serde values, and JSON triples the size of every public key.
-postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
+postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 async-trait = "0.1"
-protobuf = "=3.7.2"
-akd = { version = "=0.13.0", default-features = false, features = ["whatsapp_v1", "serde_serialization", "public_auditing"] }
+protobuf = "3.7.2"
+akd = { version = "0.13.0", default-features = false, features = ["whatsapp_v1", "serde_serialization", "public_auditing"] }
 webpki-roots = "1.0.12"
 # Registration proof of work: Argon2id; aws-lc-rs has no Argon2.
 # RustCrypto, MIT OR Apache-2.0; default features (password-hash strings, getrandom) off.
-argon2 = { version = "=0.6.0", default-features = false, features = ["alloc"] }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 # Point checks on identity keys aws-lc-rs does not expose; XEdDSA and the username hash later
 # (implement the protocols on permissive crates). BSD-3-Clause; default features off.
-curve25519-dalek = { version = "=5.0.0", default-features = false }
+curve25519-dalek = { version = "5.0.0", default-features = false }
 
 # XChaCha20-Poly1305 for backups: aws-lc-rs has
 # only the 12-byte-nonce ChaCha20-Poly1305. RustCrypto, MIT OR Apache-2.0, already in the lock
 # through OpenMLS's crypto provider and exempted in cargo-vet; no default features.
-chacha20poly1305 = { version = "=0.10.1", default-features = false }
+chacha20poly1305 = { version = "0.10.1", default-features = false }
 
 # app-core's on-device store: SQLCipher through rusqlite's bundled build. No
 # vendored OpenSSL: CommonCrypto on Apple, a libcrypto (AWS-LC) linked at build time elsewhere;
 # the `openssl` crates stay banned. MIT.
-rusqlite = { version = "=0.37.0", default-features = false, features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.37.0", default-features = false, features = ["bundled-sqlcipher"] }
 
 # Map tiles import: MBTiles store tiles gzipped; the operator tool inflates them so
 # clients need no inflater. Pure Rust (miniz_oxide). MIT OR Apache-2.0. Tools only.

@@ -28,9 +28,9 @@ hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["server", "http1", "tokio"] }
 # LiveKit tokens and webhook verification only: the `services` feature would bring
 # reqwest and rustls on ring. HS256 through its own HMAC-only jsonwebtoken provider.
-livekit-api = { version = "=0.10.2", default-features = false, features = ["access-token", "webhooks"] }
+livekit-api = { version = "0.10.2", default-features = false, features = ["access-token", "webhooks"] }
 # The room service's protobuf messages, as livekit-api pins them.
-livekit-protocol = "=0.8.3"
+livekit-protocol = "0.8.3"
 mimalloc.workspace = true
 prost.workspace = true
 redis.workspace = true

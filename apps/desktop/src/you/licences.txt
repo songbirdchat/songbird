@@ -1,12 +1,12 @@
 accesskit	0.24.1	MIT OR Apache-2.0	0e8d0a304dcf563d
 accesskit	0.25.2	MIT OR Apache-2.0	0e8d0a304dcf563d
 accesskit_atspi_common	0.19.1	MIT OR Apache-2.0	e49b744b7755e3d9
-accesskit_atspi_common	0.21.1	MIT OR Apache-2.0	e49b744b7755e3d9
+accesskit_atspi_common	0.21.2	MIT OR Apache-2.0	e49b744b7755e3d9
 accesskit_consumer	0.38.0	MIT OR Apache-2.0	446fe5369b00778d
-accesskit_consumer	0.39.2	MIT OR Apache-2.0	446fe5369b00778d
+accesskit_consumer	0.39.3	MIT OR Apache-2.0	446fe5369b00778d
 accesskit_macos	0.26.3	MIT OR Apache-2.0	3b80b09bd61aefd6
 accesskit_unix	0.22.1	MIT OR Apache-2.0	969f213ae6611dfe
-accesskit_unix	0.24.1	MIT OR Apache-2.0	969f213ae6611dfe
+accesskit_unix	0.24.2	MIT OR Apache-2.0	969f213ae6611dfe
 accesskit_windows	0.34.0	MIT OR Apache-2.0	76659f7ec10cbd2b
 addr2line	0.27.1	Apache-2.0 OR MIT	954f335b8baf5e1a,288ceccbec5dbd28
 adler2	2.0.1	0BSD OR MIT OR Apache-2.0	a21c914647d33e48,1bc86297d0320153,30fefc3a7d6a0041
@@ -14,10 +14,10 @@ aead	0.5.2	MIT OR Apache-2.0	e8541ea93f027a6c,b38f573d5bc805e3
 aes	0.8.4	MIT OR Apache-2.0	e8541ea93f027a6c,33e996382660b2ba
 aes	0.9.4	MIT OR Apache-2.0	e8541ea93f027a6c,fc794e17e5ea939c
 aes-gcm	0.10.3	Apache-2.0 OR MIT	e8541ea93f027a6c,e90ad0f8f6fea705
-ahash	0.8.16	MIT OR Apache-2.0	954f335b8baf5e1a,d03325792f3dbc26
+ahash	0.8.17	MIT OR Apache-2.0	954f335b8baf5e1a,d03325792f3dbc26
 aho-corasick	1.1.5	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
-akd	0.13.0	MIT OR Apache-2.0	90ec251867a038ed
-akd_core	0.13.0	MIT OR Apache-2.0	31f0a3665927e1d3
+akd	0.13.1	MIT OR Apache-2.0	90ec251867a038ed
+akd_core	0.13.1	MIT OR Apache-2.0	31f0a3665927e1d3
 aligned	0.4.3	MIT OR Apache-2.0	954f335b8baf5e1a,8adee6e9dc6ddf88
 aligned-vec	0.6.4	MIT	f3d5a6ab65e673b7
 allocator-api2	0.2.22	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
@@ -43,13 +43,13 @@ async-broadcast	0.7.2	MIT OR Apache-2.0	a7c537a25fc829c9,48d36a6709db4f01
 async-channel	2.5.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
 async-compression	0.4.54	MIT OR Apache-2.0	954f335b8baf5e1a,252ec08febbf5f27
 async-executor	1.14.1	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
-async-fs	2.2.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
-async-io	2.6.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
+async-fs	2.3.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
+async-io	2.7.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
 async-lock	3.5.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
 async-net	2.0.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
-async-process	2.5.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
+async-process	2.6.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
 async-recursion	1.2.0	MIT OR Apache-2.0	954f335b8baf5e1a,30fefc3a7d6a0041
-async-signal	0.2.14	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
+async-signal	0.2.15	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
 async-task	4.8.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
 async-trait	0.1.92	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
 atomic-waker	1.1.2	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041,20746cc8a2fdc9ca
@@ -59,11 +59,11 @@ atspi-proxies	0.13.0	Apache-2.0 OR MIT	283ea6cc2997a1a7,840a6c93ec7b4637
 av-scenechange	0.14.1	MIT	1adaa62299b4b3ad
 av1-grain	0.2.5	BSD-2-Clause	c65bfe3f20473e81
 avif-serialize	0.8.9	BSD-3-Clause	a0d6ea9932a4a549
-aws-lc-rs	1.19.0	ISC AND (Apache-2.0 OR ISC)	efbbbcefb4b85886
-aws-lc-sys	0.47.0	ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)	49f5cc2a2e4db6cc
+aws-lc-rs	1.20.0	ISC AND (Apache-2.0 OR ISC)	efbbbcefb4b85886
+aws-lc-sys	0.48.0	ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)	49f5cc2a2e4db6cc
 backtrace	0.3.77	MIT OR Apache-2.0	954f335b8baf5e1a,84e1bbfebd74e419
 base16ct	0.2.0	Apache-2.0 OR MIT	e8541ea93f027a6c,0fa917c28568f1dc
-base62	2.2.6	MIT	0916878bd093d74c
+base62	2.3.0	MIT	0916878bd093d74c
 base64	0.21.7	MIT OR Apache-2.0	954f335b8baf5e1a,6a8da4c78c729176
 base64	0.22.1	MIT OR Apache-2.0	954f335b8baf5e1a,6a8da4c78c729176
 base64	0.23.1	MIT OR Apache-2.0	954f335b8baf5e1a,2ff8d973431258f8
@@ -78,7 +78,7 @@ blake2	0.11.0	MIT OR Apache-2.0	e8541ea93f027a6c,ed4bb482ffa46e2d
 blake3	1.8.9	CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception	fb348df332f3295b,75b396e368910856,6d489af6292662d9
 block	0.1.6	MIT	3871fb76598d60d3
 block-buffer	0.10.4	MIT OR Apache-2.0	e8541ea93f027a6c,5ff5253f2cb9347c
-block-buffer	0.12.1	MIT OR Apache-2.0	e8541ea93f027a6c,775a3e20a9af7160
+block-buffer	0.12.3	MIT OR Apache-2.0	e8541ea93f027a6c,775a3e20a9af7160
 block-padding	0.3.3	MIT OR Apache-2.0	e8541ea93f027a6c,5ff5253f2cb9347c
 block-padding	0.4.2	MIT OR Apache-2.0	e8541ea93f027a6c,775a3e20a9af7160
 block2	0.5.1	MIT	05489560f446c997
@@ -93,7 +93,7 @@ byteorder	1.5.1	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884
 byteorder-lite	0.1.0	Unlicense OR MIT	154c1af2b38e25e5,ca2abdf695884c77
 bytes	1.12.2	MIT	51f778ffff2c0705
 calloop	0.14.5	MIT	13c0147abe1c7607
-calloop-wayland-source	0.4.1	MIT	e7ed841a425ba764
+calloop-wayland-source	0.4.2	MIT	e7ed841a425ba764
 cbc	0.1.2	MIT OR Apache-2.0	e8541ea93f027a6c,f3bd9e2e7745e49d
 cbc	0.2.1	MIT OR Apache-2.0	e8541ea93f027a6c,f3bd9e2e7745e49d
 cesu8	1.1.0	Apache-2.0 OR MIT	9691fb0518c7b100
@@ -101,7 +101,7 @@ cfg-if	1.0.5	MIT OR Apache-2.0	954f335b8baf5e1a,84e1bbfebd74e419
 chacha20	0.10.2	MIT OR Apache-2.0	e8541ea93f027a6c,1038b7737a0a04bd
 chacha20	0.9.1	Apache-2.0 OR MIT	e8541ea93f027a6c,282b5e566e851a7c
 chacha20poly1305	0.10.1	Apache-2.0 OR MIT	e8541ea93f027a6c,e90ad0f8f6fea705
-chrono	0.4.45	MIT OR Apache-2.0	ce4a94c006fa5d15
+chrono	0.4.46	MIT OR Apache-2.0	ce4a94c006fa5d15
 cipher	0.4.4	MIT OR Apache-2.0	e8541ea93f027a6c,92f01fc7ca904e16
 cipher	0.5.2	MIT OR Apache-2.0	e8541ea93f027a6c,28afb21f14a032a5
 cmov	0.5.4	Apache-2.0 OR MIT	283ea6cc2997a1a7,a1aa15c3898d79b7
@@ -111,7 +111,7 @@ cocoa-foundation	0.1.2	MIT OR Apache-2.0	954f335b8baf5e1a,3bfacc197ff245b6
 codespan-reporting	0.13.1	Apache-2.0	283ea6cc2997a1a7
 color	0.3.3	Apache-2.0 OR MIT	4bf96504d6e83ce5,1847e0e0698142ed
 color_quant	1.1.0	MIT	a24abca538cdcc16
-combine	4.6.9	MIT	a8d7d8157c7166af
+combine	4.6.10	MIT	a8d7d8157c7166af
 compression-codecs	0.4.49	MIT OR Apache-2.0	954f335b8baf5e1a,252ec08febbf5f27
 compression-core	0.4.34	MIT OR Apache-2.0	954f335b8baf5e1a,252ec08febbf5f27
 concurrent-queue	2.5.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
@@ -139,7 +139,7 @@ cosmic-text	0.19.0	MIT OR Apache-2.0	e07c56fea52cb8d9,1c8b217734abe576
 cpal	0.16.0	Apache-2.0	283ea6cc2997a1a7
 cpubits	0.1.1	MIT OR Apache-2.0	e8541ea93f027a6c,34a493355890ad70
 cpufeatures	0.2.17	MIT OR Apache-2.0	e8541ea93f027a6c,6334e52844d698f5
-cpufeatures	0.3.1	MIT OR Apache-2.0	e8541ea93f027a6c,ea753cf1e3ec3e02
+cpufeatures	0.3.2	MIT OR Apache-2.0	e8541ea93f027a6c,ea753cf1e3ec3e02
 crabgrind	0.2.6	MIT	20b6a3a4c958e76b
 crc32fast	1.5.6	MIT OR Apache-2.0	6dc0e068dcf3a5bc,9599127e421e1659
 crossbeam-channel	0.5.17	MIT OR Apache-2.0	954f335b8baf5e1a,5a7d13c6710cdec2,d10fa7c720bcb4da
@@ -150,14 +150,14 @@ crunchy	0.2.4	MIT	e35e8f8a37b546c0
 crypto-bigint	0.5.5	Apache-2.0 OR MIT	e8541ea93f027a6c,053bd85296345c1a
 crypto-common	0.1.7	MIT OR Apache-2.0	e8541ea93f027a6c,692b1604961dd580
 crypto-common	0.2.2	MIT OR Apache-2.0	e8541ea93f027a6c,dec912e37f888cf7
-ctor	1.0.14	Apache-2.0 OR MIT	6dc0e068dcf3a5bc,bccaa8b6c09f94e8
+ctor	1.0.15	Apache-2.0 OR MIT	6dc0e068dcf3a5bc,bccaa8b6c09f94e8
 ctr	0.9.2	MIT OR Apache-2.0	e8541ea93f027a6c,f3bd9e2e7745e49d
 ctutils	0.4.9	Apache-2.0 OR MIT	283ea6cc2997a1a7,44924708b16974ac
 curve25519-dalek	4.1.3	BSD-3-Clause	82771e440a2341f4
-curve25519-dalek	5.0.0	BSD-3-Clause	db7e563b03fa70fa
+curve25519-dalek	5.1.0	BSD-3-Clause	75681f7a0b762fa3
 curve25519-dalek-derive	0.1.1	MIT OR Apache-2.0	954f335b8baf5e1a,30fefc3a7d6a0041
-cxx	1.0.205	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
-cxxbridge-macro	1.0.205	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
+cxx	1.0.206	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
+cxxbridge-macro	1.0.206	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
 darling	0.14.4	MIT	cc8f3c8ab396de7f
 darling_core	0.14.4	MIT	cc8f3c8ab396de7f
 darling_macro	0.14.4	MIT	cc8f3c8ab396de7f
@@ -257,10 +257,10 @@ generic-array	0.14.7	MIT	ad4fcfaf8d5b12b9
 gethostname	1.1.0	Apache-2.0	954f335b8baf5e1a
 getrandom	0.2.17	MIT OR Apache-2.0	e7330bf53074b4a9,478d530cbce79fc1
 getrandom	0.3.4	MIT OR Apache-2.0	e7330bf53074b4a9,73af2019a565c0e6
-getrandom	0.4.3	MIT OR Apache-2.0	e7330bf53074b4a9,94b1870d380ccf53
+getrandom	0.4.4	MIT OR Apache-2.0	e7330bf53074b4a9,94b1870d380ccf53
 ghash	0.5.1	Apache-2.0 OR MIT	e8541ea93f027a6c,fc15b628f1c4fccf
 gif	0.14.2	MIT OR Apache-2.0	954f335b8baf5e1a,1b6f7ab81ae25979
-gimli	0.34.0	MIT OR Apache-2.0	954f335b8baf5e1a,033a9383ff21d1e4
+gimli	0.34.1	MIT OR Apache-2.0	954f335b8baf5e1a,033a9383ff21d1e4
 glob	0.3.4	MIT OR Apache-2.0	954f335b8baf5e1a,14435fbcd271e278
 globset	0.4.22	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
 globwalk	0.8.1	MIT	3234ac55816264ee
@@ -274,9 +274,9 @@ gpui-fast	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
 gpui-fast-apple	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
 gpui-fast-linux	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
 gpui-fast-macos	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
-gpui-fast-macros	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
+gpui-fast-macros	0.1.24	Apache-2.0	f3fdb0a8eb7f17f5
 gpui-fast-platform	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
-gpui-fast-scheduler	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
+gpui-fast-scheduler	0.1.24	Apache-2.0	f3fdb0a8eb7f17f5
 gpui-fast-web	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
 gpui-fast-wgpu	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
 gpui-fast-windows	0.1.20	Apache-2.0	f3fdb0a8eb7f17f5
@@ -335,11 +335,11 @@ http	1.6.0	MIT OR Apache-2.0	881c9fe2d29b216a,f47894ff9c86dc7e
 http-body	1.1.0	MIT	57f841bc9767b5b8
 http-body-util	0.1.5	MIT	57f841bc9767b5b8
 httparse	1.10.1	MIT OR Apache-2.0	954f335b8baf5e1a,8502803cebb30a72
-httpdate	1.0.3	MIT OR Apache-2.0	793b7448f5beb153,8ee77b53f70150c2
-hybrid-array	0.4.15	MIT OR Apache-2.0	e8541ea93f027a6c,a1aa15c3898d79b7
-hyper	1.13.0	MIT	05f344491a7d18e1
-hyper-rustls	0.27.10	Apache-2.0 OR ISC OR MIT	954f335b8baf5e1a,af6da3f3f6b4929e,a3320aa8d192a02c
-hyper-util	0.1.21	MIT	e7d622e4783e8c97
+httpdate	1.0.4	MIT OR Apache-2.0	793b7448f5beb153,8ee77b53f70150c2
+hybrid-array	0.4.16	MIT OR Apache-2.0	e8541ea93f027a6c,a1aa15c3898d79b7
+hyper	1.13.1	MIT	05f344491a7d18e1
+hyper-rustls	0.27.11	Apache-2.0 OR ISC OR MIT	954f335b8baf5e1a,af6da3f3f6b4929e,a3320aa8d192a02c
+hyper-util	0.1.22	MIT	e7d622e4783e8c97
 iana-time-zone	0.1.65	MIT OR Apache-2.0	793420c92f3ce7d3,3444712f3370b1c8
 iana-time-zone-haiku	0.1.2	MIT OR Apache-2.0	793420c92f3ce7d3,3444712f3370b1c8
 icu_collections	2.4.0	Unicode-3.0	cde87abe221f413f
@@ -361,23 +361,23 @@ image	0.25.10	MIT OR Apache-2.0	4bf96504d6e83ce5,77949ead506e84e3
 image-webp	0.2.5	MIT OR Apache-2.0	4bf96504d6e83ce5,77949ead506e84e3
 imagesize	0.15.0	MIT	46404bc95dfc3527
 imgref	1.12.3	CC0-1.0 OR Apache-2.0	283ea6cc2997a1a7,6d489af6292662d9
-indexmap	2.14.2	Apache-2.0 OR MIT	954f335b8baf5e1a,4f2ac128e429d964
+indexmap	2.15.0	Apache-2.0 OR MIT	954f335b8baf5e1a,4f2ac128e429d964
 inotify	0.11.5	ISC	f68878c9ca61b25d
 inotify-sys	0.1.8	ISC	f68878c9ca61b25d
 inout	0.1.4	MIT OR Apache-2.0	e8541ea93f027a6c,71366a4092ad07b6
 inout	0.2.6	MIT OR Apache-2.0	e8541ea93f027a6c,13ec53eb1d4da14c
 instant	0.1.13	BSD-3-Clause	e98cbfde5298b062
 interpolate_name	0.2.4	MIT	d35b20f68e40ce35
-inventory	0.3.25	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
+inventory	0.3.27	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
 ipnet	2.12.3	MIT OR Apache-2.0	9d8e882729a53481,c935506fff2ef821
 is-docker	0.2.0	MIT	d9da1a97dd07b64f
 is-wsl	0.4.0	MIT	d9da1a97dd07b64f
 itertools	0.11.0	MIT OR Apache-2.0	954f335b8baf5e1a,fdd1c2117bcf8157
 itertools	0.14.0	MIT OR Apache-2.0	954f335b8baf5e1a,fdd1c2117bcf8157
 itoa	1.0.19	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
-jiff	1.1.0	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
-jiff-core	1.1.0	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
-jiff-static	1.1.0	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
+jiff	1.1.1	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
+jiff-core	1.1.1	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
+jiff-static	1.1.1	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
 jiff-tzdb	1.0.0	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
 jiff-tzdb-platform	1.0.0	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
 jni	0.21.1	MIT OR Apache-2.0	954f335b8baf5e1a,6c1dcd86d8ae78f2
@@ -386,16 +386,16 @@ jni-sys	0.4.1	MIT OR Apache-2.0	6dc0e068dcf3a5bc,3a771adcf280ae32
 jni-sys-macros	0.4.1	MIT OR Apache-2.0	d953059ad7d28350
 js-sys	0.3.107	MIT OR Apache-2.0	954f335b8baf5e1a,84e1bbfebd74e419
 k256	0.13.4	Apache-2.0 OR MIT	e8541ea93f027a6c,b447a5a29f72f5cc
-keccak	0.2.2	Apache-2.0 OR MIT	e8541ea93f027a6c,836ed921bbad486c
+keccak	0.2.4	Apache-2.0 OR MIT	e8541ea93f027a6c,836ed921bbad486c
 kem	0.3.0	Apache-2.0 OR MIT	ef7b30b73e355afa,dec912e37f888cf7
 keyboard-types	0.8.3	MIT OR Apache-2.0	954f335b8baf5e1a,31dbbab009f1b2e5
 khronos-egl	6.0.0	MIT OR Apache-2.0	954f335b8baf5e1a,30fefc3a7d6a0041
 kqueue	1.2.1	MIT	208693b9bfa93e69
 kqueue-sys	1.1.2	MIT	208693b9bfa93e69
-kurbo	0.13.1	Apache-2.0 OR MIT	283ea6cc2997a1a7,0e297345cbd90f05
+kurbo	0.13.2	Apache-2.0 OR MIT	283ea6cc2997a1a7,0e297345cbd90f05
 lazy_static	1.5.1	MIT OR Apache-2.0	954f335b8baf5e1a,30fefc3a7d6a0041
 lebe	0.5.3	BSD-3-Clause	2ac8da4536fb7a22
-libc	0.2.191	MIT OR Apache-2.0	85ad950cce8752f7,c96302294382bf16
+libc	0.2.192	MIT OR Apache-2.0	85ad950cce8752f7,c96302294382bf16
 libcrux-aead	0.0.9	Apache-2.0	954f335b8baf5e1a
 libcrux-aes	0.0.9	Apache-2.0	954f335b8baf5e1a
 libcrux-chacha20poly1305	0.0.9	Apache-2.0	954f335b8baf5e1a
@@ -425,20 +425,20 @@ libsqlite3-sys	0.35.0	MIT	6061b8ea5b16d94a
 libwebrtc	0.4.2	Apache-2.0	954f335b8baf5e1a
 linebender_resource_handle	0.1.1	Apache-2.0 OR MIT	4bf96504d6e83ce5,1847e0e0698142ed
 link-cplusplus	1.0.12	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
-link-section	0.19.4	Apache-2.0 OR MIT	6dc0e068dcf3a5bc,bccaa8b6c09f94e8
+link-section	0.19.5	Apache-2.0 OR MIT	6dc0e068dcf3a5bc,bccaa8b6c09f94e8
 linktime-proc-macro	0.2.3	Apache-2.0 OR MIT	6dc0e068dcf3a5bc,bccaa8b6c09f94e8
 linux-raw-sys	0.12.1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	7813bacdaa2b1012,954f335b8baf5e1a,2f213ec6b1355dc8,30fefc3a7d6a0041
 litemap	0.8.3	Unicode-3.0	cde87abe221f413f
 litrs	1.1.0	MIT OR Apache-2.0	85ad950cce8752f7,da6604db16c0e6f8
-livekit	0.12.0	Apache-2.0	954f335b8baf5e1a
-livekit-common	0.2.0	Apache-2.0	954f335b8baf5e1a
-livekit-data-stream	0.3.0	Apache-2.0	954f335b8baf5e1a
-livekit-datatrack	0.3.0	Apache-2.0	954f335b8baf5e1a
-livekit-net	0.2.0	Apache-2.0	954f335b8baf5e1a
-livekit-protocol	0.9.0	Apache-2.0	954f335b8baf5e1a
-livekit-region	0.1.1	Apache-2.0	954f335b8baf5e1a
-livekit-rpc	0.4.0	Apache-2.0	954f335b8baf5e1a
-livekit-signaling	0.3.0	Apache-2.0	954f335b8baf5e1a
+livekit	0.12.2	Apache-2.0	954f335b8baf5e1a
+livekit-common	0.2.1	Apache-2.0	954f335b8baf5e1a
+livekit-data-stream	0.3.1	Apache-2.0	954f335b8baf5e1a
+livekit-datatrack	0.3.1	Apache-2.0	954f335b8baf5e1a
+livekit-net	0.2.1	Apache-2.0	954f335b8baf5e1a
+livekit-protocol	0.10.0	Apache-2.0	954f335b8baf5e1a
+livekit-region	0.1.2	Apache-2.0	954f335b8baf5e1a
+livekit-rpc	0.4.1	Apache-2.0	954f335b8baf5e1a
+livekit-signaling	0.4.0	Apache-2.0	954f335b8baf5e1a
 lock_api	0.4.14	MIT OR Apache-2.0	954f335b8baf5e1a,8d1f81ea4e87111d
 log	0.4.35	MIT OR Apache-2.0	954f335b8baf5e1a,14435fbcd271e278
 loop9	0.1.5	MIT	e8b343631bd87aca
@@ -448,7 +448,7 @@ Lucide icons		ISC, and MIT (Feather)	99cc4975c703d9ff
 lyon_geom	1.0.20	MIT OR Apache-2.0	b14de58c4744f99d
 lyon_path	1.0.19	MIT OR Apache-2.0	6a63606ba2382f80
 mac	0.1.1	MIT OR Apache-2.0	54171686fcc14328
-mac-notification-sys	0.6.15	MIT OR Apache-2.0	b4077e4fb7e77301
+mac-notification-sys	0.6.16	MIT OR Apache-2.0	b4077e4fb7e77301
 mach2	0.4.3	BSD-2-Clause OR MIT OR Apache-2.0	85ad950cce8752f7,d5652808cd243d91,917d5dc3470e527b
 mach2	0.6.0	BSD-2-Clause OR MIT OR Apache-2.0	85ad950cce8752f7,d5652808cd243d91,917d5dc3470e527b
 malloc_buf	0.0.6	MIT	c0c65dd91d34e600
@@ -457,19 +457,19 @@ markup5ever	0.12.1	MIT OR Apache-2.0	954f335b8baf5e1a,35af0fd883383c93
 markup5ever_rcdom	0.3.0	MIT OR Apache-2.0	954f335b8baf5e1a,35af0fd883383c93
 maybe-rayon	0.1.1	MIT	0492c8a4e61da454
 md-5	0.10.6	MIT OR Apache-2.0	e8541ea93f027a6c,4031faf6212ee744
-memchr	2.8.3	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
+memchr	2.8.4	Unlicense OR MIT	65314a6c96683f76,154c1af2b38e25e5,ca2abdf695884c77
 memmap2	0.9.12	MIT OR Apache-2.0	b733dbc79d3d6009,c18ee669bac9b829
 memoffset	0.9.1	MIT	3234ac55816264ee
 mime	0.3.18	MIT OR Apache-2.0	954f335b8baf5e1a,a302dc760d97dc62
 mime_guess	2.0.5	MIT	e3c1a4eb6fceeaa6
 miniz_oxide	0.8.9	MIT OR Zlib OR Apache-2.0	7427abc630365f63,4bf96504d6e83ce5,ac9859ce4e9a80a4,eac3911cc3d41ffb
 miniz_oxide	0.9.1	MIT OR Zlib OR Apache-2.0	7427abc630365f63,4bf96504d6e83ce5,ac9859ce4e9a80a4,eac3911cc3d41ffb
-mio	1.2.5	MIT	c804065b0956d00a
-ml-dsa	0.1.2	Apache-2.0 OR MIT	570e505cb148758c,d61ccc9068807539
-ml-kem	0.3.4	Apache-2.0 OR MIT	e8541ea93f027a6c,18a3f513c0150f57
-module-lattice	0.2.4	Apache-2.0 OR MIT	e8541ea93f027a6c,18a3f513c0150f57
-moxcms	0.8.1	BSD-3-Clause OR Apache-2.0	836a9c1227c64469,2aa92cada6431e75
-muda	0.22.2	Apache-2.0 OR MIT	954f335b8baf5e1a,859a90323b684e46,b99f9d43803f2ac9
+mio	1.2.6	MIT	c804065b0956d00a
+ml-dsa	0.1.3	Apache-2.0 OR MIT	570e505cb148758c,d61ccc9068807539
+ml-kem	0.3.8	Apache-2.0 OR MIT	e8541ea93f027a6c,18a3f513c0150f57
+module-lattice	0.2.7	Apache-2.0 OR MIT	e8541ea93f027a6c,18a3f513c0150f57
+moxcms	0.8.2	BSD-3-Clause OR Apache-2.0	836a9c1227c64469,2aa92cada6431e75
+muda	0.22.3	Apache-2.0 OR MIT	954f335b8baf5e1a,859a90323b684e46,b99f9d43803f2ac9
 multiversion	0.8.1	MIT OR Apache-2.0	283ea6cc2997a1a7,309a4d30eeef89f6
 multiversion-macros	0.8.1	MIT OR Apache-2.0	283ea6cc2997a1a7,309a4d30eeef89f6
 multiversion_no_op	1.0.0	Apache-2.0 OR MIT	e08d6d9195b9428a,283ea6cc2997a1a7,7dc2f64024477c92
@@ -486,8 +486,8 @@ nohash-hasher	0.2.0	Apache-2.0 OR MIT	283ea6cc2997a1a7,53df29ad4e7273c8
 nom	8.0.0	MIT	e9f8a16f9ed6671f
 noop_proc_macro	0.3.0	MIT	c458d35c33fe40c1
 normpath	1.5.2	MIT OR Apache-2.0	36c45b254e2651e0,4bf96504d6e83ce5,40096e6aac8e35c7,9bf5245cd90d7996
-notify	9.0.0	CC0-1.0	3b9a96c5f74727eb
-notify-rust	4.19.0	MIT OR Apache-2.0	6dc0e068dcf3a5bc,cf99298333185a1f
+notify	9.0.1	CC0-1.0	3b9a96c5f74727eb
+notify-rust	4.19.1	MIT OR Apache-2.0	6dc0e068dcf3a5bc,cf99298333185a1f
 notify-types	2.3.1	MIT OR Apache-2.0	6f5cc4b4fa98d8f0,4b2af3889ac2bda6
 ntapi	0.4.3	Apache-2.0 OR MIT	283ea6cc2997a1a7,88424529b2bf5a27
 num	0.4.3	MIT OR Apache-2.0	954f335b8baf5e1a,14435fbcd271e278
@@ -558,7 +558,7 @@ openmls_traits	0.6.0	MIT	001d12f6f993477d
 openssl-probe	0.2.2	MIT OR Apache-2.0	954f335b8baf5e1a,84e1bbfebd74e419
 option-ext	0.2.0	MPL-2.0	fb72181dd02473b6
 ordered-float	5.5.1	MIT	42d8a095dbffdf17
-ordered-stream	0.2.0	MIT OR Apache-2.0	954f335b8baf5e1a,30fefc3a7d6a0041
+ordered-stream	0.2.1	MIT OR Apache-2.0	954f335b8baf5e1a,30fefc3a7d6a0041
 os_info	3.15.0	MIT	7e22e7cd28d87c17
 p256	0.13.2	Apache-2.0 OR MIT	e8541ea93f027a6c,8a87674755cec4fe
 p384	0.13.1	Apache-2.0 OR MIT	e8541ea93f027a6c,ee25a6da6cea276f
@@ -603,7 +603,7 @@ polycool	0.4.0	MIT OR Apache-2.0	283ea6cc2997a1a7,0e297345cbd90f05
 polyval	0.6.2	Apache-2.0 OR MIT	e8541ea93f027a6c,3dad7b7974471e2c
 portable-atomic	1.15.0	Apache-2.0 OR MIT	4bf96504d6e83ce5,30fefc3a7d6a0041
 portable-atomic-util	0.2.8	Apache-2.0 OR MIT	4bf96504d6e83ce5,30fefc3a7d6a0041
-postcard	1.1.3	MIT OR Apache-2.0	954f335b8baf5e1a,2e707360a5744102
+postcard	1.2.0	MIT OR Apache-2.0	954f335b8baf5e1a,2e707360a5744102
 potential_utf	0.1.6	Unicode-3.0	cde87abe221f413f
 powerfmt	0.2.1	MIT OR Apache-2.0	4b05c4b43039d82b,6e972f314e81b300
 ppv-lite86	0.2.21	MIT OR Apache-2.0	f0a559a114200228,b2a541f10560a218
@@ -620,7 +620,7 @@ prost	0.14.6	Apache-2.0	954f335b8baf5e1a
 prost-derive	0.14.6	Apache-2.0	954f335b8baf5e1a
 protobuf	3.7.2	MIT	97647e63047ef75a
 protobuf-support	3.7.2	MIT	97647e63047ef75a
-pxfm	0.1.30	BSD-3-Clause OR Apache-2.0	836a9c1227c64469,2aa92cada6431e75
+pxfm	0.2.2	BSD-3-Clause OR Apache-2.0	836a9c1227c64469,2aa92cada6431e75
 qoi	0.4.1	MIT OR Apache-2.0	7e1b38c60796dd99,f2b5bb9279268df6
 qrcode	0.14.1	MIT OR Apache-2.0	283ea6cc2997a1a7,e98c3116159c8988
 quanta	0.13.0	MIT	1e36f0309db6ea19
@@ -631,11 +631,11 @@ quinn-proto	0.11.19	MIT OR Apache-2.0	283ea6cc2997a1a7,05fa1ba3228aab8d
 quinn-udp	0.5.16	MIT OR Apache-2.0	283ea6cc2997a1a7,05fa1ba3228aab8d
 quote	1.0.47	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
 r-efi	5.3.0	MIT OR Apache-2.0 OR LGPL-2.1-or-later	c56b9a940f3294e6
-r-efi	6.0.0	MIT OR Apache-2.0 OR LGPL-2.1-or-later	c56b9a940f3294e6
-rand	0.10.4	MIT OR Apache-2.0	2411d70acb18e15a,fee4d7ce394c9161,cc367a7134c2b07d
+r-efi	7.2.0	MIT OR Apache-2.0 OR LGPL-2.1-or-later	c56b9a940f3294e6
+rand	0.10.5	MIT OR Apache-2.0	d7f7ad3079ae954d,fee4d7ce394c9161,cc367a7134c2b07d
 rand	0.8.8	MIT OR Apache-2.0	2411d70acb18e15a,fee4d7ce394c9161,cc367a7134c2b07d
 rand	0.9.5	MIT OR Apache-2.0	2411d70acb18e15a,fee4d7ce394c9161,cc367a7134c2b07d
-rand_chacha	0.10.0	MIT OR Apache-2.0	2411d70acb18e15a,fee4d7ce394c9161,cc367a7134c2b07d
+rand_chacha	0.10.1	MIT OR Apache-2.0	2411d70acb18e15a,fee4d7ce394c9161,cc367a7134c2b07d
 rand_chacha	0.3.1	MIT OR Apache-2.0	2411d70acb18e15a,e7330bf53074b4a9,cc367a7134c2b07d
 rand_chacha	0.9.0	MIT OR Apache-2.0	2411d70acb18e15a,fee4d7ce394c9161,cc367a7134c2b07d
 rand_core	0.10.1	MIT OR Apache-2.0	c9027c55c9307b0c,179c83ef07a51414,704f0e5f1c848609
@@ -643,7 +643,7 @@ rand_core	0.6.4	MIT OR Apache-2.0	2411d70acb18e15a,179c83ef07a51414,cc367a7134c2
 rand_core	0.9.5	MIT OR Apache-2.0	2411d70acb18e15a,179c83ef07a51414,cc367a7134c2b07d
 rand_pcg	0.10.3	MIT OR Apache-2.0	2411d70acb18e15a,179c83ef07a51414,c3df7fccc8e57971
 range-alloc	0.1.5	MIT OR Apache-2.0	4bf96504d6e83ce5,599a91d1bedebdd4
-rangemap	1.9.0	MIT OR Apache-2.0	669312b448b7003f,d67de7009d65e41e
+rangemap	1.10.0	MIT OR Apache-2.0	669312b448b7003f,d67de7009d65e41e
 rav1e	0.8.1	BSD-2-Clause	c0333bf270663b07
 ravif	0.13.0	BSD-3-Clause	15422e7295734a4b
 raw-cpuid	11.6.0	MIT	cdd45f4d0c552c3a
@@ -653,6 +653,7 @@ rayon	1.12.0	MIT OR Apache-2.0	954f335b8baf5e1a,9e0027807b0c548a
 rayon-core	1.13.0	MIT OR Apache-2.0	954f335b8baf5e1a,9e0027807b0c548a
 read-fonts	0.37.0	MIT OR Apache-2.0	bfa7ed27d2b079e0,163aebd02543da63
 read-fonts	0.41.0	MIT OR Apache-2.0	af2a770a058a22db,f03893164caafcc4
+read-fonts	0.47.0	MIT OR Apache-2.0	af2a770a058a22db,f03893164caafcc4
 redox_syscall	0.5.18	MIT	fde59e25bf5342ef
 redox_users	0.4.6	MIT	157e9bc5ce84d48f
 redox_users	0.5.3	MIT	157e9bc5ce84d48f
@@ -672,7 +673,7 @@ rfc6979	0.4.0	Apache-2.0 OR MIT	f330b45715b8c05a,d640976912a163b1
 rgb	0.8.53	MIT	c7d50fa44b04ace8
 ring	0.17.14	Apache-2.0 AND ISC	edb9c6dbff4676b9,473867fcf89f7595,07414b6c33f30acf
 ropey	2.0.0-beta.1	MIT OR Apache-2.0	29df3fca3a91af2b,c82a6c158e79b14a
-roxmltree	0.21.2	MIT OR Apache-2.0	954f335b8baf5e1a,92f2a160c78f2118
+roxmltree	0.21.3	MIT OR Apache-2.0	954f335b8baf5e1a,92f2a160c78f2118
 rtrb	0.3.6	MIT OR Apache-2.0	954f335b8baf5e1a,30fefc3a7d6a0041
 rusqlite	0.37.0	MIT	6061b8ea5b16d94a
 rust-embed	8.14.0	MIT	351ed35020f7ecda
@@ -683,9 +684,9 @@ rust-i18n-macro	4.2.4	MIT	d1d8fd89b2e8e30e
 rust-i18n-support	4.2.4	MIT	871d327a1fcc3dc0
 rustc-demangle	0.1.28	MIT OR Apache-2.0	954f335b8baf5e1a,84e1bbfebd74e419
 rustc-hash	1.1.0	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
-rustc-hash	2.1.4	Apache-2.0 OR MIT	85ad950cce8752f7,30fefc3a7d6a0041
+rustc-hash	2.1.5	Apache-2.0 OR MIT	85ad950cce8752f7,30fefc3a7d6a0041
 rustix	1.1.6	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	fde2a68c47d27938,954f335b8baf5e1a,2f213ec6b1355dc8,30fefc3a7d6a0041
-rustls	0.23.48	Apache-2.0 OR ISC OR MIT	954f335b8baf5e1a,af6da3f3f6b4929e,a3320aa8d192a02c
+rustls	0.23.49	Apache-2.0 OR ISC OR MIT	954f335b8baf5e1a,af6da3f3f6b4929e,a3320aa8d192a02c
 rustls-native-certs	0.8.5	Apache-2.0 OR ISC OR MIT	29fbc81a3f88db20,954f335b8baf5e1a,af6da3f3f6b4929e,a3320aa8d192a02c
 rustls-pemfile	2.2.0	Apache-2.0 OR ISC OR MIT	7c5c1249c53b7547,954f335b8baf5e1a,af6da3f3f6b4929e,a3320aa8d192a02c
 rustls-pki-types	1.16.0	MIT OR Apache-2.0	430e912c26cec30c,c5e7f780f961f850
@@ -693,7 +694,7 @@ rustls-webpki	0.103.17	ISC	3ac27594ed56fd07
 rustversion	1.0.23	MIT OR Apache-2.0	85ad950cce8752f7,30fefc3a7d6a0041
 ryu	1.0.23	Apache-2.0 OR BSL-1.0	85ad950cce8752f7,8d8291caf1cee26d
 same-file	1.0.6	Unlicense OR MIT	65314a6c96683f76,739620ea44ad8f99,ca2abdf695884c77
-schannel	0.1.30	MIT	1ecbb241444ad7fe
+schannel	0.1.31	MIT	8bbd4da4fed245aa
 schemars	1.2.3	MIT	1ddb39b2b497012f
 schemars_derive	1.2.3	MIT	1ddb39b2b497012f
 scoped-tls	1.0.1	MIT OR Apache-2.0	954f335b8baf5e1a,84e1bbfebd74e419
@@ -734,16 +735,17 @@ simd_helpers	0.1.1	MIT	164f326a0806d68f
 simdutf8	0.1.5	MIT OR Apache-2.0	4bf96504d6e83ce5,1847e0e0698142ed
 similar	2.7.0	Apache-2.0	954f335b8baf5e1a
 simplecss	0.2.2	Apache-2.0 OR MIT	954f335b8baf5e1a,c1ecaa7721a2ce5c
-siphasher	1.0.4	MIT OR Apache-2.0	24e26e8fb783e2db,283ea6cc2997a1a7,21a2121221d2a35d
+siphasher	1.0.5	MIT OR Apache-2.0	24e26e8fb783e2db,283ea6cc2997a1a7,21a2121221d2a35d
 skrifa	0.40.0	MIT OR Apache-2.0	bfa7ed27d2b079e0,163aebd02543da63
 skrifa	0.44.0	MIT OR Apache-2.0	af2a770a058a22db,f03893164caafcc4
+skrifa	0.50.0	MIT OR Apache-2.0	af2a770a058a22db,f03893164caafcc4
 slab	0.4.12	MIT	12c7116c4425c559
 slotmap	1.1.1	Zlib	0825a545d3d51120
-smallvec	1.16.6	MIT OR Apache-2.0	954f335b8baf5e1a,7f194ae45c2525a5
+smallvec	1.16.7	MIT OR Apache-2.0	954f335b8baf5e1a,7f194ae45c2525a5
 smol	2.0.2	Apache-2.0 OR MIT	954f335b8baf5e1a,30fefc3a7d6a0041
 smol_str	0.3.7	MIT OR Apache-2.0	954f335b8baf5e1a,30fefc3a7d6a0041
-socket2	0.6.5	MIT OR Apache-2.0	954f335b8baf5e1a,84e1bbfebd74e419
-sockudo-ws	3.1.1	MIT	95f4f319c2a2eec3
+socket2	0.6.7	MIT OR Apache-2.0	954f335b8baf5e1a,84e1bbfebd74e419
+sockudo-ws	3.2.0	MIT	95f4f319c2a2eec3
 spin	0.10.1	MIT	6ac8711fb340c62c
 spin	0.9.9	MIT	6ac8711fb340c62c
 spirv	0.4.0+sdk-1.4.341.0	Apache-2.0	954f335b8baf5e1a
@@ -761,7 +763,7 @@ strum_macros	0.28.0	MIT	26da0e99dd332e76
 subtle	2.6.1	BSD-3-Clause	24fa06d8eae3c3ba
 svg_fmt	0.4.5	MIT OR Apache-2.0	a5bc114a4b24b9d5
 svgtypes	0.16.2	Apache-2.0 OR MIT	954f335b8baf5e1a,0b3a181cccee1c28
-swash	0.2.10	Apache-2.0 OR MIT	954f335b8baf5e1a,122dadfc2eb4de0f
+swash	0.2.11	Apache-2.0 OR MIT	954f335b8baf5e1a,122dadfc2eb4de0f
 symphonia	0.6.1	MPL-2.0	c76f740d1521b9be
 symphonia-codec-aac	0.6.1	MPL-2.0	c76f740d1521b9be
 symphonia-codec-pcm	0.6.1	MPL-2.0	c76f740d1521b9be
@@ -801,7 +803,7 @@ tinystr	0.8.5	Unicode-3.0	cde87abe221f413f
 tinyvec	1.13.3	Zlib OR Apache-2.0 OR MIT	283ea6cc2997a1a7,bccaa8b6c09f94e8,943f36fd309fb5ea
 tls_codec	0.5.0	Apache-2.0 OR MIT	e8541ea93f027a6c,6334e52844d698f5
 tls_codec_derive	0.5.0	Apache-2.0 OR MIT	e8541ea93f027a6c,6334e52844d698f5
-tokio	1.54.1	MIT	3e1bef82aa0dfee4
+tokio	1.55.0	MIT	3e1bef82aa0dfee4
 tokio-macros	2.7.2	MIT	c0fdcda1a4ffc5fd
 tokio-rustls	0.26.6	MIT OR Apache-2.0	acddfb05f07ab004,1b0258c48739a24e
 tokio-socks	0.5.3	MIT	21b73ae9be737d83
@@ -813,7 +815,7 @@ toml	1.2.3+spec-1.1.0	MIT OR Apache-2.0	9b689eac99cd7407,4498464c2864825d
 toml_datetime	0.6.11	MIT OR Apache-2.0	6dc0e068dcf3a5bc,4498464c2864825d
 toml_datetime	1.1.3+spec-1.1.0	MIT OR Apache-2.0	9b689eac99cd7407,4498464c2864825d
 toml_edit	0.22.27	MIT OR Apache-2.0	6dc0e068dcf3a5bc,4498464c2864825d
-toml_edit	0.25.21+spec-1.1.0	MIT OR Apache-2.0	9b689eac99cd7407,4498464c2864825d
+toml_edit	0.25.22+spec-1.1.0	MIT OR Apache-2.0	9b689eac99cd7407,4498464c2864825d
 toml_parser	1.1.7+spec-1.1.0	MIT OR Apache-2.0	9b689eac99cd7407,4498464c2864825d
 toml_write	0.1.2	MIT OR Apache-2.0	6dc0e068dcf3a5bc,4498464c2864825d
 toml_writer	1.2.0+spec-1.1.0	MIT OR Apache-2.0	9b689eac99cd7407,4498464c2864825d
@@ -821,9 +823,9 @@ tower	0.5.3	MIT	da6b30502badfa05
 tower-http	0.6.11	MIT	edd4b164997f6709
 tower-layer	0.3.3	MIT	da6b30502badfa05
 tower-service	0.3.3	MIT	da6b30502badfa05
-tracing	0.1.44	MIT	c1e08ee9a7288bf6
-tracing-attributes	0.1.31	MIT	c1e08ee9a7288bf6
-tracing-core	0.1.36	MIT	c1e08ee9a7288bf6
+tracing	0.1.45	MIT	c1e08ee9a7288bf6
+tracing-attributes	0.1.32	MIT	c1e08ee9a7288bf6
+tracing-core	0.1.37	MIT	c1e08ee9a7288bf6
 tray-icon	0.28.0	MIT OR Apache-2.0	954f335b8baf5e1a,859a90323b684e46,6c1e5d0ccf5e8951
 triomphe	0.1.17	MIT OR Apache-2.0	8a0891912e753577,66a2ea9ed607dd0e
 try-lock	0.2.5	MIT	381f992f70f7089d
@@ -839,7 +841,7 @@ unicode-ident	1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0	85ad950cce8752f7,30fefc
 unicode-linebreak	0.1.5	Apache-2.0	283ea6cc2997a1a7
 unicode-properties	0.1.5	(MIT OR Apache-2.0) AND Unicode-3.0	20cec30ad7780437,954f335b8baf5e1a,033a9383ff21d1e4,8fa201617d2c10c6
 unicode-script	0.5.9	MIT OR Apache-2.0	a570e450131b267b,66a2ea9ed607dd0e
-unicode-segmentation	1.13.3	MIT OR Apache-2.0	20cec30ad7780437,954f335b8baf5e1a,033a9383ff21d1e4
+unicode-segmentation	1.14.0	MIT OR Apache-2.0	20cec30ad7780437,954f335b8baf5e1a,033a9383ff21d1e4
 unicode-vo	0.1.0	MIT OR Apache-2.0	954f335b8baf5e1a,c1ecaa7721a2ce5c
 unicode-width	0.2.3	MIT OR Apache-2.0	20cec30ad7780437,954f335b8baf5e1a,033a9383ff21d1e4
 universal-hash	0.5.1	MIT OR Apache-2.0	e8541ea93f027a6c,7cfd98aeed13ac52
@@ -994,11 +996,11 @@ yeslogic-fontconfig-sys	6.0.2	MIT	7168dc3eedcc37bd
 yoke	0.8.4	Unicode-3.0	cde87abe221f413f
 yoke-derive	0.8.4	Unicode-3.0	cde87abe221f413f
 zbus	5.19.0	MIT	a0e7d0739e030804
-zbus	6.6.0	MIT	a0e7d0739e030804
+zbus	6.8.0	MIT	a0e7d0739e030804
 zbus-lockstep	0.5.2	MIT	30fefc3a7d6a0041
 zbus-lockstep-macros	0.5.2	MIT	30fefc3a7d6a0041
 zbus_macros	5.19.0	MIT	a0e7d0739e030804
-zbus_macros	6.6.0	MIT	a0e7d0739e030804
+zbus_macros	6.8.0	MIT	a0e7d0739e030804
 zbus_names	4.3.5	MIT	a0e7d0739e030804
 zbus_utils	6.2.0	MIT	a0e7d0739e030804
 zbus_xml	5.2.1	MIT	a0e7d0739e030804
@@ -1016,13 +1018,14 @@ zeroize_derive	1.5.0	Apache-2.0 OR MIT	283ea6cc2997a1a7,1038b7737a0a04bd
 zerotrie	0.2.5	Unicode-3.0	cde87abe221f413f
 zerovec	0.11.9	Unicode-3.0	cde87abe221f413f
 zerovec-derive	0.11.7	Unicode-3.0	cde87abe221f413f
-zip	9.9.0	MIT	6ac8711fb340c62c
-zlib-rs	0.6.9	Zlib	1a7d409d51427f4f
+zip	9.10.0	MIT	6ac8711fb340c62c
+zlib-rs	0.6.10	Zlib	1a7d409d51427f4f
 zmij	1.0.23	MIT	30fefc3a7d6a0041
-zruntime	0.2.4	MIT	23671245a8530ffd
-zune-core	0.5.4	MIT OR Apache-2.0 OR Zlib	283ea6cc2997a1a7,4ae441972cdd6fe4,b8cba0284c86612b
-zune-inflate	0.2.54	MIT OR Apache-2.0 OR Zlib	1489444095c39d54
-zune-jpeg	0.5.15	MIT OR Apache-2.0 OR Zlib	283ea6cc2997a1a7,4ae441972cdd6fe4,b8cba0284c86612b
+zocket	0.2.1	MIT	8e502282f5cc64c7
+zruntime	0.2.5	MIT	23671245a8530ffd
+zune-core	0.5.5	MIT OR Apache-2.0 OR Zlib	283ea6cc2997a1a7,4ae441972cdd6fe4,b8cba0284c86612b
+zune-inflate	0.2.55	MIT OR Apache-2.0 OR Zlib	283ea6cc2997a1a7,4ae441972cdd6fe4,b8cba0284c86612b
+zune-jpeg	0.5.17	MIT OR Apache-2.0 OR Zlib	283ea6cc2997a1a7,4ae441972cdd6fe4,b8cba0284c86612b
 zvariant	5.15.1	MIT	a0e7d0739e030804
 zvariant_derive	5.15.1	MIT	a0e7d0739e030804
 zvariant_utils	4.2.0	MIT	30fefc3a7d6a0041
@@ -5845,32 +5848,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-1489444095c39d54
-Copyright (c) the zune-inflate authors
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 14bcf8625560d7f6
 Copyright (c) 2016 ASH
 
@@ -7158,14 +7135,6 @@ SOFTWARE.
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-1ecbb241444ad7fe
-Copyright (c) 2015 steffengy
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 1f6efa554fb0411e
 Apache License
 
@@ -15443,6 +15412,37 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    defend, and hold each Contributor harmless for any liability
    incurred by, or claims asserted against, such Contributor by reason
    of your accepting any such warranty or additional liability.
+75681f7a0b762fa3
+Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
+Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 75b396e368910856
 Apache License
                            Version 2.0, January 2004
@@ -18327,6 +18327,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+8bbd4da4fed245aa
+Copyright (c) 2015 steffengy
+Portions of `src/link.rs` copyright (c) Microsoft Corporation.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 8cad3f8263d1fc90
 Copyright (c) 2018 Nick Fitzgerald
 
@@ -18445,6 +18454,32 @@ MIT License
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
+8e502282f5cc64c7
+Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 8ec78697a0aaf16c
 Copyright (c) the objc2 authors
 
@@ -26916,6 +26951,19 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+d7f7ad3079ae954d
+Copyrights in the Rand project are retained by their contributors. No
+copyright assignment is required to contribute to the Rand project.
+
+For full authorship information, see the version control history.
+
+Except as otherwise noted (below and/or in individual files), Rand is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <https://opensource.org/license/mit>, at your option.
+
+The Rand project includes code from the Rust project
+published under these same licenses.
 d8760bc3517ae005
 MIT License
 
@@ -27274,36 +27322,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-db7e563b03fa70fa
-Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
-Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-1. Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright
-notice, this list of conditions and the following disclaimer in the
-documentation and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
-IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
-TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
-PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
-TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
-LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 dbbc8552f604d71b
 Copyright (c) the winapi-i686-pc-windows-gnu authors
 

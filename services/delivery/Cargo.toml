@@ -21,6 +21,8 @@ name = "songbird-delivery-autobahn"
 path = "src/bin/autobahn.rs"
 
 [dependencies]
+futures-util = { workspace = true, optional = true }
+compio = { workspace = true, optional = true }
 songbird-service.workspace = true
 songbird-proto.workspace = true
 songbird-mailbox.workspace = true
@@ -59,6 +61,9 @@ proptest.workspace = true
 default = ["private-groups"]
 legacy-groups = []
 private-groups = ["songbird-accounts/private-groups"]
+compio-ws = ["dep:futures-util", "dep:compio"]
+# Opt-in Linux comparison only. Keep the default sandbox intact.
+compio-uring = ["compio-ws", "compio/io-uring"]
 # Benchmark only: the system allocator in place of mimalloc.
 system-allocator = []
 

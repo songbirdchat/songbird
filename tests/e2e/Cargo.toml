@@ -36,8 +36,8 @@ songbird-tokens.workspace = true
 async-trait.workspace = true
 # calls calls through `api` against a real LiveKit.
 songbird-calls.workspace = true
-livekit-api = { version = "=0.10.2", default-features = false, features = ["access-token"] }
-livekit-protocol = "=0.8.3"
+livekit-api = { version = "0.10.2", default-features = false, features = ["access-token"] }
+livekit-protocol = "0.8.3"
 prost.workspace = true
 zeroize.workspace = true
 songbird-send.workspace = true

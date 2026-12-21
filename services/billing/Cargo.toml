@@ -33,7 +33,7 @@ rustls.workspace = true
 rustls-pki-types.workspace = true
 # Apple's x5c chains: rustls-webpki, already in the tree under rustls, verifies
 # certificates from the network; no other X.509 parser touches them.
-webpki = { package = "rustls-webpki", version = "=0.103.16", default-features = false, features = ["std", "aws-lc-rs"] }
+webpki = { package = "rustls-webpki", version = "0.103.16", default-features = false, features = ["std", "aws-lc-rs"] }
 webpki-roots.workspace = true
 serde.workspace = true
 serde_json.workspace = true

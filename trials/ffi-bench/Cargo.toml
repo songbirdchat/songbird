@@ -13,8 +13,8 @@ license = "LicenseRef-Proprietary"
 [workspace.dependencies]
 shapes = { path = "shapes" }
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread"] }
-boltffi = "=0.32.1"
-uniffi = "=0.33.0"
+boltffi = "0.32.1"
+uniffi = "0.33.0"
 
 # Both libraries are built with the same profile, the one the app will ship with.
 [profile.release]

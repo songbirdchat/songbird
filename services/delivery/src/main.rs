@@ -36,7 +36,7 @@ struct Delivery {
     settings: DeliverySettings,
     directory: Directory,
     metrics: DeliveryMetrics,
-    tls: Option<tokio_rustls::TlsAcceptor>,
+    tls: Option<Arc<rustls::ServerConfig>>,
     store: Store,
     route: Option<ValkeyRouterConfig>,
     /// The account registry and its poll interval.
@@ -234,7 +234,7 @@ impl Service for Delivery {
             None => Directory::empty(),
         };
         tracing::info!(devices = directory.len(), "device directory loaded");
-        let tls = d.tls.as_ref().map(server::tls_acceptor).transpose()?;
+        let tls = d.tls.as_ref().map(server::tls_config).transpose()?;
         let store = match d.mailbox.backend {
             MailboxBackend::Memory => Store::Memory,
             MailboxBackend::Surrealdb => {
@@ -466,32 +466,73 @@ impl Service for Delivery {
         };
         // The mailbox's tasks stay on this (main) thread's runtime; the cores reach them through
         // channels.
+        #[cfg(feature = "compio-ws")]
         let tls = self.tls;
+        #[cfg(not(feature = "compio-ws"))]
+        let tls = self.tls.map(tokio_rustls::TlsAcceptor::from);
         let worker_shared = shared.clone();
-        let workers = songbird_runtime::start(
-            songbird_runtime::Config {
-                workers: cores,
-                pin: runtime.pin,
-            },
-            move |core| {
-                let listener = listeners
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_mut(core.index)
-                    .and_then(Option::take);
-                let (tls, shared, stop) = (tls.clone(), worker_shared.clone(), stop_rx.clone());
-                async move {
-                    songbird_service::telemetry::sharded::set_core_shard(core.index);
-                    let Some(listener) = listener else { return };
-                    match tokio::net::TcpListener::from_std(listener) {
-                        Ok(l) => server::serve_core(l, tls, shared, stop, core).await,
-                        Err(e) => {
-                            tracing::error!(core = core.index, error = %e, "cannot use listener");
-                        }
-                    }
+        let worker_config = songbird_runtime::Config {
+            workers: cores,
+            pin: runtime.pin,
+        };
+        let prepare = move |core: songbird_runtime::Core| {
+            songbird_service::telemetry::sharded::set_core_shard(core.index);
+            let listener = listeners
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_mut(core.index)
+                .and_then(Option::take)?;
+            Some((
+                listener,
+                tls.clone(),
+                worker_shared.clone(),
+                stop_rx.clone(),
+            ))
+        };
+        #[cfg(not(feature = "compio-ws"))]
+        let workers = songbird_runtime::start(worker_config, move |core| {
+            let inputs = prepare(core);
+            async move {
+                let Some((listener, tls, shared, stop)) = inputs else {
+                    return;
+                };
+                match tokio::net::TcpListener::from_std(listener) {
+                    Ok(l) => server::serve_core(l, tls, shared, stop, core).await,
+                    Err(e) => tracing::error!(core = core.index, error = %e, "cannot use listener"),
                 }
-            },
-        )?;
+            }
+        })?;
+        #[cfg(feature = "compio-ws")]
+        let workers = {
+            let backend = tokio::runtime::Handle::current();
+            // Registration can fail on an unsupported driver. Report healthy only
+            // after every worker has registered its listener.
+            let (started, mut ready) = tokio::sync::mpsc::channel(cores);
+            let workers = songbird_runtime::start_threads(worker_config, move |core| {
+                let Some((listener, tls, shared, stop)) = prepare(core) else {
+                    let _ = started.try_send(Err(std::io::Error::other("missing listener")));
+                    return;
+                };
+                // Backend SDKs can spawn or arm deadlines while polled by a
+                // session. Socket operations and session timers use Compio.
+                let _guard = backend.enter();
+                let notify = || {
+                    let _ = started.try_send(Ok(()));
+                };
+                if let Err(e) =
+                    songbird_delivery::completion::serve(listener, tls, shared, stop, core, notify)
+                {
+                    let _ = started.try_send(Err(e));
+                }
+            })?;
+            for _ in 0..cores {
+                ready
+                    .recv()
+                    .await
+                    .ok_or("Compio workers stopped at startup")??;
+            }
+            workers
+        };
         let serve = tokio::task::spawn_blocking(move || workers.join());
         ctx.health.set_ready(true);
         // A fenced Iggy writer (another node took the partitions over) makes this node unready.

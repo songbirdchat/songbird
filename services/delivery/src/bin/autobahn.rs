@@ -14,9 +14,10 @@
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
+#[cfg(not(feature = "compio-ws"))]
 use sockudo_ws::Message;
-use songbird_delivery::config::SessionConfig;
-use songbird_delivery::ws;
+#[cfg(not(feature = "compio-ws"))]
+use songbird_delivery::{config::SessionConfig, ws};
 use songbird_proto::Limits;
 
 fn main() -> ExitCode {
@@ -29,6 +30,31 @@ fn main() -> ExitCode {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| Limits::DEFAULT.max_message_bytes());
+    run(addr, max)
+}
+
+#[cfg(feature = "compio-ws")]
+fn run(addr: SocketAddr, max: usize) -> ExitCode {
+    let Ok(rt) = compio::runtime::Runtime::new() else {
+        return ExitCode::FAILURE;
+    };
+    rt.block_on(async move {
+        let Ok(listener) = compio::net::TcpListener::bind(addr).await else {
+            eprintln!("cannot bind {addr}");
+            return ExitCode::FAILURE;
+        };
+        eprintln!("Compio Autobahn echo on {addr}, max message {max} bytes");
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                continue;
+            };
+            compio::runtime::spawn(songbird_delivery::completion::echo(tcp, max)).detach();
+        }
+    })
+}
+
+#[cfg(not(feature = "compio-ws"))]
+fn run(addr: SocketAddr, max: usize) -> ExitCode {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

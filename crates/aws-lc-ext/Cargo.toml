@@ -1,6 +1,6 @@
 [package]
 name = "songbird-aws-lc-ext"
-description = "Two aws-lc operations aws-lc-rs does not expose, for app-core's MLS provider: deterministic ML-KEM-768 key generation from a 64-byte seed (FIPS 203 KeyGen_internal) and SHAKE256. The workspace's third unsafe exception: FFI calls into the same aws-lc build aws-lc-rs links. Never linked by a service."
+description = "AWS-LC bindings for the client MLS provider"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 # The same aws-lc build aws-lc-rs links (one `links` per build): the version in the lockfile.
-aws-lc-sys = "=0.47.0"
+aws-lc-sys = "0.48.0"
 
 # Its own lint table: the workspace's, except that `unsafe_code` is denied (allowed on the FFI
 # module only) instead of forbidden.
