@@ -85,12 +85,12 @@ Python 3. From the repository root run
 The test creates synthetic accounts. It stops its own processes, restores
 the database into a new test database, seeds one obsolete entry there and
 runs the scoped reset. It reuses the synthetic mailbox and service keys.
-Verify waiting direct and v3 messages plus both replies. Destroy the
+Verify waiting direct and private group messages plus both replies. Destroy the
 disposable stack afterward. Never supply beta credentials or a beta dump.
 
 ## Physical iPhone and simulator
 
-Use the separate Songbird Group Bench app and fresh synthetic accounts. The default
+Use the Songbird Group Bench app and fresh synthetic accounts. The default
 test above stays on loopback. For a paired run, build the same default service
 binaries and prepare disposable dependencies as above. Pick a trusted private
 Wi-Fi network. In the FFI test environment set `SONGBIRD_GROUP_TEST_ADDRESS` to the Mac's
@@ -112,7 +112,7 @@ on both devices. Copy the generated public `trial.pem` into each test app's
 `tmp/trial.pem`. Never install a system trust profile. The server writes the
 host and ports to `address`. Append a comma and eight fresh random hex digits
 to that file's contents in memory. Launch both apps using the same arguments
-`--live "<address>,<suffix>" --v3`. Allow local networking. Keep both apps
+`--live "<address>,<suffix>" --private-groups`. Allow local networking. Keep both apps
 in front. Check both `tmp/live-status` results for PASS. Repeat with a new
 suffix and append `,reverse` to the argument to make the phone the owner.
 Each run includes a single-use approval link after voluntary departure.

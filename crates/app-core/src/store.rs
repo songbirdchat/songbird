@@ -468,25 +468,6 @@ pub type ChatNoticeRow = (u64, u8, u32, Vec<u8>);
 /// its preview.
 pub type PendingMedia = ([u8; 16], bool, Vec<u8>, String);
 
-/// A group message waiting for the server: what was sealed and how it goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupOutboxEntry {
-    /// The message id.
-    pub message: [u8; 16],
-    /// The group.
-    pub gid: [u8; 16],
-    /// The delivery idempotency key the sealed body goes with.
-    pub idem: [u8; 16],
-    /// The MLS epoch it was sealed in.
-    pub epoch: u64,
-    /// The MLS message, as sealed.
-    pub body: Vec<u8>,
-    /// The franking commitment the server stamps (empty: none).
-    pub commitment: Vec<u8>,
-    /// The content, to seal again in a later epoch.
-    pub content: Vec<u8>,
-}
-
 /// The store.
 #[derive(Debug)]
 pub struct Store {
@@ -544,9 +525,8 @@ impl Store {
         .map_err(|_| Error::Storage)?;
         let mut s = Self { db };
         s.migrate()?;
-        #[cfg(feature = "private-groups")]
         s.db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS pg3_retired(
+            "CREATE TABLE IF NOT EXISTS pg1_retired(
             g BLOB NOT NULL,account BLOB NOT NULL,device BLOB NOT NULL,
             identity BLOB NOT NULL,owner BLOB NOT NULL,PRIMARY KEY(g,device));",
         )
@@ -703,20 +683,6 @@ impl Store {
                    is_group INTEGER NOT NULL, created_ms INTEGER NOT NULL, content BLOB NOT NULL,
                    preview TEXT NOT NULL);
                  PRAGMA user_version = 9;",
-            ))?;
-            db(tx.commit())?;
-        }
-        if v < 10 {
-            // Group messages not yet accepted by the server, as the 1:1 outbox: the
-            // MLS message as sealed (its epoch, idempotency key and franking commitment), sent
-            // again unchanged while the group stays in that epoch, sealed afresh with the same
-            // message id once it has moved on.
-            let tx = db(self.db.transaction())?;
-            db(tx.execute_batch(
-                "CREATE TABLE group_outbox (message BLOB PRIMARY KEY, gid BLOB NOT NULL,
-                   created_ms INTEGER NOT NULL, idem BLOB NOT NULL, epoch INTEGER NOT NULL,
-                   body BLOB NOT NULL, commitment BLOB NOT NULL, content BLOB NOT NULL);
-                 PRAGMA user_version = 10;",
             ))?;
             db(tx.commit())?;
         }
@@ -1322,7 +1288,6 @@ impl Store {
         }
         db(tx.execute("DELETE FROM location_replies WHERE chat = ?1", [&chat[..]]))?;
         Self::cancel_private(&tx, chat, None)?;
-        db(tx.execute("DELETE FROM group_outbox WHERE gid = ?1", [&chat[..]]))?;
         for table in [
             "messages",
             "pins",
@@ -1415,10 +1380,6 @@ impl Store {
                 params![id, chat],
             ))?;
         }
-        db(tx.execute(
-            "DELETE FROM group_outbox WHERE message=?1 AND gid=?2",
-            params![id, chat],
-        ))?;
         Ok(())
     }
 
@@ -1430,16 +1391,16 @@ impl Store {
         id: Option<&[u8]>,
     ) -> Result<()> {
         if db(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pg3_pending')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pg1_pending')",
             [],
             |r| r.get::<_, bool>(0),
         ))? {
             db(tx.execute(
-                "DELETE FROM pg3_pending WHERE g=?1 AND (?2 IS NULL OR id=?2) AND echo IS NULL",
+                "DELETE FROM pg1_pending WHERE g=?1 AND (?2 IS NULL OR id=?2) AND echo IS NULL",
                 params![chat, id],
             ))?;
             db(tx.execute(
-                "UPDATE pg3_pending SET body=NULL, wire=NULL, audience=zeroblob(0)
+                "UPDATE pg1_pending SET body=NULL, wire=NULL, audience=zeroblob(0)
                  WHERE g=?1 AND (?2 IS NULL OR id=?2)",
                 params![chat, id],
             ))?;
@@ -2292,7 +2253,6 @@ impl Store {
             .filter(|d| !devices.iter().any(|(n, _)| n == d))
             .collect();
         let tx = db(self.db.unchecked_transaction())?;
-        #[cfg(feature = "private-groups")]
         if !removed.is_empty() {
             self.retain_private_bindings(account, &removed)?;
         }
@@ -3111,68 +3071,6 @@ impl Store {
             .execute("DELETE FROM outbox WHERE idem = ?1", [&idem[..]]))
         .map(|_| ())
     }
-
-    /// Keeps (or replaces, when sealed again) a group message waiting for the server.
-    pub fn group_outbox_put(&self, e: &GroupOutboxEntry, now_ms: u64) -> Result<()> {
-        db(self.db.execute(
-            "INSERT INTO group_outbox (message, gid, created_ms, idem, epoch, body, commitment, content)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT (message) DO UPDATE SET idem = ?4, epoch = ?5, body = ?6,
-               commitment = ?7, content = ?8",
-            params![
-                &e.message[..],
-                &e.gid[..],
-                sql_ms(now_ms),
-                &e.idem[..],
-                i64::try_from(e.epoch).unwrap_or(i64::MAX),
-                e.body,
-                e.commitment,
-                e.content
-            ],
-        ))
-        .map(|_| ())
-    }
-
-    /// Group messages waiting for the server, oldest first.
-    pub fn group_outbox(&self) -> Result<Vec<GroupOutboxEntry>> {
-        let mut st = db(self.db.prepare(
-            "SELECT message, gid, idem, epoch, body, commitment, content FROM group_outbox
-             ORDER BY created_ms, rowid",
-        ))?;
-        let rows = db(st.query_map([], |r| {
-            Ok((
-                r.get::<_, Vec<u8>>(0)?,
-                r.get::<_, Vec<u8>>(1)?,
-                r.get::<_, Vec<u8>>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, Vec<u8>>(4)?,
-                r.get::<_, Vec<u8>>(5)?,
-                r.get::<_, Vec<u8>>(6)?,
-            ))
-        }))?;
-        rows.map(|r| {
-            let (m, g, i, epoch, body, commitment, content) = db(r)?;
-            Ok(GroupOutboxEntry {
-                message: arr16(&m)?,
-                gid: arr16(&g)?,
-                idem: arr16(&i)?,
-                epoch: u64::try_from(epoch).map_err(|_| Error::Storage)?,
-                body,
-                commitment,
-                content,
-            })
-        })
-        .collect()
-    }
-
-    /// A group message the server took (or refused for good): it waits no more.
-    pub fn group_outbox_done(&self, message: &[u8; 16]) -> Result<()> {
-        db(self.db.execute(
-            "DELETE FROM group_outbox WHERE message = ?1",
-            [&message[..]],
-        ))
-        .map(|_| ())
-    }
 }
 
 pub(crate) fn row_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<MessageRow>> {
@@ -3513,7 +3411,6 @@ mod tests {
              ALTER TABLE receipts DROP COLUMN played_ms;
              INSERT INTO receipts (author, id, account, level, ms) VALUES (x'01', x'02', x'03', 3, 77);
              DROP TABLE pending_media;
-             DROP TABLE group_outbox;
              DROP TABLE rsvps;
              DROP TABLE chat_notices;
              DROP TABLE live_locations;

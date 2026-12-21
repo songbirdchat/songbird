@@ -3,10 +3,6 @@
 mod anonymous;
 mod operations;
 pub(super) use anonymous::{Family, Support, Vault, VaultRead};
-#[cfg(feature = "legacy-groups")]
-mod legacy;
-#[cfg(feature = "legacy-groups")]
-pub(super) use legacy::GroupAction;
 pub(super) use operations::{
     Call, ContactRequest, Device, Directory, Factor, Key, Profile, Setting, Storage, Username,
 };
@@ -190,17 +186,11 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-fn group_routes(mut routes: Router<Arc<App>>) -> Router<Arc<App>> {
+fn group_routes(routes: Router<Arc<App>>) -> Router<Arc<App>> {
     #[cfg(feature = "private-groups")]
-    {
-        routes = routes.route(
-            songbird_proto::private_group::rpc::PATH,
-            post(handler!(private_log)),
-        );
-    }
-    #[cfg(feature = "legacy-groups")]
-    {
-        routes = routes.merge(legacy::routes());
-    }
+    let routes = routes.route(
+        songbird_proto::private_group::rpc::PATH,
+        post(handler!(private_log)),
+    );
     routes
 }

@@ -385,8 +385,7 @@ impl Client {
             .await
     }
 
-    /// Sends any payload with any hints (a shared body; a group message with
-    /// [`SendHints::group`]) and waits for the result.
+    /// Sends a per-device or shared payload with delivery hints and waits for the result.
     ///
     /// # Errors
     /// As [`Client::send`].

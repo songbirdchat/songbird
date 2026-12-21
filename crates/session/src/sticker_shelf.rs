@@ -432,7 +432,7 @@ pub(crate) async fn reload(
         .into_iter()
         .filter(|p| !p.photo)
         .collect();
-    shelf.set(next);
+    actor.replace(shelf, next);
 }
 
 /// Makes local what another device changed: packs added or removed, favorites added or

@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn published_admission_and_key_order() {
-        let fixtures = include_str!("../../../../docs/vectors/private-group-v3.txt");
+        let fixtures = include_str!("../../../../docs/vectors/private-group-v1.txt");
         let mut count = 0;
         for line in fixtures.lines().filter(|l| l.starts_with("admit")) {
             let (name, data) = line.split_once(' ').unwrap();

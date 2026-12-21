@@ -67,7 +67,7 @@ fn body(g: [u8; 16], class: Class, extra: &[u8]) -> Vec<u8> {
     b.extend([
         class.content_type(),
         u8::try_from(2 + extra.len()).unwrap(),
-        3,
+        songbird_proto::private_group::VERSION,
         class.code(),
     ]);
     b.extend(extra);
@@ -345,10 +345,101 @@ async fn anonymous_log_over_http_registry_vectors() {
     }
     v.run("new-head", encode(HEAD, g, &[&[10; 16]])).await;
     s.stop.send(true).unwrap();
-    let fixed = include_str!("../../../../docs/vectors/private-group-v3-registry.txt");
+    let fixed = include_str!("../../../../docs/vectors/private-group-v1-registry.txt");
     let expected = fixed
         .lines()
         .filter(|l| !l.starts_with('#'))
         .collect::<Vec<_>>();
     assert_eq!(expected, v.out.lines().collect::<Vec<_>>());
+}
+
+/// Different authorized operations on the same slot must never both commit.
+/// The winning signature can be replayed after its response is lost.
+#[tokio::test]
+async fn concurrent_private_changes_have_one_winner_and_one_stable_record() {
+    let Some(s) = stack().await else { return };
+    let send = |wire: Vec<u8>| async {
+        songbird_api::client::unsigned_body(s.addr, super::SERVER, "POST", PATH, &[], wire.into())
+            .await
+            .unwrap()
+    };
+    let g = [42; 16];
+    assert_eq!(send(create(g)).await.0, 200);
+    let a = add(g, None);
+    let b = body(g, Class::Members, &[]);
+    let m = Change {
+        class: Class::Members,
+        next: keys(11),
+        body: &b,
+    };
+    let input = m.statement(&g, Position::default()).unwrap();
+    let b = encode(
+        MEMBERS,
+        g,
+        &[
+            &ZERO,
+            &ZERO,
+            &ZERO,
+            &sign(4, &input),
+            &public(m.next),
+            &sign(5, &input),
+            &b,
+        ],
+    );
+    let (left, right) = tokio::join!(send(a.clone()), send(b.clone()));
+    let winner = match (left.0, right.0) {
+        (200, 409) => a,
+        (409, 200) => b,
+        other => panic!("unexpected results {other:?}"),
+    };
+    let (code, stored) = send(record(g, 0, 1, &READ)).await;
+    assert_eq!(code, 200);
+    assert!(!stored.is_empty());
+    assert_eq!(send(winner).await.0, 200);
+    assert_eq!(send(record(g, 0, 1, &READ)).await.1, stored);
+    assert_eq!(send(record(g, 0, 2, &READ)).await.0, 204);
+    assert_eq!(send(record(g, 0, 1, &[0; 16])).await.0, 204);
+}
+
+#[tokio::test]
+async fn private_requests_reject_identifiers_and_noncanonical_paths() {
+    let Some(s) = stack().await else { return };
+    let wire = create([44; 16]);
+    for name in ["authorization", "cookie", "unidentified-access-key"] {
+        let reply = songbird_api::client::unsigned_body(
+            s.addr,
+            super::SERVER,
+            "POST",
+            PATH,
+            &[(name, "present".into())],
+            wire.clone().into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.0, 400);
+    }
+    for (path, status) in [
+        ("/v1/log?account=1", 400),
+        ("/v3/log", 404),
+        ("/v1/groups", 404),
+        ("/v1/groups/commit", 404),
+        ("/v1/groups/avatar", 404),
+        ("/v1/communities/state", 404),
+        ("/v1/calls/group", 404),
+        ("/v1/log/", 404),
+    ] {
+        let reply =
+            songbird_api::client::unsigned(s.addr, super::SERVER, "POST", path, Some(&wire))
+                .await
+                .unwrap();
+        assert_eq!(reply.0, status, "{path}");
+    }
+    assert!(
+        s.app
+            .registry
+            .private_head(&[44; 16], &READ)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

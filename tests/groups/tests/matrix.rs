@@ -3,10 +3,8 @@
 //! on a client** (`receive_checked`, the rule apps run).
 //!
 //! The cells no commit carries are tested where they are enforced:
-//! - sending: the send path (`crates/send`, `gate_p05`);
-//! - editing the info: `POST /v1/groups/meta` (`gate_p05`);
-//! - links and join requests;
-//! - calls: calls;
+//! - private messages, metadata, links and join requests in `client_sessions`
+//! - group calls in `calls`
 //! - pinning and deleting others' messages: clients only (`roles` unit tests).
 #![allow(
     clippy::unwrap_used,

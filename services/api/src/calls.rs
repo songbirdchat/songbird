@@ -4,11 +4,8 @@
 //! - `POST /v1/calls` `{"callee": hex, "media": "audio"|"video", "access_key": hex?, "ring": bool}`:
 //!   a 1:1 call. The callee must be another account that is open or whose access key the caller
 //!   presents (a contact, §5.10). 200 [`songbird_calls::Ticket`].
-//! - `POST /v1/calls/group` `{"group": hex, "media": …, "ring": bool}`: starts the group's call
-//!   (a member whose role is at least the policy's `call`), or joins the one already live (any
-//!   member). 200 ticket.
-//! - `POST /v1/calls/join` `{"call": hex, "group": hex?}`: a ticket for a live call: a 1:1 call
-//!   admits only the two accounts' listed devices; a group call only the group's current roster.
+//! - POST /v1/calls/join admits only the two accounts in a direct call.
+//!   Private group tickets use the anonymous log.
 //!
 //! - `POST /v1/calls/links`, `/links/join`, `/links/lobby`, `/links/admit`, `/links/revoke`:
 //! call links (§8.7): hashed link IDs, an admin token, expiry, an optional lobby.
@@ -31,10 +28,6 @@ use crate::devices::Outcome;
 use crate::messages::Messages;
 use crate::registration::Registration;
 
-/// The policy byte for "start a group call" (`songbird_groups::roles::Policy::to_bytes`).
-const POLICY_CALL: usize = 4;
-/// Role 1, a member: may publish in a group call; role 0 (read-only, a channel's default) listens.
-const ROLE_MEMBER: u8 = 1;
 /// Wake-ups one caller may cause one receiver per hour, and their burst.
 const WAKES_PER_PAIR_HOUR: u32 = 20;
 const WAKE_PAIR_BURST: u32 = 6;
@@ -43,8 +36,6 @@ const RING_LIFE_MS: u64 = 30_000;
 /// A group's call pointer younger than this is live without asking LiveKit: its starter may
 /// still be creating the room.
 const YOUNG_CALL_MS: u64 = 15_000;
-/// Attempts at disconnecting removed members after a commit.
-const RECONCILE_ATTEMPTS: u32 = 3;
 
 /// Counters (aggregate only).
 #[derive(Debug, Clone, Default)]
@@ -55,12 +46,8 @@ pub struct CallMetrics {
     pub tickets: Counter,
     /// Call wake-ups queued.
     pub wakes: Counter,
-    /// Participants removed after a roster change.
-    pub removed: Counter,
     /// Refused: not a contact, not a member, no such call.
     pub refused: Counter,
-    /// Commits after which removed members could not be disconnected (LiveKit unreachable).
-    pub reconcile_failed: Counter,
 }
 
 impl CallMetrics {
@@ -76,17 +63,7 @@ impl CallMetrics {
             ("api_calls_created", "Calls created", &self.created),
             ("api_call_tickets", "Call tickets issued", &self.tickets),
             ("api_call_wakes", "Call wake-ups queued", &self.wakes),
-            (
-                "api_call_participants_removed",
-                "Call participants removed after a roster change",
-                &self.removed,
-            ),
             ("api_calls_refused", "Call requests refused", &self.refused),
-            (
-                "api_call_reconcile_failed",
-                "Commits after which removed call members could not be disconnected",
-                &self.reconcile_failed,
-            ),
         ] {
             m.register(name, help, c.clone())?;
         }
@@ -136,23 +113,11 @@ struct OneToOneBody {
     ring: bool,
 }
 
-/// `POST /v1/calls/group`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GroupBody {
-    group: String,
-    media: MediaBody,
-    #[serde(default)]
-    ring: bool,
-}
-
 /// `POST /v1/calls/join`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JoinBody {
     call: String,
-    #[serde(default)]
-    group: Option<String>,
 }
 
 fn hex16(s: &str) -> Option<[u8; 16]> {
@@ -170,34 +135,6 @@ pub struct Caller {
     pub device: DeviceId,
     /// Its account.
     pub account: AccountId,
-}
-
-/// Where a group call's roster comes from.
-struct GroupView {
-    roster: songbird_send::Roster,
-}
-
-impl GroupView {
-    #[cfg(not(feature = "legacy-groups"))]
-    fn load(_: &Registry, _: &[u8; 16]) -> std::future::Ready<Result<Option<Self>, ()>> {
-        std::future::ready(Ok(None))
-    }
-
-    #[cfg(feature = "legacy-groups")]
-    async fn load(registry: &Registry, group: &[u8; 16]) -> Result<Option<Self>, ()> {
-        let Some(row) = registry.group(group).await.map_err(|_| ())? else {
-            return Ok(None);
-        };
-        Ok(crate::groups::roster_of(&row.roster).map(|roster| Self { roster }))
-    }
-
-    const fn publish(role: u8, media: Media) -> Publish {
-        match (role >= ROLE_MEMBER, media) {
-            (false, _) => Publish::Nothing,
-            (true, Media::Audio) => Publish::Audio,
-            (true, Media::Video) => Publish::Everything,
-        }
-    }
 }
 
 impl CallsApi {
@@ -228,8 +165,8 @@ impl CallsApi {
     }
 
     /// Queues `VoIP` / high-priority wake-ups for `devices`, within the receiving account's wake
-    /// budget and the (caller, receiver) pair's, so one caller cannot spend everyone else's
-    ///. A budget spent is silently skipped: the stored offer still arrives.
+    /// budget and the (caller, receiver) pair's, so one caller cannot spend everyone else's.
+    /// A budget spent is silently skipped: the stored offer still arrives.
     async fn wake(
         &self,
         hot: &ValkeyConn,
@@ -352,122 +289,6 @@ impl CallsApi {
         self.ticket(&room, &caller.device, Publish::Everything)
     }
 
-    /// `POST /v1/calls/group`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the request's context, passed explicitly"
-    )]
-    pub(crate) async fn group(
-        &self,
-        hot: &ValkeyConn,
-        queue: &Queue,
-        m: &Messages,
-        registry: &Registry,
-        caller: Caller,
-        body: &[u8],
-    ) -> Outcome {
-        let Ok(b) = serde_json::from_slice::<GroupBody>(body) else {
-            return Outcome::Malformed("request");
-        };
-        let Some(group) = hex16(&b.group) else {
-            return Outcome::Malformed("group");
-        };
-        let l = &self.calls.limits;
-        if let Err(o) = self
-            .budget(
-                hot,
-                "j",
-                caller.device.as_bytes(),
-                l.joins_per_hour,
-                l.join_burst,
-            )
-            .await
-        {
-            return o;
-        }
-        let view = match GroupView::load(registry, &group).await {
-            Ok(Some(v)) => v,
-            Ok(None) => return Outcome::NotFound,
-            Err(()) => return Outcome::Unavailable,
-        };
-        let Some(role) = view.roster.role(&caller.device) else {
-            self.metrics.refused.inc();
-            return Outcome::NotFound;
-        };
-        let records = self.calls.records(hot);
-        // A live call: join it, whatever the media asked.
-        match self.live(&records, &group).await {
-            Ok(Some(live)) => {
-                return self.ticket(
-                    &live.room,
-                    &caller.device,
-                    GroupView::publish(role, live.media),
-                );
-            }
-            Ok(None) => {}
-            Err(o) => return o,
-        }
-        if role < view.roster.policy[POLICY_CALL] {
-            self.metrics.refused.inc();
-            return Outcome::Forbidden("role");
-        }
-        if let Err(o) = self
-            .budget(
-                hot,
-                "c",
-                caller.account.as_bytes(),
-                l.calls_per_hour,
-                l.call_burst,
-            )
-            .await
-        {
-            return o;
-        }
-        let media = Media::from(b.media);
-        let Some(room) = RoomId::random() else {
-            return Outcome::Unavailable;
-        };
-        let candidate = GroupCall {
-            room,
-            media,
-            created_ms: now_ms(),
-        };
-        // The call's record first, so a pointer never names a room without one.
-        let call = Call {
-            kind: Kind::Group(self.calls.keys.group_tag(&group)),
-            media,
-            created_ms: candidate.created_ms,
-        };
-        if records.put(&room, &call).await.is_err() {
-            return Outcome::Unavailable;
-        }
-        // Two members starting at once: one room wins, both join it.
-        let Ok(live) = records.claim_group(&group, &candidate).await else {
-            let _ = records.forget(&room).await;
-            return Outcome::Unavailable;
-        };
-        if live.room == room {
-            if self.calls.open_room(&room, media).await.is_err() {
-                let _ = records
-                    .release_group_tag(&self.calls.keys.group_tag(&group), &room)
-                    .await;
-                let _ = records.forget(&room).await;
-                return Outcome::Unavailable;
-            }
-            self.metrics.created.inc();
-            if b.ring {
-                self.ring_group(hot, queue, m, &view, &caller.account).await;
-            }
-        } else {
-            let _ = records.forget(&room).await;
-        }
-        self.ticket(
-            &live.room,
-            &caller.device,
-            GroupView::publish(role, live.media),
-        )
-    }
-
     /// The group's live call. A pointer younger than [`YOUNG_CALL_MS`] is live (its starter may
     /// still be creating the room); an older one whose room LiveKit no longer has (its webhook
     /// was lost) is forgotten. A live call's records are kept for another lifetime.
@@ -507,50 +328,13 @@ impl CallsApi {
         Ok(None)
     }
 
-    /// Wakes the other members' devices, if the group is small enough to ring.
-    async fn ring_group(
-        &self,
-        hot: &ValkeyConn,
-        queue: &Queue,
-        m: &Messages,
-        view: &GroupView,
-        caller: &AccountId,
-    ) {
-        let directory = m.path.directory();
-        let mut by_account: std::collections::BTreeMap<AccountId, Vec<DeviceId>> =
-            std::collections::BTreeMap::new();
-        for d in view.roster.devices() {
-            if let Some(a) = directory.listed_account(d) {
-                by_account.entry(a).or_default().push(*d);
-            }
-        }
-        let limit = usize::try_from(self.calls.limits.ring_max_accounts).unwrap_or(usize::MAX);
-        if by_account.len() > limit {
-            return;
-        }
-        for (account, devices) in by_account.iter().filter(|(a, _)| *a != caller) {
-            self.wake(hot, queue, caller, account, devices).await;
-        }
-    }
-
     /// `POST /v1/calls/join`.
-    pub(crate) async fn join(
-        &self,
-        hot: &ValkeyConn,
-        registry: &Registry,
-        caller: Caller,
-        body: &[u8],
-    ) -> Outcome {
+    pub(crate) async fn join(&self, hot: &ValkeyConn, caller: Caller, body: &[u8]) -> Outcome {
         let Ok(b) = serde_json::from_slice::<JoinBody>(body) else {
             return Outcome::Malformed("request");
         };
         let Some(room) = hex16(&b.call).map(RoomId::from_bytes) else {
             return Outcome::Malformed("call");
-        };
-        let group = match b.group.as_deref().map(hex16) {
-            None => None,
-            Some(Some(g)) => Some(g),
-            Some(None) => return Outcome::Malformed("group"),
         };
         let l = &self.calls.limits;
         if let Err(o) = self
@@ -580,72 +364,13 @@ impl CallsApi {
                 }
                 self.ticket(&room, &caller.device, Publish::Everything)
             }
-            Kind::Group(tag) => {
-                let Some(group) = group.filter(|g| {
-                    aws_lc_rs::constant_time::verify_slices_are_equal(
-                        &self.calls.keys.group_tag(g),
-                        &tag,
-                    )
-                    .is_ok()
-                }) else {
-                    return self.refuse();
-                };
-                let view = match GroupView::load(registry, &group).await {
-                    Ok(Some(v)) => v,
-                    Ok(None) => return self.refuse(),
-                    Err(()) => return Outcome::Unavailable,
-                };
-                let Some(role) = view.roster.role(&caller.device) else {
-                    return self.refuse();
-                };
-                self.ticket(&room, &caller.device, GroupView::publish(role, call.media))
-            }
-            // Link calls join through `/v1/calls/links/join`.
-            Kind::Link(_) => self.refuse(),
+            Kind::Group(_) | Kind::Link(_) => self.refuse(),
         }
     }
 
     fn refuse(&self) -> Outcome {
         self.metrics.refused.inc();
         Outcome::NotFound
-    }
-
-    /// After a commit to `group`: disconnects from its live call every participant no longer in
-    /// its roster (a removed member mid-call, §8.6). Their next join is refused by the roster.
-    pub async fn reconcile_group(&self, hot: &ValkeyConn, registry: &Registry, group: &[u8; 16]) {
-        let Ok(Some(live)) = self.calls.records(hot).group(group).await else {
-            return;
-        };
-        let devices: Vec<DeviceId> = match GroupView::load(registry, group).await {
-            Ok(Some(v)) => v.roster.devices().copied().collect(),
-            // The group is gone: nobody stays.
-            Ok(None) => Vec::new(),
-            Err(()) => return,
-        };
-        let records = self.calls.records(hot);
-        for attempt in 1..=RECONCILE_ATTEMPTS {
-            match self
-                .calls
-                .reconcile(&records, &live.room, devices.iter().copied())
-                .await
-            {
-                Ok(n) => {
-                    self.metrics
-                        .removed
-                        .inc_by(u64::try_from(n).unwrap_or(u64::MAX));
-                    return;
-                }
-                Err(_) if attempt < RECONCILE_ATTEMPTS => {
-                    tokio::time::sleep(std::time::Duration::from_millis(200 * u64::from(attempt)))
-                        .await;
-                }
-                Err(_) => {}
-            }
-        }
-        // Degraded (runbook calls.md): the removed devices hold no key to the new epoch, and the
-        // next commit, or their next join's webhook, disconnects them.
-        self.metrics.reconcile_failed.inc();
-        tracing::warn!("a group call's participants could not be reconciled");
     }
 }
 

@@ -1,32 +1,9 @@
-//! Group invite links and join requests (PROTOCOL §6.8).
-//!
-//! A link is a random handle and a 32-byte secret, both only in the link's fragment. From the
-//! secret: `auth` (shown to the server to open or use the link; it keeps `SHA-256(auth)`) and
-//! the `proof` key, whose public half the link's creator commits into the group's roles before
-//! sharing the link. A joiner signs its external commit with the proof key; members and the
-//! server refuse a join without a valid proof, so a server cannot admit someone who never held
-//! a link the members made.
-
-use openmls::prelude::tls_codec::Deserialize as _;
-use openmls::prelude::*;
-use songbird_groups::wire::Bundle;
-use songbird_proto::group_link::GroupLink;
-use songbird_types::DeviceId;
-use zeroize::Zeroizing;
-
-use super::crypto::GROUP_CIPHERSUITE;
-use crate::crypto::{hkdf, random};
-use crate::messenger::{Messenger, Net, Received, hex};
+//! Private group link requests, role changes and encrypted metadata.
+use crate::crypto::hkdf;
+use crate::messenger::{Messenger, Net, hex};
 use crate::{Error, Result};
-
-/// What opening a link found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Opened {
-    /// This device joined the group.
-    Joined([u8; 16]),
-    /// Joining needs an admin's approval: a request was sent.
-    Requested,
-}
+use songbird_proto::group_link::GroupLink;
+use zeroize::Zeroizing;
 
 pub(super) fn derive(secret: &[u8; 32], info: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let mut out = Zeroizing::new([0u8; 32]);
@@ -34,27 +11,13 @@ pub(super) fn derive(secret: &[u8; 32], info: &[u8]) -> Result<Zeroizing<[u8; 32
     Ok(out)
 }
 
-fn proof_key(secret: &[u8; 32]) -> Result<aws_lc_rs::signature::Ed25519KeyPair> {
-    aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(derive(secret, b"proof")?.as_ref())
-        .map_err(|_| Error::Malformed)
-}
-
-fn link_head(l: &GroupLink) -> Result<Vec<u8>> {
-    let mut b = vec![1];
-    b.extend_from_slice(&l.handle);
-    b.extend_from_slice(derive(&l.secret, b"auth")?.as_ref());
-    Ok(b)
-}
-
 impl<N: Net> Messenger<N> {
-    /// Makes an invite link for a group: publishes its proof key in the roles (a commit), then
-    /// registers it (`POST /v1/groups/links`). `approval`: joins wait for an admin.
     pub async fn create_link(&mut self, gid: &[u8; 16], approval: bool) -> Result<String> {
         self.create_link_with(gid, approval, 0, 0).await
     }
 
     /// [`Self::create_link`] with limits the server enforces: the link stops working after
-    /// `ttl_s` seconds or `max_uses` joins (§6.8). Zero selects the default
+    /// `ttl_s` seconds or `max_uses` joins (§6). Zero selects the default
     /// lifetime (one year for private groups) or no user-specified use limit.
     pub async fn create_link_with(
         &mut self,
@@ -63,53 +26,7 @@ impl<N: Net> Messenger<N> {
         ttl_s: u64,
         max_uses: u32,
     ) -> Result<String> {
-        use aws_lc_rs::signature::KeyPair as _;
-        #[cfg(feature = "private-groups")]
-        if self.has_private_group(*gid)? {
-            return self.private_link(*gid, approval, ttl_s, max_uses).await;
-        }
-        let link = GroupLink {
-            handle: *random::<16>()?,
-            secret: *random::<32>()?,
-        };
-        let pk: [u8; 32] = proof_key(&link.secret)?
-            .public_key()
-            .as_ref()
-            .try_into()
-            .map_err(|_| Error::Malformed)?;
-        let group = self.load_group(gid)?;
-        let mut roles =
-            songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)?;
-        roles.links.insert(link.handle, pk);
-        self.commit_roles(gid, &roles).await?;
-        let mut body = vec![1];
-        body.extend_from_slice(gid);
-        body.extend_from_slice(&link.handle);
-        body.extend_from_slice(&crate::crypto::sha256(&[
-            derive(&link.secret, b"auth")?.as_ref()
-        ]));
-        body.extend_from_slice(&ttl_s.to_be_bytes());
-        body.extend_from_slice(&max_uses.to_be_bytes());
-        body.push(u8::from(approval));
-        let (status, _) = self.net.api("POST", "/v1/groups/links", body).await?;
-        if status != 204 && status != 200 {
-            return Err(Error::Server(status));
-        }
-        let url = link.to_link();
-        self.store
-            .put_secret(&format!("group_link.{}", hex(gid)), url.as_bytes())?;
-        // Its limits, to show them: when it expires (ms, 0: never), how many may join, approval.
-        let expires = if ttl_s == 0 {
-            0
-        } else {
-            crate::messenger::now_ms().saturating_add(ttl_s.saturating_mul(1000))
-        };
-        let mut opts = expires.to_be_bytes().to_vec();
-        opts.extend_from_slice(&max_uses.to_be_bytes());
-        opts.push(u8::from(approval));
-        self.store
-            .put_secret(&format!("group_link_opts.{}", hex(gid)), &opts)?;
-        Ok(url)
+        self.private_link(*gid, approval, ttl_s, max_uses).await
     }
 
     /// The limits of the link this device made for a group: (expires at ms, 0: never; most
@@ -128,16 +45,11 @@ impl<N: Net> Messenger<N> {
     /// The group's roles as this device sees them: its policy and every account whose role is
     /// not the default.
     pub fn group_roles(&self, gid: &[u8; 16]) -> Result<songbird_groups::roles::Roles> {
-        #[cfg(feature = "private-groups")]
-        if self.has_private_group(*gid)? {
-            return Ok(self.private_members(*gid)?.0);
-        }
-        let group = self.load_group(gid)?;
-        songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)
+        Ok(self.private_members(*gid)?.0)
     }
 
     /// Gives `account` another role in a group (a commit every member checks against the
-    /// roles rule, §6.6: an admin who outranks both roles, or an owner).
+    /// roles rule, §6: an admin who outranks both roles, or an owner).
     pub async fn set_role(
         &mut self,
         gid: &[u8; 16],
@@ -151,15 +63,11 @@ impl<N: Net> Messenger<N> {
         } else {
             roles.explicit.insert(who, role);
         }
-        let line = super::client::LogLine::of(
-            songbird_content::schema::group_update::Kind::RoleChanged,
-            &[*account],
-        );
-        self.commit_roles_logged(gid, &roles, line).await
+        self.commit_roles(gid, &roles).await
     }
 
     /// Changes a group's policy ("only admins can send", "only admins can edit group info",
-    /// approving new members): a commit only admins may make (§6.6).
+    /// approving new members): a commit only admins may make (§6).
     pub async fn set_policy(
         &mut self,
         gid: &[u8; 16],
@@ -188,10 +96,10 @@ impl<N: Net> Messenger<N> {
             return Err(Error::Server(403));
         }
         let changes = [
-            (title, group_update::Kind::TitleChanged, "group_title"),
-            (about, group_update::Kind::DescriptionChanged, "group_about"),
+            (title, group_update::Kind::TitleChanged),
+            (about, group_update::Kind::DescriptionChanged),
         ];
-        for (value, kind, key) in changes {
+        for (value, kind) in changes {
             let Some(value) = value else { continue };
             let update = GroupUpdate {
                 kind: kind.into(),
@@ -206,37 +114,29 @@ impl<N: Net> Messenger<N> {
                 ..Default::default()
             };
             self.send_group_data(gid, data, "").await?;
-            // A private edit takes effect only at its authenticated log echo.
-            #[cfg(feature = "private-groups")]
-            if self.has_private_group(*gid)? {
-                continue;
-            }
-            self.store
-                .put_secret(&format!("{key}.{}", hex(gid)), value.as_bytes())?;
         }
         Ok(())
     }
-
-    /// Sets or takes away a group's photo: `photo` is the uploaded object's id
-    /// and the key it's sealed under, which travel only inside the group, in an `AvatarChanged`
-    /// update (`hex(id) || hex(key)`, empty for none). For those the roles let edit the info.
-    pub async fn set_group_photo(
-        &mut self,
-        gid: &[u8; 16],
-        photo: Option<([u8; 32], [u8; 32])>,
-    ) -> Result<()> {
+    /// Only the private log carries the authenticated attachment pointer.
+    pub async fn set_group_photo(&mut self, gid: &[u8; 16], photo: Option<&[u8]>) -> Result<()> {
         use songbird_content::schema::{DataMessage, GroupUpdate, data_message, group_update};
         let me = songbird_types::AccountId::from_bytes(self.local.account);
         if !self.group_roles(gid)?.may_edit_info(&me) {
             return Err(Error::Server(403));
         }
-        let value = photo
-            .map(|(id, key)| {
-                let mut v = hex(&id);
-                v.push_str(&hex(&key));
-                v
-            })
-            .unwrap_or_default();
+        let value = if let Some(image) = photo {
+            if image.is_empty() || image.len() > MAX_PHOTO {
+                return Err(Error::Malformed);
+            }
+            let (mut pointer, encrypted) =
+                crate::attachments::encrypt(image, &crate::attachments::FileMeta::default())?;
+            let devices = self.group_devices(gid)?.len();
+            let id = crate::attachments::upload(&self.net, &encrypted, devices).await?;
+            pointer.object_id = id.to_vec();
+            photo_value(&pointer)
+        } else {
+            String::new()
+        };
         let update = GroupUpdate {
             kind: group_update::Kind::AvatarChanged.into(),
             actor: self.local.account.to_vec(),
@@ -250,28 +150,51 @@ impl<N: Net> Messenger<N> {
             ..Default::default()
         };
         self.send_group_data(gid, data, "").await?;
-        #[cfg(feature = "private-groups")]
-        if self.has_private_group(*gid)? {
-            return Ok(());
+        if let Some(image) = photo {
+            self.cache_photo(gid, &value, image)?;
         }
-        self.store
-            .put_secret(&format!("group_photo.{}", hex(gid)), value.as_bytes())
+        Ok(())
     }
 
-    /// A group's photo as this device knows it: the object's id and its key.
-    pub fn group_photo(&self, gid: &[u8; 16]) -> Result<Option<([u8; 32], [u8; 32])>> {
-        Ok(self
-            .store
-            .secret(&format!("group_photo.{}", hex(gid)))?
-            .and_then(|v| parse_photo(&String::from_utf8_lossy(&v))))
+    fn cache_photo(&self, gid: &[u8; 16], value: &str, image: &[u8]) -> Result<()> {
+        let binding = crate::crypto::sha256(&[value.as_bytes()]);
+        self.store.put_secret(
+            &format!("pg1-photo.{}", hex(gid)),
+            &[binding.as_slice(), image].concat(),
+        )
+    }
+
+    /// Cache one verified image per group in the encrypted store. A replaced
+    /// pointer, including a different key for the same object, misses the cache.
+    pub async fn group_photo(&self, gid: &[u8; 16]) -> Result<Option<Vec<u8>>> {
+        let Some(raw) = self.store.secret(&format!("group_photo.{}", hex(gid)))? else {
+            return Ok(None);
+        };
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let value = std::str::from_utf8(&raw).map_err(|_| Error::Malformed)?;
+        let pointer = parse_photo(value).ok_or(Error::Malformed)?;
+        let binding = crate::crypto::sha256(&[&raw]);
+        if let Some(cached) = self.store.secret(&format!("pg1-photo.{}", hex(gid)))?
+            && let Some(image) = cached.strip_prefix(&binding)
+        {
+            return Ok(Some(image.to_vec()));
+        }
+        let image = match crate::attachments::download_unconfirmed(&self.net, &pointer).await {
+            Err(Error::Server(404)) => return Ok(None),
+            result => result?,
+        };
+        self.cache_photo(gid, value, &image)?;
+        crate::attachments::confirm_download(&self.net, &pointer).await;
+        Ok(Some(image.to_vec()))
     }
 
     /// The link this device made for a group, if any.
     pub fn group_link(&self, gid: &[u8; 16]) -> Result<Option<String>> {
-        #[cfg(feature = "private-groups")]
         if self
             .store
-            .secret(&format!("pg3-register-{}", hex(gid)))?
+            .secret(&format!("pg1-register-{}", hex(gid)))?
             .is_some()
         {
             return Ok(None);
@@ -282,36 +205,12 @@ impl<N: Net> Messenger<N> {
             .map(|v| String::from_utf8_lossy(&v).into_owned()))
     }
 
-    /// Revokes a link: the server stops honouring it and its proof key leaves the roles.
     pub async fn revoke_link(&mut self, gid: &[u8; 16], url: &str) -> Result<()> {
-        #[cfg(feature = "private-groups")]
-        if self.has_private_group(*gid)? {
-            if self.group_link(gid)?.as_deref() != Some(url) {
-                return Err(Error::Verify);
-            }
-            return self
-                .change_private(*gid, super::private::admin::Change::Link(None))
-                .await;
+        if self.group_link(gid)?.as_deref() != Some(url) {
+            return Err(Error::Verify);
         }
-        let link = GroupLink::parse(url).ok_or(Error::Malformed)?;
-        let mut body = vec![1];
-        body.extend_from_slice(gid);
-        body.extend_from_slice(&link.handle);
-        let (status, _) = self
-            .net
-            .api("POST", "/v1/groups/links/revoke", body)
-            .await?;
-        if status != 204 && status != 200 {
-            return Err(Error::Server(status));
-        }
-        let group = self.load_group(gid)?;
-        let mut roles =
-            songbird_groups::ds::roles_in(group.extensions()).map_err(|_| Error::Malformed)?;
-        if roles.links.remove(&link.handle).is_some() {
-            self.commit_roles(gid, &roles).await?;
-        }
-        self.store
-            .put_secret(&format!("group_link.{}", hex(gid)), b"")
+        self.change_private(*gid, super::private::admin::Change::Link(None))
+            .await
     }
 
     async fn commit_roles(
@@ -319,304 +218,75 @@ impl<N: Net> Messenger<N> {
         gid: &[u8; 16],
         roles: &songbird_groups::roles::Roles,
     ) -> Result<()> {
-        // A link's proof key or the policy in the roles: a settings change in the log.
-        self.commit_roles_logged(gid, roles, super::client::LogLine::settings())
+        self.change_private(*gid, super::private::admin::Change::Roles(roles))
             .await
     }
 
-    async fn commit_roles_logged(
-        &mut self,
-        gid: &[u8; 16],
-        roles: &songbird_groups::roles::Roles,
-        line: super::client::LogLine,
-    ) -> Result<()> {
-        #[cfg(feature = "private-groups")]
-        if self.has_private_group(*gid)? {
-            return self
-                .change_private(*gid, super::private::admin::Change::Roles(roles))
-                .await;
-        }
-        let ds = self
-            .store
-            .secret("ds_key")?
-            .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok())
-            .ok_or(Error::NoSession)?;
-        let exts = super::client::context_extensions(roles, &ds)?;
-        self.commit_with(gid, Vec::new(), Vec::new(), Some(exts), Some(line))
-            .await
-    }
-
-    /// Opens a link someone shared: joins (external commit with the link proof) or, where joins
-    /// need approval, asks to join.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one join, step by step as §6.8 lists it"
-    )]
-    pub async fn open_link(&mut self, url: &str) -> Result<Opened> {
-        #[cfg(feature = "private-groups")]
-        if N::PRIVATE_GROUPS_ONLY {
-            let link = GroupLink::parse(url.trim()).ok_or(Error::Malformed)?;
-            self.private_join(&link).await?;
-            return Ok(Opened::Requested);
-        }
+    /// The group appears when its verified Welcome arrives.
+    pub async fn open_link(&mut self, url: &str) -> Result<()> {
         let link = GroupLink::parse(url.trim()).ok_or(Error::Malformed)?;
-        let (status, answer) = self
-            .net
-            .api("POST", "/v1/groups/links/open", link_head(&link)?)
-            .await?;
-        if status != 200 {
-            return Err(Error::Server(status));
-        }
-        let mut r = crate::crypto::Reader::new(&answer);
-        match r.u8()? {
-            1 => {
-                let (status, _) = self
-                    .net
-                    .api("POST", "/v1/groups/requests", link_head(&link)?)
-                    .await?;
-                return if status == 204 {
-                    Ok(Opened::Requested)
-                } else {
-                    Err(Error::Server(status))
-                };
-            }
-            0 => {}
-            _ => return Err(Error::Malformed),
-        }
-        let gid: [u8; 16] = r.array()?;
-        let _epoch = r.u64()?;
-        let info = r.bytes32(4 << 20)?.to_vec();
-        let tree = r.bytes32(4 << 20)?.to_vec();
-        let MlsMessageBodyIn::GroupInfo(gi) = MlsMessageIn::tls_deserialize_exact(&info)
-            .map_err(|_| Error::Malformed)?
-            .extract()
-        else {
-            return Err(Error::Malformed);
-        };
-        if gi.group_id().as_slice() != gid.as_slice() {
-            return Err(Error::Verify);
-        }
-        let epoch = gi.epoch().as_u64();
-        let key = proof_key(&link.secret)?;
-        let content = songbird_groups::links::proof_content(
-            &gid,
-            epoch,
-            &link.handle,
-            &DeviceId::from_bytes(self.local.device),
-            self.mls_signer.public(),
-        );
-        let sig: [u8; 64] = key
-            .sign(&content)
-            .as_ref()
-            .try_into()
-            .map_err(|_| Error::Malformed)?;
-        let aad = songbird_groups::links::LinkProof::encode(&link.handle, &sig);
-        let tree = RatchetTreeIn::tls_deserialize_exact(&tree).map_err(|_| Error::Malformed)?;
-        let cred = CredentialWithKey {
-            credential: BasicCredential::new(self.local.device.to_vec()).into(),
-            signature_key: self.mls_signer.public().into(),
-        };
-        let (mut group, bundle) = MlsGroup::external_commit_builder()
-            .with_aad(aad)
-            .with_ratchet_tree(tree)
-            .with_config(super::client::join_config())
-            .build_group(&self.mls, gi, cred)
-            .map_err(|_| Error::Verify)?
-            .leaf_node_parameters(
-                LeafNodeParameters::builder()
-                    .with_capabilities(super::client::caps())
-                    .build(),
-            )
-            .load_psks(self.mls.storage())
-            .map_err(|_| Error::Malformed)?
-            .create_group_info(true)
-            .build(self.mls.rand(), self.mls.crypto(), &self.mls_signer, |_| {
-                true
-            })
-            .map_err(|_| Error::Malformed)?
-            .finalize(&self.mls)
-            .map_err(|_| Error::Malformed)?;
-        // The group must name exactly the delivery service this device pins.
-        let ds = self.ds_key().await?;
-        if !songbird_groups::ds::context_extensions_allowed(group.extensions(), Some(&ds)) {
-            let _ = group.delete(self.mls.storage());
-            return Err(Error::Verify);
-        }
-        let (commit, _, info) = bundle.into_messages();
-        let commit = super::client::tls(&commit)?;
-        let info = super::client::tls(&info.ok_or(Error::Malformed)?)?;
-        let bundle = Bundle {
-            commit: &commit,
-            welcome: None,
-            group_info: &info,
-            log: None,
-        }
-        .encode();
-        let mut body = link_head(&link)?;
-        // Version 2: the new epoch's group access key hash at the end.
-        if let Some(v) = body.first_mut() {
-            *v = 2;
-        }
-        body.extend_from_slice(&bundle);
-        body.extend_from_slice(&super::client::group_access_hash(
-            &group,
-            self.mls.crypto(),
-        )?);
-        let (status, _) = self.net.api("POST", "/v1/groups/join", body).await?;
-        if status != 200 {
-            let _ = group.delete(self.mls.storage());
-            self.save_mls()?;
-            return Err(Error::Server(status));
-        }
-        self.save_mls()?;
-        self.store.ensure_group_chat(&gid)?;
-        Ok(Opened::Joined(gid))
+        self.private_join(&link).await
     }
 
-    /// Join requests waiting for a group (admins): (account, seconds waiting), oldest first.
     pub async fn join_requests(&mut self, gid: &[u8; 16]) -> Result<Vec<([u8; 16], u64)>> {
-        #[cfg(feature = "private-groups")]
-        if self.has_private_group(*gid)? {
-            return self.private_requests(*gid).await;
-        }
-        let mut body = vec![1];
-        body.extend_from_slice(gid);
-        let (status, answer) = self
-            .net
-            .api("POST", "/v1/groups/requests/list", body)
-            .await?;
-        if status != 200 {
-            return Err(Error::Server(status));
-        }
-        let mut r = crate::crypto::Reader::new(&answer);
-        let n = r.u16()?;
-        let mut out = Vec::with_capacity(usize::from(n));
-        for _ in 0..n {
-            out.push((r.array()?, r.u64()?));
-        }
-        r.finish()?;
-        Ok(out)
+        self.private_requests(*gid).await
     }
-
-    /// Approves a request: adds the account's devices (the commit removes the request).
     pub async fn approve_request(&mut self, gid: &[u8; 16], account: &[u8; 16]) -> Result<()> {
-        #[cfg(feature = "private-groups")]
-        if self.has_private_group(*gid)? {
-            return self.answer_private(*gid, *account, true).await;
-        }
-        self.add_members(gid, &[*account]).await
+        self.answer_private(*gid, *account, true).await
     }
-
-    /// Declines a request.
     pub async fn decline_request(&mut self, gid: &[u8; 16], account: &[u8; 16]) -> Result<()> {
-        #[cfg(feature = "private-groups")]
-        if self.has_private_group(*gid)? {
-            return self.answer_private(*gid, *account, false).await;
-        }
-        let mut body = vec![1];
-        body.extend_from_slice(gid);
-        body.extend_from_slice(account);
-        let (status, _) = self
-            .net
-            .api("POST", "/v1/groups/requests/decline", body)
-            .await?;
-        if status == 204 || status == 200 {
-            Ok(())
-        } else {
-            Err(Error::Server(status))
-        }
-    }
-
-    /// Checks another device's join (an external commit) before following it (§6.8): the
-    /// structural rule the server applies, and a valid link proof under a key the group
-    /// published, unless the joiner only replaces its own old leaf.
-    pub(crate) fn join_allowed(
-        group: &MlsGroup,
-        staged: &StagedCommit,
-        aad: &[u8],
-        from_epoch: u64,
-    ) -> bool {
-        let Some(leaf) = staged.update_path_leaf_node() else {
-            return false;
-        };
-        let Ok(device) = DeviceId::from_slice(leaf.credential().serialized_content()) else {
-            return false;
-        };
-        let device_at = |i: u32| {
-            group
-                .member(LeafNodeIndex::new(i))
-                .and_then(|c| DeviceId::from_slice(c.serialized_content()).ok())
-        };
-        let joiner_leaf = group
-            .members()
-            .find(|m| m.credential.serialized_content() == device.as_bytes())
-            .map(|m| m.index.u32());
-        if songbird_groups::ds::check_external_commit(staged, &device, device_at, joiner_leaf)
-            .is_err()
-        {
-            return false;
-        }
-        if joiner_leaf.is_some() {
-            return true;
-        }
-        let (Ok(roles), Ok(gid)) = (
-            songbird_groups::ds::roles_in(group.extensions()),
-            <[u8; 16]>::try_from(group.group_id().as_slice()),
-        ) else {
-            return false;
-        };
-        songbird_groups::links::verify(
-            &roles,
-            &gid,
-            from_epoch,
-            aad,
-            &device,
-            leaf.signature_key().as_slice(),
-            None,
-        )
-        .is_ok()
+        self.answer_private(*gid, *account, false).await
     }
 }
 
-#[allow(dead_code, reason = "the suite is named for the reader")]
-const SUITE: Ciphersuite = GROUP_CIPHERSUITE;
+use songbird_content::attachment::{DIGEST_LEN, KEY_LEN};
+use songbird_content::schema::AttachmentPointer;
 
-/// What `Received` a link join produces for members.
-#[must_use]
-pub fn joined_by_link(group: [u8; 16]) -> Received {
-    Received::GroupUpdated {
-        group,
-        title: String::new(),
-    }
+pub const MAX_PHOTO: usize = 512 * 1024;
+
+fn photo_value(p: &AttachmentPointer) -> String {
+    hex(&[&p.object_id[..], &p.key, &p.digest, &p.size.to_be_bytes()].concat())
 }
 
-/// A group photo update's value: `hex(id [32]) || hex(key [32])`; anything else is none.
-pub(crate) fn parse_photo(v: &str) -> Option<([u8; 32], [u8; 32])> {
-    if v.len() != 128 || !v.is_ascii() {
+pub(crate) fn parse_photo(value: &str) -> Option<AttachmentPointer> {
+    let bytes = crate::messenger::unhex::<{ 32 + KEY_LEN + DIGEST_LEN + 8 }>(value).ok()?;
+    let (id, rest) = bytes.split_at(32);
+    let (key, rest) = rest.split_at(KEY_LEN);
+    let (digest, size) = rest.split_at(DIGEST_LEN);
+    let size = u64::from_be_bytes(size.try_into().ok()?);
+    if size == 0 || usize::try_from(size).ok()? > MAX_PHOTO {
         return None;
     }
-    let (id, key) = v.split_at(64);
-    Some((
-        crate::messenger::unhex::<32>(id).ok()?,
-        crate::messenger::unhex::<32>(key).ok()?,
-    ))
+    Some(AttachmentPointer {
+        object_id: id.to_vec(),
+        key: key.to_vec(),
+        digest: digest.to_vec(),
+        size,
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, reason = "tests")]
     use super::*;
-
     #[test]
-    fn a_photo_value_is_an_id_and_a_key_or_nothing() {
-        let mut v = hex(&[1; 32]);
-        v.push_str(&hex(&[2; 32]));
-        assert_eq!(parse_photo(&v), Some(([1; 32], [2; 32])));
-        assert_eq!(parse_photo(""), None);
-        assert_eq!(parse_photo(&v[..127]), None);
-        assert_eq!(parse_photo("A family photo"), None);
-        let mut bad = v.clone();
-        bad.replace_range(0..2, "zz");
-        assert_eq!(parse_photo(&bad), None);
+    fn photo_pointers_require_complete_keys_and_bounded_sizes() {
+        let mut p = AttachmentPointer {
+            object_id: vec![1; 32],
+            key: vec![2; KEY_LEN],
+            digest: vec![3; DIGEST_LEN],
+            size: u64::try_from(MAX_PHOTO).unwrap(),
+            ..Default::default()
+        };
+        let value = photo_value(&p);
+        assert_eq!(parse_photo(&value).as_ref(), Some(&p));
+        for n in 0..value.len() {
+            assert!(parse_photo(value.split_at(n).0).is_none());
+        }
+        assert!(parse_photo(&(value + "00")).is_none());
+        for size in [0, u64::try_from(MAX_PHOTO).unwrap() + 1, u64::MAX] {
+            p.size = size;
+            assert!(parse_photo(&photo_value(&p)).is_none());
+        }
     }
 }

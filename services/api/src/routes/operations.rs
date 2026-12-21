@@ -138,8 +138,6 @@ pub(crate) enum Call {
     Admit,
     Revoke,
     Start,
-    Group,
-    Unknown,
 }
 fn calls() -> Router<Arc<App>> {
     use Call as Op;
@@ -156,9 +154,6 @@ fn calls() -> Router<Arc<App>> {
         .route("/v1/calls/links/admit", post(handle(Op::Admit)))
         .route("/v1/calls/links/revoke", post(handle(Op::Revoke)))
         .route("/v1/calls", post(handle(Op::Start)))
-        .route("/v1/calls/group", post(handle(Op::Group)))
-        .route("/v1/calls/", post(handle(Op::Unknown)))
-        .route("/v1/calls/{*rest}", post(handle(Op::Unknown)))
 }
 
 #[derive(Clone, Copy)]

@@ -39,7 +39,7 @@ impl Drop for Offer {
 }
 impl Offer {
     fn encode(&self) -> Zeroizing<Vec<u8>> {
-        let mut b = Zeroizing::new(b"PG3L".to_vec());
+        let mut b = Zeroizing::new(b"PG1L".to_vec());
         b.extend(self.link.handle);
         b.extend(self.link.secret);
         b.push(u8::from(self.approval));
@@ -48,7 +48,7 @@ impl Offer {
         b
     }
     fn parse(r: &mut Reader<'_>) -> Result<Self> {
-        if r.take(4)? != b"PG3L" {
+        if r.take(4)? != b"PG1L" {
             return Err(Error::Malformed);
         }
         let link = GroupLink {
@@ -73,7 +73,7 @@ impl Offer {
         })
     }
     pub(super) fn load(store: &Store, g: Id) -> Result<Option<Self>> {
-        let Some(data) = store.secret(&format!("pg3-link-{}", hex(&g)))? else {
+        let Some(data) = store.secret(&format!("pg1-link-{}", hex(&g)))? else {
             return Ok(None);
         };
         let mut r = Reader::new(&data);
@@ -99,7 +99,7 @@ impl Offer {
         .concat();
         let rev = rev.to_be_bytes();
         let sig =
-            keys.countersign(&[b"pg3 register link\0".as_slice(), &g, &rev, &fields].concat())?;
+            keys.countersign(&[b"pg1 register link\0".as_slice(), &g, &rev, &fields].concat())?;
         Ok(rpc::encode(rpc::LINK, g, &[&rev, &fields, &sig]))
     }
 }
@@ -121,7 +121,7 @@ pub(super) fn wrap(
 }
 pub(super) fn unpack(grant: &Grant<'_>, data: &[u8]) -> Result<(Capabilities, Option<Offer>)> {
     let mut r = Reader::new(data);
-    let offer = if data.starts_with(b"PG3L") {
+    let offer = if data.starts_with(b"PG1L") {
         let o = Offer::parse(&mut r)?;
         if !o.eligible(grant)? {
             return Err(Error::Verify);
@@ -136,11 +136,11 @@ pub(super) fn unpack(grant: &Grant<'_>, data: &[u8]) -> Result<(Capabilities, Op
 pub(super) fn save(store: &Store, grant: &Grant<'_>, offer: Option<&Offer>) -> Result<()> {
     let g = grant.group;
     for name in [
-        "pg3-link-",
+        "pg1-link-",
         "group_link.",
         "group_link_opts.",
-        "pg3-applicants-",
-        "pg3-shown-",
+        "pg1-applicants-",
+        "pg1-shown-",
     ] {
         db(store.db_ref().execute(
             "DELETE FROM meta WHERE key=?1",
@@ -148,7 +148,7 @@ pub(super) fn save(store: &Store, grant: &Grant<'_>, offer: Option<&Offer>) -> R
         ))?;
     }
     if let Some(o) = offer {
-        store.put_secret(&format!("pg3-link-{}", hex(&g)), &o.encode())?;
+        store.put_secret(&format!("pg1-link-{}", hex(&g)), &o.encode())?;
         if grant.roles.may_manage_links(&grant.account)
             && grant.roles.role(&grant.account) >= Role::Admin
         {
@@ -174,7 +174,7 @@ pub(crate) struct Applicant {
 }
 pub(super) fn decision(g: Id, rev: u64, offer: &Offer, a: &Applicant, change: &[u8]) -> Vec<u8> {
     [
-        b"pg3 decide request\0".as_slice(),
+        b"pg1 decide request\0".as_slice(),
         &g,
         &rev.to_be_bytes(),
         &offer.link.handle,
@@ -317,7 +317,7 @@ impl<N: Net> Messenger<N> {
         let rev = cp.rev.to_be_bytes();
         let sig = keys.sign(
             super::Class::Add,
-            &[b"pg3 read requests\0".as_slice(), &g, &rev, &cp.read_hash].concat(),
+            &[b"pg1 read requests\0".as_slice(), &g, &rev, &cp.read_hash].concat(),
         )?;
         let body = Log(&self.net)
             .request(rpc::encode(rpc::REQUESTS, g, &[&rev, key.as_slice(), &sig]))
@@ -372,7 +372,7 @@ impl<N: Net> Messenger<N> {
         }
         r.finish()?;
         self.store
-            .put_secret(&format!("pg3-applicants-{}", hex(&g)), &cache)?;
+            .put_secret(&format!("pg1-applicants-{}", hex(&g)), &cache)?;
         Ok(pending)
     }
 
@@ -383,7 +383,7 @@ impl<N: Net> Messenger<N> {
         if o.expires <= now() {
             return Ok(false);
         }
-        if let Some(cache) = self.store.secret(&format!("pg3-applicants-{}", hex(&g)))? {
+        if let Some(cache) = self.store.secret(&format!("pg1-applicants-{}", hex(&g)))? {
             let at = Reader::new(&cache).u64()?;
             if now().checked_sub(at).is_some_and(|age| age < 15) {
                 return Ok(false);
@@ -420,7 +420,7 @@ impl<N: Net> Messenger<N> {
         }
         // The UI answers by account. Pin the ciphertext it actually showed.
         self.store
-            .put_secret(&format!("pg3-shown-{}", hex(&g)), &shown)?;
+            .put_secret(&format!("pg1-shown-{}", hex(&g)), &shown)?;
         Ok(rows)
     }
 
@@ -437,7 +437,7 @@ impl<N: Net> Messenger<N> {
             .ok_or(Error::Verify)?;
         let shown = self
             .store
-            .secret(&format!("pg3-shown-{}", hex(&g)))?
+            .secret(&format!("pg1-shown-{}", hex(&g)))?
             .ok_or(Error::Verify)?;
         let expected = [account.as_slice(), &a.digest].concat();
         if !shown
@@ -469,7 +469,7 @@ impl<N: Net> Messenger<N> {
 
 impl<N: Net> Messenger<N> {
     pub(super) fn link_reviews(&self, g: Id, output: &mut Vec<super::KeyReview>) -> Result<()> {
-        let Some(cache) = self.store.secret(&format!("pg3-applicants-{}", hex(&g)))? else {
+        let Some(cache) = self.store.secret(&format!("pg1-applicants-{}", hex(&g)))? else {
             return Ok(());
         };
         let Some(o) = Offer::load(&self.store, g)? else {
@@ -489,7 +489,7 @@ impl<N: Net> Messenger<N> {
                 continue;
             }
             let token = hex(&sha256(&[
-                b"pg3 applicant review\0",
+                b"pg1 applicant review\0",
                 &self.local.device,
                 &g,
                 &o.link.handle,

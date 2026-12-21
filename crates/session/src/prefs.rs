@@ -35,7 +35,7 @@ pub(crate) fn reload(
     view: &Observable<Settings>,
 ) {
     let now = load(records, device);
-    view.update(|v| {
+    records.actor().publish(view, |v| {
         if *v == now {
             return false;
         }

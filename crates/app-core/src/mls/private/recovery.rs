@@ -272,7 +272,7 @@ impl Checkpoint {
             group
                 .export_secret(
                     provider.crypto(),
-                    "songbird private group read v3",
+                    "songbird private group read v1",
                     &self.group,
                     16,
                 )
@@ -402,7 +402,7 @@ impl Checkpoint {
 
     pub(super) fn store_key(group: [u8; 16]) -> String {
         // Only used as a key inside SQLCipher.
-        format!("pg3-{:032x}", u128::from_be_bytes(group))
+        format!("pg1-{:032x}", u128::from_be_bytes(group))
     }
 
     /// One encrypted local record for the provider and its verified cursor.
@@ -413,7 +413,7 @@ impl Checkpoint {
 
     pub(super) fn encode(&self, provider: &DeviceProvider) -> Result<Zeroizing<Vec<u8>>> {
         self.checked_group(provider)?;
-        let mut data = Zeroizing::new(vec![3]);
+        let mut data = Zeroizing::new(vec![songbird_proto::private_group::VERSION]);
         data.extend(self.group);
         data.extend(self.epoch.to_be_bytes());
         data.extend(self.rev.to_be_bytes());
@@ -433,7 +433,7 @@ impl Checkpoint {
 
     pub(crate) fn decode(group: [u8; 16], data: &[u8]) -> Result<Advance> {
         let mut r = Reader::new(data);
-        if r.u8()? != 3 || r.array()? != group {
+        if r.u8()? != songbird_proto::private_group::VERSION || r.array()? != group {
             return Err(Error::Storage);
         }
         let checkpoint = Self {

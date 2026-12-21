@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 type Id = [u8; 16];
 
 fn welcome(g: Id) -> String {
-    format!("pg3-welcome-{}", hex(&g))
+    format!("pg1-welcome-{}", hex(&g))
 }
 fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
     r.map_err(|_| Error::Storage)
@@ -103,7 +103,7 @@ impl<N: Net> Messenger<N> {
         {
             let tx = db(self.store.db_ref().unchecked_transaction())?;
             db(tx.execute(
-                "INSERT INTO pg3_creating(g,expires) VALUES(?1,?2)",
+                "INSERT INTO pg1_creating(g,expires) VALUES(?1,?2)",
                 params![g, now_ms() / 1000 + 30 * 86400],
             ))?;
             Start::prepare_with(
@@ -129,9 +129,9 @@ impl<N: Net> Messenger<N> {
     }
 
     fn ensure_private_outbox(&self) -> Result<()> {
-        db(self.store.db_ref().execute_batch("CREATE TABLE IF NOT EXISTS pg3_creating(
+        db(self.store.db_ref().execute_batch("CREATE TABLE IF NOT EXISTS pg1_creating(
             g BLOB PRIMARY KEY, expires INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS pg3_invites(
+            CREATE TABLE IF NOT EXISTS pg1_invites(
             g BLOB NOT NULL,device BLOB NOT NULL,wire BLOB,expires INTEGER NOT NULL,PRIMARY KEY(g,device));"))
     }
 
@@ -139,11 +139,11 @@ impl<N: Net> Messenger<N> {
         let conn = self.store.db_ref();
         let mut work = vec![];
         for (table, query, creating) in [
-            ("pg3_change", "SELECT g FROM pg3_change", false),
-            ("pg3_creating", "SELECT g FROM pg3_creating", true),
+            ("pg1_change", "SELECT g FROM pg1_change", false),
+            ("pg1_creating", "SELECT g FROM pg1_creating", true),
             (
-                "pg3_pending",
-                "SELECT DISTINCT g FROM pg3_pending WHERE body IS NOT NULL",
+                "pg1_pending",
+                "SELECT DISTINCT g FROM pg1_pending WHERE body IS NOT NULL",
                 false,
             ),
         ] {
@@ -182,9 +182,9 @@ impl<N: Net> Messenger<N> {
     fn finish_invites(&self, g: Id, expired: bool) -> Result<()> {
         let tx = db(self.store.db_ref().unchecked_transaction())?;
         if expired {
-            db(tx.execute("DELETE FROM pg3_invites WHERE g=?1", [g]))?;
+            db(tx.execute("DELETE FROM pg1_invites WHERE g=?1", [g]))?;
             if !self.has_private_group(g)? {
-                db(tx.execute("DELETE FROM pg3_retired WHERE g=?1", [g]))?;
+                db(tx.execute("DELETE FROM pg1_retired WHERE g=?1", [g]))?;
                 for key in [
                     bootstrap::name(g),
                     enroll::name(g),
@@ -198,7 +198,7 @@ impl<N: Net> Messenger<N> {
             "DELETE FROM meta WHERE key=?1",
             [format!("s.{}", welcome(g))],
         ))?;
-        db(tx.execute("DELETE FROM pg3_creating WHERE g=?1", [g]))?;
+        db(tx.execute("DELETE FROM pg1_creating WHERE g=?1", [g]))?;
         db(tx.commit())
     }
 
@@ -206,7 +206,7 @@ impl<N: Net> Messenger<N> {
         db(self
             .store
             .db_ref()
-            .query_row("SELECT expires FROM pg3_creating WHERE g=?1", [g], |r| {
+            .query_row("SELECT expires FROM pg1_creating WHERE g=?1", [g], |r| {
                 r.get::<_, u64>(0)
             })
             .optional())
@@ -240,7 +240,7 @@ impl<N: Net> Messenger<N> {
                     self.store.put_secret(&welcome(g), &raw)?;
                     for (_, d) in dir.addresses().filter(|(_, d)| *d != self.local.device) {
                         db(self.store.db_ref().execute(
-                            "INSERT INTO pg3_invites(g,device,expires) VALUES(?1,?2,?3)",
+                            "INSERT INTO pg1_invites(g,device,expires) VALUES(?1,?2,?3)",
                             params![g, d, deadline],
                         ))?;
                     }
@@ -257,7 +257,7 @@ impl<N: Net> Messenger<N> {
                 .store
                 .db_ref()
                 .query_row(
-                    "SELECT wire,expires FROM pg3_invites WHERE g=?1 AND device=?2",
+                    "SELECT wire,expires FROM pg1_invites WHERE g=?1 AND device=?2",
                     params![g, d],
                     |r| Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, u64>(1)?)),
                 )
@@ -282,7 +282,7 @@ impl<N: Net> Messenger<N> {
                 let tx = db(self.store.db_ref().unchecked_transaction())?;
                 Store::write_sessions(&tx, &sessions, &(a, d))?;
                 if db(tx.execute(
-                    "UPDATE pg3_invites SET wire=?3 WHERE g=?1 AND device=?2 AND wire IS NULL",
+                    "UPDATE pg1_invites SET wire=?3 WHERE g=?1 AND device=?2 AND wire IS NULL",
                     params![g, d, wire],
                 ))? != 1
                 {
@@ -296,7 +296,7 @@ impl<N: Net> Messenger<N> {
                 return Err(Error::Verify);
             }
             db(self.store.db_ref().execute(
-                "DELETE FROM pg3_invites WHERE g=?1 AND device=?2",
+                "DELETE FROM pg1_invites WHERE g=?1 AND device=?2",
                 params![g, d],
             ))?;
         }
@@ -501,7 +501,7 @@ impl<N: Net> Messenger<N> {
         let ids = self.private_group_ids()?;
         // Never silently skip a checkpoint whose chat row disappeared.
         let count:usize=db(self.store.db_ref().query_row(
-            "SELECT count(*) FROM meta WHERE length(key)=38 AND key GLOB 's.pg3-*' AND substr(key,7) NOT GLOB '*[^0-9a-f]*'",
+            "SELECT count(*) FROM meta WHERE length(key)=38 AND key GLOB 's.pg1-*' AND substr(key,7) NOT GLOB '*[^0-9a-f]*'",
             [],|r|r.get(0)))?;
         if ids.len() != count || !self.private_work()?.is_empty() {
             return Ok(false);
@@ -535,7 +535,7 @@ impl<N: Net> Messenger<N> {
     }
 
     pub fn private_group_ids(&self) -> Result<Vec<Id>> {
-        let mut stmt=db(self.store.db_ref().prepare("SELECT id FROM chats WHERE is_group=1 AND EXISTS(SELECT 1 FROM meta WHERE key='s.pg3-' || lower(hex(chats.id))) ORDER BY last_ms DESC"))?;
+        let mut stmt=db(self.store.db_ref().prepare("SELECT id FROM chats WHERE is_group=1 AND EXISTS(SELECT 1 FROM meta WHERE key='s.pg1-' || lower(hex(chats.id))) ORDER BY last_ms DESC"))?;
         let ids = db(stmt.query_map([], |r| r.get(0)))?;
         db(ids.collect())
     }
@@ -568,7 +568,7 @@ impl<N: Net> Messenger<N> {
         if self.private_removal_pending(g)?
             || self
                 .store
-                .secret(&format!("pg3-leaving-{}", hex(&g)))?
+                .secret(&format!("pg1-leaving-{}", hex(&g)))?
                 .is_some()
         {
             return Err(Error::Verify);

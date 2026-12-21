@@ -1,6 +1,13 @@
 # Threat model
 
-This document defines the server’s data boundary, the threats to each component, and the controls and tests that address them. See [open risks](#6-open-risks) for limitations.
+Use this document to review what a service can observe, what an attacker can
+change, and which tests cover each control. Start with the [data inventory](#1-what-the-server-may-see),
+then identify the [attacker](#2-attackers) and [affected component](#3-components-stride).
+The [open risks](#6-open-risks) include deployment assumptions and limits of the current controls.
+
+When a server field changes, update the matching row in [server-fields.toml](server-fields.toml)
+and run `cargo xtask server-fields`. Review how the field is collected, who can
+read it, and how long copies survive in logs, backups and live storage.
 
 ## 1. What the server may see
 
@@ -22,24 +29,10 @@ server in plaintext. Adding to this list requires the owner's approval.
 | Shared group/channel bodies (ciphertext) | Store a group message once per partition | As envelope ciphertext |
 | Snapshots of every device's last and acknowledged `seq` and every MLS group's epoch, in the Iggy log (sealed with the window's metadata key) | Never reuse a `seq` after old records are deleted | Rewritten by every compaction; old copies unopenable once their window is destroyed and deleted with their segments |
 | MLS group ID (16 opaque client-chosen bytes) and its current epoch | Order commits (one winner per epoch) | Life of the group |
-| Anonymous reporting stamp on each v3 POST | A 32-byte commitment in the MLS header and the existing franking stamp, with sender and recipient both absent. A submitted report can demonstrate a commitment to the disclosed bytes. Its author is an unverified claim. | Stored with the opaque entry for up to 30 days. The recipient stores the proof locally with the message. Reports use the existing moderation retention. |
-| Version 3 private group log | Order encrypted changes and serve offline readers by group ID, epoch, sequence, revision, winning hash, current read-key hash and role public keys. Log size, timing and sealed wake handle count can be visible. No roster or per-device read cursor. | Head for the life of the group. Opaque entries, timestamps and old read hashes up to 30 days. Sealed wake handles until rotation or 30 days, whichever comes first. |
-| Version 3 log budgets in hot Valkey | Throttle anonymous requests using independent, domain-separated HMACs of an IPv4 /24 or IPv6 /48 and of a group ID or invitation handle. Each bucket holds only its next allowed time. No combined identifier, raw address or device ID. | Automatic expiry when the rate debt clears. Separate creation budget on the range. |
-| Version 3 link requests | Reuse the invite handle, group ID, authentication hash, limits, usage, approval mode and expiry from the invite-link row. The request queue contains ciphertext addressed by its digest under the link and a timestamp. No requesting account or device field. Link usage, queue size, retries and timing remain observable. | At most 16 registrations until expiry or explicit revocation. Exhausted links clear on subsequent registration or revocation. At most 256 requests per group for up to seven days, removed on admission, denial, exhaustion or revocation. Authenticated admission and revocation handles remain in the opaque log header for up to 30 days. |
-| Per legacy MLS group (`grp`): its epoch; its roster (the member devices; their accounts follow from the device lists); OpenMLS's public group state (the ratchet tree: each leaf's device ID, public HPKE and signature keys, capabilities and signatures; the group context; transcript hashes); the current epoch's `GroupInfo`; the hash of the commit that made the epoch. **No group secret, name, avatar, setting or message.** Anyone with the registry can tell which devices share a group | Validate and order handshakes; authorize and fan out group messages; let a device join | Until deletion or a verified migration, which removes the tree, roles and roster together |
-| A legacy commit's pending fan-out (`grp_fanout`): the commit and Welcome as uploaded (MLS handshakes: public proposals and keys, and secrets encrypted to the members that the server cannot open) and the recipient device IDs | Deliver an accepted commit even if `api` crashes before the mailboxes stored it | Until every recipient's mailbox stored it: normally milliseconds, at most until a re-drive (seconds) |
-| Per legacy MLS group, in its context (part of the group state above): the roles extension (the policy, and the accounts whose role is not the default, with their roles: **who the owners, admins and moderators are**) and each roster device's role; a queued `SelfRemove` (who is leaving) until the next commit; a revision counter | Authorize commits, sends, metadata writes and links by role; let a member leave | As the group state; a queued proposal until the next commit |
-| Per legacy MLS group: the encrypted metadata (name, description, avatar pointer, settings: ciphertext under a key the members share) and its version | Serve it to members and joiners; let permitted roles replace it | Until replaced, or with the group |
-| Per legacy MLS group: the current photo's random ID (`grp.avatar`); encrypted group photo objects in RustFS (`g/<id>`), each with its group, upload time and replacement time (`gavatar`) | Serve the current photo to members only; let roles allowed to edit the group's info replace it; sweep replaced objects | Until replaced (an hour after replacement), or with the group |
-| Per legacy MLS group: the SHA-256 of the group access key at the current epoch (`grp.access`) | Authorize sealed group sends | Until the next commit, or with the group |
-| Per legacy MLS group: change-log entries (`grp_log`): ciphertext (≤ 2 KiB) and the committer's signature, keyed by the commit's epoch; the newest 1,000 | Show "View member changes" on devices that join later; the signature lets the server refuse forgeries | The newest 1,000 entries, or with the group |
-| Per legacy MLS group, its invite links (`grp_link`): a random handle, `SHA-256(auth)` (never the link's secret, nor the key to the group's info), whether joins need approval, a use count, a limit and an expiry; at most 16 | Let a person holding a link open and join the group, while the link is usable | Until revoked or expired (swept hourly); used-up ones until the group's next link is made; or with the group |
-| Per legacy MLS group, its pending join requests (`grp_req`): **the account asking to join**, and when it asked; at most 256 | Let members with the `add` role approve (add) or decline | Until approved, declined, or 7 days |
-| Per legacy MLS group, in its context (part of the group state): the delivery service's external-sender public key (one key for every group) with its credential `songbird.v1/ds`; and, until the next commit, the service's queued `Remove` proposals, each naming the leaf of a device that left the directory | Propose removing departed devices' leaves, so they do not outlive the account or the device in group state | As the group state; a proposal until the next commit |
-| Per legacy MLS group, in its roles extension (part of the group state): each published invite link's handle and its proof public key (Ed25519; the private key comes from the link's secret, which the server never sees); in a join's commit, the proof (the handle and a signature) | Let members check that a joiner held a link they made, and the server apply the same rule | Until the links role withdraws the key, or with the group; the proof with the commit (fan-out) |
-| Keyed hash (HMAC-SHA256, key from the requests secret) of a private channel's group ID, with its next allowed post time, in `valkey-hot`; no group or device ID | Hold a channel to one post budget across every node and transport | At most the burst window (about 10 s at the defaults), then expired |
-| Legacy prune marks (`grp_prune`): per group holding a device that left the directory, the group ID, **the IDs of its devices that left**, a counter and the time | Let any `api` node propose their removal within seconds | Until proposed (seconds); the device IDs are stripped at the account's or device's final deletion |
-| Per community (`cmty`, `cmty_grp`): its ID, **which group is its announcement group and which groups belong to it** (opaque IDs; at most 100), and its encrypted info (name, description, picture: ciphertext under a key the members share) with its version | Let the announcement group's admins run the community; show its members the community's groups | Until a group is unlinked or the community deleted |
+| Anonymous reporting stamp on each v1 POST | A 32-byte commitment in the MLS header and the existing franking stamp, with sender and recipient both absent. A submitted report can demonstrate a commitment to the disclosed bytes. Its author is an unverified claim. | Stored with the opaque entry for up to 30 days. The recipient stores the proof locally with the message. Reports use the existing moderation retention. |
+| Version 1 private group log | Order encrypted changes and serve offline readers by group ID, epoch, sequence, revision, winning hash, current read-key hash and role public keys. Log size, timing and sealed wake handle count can be visible. No roster or per-device read cursor. | Head for the life of the group. Opaque entries, timestamps and old read hashes up to 30 days. Sealed wake handles until rotation or 30 days, whichever comes first. |
+| Version 1 log budgets in hot Valkey | Throttle anonymous requests using independent, domain-separated HMACs of an IPv4 /24 or IPv6 /48 and of a group ID or invitation handle. Each bucket holds only its next allowed time. No combined identifier, raw address or device ID. | Automatic expiry when the rate debt clears. Separate creation budget on the range. |
+| Version 1 link requests | Reuse the invite handle, group ID, authentication hash, limits, usage, approval mode and expiry from the invite-link row. The request queue contains ciphertext addressed by its digest under the link and a timestamp. No requesting account or device field. Link usage, queue size, retries and timing remain observable. | At most 16 registrations until expiry or explicit revocation. Exhausted links clear on subsequent registration or revocation. At most 256 requests per group for up to seven days, removed on admission, denial, exhaustion or revocation. Authenticated admission and revocation handles remain in the opaque log header for up to 30 days. |
 | Push registration (APNs, FCM or Web Push token / endpoint), **sealed to the push service's X25519 key** and stored under a keyed hash (HMAC-SHA256, push-index secret) of the device ID; `api` and `worker` hold only the public key | Wake an offline device | Until replaced, reported unregistered by the provider, or the device is deleted |
 | Attachment record: random 32-byte object ID, padded size, expiry, fetches still due; **no link to the uploading account** once uploaded. Before upload, a grant names the uploading device (at most 1 h) | Accept exactly the granted upload; delete after the last fetch or 30 days | Until the last fetch or 30 days; grant at most 1 h |
 | Attachment ciphertext in RustFS (client-encrypted, opaque), named by the object ID | Relay to recipients | As the attachment record |
@@ -84,8 +77,8 @@ server in plaintext. Adding to this list requires the owner's approval.
 | A report's minimal content, **sealed to the offline moderation key** (X25519, AES-256-GCM): the reason, the reported sender and whether the server attests it, direct or group, the stamp's time, the report's time, and the reported message's content (plaintext the reporter chose to reveal); the row named by a keyed hash of the stamp; **no reporter**. `api` sees the content in memory while verifying | Moderate abuse a recipient reports | 30 days (configurable up to 90), or until a moderator deletes it; in registry backups (sealed) until they expire |
 | Keyed hashes (HMAC-SHA256, key from the requests secret) of a reporting account, with its next allowed report time, in `valkey-hot`; no identifier | Hold reporting to its budget | At most the budget window (hours), then expired |
 | **A live 1:1 call** in `valkey-hot`, under a keyed name (HMAC-SHA256 of the room ID under a key derived from the calls secret): **the caller's and the callee's accounts**, audio or video, the creation time. Not the devices, not who joined. While a call is created, `api` also sees the caller's device and the callee's access key in the request (memory only) | Admit only the two accounts' devices; wake the callee | Until LiveKit reports the room finished, at most 24 h; never in SurrealDB, backups or logs |
-| **A live group call** in `valkey-hot`: under a keyed name of the room, a keyed tag of the group (HMAC, same key, scoped to epoch and revision for v3), audio or video, the time; under a keyed name of the group, the room ID. No account or device | Let members join the group's one call; disconnect removed members | As the row above |
-| **LiveKit's own state** (on the calls hosts, in memory and its own Valkey): random room IDs; per participant a **pseudonymous identity** (fresh random value per v3 group ticket, otherwise HMAC of the room and the device under a server key, unlinkable across rooms, no name, metadata or attributes), the participant's **IP address and ports** (ICE, TURN), connection times, track kinds, codecs and bitrates; encrypted frames in transit only. Recording, egress and ingress are off | Run the SFU: forward media only it never decrypts | While the room exists; LiveKit's logs on the calls hosts carry no Songbird identifier (identities are pseudonyms) |
+| **A live group call** in `valkey-hot`: under a keyed name of the room, a keyed tag of the group (HMAC, same key, scoped to epoch and revision for v1), audio or video, the time; under a keyed name of the group, the room ID. No account or device | Let members join the group's one call; disconnect removed members | As the row above |
+| **LiveKit's own state** (on the calls hosts, in memory and its own Valkey): random room IDs; per participant a **pseudonymous identity** (fresh random value per v1 group ticket, otherwise HMAC of the room and the device under a server key, unlinkable across rooms, no name, metadata or attributes), the participant's **IP address and ports** (ICE, TURN), connection times, track kinds, codecs and bitrates; encrypted frames in transit only. Recording, egress and ingress are off | Run the SFU: forward media only it never decrypts | While the room exists; LiveKit's logs on the calls hosts carry no Songbird identifier (identities are pseudonyms) |
 | Keyed hashes (HMAC-SHA256, key from the calls secret) of an account or a device, with the next allowed time for starting calls, receiving wake-ups and getting tickets, in `valkey-hot`; no identifier | Hold calls to their budgets | At most the budget's window (an hour) |
 | The LiveKit API key and secret (`api`, `calls`, LiveKit): sign participant tokens and server-API tokens, and verify webhooks | Mint tokens; call LiveKit's room service | Secrets store (SOPS); rotation invalidates outstanding tokens within 2 minutes |
 | **Call links** (`call_link`, SurrealDB): `SHA-256` of the link ID (never the ID, nor the root the participants' key comes from), the room ID, `SHA-256` of the admin token, audio or video, whether a lobby is on, the expiry. **No account** | Admit link holders to the link's call; let its admins run the lobby and revoke it | Until revoked or expired (at most 30 days; swept by the worker); in registry backups like every row |
@@ -146,7 +139,7 @@ group photos for the existing expiry sweep. It rejects databases with communitie
 There is no link table mapping old groups to new ones. The reset cannot erase device
 copies, previous exports, backups (up to 93 days) or already queued encrypted envelopes.
 
-A v3 log request reveals the network source, operation, target, time and size. The
+A v1 log request reveals the network source, operation, target, time and size. The
 Welcome route sees a destination device, a sealed envelope and any required admission
 proofs. A signed KeyPackage fetch, object upload, wake fan-out or subsequent reads can
 still correlate participants. Separate budgets and anonymous requests do not prevent
@@ -239,7 +232,7 @@ One subsection per component. Each threat names its mitigation and the test or p
 | Disconnecting devices by replaying captured `close` messages | D | Attacker who recorded Valkey traffic | A `close` older than 30 s is ignored; payloads authenticated | router unit tests;  |
 | Another internal service (API, push) reading or writing mailboxes over node links | I, T, E | Compromised internal service holding an internal-CA certificate | Node links need mutual TLS from the internal CA and a peer name its certificate is valid for; each admitted prefix has its own handler: `delivery.` every operation, `api.` (only when listed in `[delivery.cluster] senders`) the store of a send and nothing else; any other prefix is refused at the handshake | `other_components_and_other_cas_are_refused`; `each_admitted_kind_of_peer_gets_only_its_own_handler`; `a_send_only_node_stores_on_the_owners_and_may_do_nothing_else`; `the_client_refuses_a_server_with_another_name` |
 | Two nodes writing one partition (seq reuse, key-store clobbering) | T | Network partition, Valkey loss, a slow node | Leases in Valkey with compare-and-set renewal; Iggy producer epochs fence a stale writer; key stores fenced by epoch; a lost lease is taken back without a restart, a lease taken by another node stops the writer | `leases_lost_with_valkey_are_taken_back_without_restarting`; `the_standby_takes_over_without_losing_anything`; `restart_rebuilds_state_and_fences_the_old_writer` |
-| A node's death losing its pending messages | T | Host failure, two at once, a zone | Each partition's key store copied to two standby nodes, the second in another zone (full copy when a standby changes, then every write); a key window seals records only once a standby holds its keys; the first live standby takes the lease when it expires | `the_standby_takes_over_without_losing_anything`; `two_nodes_can_die_at_once`; `a_window_seals_nothing_before_a_standby_holds_its_keys`; cluster restart drill |
+| A node's death losing its pending messages | T | Host failure, two at once, a zone | Each partition's key store copied to two standby nodes, the second in another zone (full copy when a standby changes, then every write); a key window seals records only once a standby holds its keys; the first live standby takes the lease when it expires | `the_standby_takes_over_without_losing_anything`; `two_nodes_can_die_at_once`; `a_window_seals_nothing_before_a_standby_holds_its_keys` |
 | Deleted keys lingering on a node that no longer needs them | I | Placement changes, a standby that missed punctures | A full copy deletes the page files it does not list; a node that stops being a standby deletes its copy after three lease periods; a stopped node serves no link requests | `a_standby_follows_its_owner_and_drops_what_a_full_copy_no_longer_lists`; `a_stopped_server_serves_nothing_more_even_on_open_connections` |
 | Third-party client logs leaking addresses | I | Log store | Iggy SDK log targets forced off in every filter | `inv6_no_identifiers_in_logs_or_metrics` (TRACE through the production filter);  |
 | A container escape through io_uring | E | Attacker who compromised Iggy | Iggy's seccomp profile adds only the three io_uring syscalls to Docker's default; `no-new-privileges`, all capabilities dropped; private address only | `deploy/compose/iggy-seccomp.json`;  |
@@ -251,7 +244,7 @@ One subsection per component. Each threat names its mitigation and the test or p
 | Threat | STRIDE | Attacker | Mitigation | Test or proof |
 | --- | --- | --- | --- | --- |
 | Exhausting memory with many idle connections | D | Botnet, a client opening sockets and never sending | About 33 KiB per idle TLS connection (measured); connection cap (100,000: about 3.3 GB) and accept-rate limit per core; handshake and authentication deadlines (5 s each) drop unauthenticated sockets | `loadgen --scenario idle` (32.5 KiB per connection at 30,000); `bench/delivery/suite.sh` |
-| A reconnect storm after an outage melting the node | D | Every client at once (an outage, a network flap) | Per-core accept-rate token buckets with retry hints in the close; clients back off with jitter; sessions resume their mailbox position, so nothing is lost or re-sent | `loadgen --scenario storm` at the beta's size: checker PASS, measure recovery time |
+| A reconnect storm after an outage melting the node | D | Every client at once (an outage, a network flap) | Per-core accept-rate token buckets with retry hints in the close; clients back off with jitter; sessions resume their mailbox position, so nothing is lost or re-sent | `loadgen --scenario storm` at the beta's size: checker PASS, measure recovery time under load |
 | Linking a device's sessions through TLS resumption | I | Network observer | TLS 1.3 resumption tickets are encrypted by the server and change with each issue; the device authenticates again inside every session (channel binding), so a resumed session proves nothing by itself | rustls defaults (aws-lc-rs ticketer, rotating keys); `services/delivery/src/server.rs` |
 | A benchmark build reaching production | T | Operator error | The system-allocator switch is a cargo feature off by default; release builds and images never enable it | `services/delivery/Cargo.toml`; `cargo xtask release` builds default features |
 
@@ -305,9 +298,7 @@ One subsection per component. Each threat names its mitigation and the test or p
 
 ### 3.8 Registration and invites
 
-Account takeover, enumeration and key substitution are the identity gate's three threat classes;
-registration adds the registration-time rows of each. Later revisions add device linking,
-the key directory and key transparency.
+Registration needs to prevent account takeover, enumeration, and key substitution. Sections 3.9–3.15 cover the remaining identity controls.
 
 | Threat | STRIDE | Attacker | Mitigation | Test or proof |
 | --- | --- | --- | --- | --- |
@@ -402,11 +393,9 @@ the key directory and key transparency.
 | Learning who sent a sealed message | I | Server, insider | The sealed endpoint takes no device signature; the sender's IP range is used only for a keyed throttle record; the envelope is end-to-end encrypted. The apps send it on an **unlinked** connection: new, never reused, TLS resumption off, so neither a kept connection nor a session ticket ties it to the device's signed requests | `unlinked_requests_share_no_connection_and_resume_no_session`; `contacts_write_sealed_and_a_stale_key_falls_back`;  |
 | Unintentional identified sends | I | Configuration error | Sealed by default when profiles are configured. Requires a franking key. Explicit opt-out answers 404. Strict clients refuse fallback | `profiles_default_to_sealed_delivery_but_allow_explicit_opt_out`, `a_sealed_answer_says_why_it_went_no_further` |
 | **The server forcing identified sends** (refusing sealed ones so the app falls back) | I | Malicious or compromised server | Residual (§6), accepted by the owner: the apps fall back on a 401 or 404, as Signal's do; a rate limit or server error is waited out, never answered identified. Since each message records how it went (Message info), refusals the server contradicts itself on (the key still opens the contact's profile; the group's stored hash matches) leave a notice in the chat after three in a day, and "Only send sealed" refuses to fall back at all | `a_sealed_answer_says_why_it_went_no_further`; `typing_goes_sealed_and_a_sender_can_see_and_insist` |
-| **Typing naming its sender** (to a contact, or the member who writes next in a group) | I | Server, insider | Typing goes in the sealed batch: a contact's under their access key; a group's (version 2) under the epoch's group access key, checked as for a sealed group message, delivered only to roster devices, 204 whatever happened | `typing_goes_sealed_and_a_sender_can_see_and_insist` (a wrong group key reaches nobody) |
-| **Sending sealed to a group without being a member** | S, E | Anyone; a removed member | A sealed group send needs the group access key of the message's epoch (MLS exporter), whose SHA-256 the server compares in constant time; the epoch must still be the group's, so a member removed since (who holds only older keys) is refused; one 401 for every failure; per-range and per-group throttles | `sealed_group_messages_need_the_current_epoch_and_reach_every_member`; `group_members_write_sealed_and_a_wrong_key_hash_heals` |
-| Learning which member sent a sealed group message | I | Server, insider | The key is the same for every member; no device is named; the message reaches every member device, the sender's own too (leaving it out would name it); unlinked connection as above. The server still learns the group, the epoch, the size and the timing (§6) | the same tests (every member device receives) |
-| **A member storing a wrong group access key hash** | D | Malicious member | Sealed group sends at that epoch are refused and go identified; the next member refused reads the hash (`/v1/groups/access`, members only) and replaces it with an empty commit; the committer is named to every member by MLS and can be removed. Signal's server-issued credentials do not have this; its effect is one epoch | `group_members_write_sealed_and_a_wrong_key_hash_heals` |
-| A member sealing a message its role forbids (admin-only groups) | E | Malicious member | Recipients verify roles and drop it, as Signal's apps do; channels stay identified so the server enforces their rate class and poster | `sealed_group_messages_need_the_current_epoch_and_reach_every_member` (channel refused) |
+| Typing reveals contacts | I | Service observing request timing | Per-contact sealed batches carry the group ID only inside encrypted messages. No identified retry. Timing and addressed devices remain observable. | `typing_goes_sealed_and_a_sender_can_see_and_insist` |
+| Unauthorized group posts | S, E | Former or read-only member | Verify the current grant and signed log entry. Members verify the MLS sender and role before displaying a post. | `private_role_races_with_offline_reader` |
+| Correlating group activity | I | Service observing the log | Group targets, timing and network origin remain linkable. Welcome delivery uses a device target, disjoint rate keys and no group identifier. | `separate_budgets_and_strict_welcome_fields` |
 | Malformed certificate or profile bytes | T | Malicious client | Strict, bounded decoders; fuzzed | `uploads_and_certificates_round_trip_and_decode_strictly`; fuzz `profile` |
 
 ### 3.15 Key transparency on `akd`
@@ -461,7 +450,7 @@ These run in apps, over end-to-end encrypted content. The server sees receipts o
 | Faking ticks | S | Server, insider | Receipts are end-to-end encrypted content from the audience only; the server's `Accepted` gives one tick only | `group_ticks_wait…`; PROTOCOL §5.6 |
 | Flooding a device with operations it must store | D | Malicious member | Validation bounds every message; per-voter (64) and per-message (64 revisions, 16 deletes) caps | `crates/content/src/state` |
 | Read receipts revealing reading habits against the user's wish | I | Contacts, group members | Reciprocal setting, applied to groups; receipts go to the author only: in a group, sealed to the author's devices inside the group message | `with_read_receipts_off_only_the_own_devices_learn_what_was_read`; `only_the_authors_device_opens_its_part` |
-| Group receipts naming a sealed group message's author (receipts converging on one account) | I | Server | Group receipts travel inside the group, sealed under the group access key, so the server sees a group message from some member; none in groups above 32 people | `group_ticks_wait_for_every_member_even_one_whose_app_was_closed` (stack) |
+| Receipt traffic identifies an author | I | Server | Receipts travel as MLS posts with an inner batch for the author's devices. Timing remains observable. | `group_ticks_wait_for_every_member_even_one_whose_app_was_closed` |
 | Receipt traffic overloading the server in large groups | D | Large groups (load) | Batching per author, 10 s above 32 members; measured | `receipt_share_in_a_1024_member_group` (47 %) |
 
 ### 3.19 Franking stamps and disappearing envelopes
@@ -489,9 +478,9 @@ These run in apps, over end-to-end encrypted content. The server sees receipts o
 | Filling the block table | D | Malicious client | 1,000 per owner, enforced by a per-owner counter row written in each change's transaction (concurrent adds conflict) | `blocks_are_keyed_pairs_bounded_per_owner…` (1,020 racing adds) |
 | A broadcast to non-contacts | E | Spammer | Every closed account's key must be in the combined key; accounts without a profile can never be in a broadcast; budget per sender | `broadcasts_need_every_contacts_key…` (unit and live) |
 | Guessing an access key | S | Anyone | 128-bit keys compared in constant time; a wrong key is refused like a missing one | `ct_eq` in the send path; `a_send_to_another_account…` |
-| Bypassing the gate with a shared body (found by the review) | E | Spammer, blocked sender | A shared body reaching a closed account needs its key in the combined key, as a broadcast does, until groups membership checks | `groups_and_sealed_sends_are_not_classified_as_strangers`; `contacts_requests_blocks…` (live) |
-| Detecting a block through idempotency-key reuse (found by the review) | I | A blocked sender | A dropped send is stored whole, already expired, under its key, so the record and the answers match a delivered send's | `requests_from_a_blocked_sender…` (reuse for other devices and a subset: reason 7) |
-| A linked device opening the account, or blocked senders reaching an open account (found by the review) | E | Thief of a linked device, blocked sender | Opening is the primary's (checked in the profile's transaction); the open lane applies blocks | `only_the_primary_opens_an_account_to_anyone`; `an_open_account_takes_anyone_but_its_blocks_still_apply` |
+| Bypassing the gate with a shared body | E | Spammer, blocked sender | A shared body reaching a closed account needs its key in the combined key, as a broadcast does, until groups membership checks | `groups_and_sealed_sends_are_not_classified_as_strangers`; `contacts_requests_blocks…` (live) |
+| Detecting a block through idempotency-key reuse | I | A blocked sender | A dropped send is stored whole, already expired, under its key, so the record and the answers match a delivered send's | `requests_from_a_blocked_sender…` (reuse for other devices and a subset: reason 7) |
+| A linked device opening the account, or blocked senders reaching an open account | E | Thief of a linked device, blocked sender | Opening is the primary's (checked in the profile's transaction); the open lane applies blocks | `only_the_primary_opens_an_account_to_anyone`; `an_open_account_takes_anyone_but_its_blocks_still_apply` |
 | Ephemeral frames from strangers | E | Spammer | Encrypted and dropped without a session; per-connection limits | PROTOCOL §5.10 |
 | A request's timing revealing a block | I | A blocked sender measuring latency | A dropped send is stored durably too (expired), so both take a durable store; a request to a blocking account adds one registry lookup either way |  |
 
@@ -558,8 +547,8 @@ These run in apps, over end-to-end encrypted content. The server sees receipts o
 | --- | --- | --- | --- | --- |
 | The SFU, LiveKit's operator or a server compromise hears or sees a call | I | Server, insider, SFU compromise | Every frame and data packet encrypted end to end (LiveKit E2EE) under keys from Signal sessions (1:1) and the MLS exporter (groups); no media key reaches any server | PROTOCOL §8.2; `members_agree_and_a_removal_rotates_the_keys`; the harness |
 | Two senders reuse an AES-GCM IV under one key | I, T | Chance (SSRC collision) | One key per sender, derived from its identity | `sender_keys_differ_by_identity_secret_and_call` |
-| A removed member keeps hearing a group call, or rejoins with a token it still holds | I | Removed member | New MLS epoch, new keys it cannot compute; `api` disconnects it from the SFU at the commit and adds it to the room's deny set; `calls` disconnects it again on the join's webhook; its tickets refused | `group_calls_admit_the_roster_and_drop_removed_members_mid_call` (rejoin with the old token cut off); `members_agree_and_a_removal_rotates_the_keys`; the harness |
-| A stranger joins a 1:1 or group call | S, E | Anyone with an account | Tickets only for the two accounts' devices, or the group's current roster; 404 otherwise; LiveKit admits only a token for that room and identity | `one_to_one_calls_admit_only_the_two_accounts`; `group_calls_admit_the_roster_and_drop_removed_members_mid_call` |
+| A removed member keeps hearing a group call | I | Removed member | A commit ends the call. Members leave on rotation, the API requests room deletion and new tickets require the current grant. Delays in learning about a commit can delay disconnection. | `private_group_call_needs_authority_and_ends_on_rotation` |
+| A stranger joins a call | S, E | Anyone | Direct calls check listed devices. Group tickets require current authorization on the anonymous log. Listeners cannot publish. | `one_to_one_calls_admit_only_the_two_accounts`, `private_group_call_needs_authority_and_ends_on_rotation` |
 | A token is replayed later, forged, or used in another room | S, E | Network observer, client | 2-minute tokens signed with the LiveKit secret; one room and one identity per token; LiveKit verifies the signature, expiry and issuer | `expired_and_forged_tokens_are_refused_by_livekit`; `participant_tokens_grant_the_least` |
 | A participant gains rights it should not have (record, admin, metadata, other sources) | E | Malicious client | Least grants: join, subscribe, data, the call's sources only; no admin, record, ingress, SIP or agent grant; metadata not settable | `participant_tokens_grant_the_least`; the live JoinResponse checks |
 | LiveKit's state or logs link calls to people | I | SFU compromise, log leak | Random room IDs; identities are per-room HMAC pseudonyms; no name, metadata or attributes | `identities_are_stable_in_a_room_and_unlinkable_across_rooms`; `one_to_one_calls_admit_only_the_two_accounts` (LiveKit sees only the pseudonym) |
@@ -568,7 +557,7 @@ These run in apps, over end-to-end encrypted content. The server sees receipts o
 | Room or call spam exhausts the SFU | D | Malicious account | Per-account call budget; participant caps (32 video, 128 audio); rooms close 20 s after the last participant, or after 3 min unused | `one_to_one_calls_admit_only_the_two_accounts` (the cap in LiveKit's JoinResponse) |
 | A stranger guesses a call link or its admin token | S, E | Anyone | 256-bit link IDs and admin tokens, stored only as hashes; wrong tokens and unknown links answer the same 404; per-device budgets | `call_links_admit_holders_through_the_lobby_and_end_on_revoke` |
 | Someone takes another person's place in a lobby, or fills the lobby | S, D | Another link holder | The place is redeemable only by the device that took it (keyed tag); one place per device; declines delete at once; lobby writes are single Lua scripts; per-device budgets | Same test (Carol polling Bob's handle: 404; Bob asking twice gets one place) |
-| Two members starting a group call at once split it across rooms | T | Concurrency | The call's record is written before the pointer is claimed (`SET NX`); a young pointer is trusted; pointers are released by compare-and-delete | `group_calls_admit_the_roster_and_drop_removed_members_mid_call` (Bob's start joins Alice's room); the webhook test (a young pointer trusted, then replaced) |
+| Group starts split callers across rooms | T | Concurrency | Claim a shared room per branch and recheck access after creation. | `private_group_call_needs_authority_and_ends_on_rotation` |
 | The public signalling front exposes LiveKit's room service API | E | Anyone on the internet | Every room-service call needs a token signed with the LiveKit secret (LiveKit's own design; its cloud exposes the same API); the private mutual-TLS tunnel admits only edge hosts' `api` certificates; the firewall opens the tunnel to edge hosts and LiveKit's Valkey to calls hosts only | Configuration review (`roles/calls`, `nftables.conf.j2`) |
 | TURN relays to Songbird's private network or the host | E | Any participant | `turn.deny_peer_cidrs` covers private, loopback, link-local and CGNAT ranges | `livekit.yaml.j2` |
 | The server reads who waits in a lobby | I | Server, insider | Cards are sealed under the link key, derived from the fragment the server never sees | Same test (the card opens with the link key, not with the ID the server has) |
@@ -602,7 +591,7 @@ These run in apps, over end-to-end encrypted content. The server sees receipts o
 | Filling the store or the database | D | Malicious client | Caps per account (records, bytes, objects), bounded decoders, write and read budgets per account, and a budget per record written | `the_server_checks_versions_lengths_caps_accounts_and_pending_devices`; `objects_are_the_accounts_own…`; fuzz `storage` |
 | Another account, or a pending device, reading or writing the store | E | Other user, an unconfirmed linked device | Rows keyed by the authenticated account; objects served to their own account only (one 404 for any other); pending devices refused | as above |
 | Finding a hidden account by guessing its username | I | Anyone | Lookups answer 404 as for an unknown username, in one statement of the same work; only the account's own link handle (unguessable, 16 random bytes) resolves it | `a_hidden_account_is_found_only_through_its_own_link` |
-| Adding a stranger to a group (harassment, spam groups) | E | Anyone with an account | Accounts that take adds from contacts only need their access key on the commit, combined by XOR and compared in constant time; join requests exempt | `group_adds_from_contacts_only_need_the_access_key` |
+| Unsolicited group invitations | E | Anyone | A protected recipient requires its own access key on each WELCOME. No join request exception. | `private_welcome_requires_contact_and_exact_parent_approval` |
 | A stolen linked device opening the account up (discoverable, group adds) | E | Thief of a linked device | Loosening is the primary's, checked in the write's transaction | `a_hidden_account_is_found_only_through_its_own_link` (403 `primary`) |
 | An old profile served under a newer version, or another account's profile swapped in | T | Malicious server | The version is in the profile's AAD; the profile key is per account | `profiles_round_trip_bound_to_their_version` |
 | A status shown after its time | I | — | The expiry is inside the profile; readers stop showing it at that time | `a_status_disappears_at_its_expiry` |
@@ -614,7 +603,7 @@ These run in apps, over end-to-end encrypted content. The server sees receipts o
 | Nudge harassment | D | Contact, stranger | Budgets per pair and per sender in `valkey-hot` (fail closed); blocks drop nudges; the server marks each event's class and delivers attention in its own frame, so a nudge sent as an ordinary ephemeral is never taken for one; recipients can turn nudges off per contact | `nudges_are_held_to_their_budgets_and_blocks_drop_them` |
 | A child loosening a parent's rules (discoverable, requests, group adds) | E | The child, a stolen child device | Locks on the account row checked in each write's transaction, for every device including the primary | `a_parents_policy_locks_rules_and_only_the_parent_or_the_date_ends_it` (403 `supervised`) |
 | A forged, replayed or older policy | S, T | The child, anyone | Ed25519 by the policy key in force over a domain-separated encoding; versions only grow; the first policy only from the child's primary | same test (403 `signature`, 409 `version`, 403 `primary`) |
-| Adding a supervised child to a group without the parent | E | Stranger, contact | An approval signed by the parent's key for that group, at most a week ahead, for every add including the child's own joins | `a_supervised_child_joins_a_group_only_with_the_parents_approval` |
+| An unauthorized Welcome reaches a supervised child | E | Stranger, contact | Require the parent's signature for this account, device and exact ciphertext with expiry at most a week ahead. | `private_welcome_requires_contact_and_exact_parent_approval` |
 | A parent reading messages, calls or contacts, or the server linking parent and child accounts | I | Parent, server | The policy is all a parent writes; client rules encrypted under the link secret; the server stores a per-child key, no parent account; the child's app shows every rule | the same test (the `superv` row's fields); PROTOCOL §10.6 |
 | Supervision outliving the age of consent | — (GDPR Art. 8) | — | The unlink date set at linking; the worker ends it without the parent | same test (the date passes, the locks lift) |
 | A swapped key at linking (someone in between) | S | Attacker relaying QR codes | Linking in person; commit then reveal: the parent's first code commits to the key and secret, revealed only after the child's code is fixed; both devices then show the same six digits over the key, the secret and the child, and the child's phone installs only after they are compared | `a_child_accepts_only_the_first_policy_meant_for_it`; `the_commitment_binds_the_key_and_the_secret`; PROTOCOL §10.6 |
@@ -624,15 +613,15 @@ These run in apps, over end-to-end encrypted content. The server sees receipts o
 | The server learning the parent from later policy changes | I | Server, insider | Later policies go unsigned, authorized by the policy key alone; only the request's address remains (as for sealed sends) | `a_parents_policy_locks_rules…` (`/v1/supervision/update`) |
 | The server learning who parents whom while linking | I | Server, insider | Nothing passes through the server between the two accounts: the first policy goes from the parent's screen to the child's camera as a code | PROTOCOL §10.6; `a_child_accepts_only_the_first_policy_meant_for_it` |
 | A child's phone taking rules it wasn't shown in person (another child's, a later or unlinking policy, another key, another date) | S, T | Anyone with a QR code | The phone installs only version 1, for its own account, with the date it computed, signed by the key it scanned | `a_child_accepts_only_the_first_policy_meant_for_it` |
-| **** Someone holding an unlocked-then-locked phone guessing the app passcode | S | Person with the phone | Six digits checked against PBKDF2-HMAC-SHA256 (600,000 rounds, salted, constant time); five free tries, then waits from 30 s doubling, saved as time left and counted on the monotonic clock, so neither closing the app nor moving the phone's clock skips them; "lock after" locks when either clock says so, or the wall clock went backwards | `the_app_opens_locked_and_only_the_passcode_opens_it`; `closing_the_app_does_not_reset_the_wait`; `wrong_guesses_wait_longer_and_longer` |
-| **** Reading the app's data around the lock (a copy of its storage) | I | Forensic access to the device | Not mitigated by the lock: it is a gate in the app, not encryption; the operating system's storage protection guards the files, and a six-digit hash is searchable offline (stated) |  |
-| **** Device-only settings (lock, proxy, screenshots) leaking to other devices or the server | I | Server, other devices | They are never records: saved in the app's storage only | `device_only_settings_are_never_records` |
-| **** A proxy, or a network after it, reading or replaying the device's login | I, S | Proxy operator, network | TLS to the proxy, then the endpoint's own TLS inside it; the device signs the inner session's channel binding, which a relay can't reuse | `a_client_reaches_delivery_through_a_proxy_link` |
-| **** Linking an attacker's device by a scanned code (the 2025 phishing of linking) | S, E | Phisher | Link codes only from the live camera, a scheme apart from invites and parental codes, a confirmation naming what linking gives, the PIN when set (the new device asks for it); the main phone checks the confirmation tag before naming the device |; `parental_codes_round_trip_and_stay_apart`; `a_link_request_proves_its_keys_and_the_confirmation_key` |
-| **** A new device's defaults overwriting the account's settings | T | Ordinary use | A linked device adopts the key with an empty replica and reads the store first | `a_linked_device_reads_the_account_settings_and_a_rotation_shuts_out_the_old_key` |
-| **** A logged-out device reading future settings while other devices stay linked | I | Thief of a linked device | Partly: the key is rotated when the main phone is left alone; with others linked it stays until app-core delivers a new key end to end, stated |; the same test (the rotation) |
-| **** A parent linking a second child losing the first child's key | D | Ordinary use | A link in force is never replaced; the screen says to unlink first | `start_link`;  |
-| **** Presence or nudges sent in the clear before encryption exists | I | Server, network | Nothing is sent until app-core can seal for each device: no batch is built without a sealed payload | `a_batch_addresses_only_sealed_devices_and_combines_their_keys`; `nothing_is_sent_without_known_devices` |
+| Someone holding an unlocked-then-locked phone guessing the app passcode | S | Person with the phone | Six digits checked against PBKDF2-HMAC-SHA256 (600,000 rounds, salted, constant time); five free tries, then waits from 30 s doubling, saved as time left and counted on the monotonic clock, so neither closing the app nor moving the phone's clock skips them; "lock after" locks when either clock says so, or the wall clock went backwards | `the_app_opens_locked_and_only_the_passcode_opens_it`; `closing_the_app_does_not_reset_the_wait`; `wrong_guesses_wait_longer_and_longer` |
+| Reading the app's data around the lock (a copy of its storage) | I | Forensic access to the device | Not mitigated by the lock: it is a gate in the app, not encryption; the operating system's storage protection guards the files, and a six-digit hash is searchable offline (stated) |  |
+| Device-only settings (lock, proxy, screenshots) leaking to other devices or the server | I | Server, other devices | They are never records: saved in the app's storage only | `device_only_settings_are_never_records` |
+| A proxy, or a network after it, reading or replaying the device's login | I, S | Proxy operator, network | TLS to the proxy, then the endpoint's own TLS inside it; the device signs the inner session's channel binding, which a relay can't reuse | `a_client_reaches_delivery_through_a_proxy_link` |
+| Linking an attacker's device by a scanned code (the 2025 phishing of linking) | S, E | Phisher | Link codes only from the live camera, a scheme apart from invites and parental codes, a confirmation naming what linking gives, the PIN when set (the new device asks for it); the main phone checks the confirmation tag before naming the device |; `parental_codes_round_trip_and_stay_apart`; `a_link_request_proves_its_keys_and_the_confirmation_key` |
+| A new device's defaults overwriting the account's settings | T | Ordinary use | A linked device adopts the key with an empty replica and reads the store first | `a_linked_device_reads_the_account_settings_and_a_rotation_shuts_out_the_old_key` |
+| A logged-out device reading future settings while other devices stay linked | I | Thief of a linked device | Partly: the key is rotated when the main phone is left alone; with others linked it stays until app-core delivers a new key end to end, stated |; the same test (the rotation) |
+| A parent linking a second child losing the first child's key | D | Ordinary use | A link in force is never replaced; the screen says to unlink first | `start_link`;  |
+| Presence or nudges sent in the clear before encryption exists | I | Server, network | Nothing is sent until app-core can seal for each device: no batch is built without a sealed payload | `a_batch_addresses_only_sealed_devices_and_combines_their_keys`; `nothing_is_sent_without_known_devices` |
 
 ### 3.27 Backups — pending review
 
@@ -784,11 +773,7 @@ stores only the date.
 | France | 15 | | | | | | |
 
 The values are in `songbird_content::supervision::CONSENT_AGES`. **Status: to confirm with
-counsel against each national law before release.** On 2026-11-18 a web search confirmed the
-range, the default of 16, and Austria 14, Belgium 13, Bulgaria 14, France 15, Germany,
-Ireland and the Netherlands 16; the rest come from the national implementations as last
-published, and Bird & Bird's tracker (`childreninthedigitalworld.twobirds.com`) is the reference
-to check them against. Any other country gets 16.
+counsel against each national law before release.** The implementation defaults to 16 for countries outside this table.
 
 Supervision rests on the child's and the parent's in-person agreement (both confirm on their
 own devices), not on consent to processing: the server processes no more of a supervised child's
@@ -808,7 +793,7 @@ data than of any account, plus the policy row in §1.
   until their tickets close (a manual step); a signed ticket shows the server which account
   wrote to support (by design, only when the user attaches it).
 
-- Plans and payments (approved by the owner on 2026-11-19): an operator watching
+- Plans and payments: an operator watching
   both billing and `api` could link a token's issuance to its redemption by **timing and IP
   address** (nothing is logged; renewals are redeemed at a random time, a first purchase at
   once). A server could serve **one user a public key of its own** on the first fetch; apps
@@ -844,10 +829,9 @@ data than of any account, plus the policy row in §1.
   16 MiB segment fills.
 - Losing a node's key store (`key_dir`) or master key loses its pending messages, unless
   a standby holds a copy (cluster mode). A partition's key store exists on three nodes;
-  deleted keys can survive in any of their flash (full-disk encryption). With fewer live
+  deleted keys can survive in any of their flash (including hosts with full-disk encryption). With fewer live
   nodes than copies, writes continue on the copies that exist.
-- A compromised `api` host can store envelopes into any device's mailbox over node links
- , as a compromised delivery node could: recipients drop what they cannot authenticate
+- A compromised `api` host can store envelopes into any device's mailbox over node links, as a compromised delivery node could: recipients drop what they cannot authenticate
   (end to end), but it costs mailbox capacity until acknowledged or expired. It cannot read,
   acknowledge or forget anything, nor forge system notices.
 - A device sending over both its WebSocket and `PUT /v1/messages` has each path's rate budget
@@ -875,31 +859,32 @@ data than of any account, plus the policy row in §1.
   and is lost with the registry. Whoever holds the
   verification identity and the verifier key (the verification host, the owner-only SOPS file)
   can read every retained backup. Backups stored after a data host is compromised are
-  untrusted (restore with `--before`). Backups, state and servers are all at Hetzner (owner
-  decision): different projects and locations, but losing the Hetzner account itself
+  untrusted (restore with `--before`). Backups, state and servers are all at Hetzner: different projects and locations, but losing the Hetzner account itself
   would lose all three; the owner's optional monthly offline copy covers that. Until the
   observability work adds alerting, a failed
   backup timer is noticed by the daily verification (newest older than 1 hour), so the RPO
   can silently grow to a day.
 - Every service uses one RustFS credential in development; per-service least-privilege users
   and bucket policies are configured at deployment, not yet automated.
-- The delivery service connects to Iggy as the root user; a least-privilege user is security's.
-- One delivery node per Iggy topic (a second one is fenced and goes unready).
+- Delivery uses the Iggy root account. Restrict its permissions before production deployment.
+- Only one producer can own a mailbox partition at a time. A competing writer can fence the active producer.
 - sockudo-ws (parses every client byte, contains `unsafe` SIMD code) and quanta are exempted in
   cargo-vet, not audited.
 - Registration: per-range throttles treat everyone behind one IPv4 `/24` (carrier
   NAT, a censorship proxy relaying TCP) as one client; the numbers are generous and the
   deployment-wide caps are the backstop. The proof of work's phone timing is an estimate from
-  the Mac measurement until the apps exist. A registry restore brings back invite codes
+  the desktop measurement and needs validation on physical devices. A registry restore brings back invite codes
   used after the backup, valid again until they expire.
 - Devices: only the account's own devices get a "device list changed"
   notice. The server keeps no social graph, so contacts learn of a change when the send
   path's device check refuses a stale send, or when they next fetch the list. The account
-  identity key vouches for lists, but until key transparency a server could still answer a
+  identity key vouches for lists, but without a verified transparency proof a server could answer a
   first-time contact with a different account identity key. A registry restore brings back
   devices removed after the backup: the restored list is the old one, and clients refuse it as
   a rollback (they keep the highest version they have seen), so the primary must sign a new list.
-  The deletion journal covers accounts, not single devices. Test primary-device recovery separately from a registry restore.
+  The deletion journal covers accounts, not single devices. Restoring
+  a registry cannot replace the account identity key. [Primary-device recovery](PROTOCOL.md#411-account-recovery-and-the-hand-over-to-a-new-phone)
+  requires the backed-up identity key and any configured second factor.
 - Second factors: the PIN stops a database or backup thief, not a fully
   compromised `api` (which holds the pepper and sees PINs in requests). Hardware guess-limiting
   remains an open risk. Passkeys sync through Apple or Google accounts, so whoever controls
@@ -911,10 +896,7 @@ data than of any account, plus the policy row in §1.
   request) and the time, so traffic analysis can link a sealed send to a connection. Users who
   need that hidden use the proxy or Tor. The access key is shared with every contact who has the
   profile key, so revoking a contact means rotating the profile key. Spam from one contact is
-  bounded by the per-recipient throttle, not by identity. The apps need no certificate key
- . A server that refuses sealed sends makes the apps send identified. The owner accepted
-  this risk, the IP and timing one and the carrier-NAT throttle one on 2026-12-14.
-  Since the user can see it: each message's Message info says whether it went sealed and
+  bounded by the per-recipient throttle, not by identity. The apps need no certificate key. A server that refuses sealed sends makes the apps send identified. The message details show whether the send was sealed and
   why not, refusals the server contradicts itself on leave a notice in the chat, and "Only send
   sealed" refuses to send identified at all (requests, channel posts and nudges then can't be
   sent). A 5xx is no longer a reason to send identified.
@@ -925,14 +907,11 @@ data than of any account, plus the policy row in §1.
   or reconnect can help an observer correlate those sockets. Proxy and Tor sends do not
   reuse connections. A sealed send's per-range throttle can hold back
   messages from many people behind one carrier NAT.
-  Typing goes sealed too. In a chat with no key, a channel or during this device's own
-  commit it goes identified, unless "Only send sealed". Nudges stay identified: the server knows
-  who nudges whom.
-  Sealed group sends carry the same three risks, and the server learns which group
-  received a message and its epoch, as Signal's learns a group's recipient set. There is no
-  per-member limit on them, only per range and per group: a member who floods is named to the
-  others by MLS and can be removed. A member can store a wrong group access key hash, sending
-  everyone identified for one epoch until another member replaces it. Channels stay identified.
+  Direct typing can go identified unless the user requires sealed sends.
+  Private group typing skips contacts without keys. A service observing
+  per-contact batches can correlate them by timing. Group log readers and
+  writers also expose timing and network origin. Rate limits per range and
+  target cannot isolate a single abusive member within the group.
 - Key transparency: `akd` 0.13 brings 27 newly exempted crates into cargo-vet, among
   them a second Ed25519 and curve25519 stack (`ed25519-dalek`, `curve25519-dalek` 4) and
   protobuf code generation at build time. `akd` cannot tombstone values in 0.13, which is why
@@ -958,56 +937,9 @@ data than of any account, plus the policy row in §1.
   only claimed. The moderation key's private half must stay offline: whoever holds it can read
   every queued report; rotating it is a configuration change, and reports sealed to the old key
   need the old key.
-- Groups: delivery nodes cache rosters for up to a second, so a device
-  removed by a commit can still post at its last epoch for that long on a node that has not
-  refreshed. Members that processed the removal see who sent it. The registry holds every
-  group's roster and public ratchet tree: whoever reads it learns which devices (and, through
-  the device lists, which accounts) share a group, the workspace policy's "group membership
-  changes it must order". GDPR: the export lists the account's groups,
-  roles and requests; deletion removes its requests, and group messages skip its devices, but
-  its devices' leaves (and an account ID in the roles, if it held one) stay in each group's MLS
-  state until a member commits their removal: the server cannot edit a group without forking it.
-  Since the server proposes that removal within seconds, and the next commit by any
-  member includes it. Still open:
-  - a group none of whose members comes back keeps the leaves;
-  - a member can fill the 64-proposal queue so the service's proposals wait for the next
-    commit;
-  - rotating the service's key needs a context change in every group, which is not built
-    (it follows the cluster secret).
-
-  A member whose view of a device list is stale refuses a valid server removal: it keeps the
-  proposal aside and judges it again after refreshing.
-- Invite links: the server decides whether a joiner may use a link.
-  Since members check for themselves that a joiner held a link they made (a proof under
-  the key the links role published); a malicious server can no longer admit an account apps
-  accept without one. A server that admits one anyway forks itself from the members, who refuse
-  the join. It cannot hide a join from the members: every member sees the new leaf, its account
-  and its default role, and can remove it. A link leaked from a chat is usable by whoever holds
-  it until it is revoked, used up or expired (the proof shows a link was held, not by whom);
-  opening it shows the members' devices (the ratchet tree an external commit needs) before any
-  join, unless joins need approval.
-  A join request tells the server which account wants which group before it is a member.
-- Communities and channels: the server knows which groups form a
-  community, so with the rosters it knows who shares a community. A private channel is an MLS
-  group: subscribers see each other's devices. A full-path commit right after many adds
-  encrypts to nearly every leaf (1.2 MiB at 1,024 X-Wing leaves): a member who adds many
-  people and then commits makes every member download that much. The channel rate class is
-  cluster-wide since; while `valkey-hot` is unreachable it falls back to each node's own
-  budget, so a channel posting through several nodes then gets each one's.
-- Review leftovers: role checks for metadata, links, requests and communities read the
-  roster before the write, so one in-flight action by a just-demoted admin can land. There is
-  no per-account cap on creating groups, and groups are not deleted yet. A client whose view
-  of the directory differs from the server's may judge a commit differently and stay behind
-  until it refreshes. A member can fill the 64-proposal queue until the next commit, which
-  removes them.
-- Follow-ups' review leftovers:
-  - a channel post is charged to the class before a later failure (a mailbox outage, an
-    idempotent replay), and a refused post still costs its per-node token: stricter than
-    configured, never looser;
-  - anyone who can make `valkey-hot` slower than 250 ms puts channels on per-node budgets;
-  - every `api` node may handle the same prune mark (no lease; the work is idempotent);
-  - the external-sender key shares the cluster secret with the fan-out keys, and HKDF outputs
-    are not zeroized;
-  - apps that verify Ed25519 less strictly than RFC 8032 could disagree with the server on a
-    crafted proof (link keys are checked as honest points; the same holds for every MLS
-    signature).
+- Private groups rely on members to verify identities and roles,
+  retain checkpoints and act on device removal. The server sees access timing
+  and can withhold writes or present inconsistent histories. Compare verified
+  checkpoints before recovering a group. Removal cannot erase messages or
+  attachments already delivered. Members need a new room and authorization
+  after a group commit. See [the protocol](PROTOCOL.md#6-private-groups-v1).

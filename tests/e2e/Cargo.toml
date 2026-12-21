@@ -1,6 +1,6 @@
 [package]
 name = "songbird-e2e"
-description = "End-to-end tests: the real client against the real delivery server, one named test per invariant."
+description = "End-to-end tests for Songbird services and client libraries"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ license.workspace = true
 # one place both meet.
 [dependencies]
 songbird-client.workspace = true
-songbird-delivery = { workspace = true, features = ["legacy-groups"] }
+songbird-delivery.workspace = true
 songbird-mailbox.workspace = true
 songbird-proto.workspace = true
 songbird-router.workspace = true
@@ -29,8 +29,8 @@ songbird-accounts.workspace = true
 songbird-jobs.workspace = true
 songbird-s3.workspace = true
 songbird-valkey.workspace = true
-songbird-api = { path = "../../services/api", features = ["legacy-groups"] }
-# plans in every gate that builds an `App`.
+songbird-api = { path = "../../services/api" }
+# plans in every suite that builds an `App`.
 songbird-entitlements.workspace = true
 songbird-tokens.workspace = true
 async-trait.workspace = true
@@ -43,15 +43,12 @@ zeroize.workspace = true
 songbird-send.workspace = true
 songbird-keys.workspace = true
 songbird-content.workspace = true
-# The client integration suite exercises the historical validator, like the API and delivery
-# fixtures above. Pair it with that client. The private-only release stack
-# runs separately through crates/songbird-ffi/tests/private_groups.rs.
-songbird-app-core = { path = "../../crates/app-core", default-features = false }
-# Key transparency in client integration tests: the real log, published by the worker's publisher.
+songbird-app-core = { path = "../../crates/app-core" }
+# Key transparency in client session tests: the real log, published by the worker's publisher.
 songbird-akd.workspace = true
 hyper.workspace = true
 songbird-worker = { path = "../../services/worker" }
-# A stand-in for delivery's device link in the media gate.
+# A stand-in for delivery's device link in media tests.
 songbird-link.workspace = true
 songbird-push = { path = "../../services/push" }
 songbird-push-providers = { workspace = true, features = ["test-support"] }
@@ -60,7 +57,6 @@ hex.workspace = true
 redis.workspace = true
 serde_json.workspace = true
 songbird-groups.workspace = true
-songbird-groups-harness = { path = "../groups" }
 postcard.workspace = true
 futures-util.workspace = true
 songbird-alloc-count.workspace = true

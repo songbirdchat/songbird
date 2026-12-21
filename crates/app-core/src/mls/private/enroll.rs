@@ -18,10 +18,10 @@ use openmls_traits::storage::StorageProvider as _;
 use songbird_groups::roles::{MAX_ENTRIES, Policy, Roles};
 use songbird_proto::private_group::MAX_ENTRY;
 type Id = [u8; 16];
-const PREFIX: &[u8] = b"PG3I";
+const PREFIX: &[u8] = b"PG1I";
 const TITLE: usize = 1024;
 pub(super) fn name(g: Id) -> String {
-    format!("pg3-directory-{}", hex(&g))
+    format!("pg1-directory-{}", hex(&g))
 }
 pub fn load(
     store: &Store,
@@ -99,7 +99,7 @@ pub(super) fn later(
     let cp = &active.checkpoint;
     let view = Roster::verify(&active.group, |d, k| dir.resolve(d, k))?;
     view.issuer(local)?;
-    let mut out = Zeroizing::new(b"PG3J".to_vec());
+    let mut out = Zeroizing::new(b"PG1J".to_vec());
     out.extend(cp.group);
     out.extend(to);
     out.extend(cp.epoch.to_be_bytes());
@@ -167,7 +167,7 @@ fn readmission_requires_fresh_epoch_revision_and_sequence() {
 
 fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header<'a>> {
     let prefix = r.take(PREFIX.len())?;
-    let later = prefix == b"PG3J";
+    let later = prefix == b"PG1J";
     if !later && prefix != PREFIX {
         return Err(Error::Malformed);
     }
@@ -188,7 +188,7 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
     } else {
         (1, 1, 1)
     };
-    if let Some(floor) = store.secret(&format!("pg3-left-{}", hex(&g)))? {
+    if let Some(floor) = store.secret(&format!("pg1-left-{}", hex(&g)))? {
         verify_readmission(&floor, [epoch, rev, seq])?;
     }
     let mut public = [[0; 32]; 5];
@@ -360,7 +360,7 @@ fn isolate_package(
 // Keep existing group history on verified readmission or a later Add
 // from this account's other device. Never reclassify a direct chat.
 fn attach_chat(store: &Store, g: Id, local: &Local, later: bool, sender: Id) -> Result<()> {
-    let key = format!("s.pg3-left-{}", hex(&g));
+    let key = format!("s.pg1-left-{}", hex(&g));
     let removed = store
         .db_ref()
         .execute("DELETE FROM meta WHERE key=?1", [key])

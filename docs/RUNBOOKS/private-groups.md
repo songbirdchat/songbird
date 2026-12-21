@@ -1,9 +1,14 @@
-# Private groups v3 experimental recovery
+# Private groups v1 recovery
 
- through cover isolated new groups.
-and [local test instructions](../../bench/group-membership/README.md#private-log)
-use synthetic data. There is no live version 3 route. Never point these
-drills at the beta or at production.
+Preserve the last verified state and pending operations while diagnosing a
+failure. The [group protocol](../PROTOCOL.md#6-private-groups-v1) defines how
+clients verify log entries and membership changes.
+
+For [local recovery tests](../../bench/group-membership/README.md#private-log),
+use synthetic accounts and a fresh database. Never run drills against tester
+data. The prelaunch format requires compatible builds, new groups and fresh
+invite links. Existing beta records and queued operations have no automatic
+conversion. Preserve local history before changing profiles.
 
 | Symptom | Action | Stop condition |
 | --- | --- | --- |
@@ -17,7 +22,7 @@ drills at the beta or at production.
 | Rejoining after removal | Use a fresh Add. Preserve the client’s removal counters. | Reject earlier invitations even when a last-resort KeyPackage remains available. |
 | Unfamiliar participant | In Chats open More options, then Message and group requests. Check the sender and listed accounts. If acceptable, choose Request these keys. Refresh the list for additional batches. | Opening the screen performs no directory request. The service can infer relationships from approved lookups. Leave it pending if unsure. Recheck locked chats and blocked senders if no request appears. |
 | Missing current permission grant | Verify current directory membership. Obtain a fresh sealed grant for the exact device and MLS state from an authorized holder. | Keep writes requiring missing keys disabled. Never recover them from an older branch. |
-| Missing entry past retention | Keep the last verified state and ask an authorized member for a fresh invitation. | No jump to the current head, automatic restoration of old privileges or switch to legacy groups. |
+| Missing entry past retention | Keep the last verified state and ask an authorized member for a fresh invitation. | No jump to the current head, automatic restoration of old privileges or downgrade. |
 | Interrupted or corrupt Welcome | Recheck policy and retry the identical reserved envelope. Verify the attachment before confirming its fetch. | A missing or expired object needs a fresh invitation. Do not send through the generic message class. |
 | Sender review or expiry | In Requests, check the held preview and each account and device. Approve this send or stop retrying. Sync before deciding. If the audience changes, reopen the list. | Do not reset the 30-day deadline. A cancelled, expired or unauthorized draft becomes failed. Do not retry stale receipts or actions to a wider audience. |
 | New link awaiting registration | Keep the creator online and let the outbox repeat the signed registration. The URL stays hidden until acknowledgement. | A retry must match all fields at the same revision. Do not clear the journal or replace a used link to force a retry. |
@@ -53,8 +58,8 @@ conversion, startup reset or deletion of local conversations. See [disposable te
    namespace, database, positive count and explicit confirmation bound as
    variables. Any mismatch or error aborts the operation. Do not retry with
    relaxed checks. For an empty beta registry skip deletion entirely.
-5. Verify the old registry is empty and the other counts are unchanged. Replaced
-   group photos follow normal expiry. Verify private service startup and repeat
+5. Verify the old registry is empty and the other counts are unchanged. Keep any old photo objects under the approved retention policy.
+   The v1 service never opens them. Verify private service startup and repeat
    cross-platform creation and direct messaging before ending maintenance.
    If verification fails, keep writes stopped and restore in isolation. Never
    point older server binaries at the new registry after new writes begin.

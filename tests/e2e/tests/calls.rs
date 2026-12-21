@@ -1,6 +1,6 @@
 //! calls, live: calls through `api` against a real LiveKit, the real
 //! registry (SurrealDB: accounts, groups) and `valkey-hot` (call records, budgets, nonces).
-//! OpenMLS clients (`songbird-groups-harness`) play the apps for group membership; a
+//! Signed private group fixtures exercise anonymous call admission. A
 //! signalling-only WebSocket plays a participant in LiveKit (media and E2EE are the harness's,
 //! `tools/calls-harness`).
 //!
@@ -35,10 +35,7 @@ use songbird_calls::{CallLimits, Calls, RoomId};
 use songbird_client::DeviceKey;
 use songbird_delivery::{DeliveryMetrics, Directory, Shared};
 use songbird_e2e::{settings, test_mailbox};
-use songbird_groups::Limits;
-use songbird_groups::roles::Role;
-use songbird_groups_harness::{Device, GID};
-use songbird_mailbox::{AnyMailbox, Mailbox as _};
+use songbird_proto::private_group::rpc;
 use songbird_router::LocalRouter;
 use songbird_send::directory::Access;
 use songbird_types::{AccountId, DeviceId, Secret};
@@ -63,7 +60,8 @@ fn random32() -> [u8; 32] {
 
 struct Person {
     api: ApiClient,
-    mls: Device,
+    id: DeviceId,
+    account: AccountId,
 }
 
 struct LiveKit {
@@ -73,8 +71,7 @@ struct LiveKit {
 }
 
 struct Stack {
-    registry: Arc<Registry>,
-    shared: Arc<Shared<Arc<AnyMailbox>, Arc<LocalRouter>>>,
+    addr: std::net::SocketAddr,
     app: Arc<App>,
     people: Vec<Person>,
     livekit: LiveKit,
@@ -88,17 +85,6 @@ const BOB_KEY: [u8; 16] = [0xB0; 16];
 impl Stack {
     fn calls(&self) -> &CallsApi {
         self.app.calls.as_ref().unwrap()
-    }
-
-    async fn pending(&self, i: usize) -> Vec<Bytes> {
-        self.shared
-            .mailbox
-            .fetch_after(&self.people[i].mls.id, 0, 1_000)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| e.envelope)
-            .collect()
     }
 
     async fn post(
@@ -174,28 +160,15 @@ async fn stack(people: usize) -> Option<Stack> {
     let rows = registry.load_directory().await.unwrap();
     let mailbox = Arc::new(test_mailbox().await);
     let router = Arc::new(LocalRouter::new());
-    let rosters = || -> Option<Arc<dyn songbird_send::Rosters>> {
-        Some(Arc::new(songbird_send::RegistryRosters::new(
-            Arc::clone(&registry),
-            songbird_send::groups::ROSTER_TTL,
-        )))
-    };
     let mut cfg = settings();
     cfg.listen = "127.0.0.1:0".parse().unwrap();
-    let shared = Arc::new(
-        Shared::new(
-            cfg,
-            Directory::from_accounts(rows.into_iter().map(|(d, a, k)| (d, k, a)))
-                .with_access(access),
-            Arc::clone(&mailbox),
-            Arc::clone(&router),
-            DeliveryMetrics::default(),
-        )
-        .with_policy(songbird_delivery::Policy {
-            rosters: rosters(),
-            ..Default::default()
-        }),
-    );
+    let shared = Arc::new(Shared::new(
+        cfg,
+        Directory::from_accounts(rows.into_iter().map(|(d, a, k)| (d, k, a))).with_access(access),
+        Arc::clone(&mailbox),
+        Arc::clone(&router),
+        DeliveryMetrics::default(),
+    ));
     let (stop, stop_rx) = watch::channel(false);
     let metrics = ApiMetrics::default();
     let (push, _pushes) = songbird_send::Pusher::new(metrics.push.clone());
@@ -207,10 +180,7 @@ async fn stack(people: usize) -> Option<Stack> {
             router: Arc::clone(&router),
             push,
             metrics: metrics.send.clone(),
-            policy: songbird_send::Policy {
-                rosters: rosters(),
-                ..Default::default()
-            },
+            policy: songbird_send::Policy::default(),
         }),
         limits: songbird_proto::Limits::DEFAULT,
         sends_per_sec: 1_000,
@@ -219,14 +189,7 @@ async fn stack(people: usize) -> Option<Stack> {
         group_send_burst: 1_000,
         rate_key: songbird_api::messages::rate_key(&random32()).unwrap(),
         metrics: metrics.send.clone(),
-        groups: Some({
-            let mut g = Groups::new(&random32(), Limits::default()).unwrap();
-            g.commits_per_sec = 1_000;
-            g.commit_burst = 1_000;
-            g.reads_per_sec = 1_000;
-            g.read_burst = 1_000;
-            g
-        }),
+        groups: Some(Groups::new(&random32()).unwrap()),
     };
     let ws = livekit.http.replacen("http", "ws", 1);
     let calls = Calls::new(
@@ -301,14 +264,6 @@ async fn stack(people: usize) -> Option<Stack> {
         64,
         stop_rx,
     ));
-    let ds_key = app
-        .messages
-        .as_ref()
-        .unwrap()
-        .groups
-        .as_ref()
-        .unwrap()
-        .external_sender();
     let people = keys
         .into_iter()
         .map(|(id, seed, account)| Person {
@@ -318,16 +273,12 @@ async fn stack(people: usize) -> Option<Stack> {
                 id,
                 Ed25519KeyPair::from_seed_unchecked(&seed).unwrap(),
             ),
-            mls: {
-                let mut d = Device::unregistered(id, account);
-                d.ds_key = Some(ds_key);
-                d
-            },
+            id,
+            account,
         })
         .collect();
     Some(Stack {
-        registry,
-        shared,
+        addr: api_addr,
         app,
         people,
         livekit,
@@ -466,96 +417,55 @@ fn ticket(v: &serde_json::Value) -> (RoomId, String, String) {
     )
 }
 
-// --- Groups (as gate_p05) -------------------------------------------------------------------
+// Signed test group with read capability 09, posting key 01 and admin key 05.
+const GID: [u8; 16] = [37; 16];
 
-fn group_body(rest: &[u8]) -> Vec<u8> {
-    let mut b = vec![1];
-    b.extend_from_slice(&GID);
-    b.extend_from_slice(rest);
-    b
-}
-
-fn parts(a: &[u8], b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for p in [a, b] {
-        out.extend_from_slice(&u32::try_from(p.len()).unwrap().to_be_bytes());
-        out.extend_from_slice(p);
-    }
-    out
-}
-
-async fn commit(s: &Stack, who: usize, bundle: &[u8]) -> u16 {
-    s.people[who]
-        .api
-        .send("POST", "/v1/groups/commit", Some(&group_body(bundle)))
-        .await
-        .unwrap()
-        .0
-}
-
-fn tree_of(b: &[u8]) -> Vec<u8> {
-    let info_len = usize::try_from(u32::from_be_bytes(b[8..12].try_into().unwrap())).unwrap();
-    let at = 12 + info_len;
-    let tree_len = usize::try_from(u32::from_be_bytes(b[at..at + 4].try_into().unwrap())).unwrap();
-    b[at + 4..at + 4 + tree_len].to_vec()
-}
-
-async fn published(s: &Stack, who: usize, by: usize) -> songbird_groups_harness::KeyPackage {
-    let (kp, bytes) = s.people[who].mls.key_package_with_bytes();
-    let device = s.people[who].mls.id;
-    let stored = songbird_accounts::StoredKeyPackage {
-        reference: songbird_keys::mls::reference(&bytes),
-        package: bytes,
-        not_after: 4_000_000_000,
-    };
-    s.registry
-        .put_key_packages(&device, &[stored], None, 100)
-        .await
-        .unwrap();
-    let claimed = s
-        .registry
-        .claim_key_packages(
-            &s.people[who].mls.account,
-            Some(&device),
-            &s.people[by].mls.id,
-            true,
-        )
-        .await
-        .unwrap();
-    assert_eq!(claimed.len(), 1);
-    kp
-}
-
-/// Alice (person 0) creates the group and adds `who`.
-async fn group_of(s: &mut Stack, who: &[usize]) {
-    let (info, tree) = s.people[0].mls.create();
-    let (st, _) = s.people[0]
-        .api
-        .send(
-            "POST",
-            "/v1/groups",
-            Some(&group_body(&parts(&info, &tree))),
-        )
-        .await
-        .unwrap();
-    assert_eq!(st, 204);
-    let mut kps = Vec::new();
-    for &i in who {
-        kps.push(published(s, i, 0).await);
-    }
-    let b = s.people[0].mls.add(&kps);
-    assert_eq!(commit(s, 0, &b).await, 200);
-    s.people[0].mls.merge();
-    for &i in who {
-        let welcome = s.pending(i).await.pop().expect("the Welcome");
-        let (st, answer) = s.people[i]
-            .api
-            .send("POST", "/v1/groups/state", Some(&group_body(&[])))
+impl Stack {
+    async fn log(&self, body: &[u8]) -> (u16, Bytes) {
+        songbird_api::client::unsigned(self.addr, API, "POST", rpc::PATH, Some(body))
             .await
-            .unwrap();
-        assert_eq!(st, 200);
-        s.people[i].mls.join(&welcome, &tree_of(&answer));
+            .unwrap()
     }
+    async fn apply(&self, label: &str) {
+        let wire = include_str!("../../../docs/vectors/private-group-v1-registry.txt")
+            .lines()
+            .find_map(|line| {
+                let mut fields = line.split_ascii_whitespace();
+                if fields.next()? != label {
+                    return None;
+                }
+                let body = hex::decode(fields.next()?).unwrap();
+                (rpc::Frame::parse(&body)?.target == GID).then_some(body)
+            })
+            .unwrap();
+        assert_eq!(self.log(&wire).await.0, 200);
+    }
+
+    async fn start(&self) -> (RoomId, String, String) {
+        let (status, data) = self.log(&start_request(9, 5)).await;
+        assert_eq!(status, 200);
+        ticket(&serde_json::from_slice(&data).unwrap())
+    }
+}
+
+fn start_request(read: u8, admin: u8) -> Vec<u8> {
+    let sign = |n| {
+        Ed25519KeyPair::from_seed_unchecked(&[n; 32])
+            .unwrap()
+            .sign(&rpc::call_input(&GID, 0, 0, rpc::VIDEO, &[0; 16]))
+    };
+    rpc::encode(
+        rpc::CALL,
+        GID,
+        &[
+            &[0; 16],
+            &[read; 16],
+            &[rpc::VIDEO],
+            &[0; 16],
+            sign(1).as_ref(),
+            sign(admin).as_ref(),
+        ],
+    )
 }
 
 // --- The gate ------------------------------------------------------------------------------
@@ -563,7 +473,7 @@ async fn group_of(s: &mut Stack, who: &[usize]) {
 #[tokio::test]
 async fn one_to_one_calls_admit_only_the_two_accounts() {
     let Some(s) = stack(5).await else { return };
-    let account = |i: usize| hex::encode(s.people[i].mls.account.as_bytes());
+    let account = |i: usize| hex::encode(s.people[i].account.as_bytes());
     let bob_key = hex::encode(BOB_KEY);
 
     // Not a contact: no key, a wrong key, or an account with no key at all. The same answer as
@@ -652,7 +562,7 @@ async fn one_to_one_calls_admit_only_the_two_accounts() {
     assert_eq!(claims.exp - claims.nbf, 120);
     assert!(
         !alice_id.contains(&account(0))
-            && !alice_id.contains(&hex::encode(s.people[0].mls.id.as_bytes()))
+            && !alice_id.contains(&hex::encode(s.people[0].id.as_bytes()))
     );
     assert_eq!(validate(&s.livekit, &alice_token).await, 200);
 
@@ -748,140 +658,46 @@ async fn expired_and_forged_tokens_are_refused_by_livekit() {
 }
 
 #[tokio::test]
-async fn group_calls_admit_the_roster_and_drop_removed_members_mid_call() {
-    let Some(mut s) = stack(4).await else { return };
-    // Alice, Bob and Carol are in the group; Dave is not.
-    group_of(&mut s, &[1, 2]).await;
-    let group = hex::encode(GID);
-
-    // Only the admins may start calls in this group.
-    let mut roles = s.people[0].mls.roles();
-    roles.policy.call = Role::Admin;
-    let b = s.people[0].mls.set_roles(&roles);
-    assert_eq!(commit(&s, 0, &b).await, 200);
-    s.people[0].mls.merge();
-    for i in [1, 2] {
-        s.people[i].mls.receive(&b);
-    }
-    let start = |media: &str| serde_json::json!({"group": group, "media": media, "ring": true});
-    assert_eq!(s.post(1, "/v1/calls/group", &start("video")).await.0, 403);
-    assert_eq!(s.post(3, "/v1/calls/group", &start("video")).await.0, 404);
-
-    // Alice (the owner) starts; Bob's "start" joins the same call; Dave cannot join it, with or
-    // without the group's ID.
-    let wakes = s.calls().metrics.wakes.get();
-    let (st, v) = s.post(0, "/v1/calls/group", &start("video")).await;
-    assert_eq!(st, 200, "{v}");
-    assert_eq!(
-        s.calls().metrics.wakes.get(),
-        wakes + 2,
-        "Bob and Carol are woken"
-    );
-    let (room, _, _) = ticket(&v);
-    let (st, v) = s.post(1, "/v1/calls/group", &start("audio")).await;
-    assert_eq!(st, 200);
-    let (bob_room, bob_token, bob_id) = ticket(&v);
-    assert_eq!(bob_room, room);
-    let (st, v) = s
-        .post(
-            2,
-            "/v1/calls/join",
-            &serde_json::json!({"call": room.name(), "group": group}),
-        )
-        .await;
-    assert_eq!(st, 200);
-    let (_, carol_token, carol_id) = ticket(&v);
-    for body in [
-        serde_json::json!({"call": room.name(), "group": group}),
-        serde_json::json!({"call": room.name()}),
-        serde_json::json!({"call": room.name(), "group": hex::encode([9; 16])}),
-    ] {
-        assert_eq!(s.post(3, "/v1/calls/join", &body).await.0, 404, "{body}");
-    }
-
-    // Bob and Carol are in the call.
-    let (mut bob_ws, _) = join(&s.livekit, &bob_token).await;
-    let (mut carol_ws, _) = join(&s.livekit, &carol_token).await;
-    let mut present = s.calls().calls.rooms.participants(&room).await.unwrap();
-    present.sort();
-    let mut want = vec![bob_id.clone(), carol_id.clone()];
-    want.sort();
-    assert_eq!(present, want);
-
-    // Alice removes Bob from the group: the commit disconnects him from the call at once, and he
-    // can no longer join. Carol stays.
-    let bob_leaf = s.people[1].mls.leaf();
-    let b = s.people[0].mls.remove(&[bob_leaf]);
-    assert_eq!(commit(&s, 0, &b).await, 200);
-    s.people[0].mls.merge();
-    s.people[2].mls.receive(&b);
-    assert!(
-        told_to_leave(&mut bob_ws).await,
-        "Bob is disconnected mid-call"
-    );
-    assert_eq!(
-        s.calls().calls.rooms.participants(&room).await.unwrap(),
-        vec![carol_id.clone()]
-    );
-    assert_eq!(s.calls().metrics.removed.get(), 1);
+async fn private_group_call_needs_authority_and_ends_on_rotation() {
+    let Some(s) = stack(2).await else { return };
+    s.apply("create").await;
+    assert_eq!(s.log(&start_request(9, 2)).await.0, 404);
+    assert_eq!(s.log(&start_request(8, 5)).await.0, 404);
+    let (room, token, identity) = s.start().await;
+    let (other, second, other_identity) = s.start().await;
+    assert_eq!(room, other);
+    assert_ne!(identity, other_identity);
     assert_eq!(
         s.post(
-            1,
+            0,
             "/v1/calls/join",
-            &serde_json::json!({"call": room.name(), "group": group})
+            &serde_json::json!({"call": room.name()})
         )
         .await
         .0,
         404
     );
-    assert_eq!(s.post(1, "/v1/calls/group", &start("video")).await.0, 404);
+    let (mut first_ws, _) = join(&s.livekit, &token).await;
+    let (mut second_ws, _) = join(&s.livekit, &second).await;
+    let mut present = s.calls().calls.rooms.participants(&room).await.unwrap();
+    let mut expected = vec![identity, other_identity];
+    present.sort();
+    expected.sort();
+    assert_eq!(present, expected);
 
-    // Bob reconnects with the token he still holds (LiveKit does not revoke tokens): LiveKit admits
-    // him, and its `participant_joined` webhook makes `calls` disconnect him again.
-    let (mut back, _) = join(&s.livekit, &bob_token).await;
-    let hooks = songbird_calls::webhook::Webhooks::new(
-        Arc::clone(&s.calls().calls),
-        songbird_valkey::ValkeyConn::connect(
-            redis::Client::open(std::env::var("SONGBIRD_TEST_VALKEY").unwrap().as_str()).unwrap(),
-        )
-        .await
-        .unwrap(),
-        songbird_calls::webhook::WebhookMetrics::default(),
-    );
-    let (t, b) = webhook_for(
-        &s.livekit,
-        &s.livekit.secret,
-        "participant_joined",
-        &room,
-        Some(&bob_id),
-        &format!("EV_{}", hex::encode(random32())),
-        unix_now(),
-    );
-    assert_eq!(
-        hooks.handle(&t, b.as_bytes()).await,
-        songbird_calls::webhook::Answer::Ok
-    );
+    s.apply("add").await;
+    assert_eq!(s.log(&start_request(9, 5)).await.0, 404);
+    assert!(told_to_leave(&mut first_ws).await);
+    assert!(told_to_leave(&mut second_ws).await);
     assert!(
-        told_to_leave(&mut back).await,
-        "a removed member's rejoin is cut off"
+        s.calls()
+            .calls
+            .records(&s.app.hot)
+            .get(&room)
+            .await
+            .unwrap()
+            .is_none()
     );
-    assert_eq!(hooks.metrics.denied.get(), 1);
-    // Carol joining again is not refused.
-    let (t, b) = webhook_for(
-        &s.livekit,
-        &s.livekit.secret,
-        "participant_joined",
-        &room,
-        Some(&carol_id),
-        &format!("EV_{}", hex::encode(random32())),
-        unix_now(),
-    );
-    assert_eq!(
-        hooks.handle(&t, b.as_bytes()).await,
-        songbird_calls::webhook::Answer::Ok
-    );
-    assert_eq!(hooks.metrics.denied.get(), 1);
-    drop(carol_ws.close(1000, "").await);
 }
 
 // --- Call links ---------------------------------------------------------------------------
@@ -904,8 +720,8 @@ async fn call_links_admit_holders_through_the_lobby_and_end_on_revoke() {
     // Bob holds the link: he leaves a sealed card and waits.
     let card = |i: usize, name: &str| {
         let c = CallLinkCard {
-            account: s.people[i].mls.account.as_bytes().to_vec(),
-            device: s.people[i].mls.id.as_bytes().to_vec(),
+            account: s.people[i].account.as_bytes().to_vec(),
+            device: s.people[i].id.as_bytes().to_vec(),
             identity: "p".into(),
             name: name.into(),
         };
@@ -1167,7 +983,7 @@ fn unix_now() -> i64 {
 #[tokio::test]
 async fn webhooks_are_verified_fresh_and_once_and_clean_up_finished_rooms() {
     use songbird_calls::webhook::{Answer, WebhookMetrics, Webhooks};
-    let Some(mut s) = stack(3).await else { return };
+    let Some(s) = stack(3).await else { return };
     let calls = Arc::clone(&s.calls().calls);
     let hot = songbird_valkey::ValkeyConn::connect(
         redis::Client::open(std::env::var("SONGBIRD_TEST_VALKEY").unwrap().as_str()).unwrap(),
@@ -1175,13 +991,9 @@ async fn webhooks_are_verified_fresh_and_once_and_clean_up_finished_rooms() {
     .await
     .unwrap();
     let hooks = Webhooks::new(Arc::clone(&calls), hot, WebhookMetrics::default());
-    // A live group call: Alice and Bob.
-    group_of(&mut s, &[1]).await;
+    s.apply("create").await;
     let lk = &s.livekit;
-    let start = serde_json::json!({"group": hex::encode(GID), "media": "video"});
-    let (st, v) = s.post(0, "/v1/calls/group", &start).await;
-    assert_eq!(st, 200);
-    let (room, _, _) = ticket(&v);
+    let (room, _, _) = s.start().await;
     let records = calls.records(&s.app.hot);
     assert!(records.get(&room).await.unwrap().is_some());
 
@@ -1218,28 +1030,28 @@ async fn webhooks_are_verified_fresh_and_once_and_clean_up_finished_rooms() {
     // The real one: the call's record and the group's pointer go; a replay does nothing.
     assert_eq!(hooks.handle(&t, b.as_bytes()).await, Answer::Ok);
     assert!(records.get(&room).await.unwrap().is_none());
-    assert!(records.group(&GID).await.unwrap().is_none());
+    assert!(
+        records
+            .group(&calls.keys.private_branch(&GID, 0, 0))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(hooks.handle(&t, b.as_bytes()).await, Answer::Ok);
     assert_eq!(hooks.metrics.repeated.get(), 1);
     assert_eq!(hooks.metrics.rooms_finished.get(), 1);
 
     // The next start is a new call.
-    let (st, v) = s.post(0, "/v1/calls/group", &start).await;
-    assert_eq!(st, 200);
-    let (second, _, _) = ticket(&v);
+    let (second, _, _) = s.start().await;
     assert_ne!(second, room);
 
     // A lost webhook: the room ends in LiveKit, nobody tells us. For its first 15 s a pointer is
     // trusted (its starter may still be creating the room); after that the next start
     // notices.
     calls.rooms.delete_room(&second).await.unwrap();
-    let (st, v) = s.post(1, "/v1/calls/group", &start).await;
-    assert_eq!(st, 200);
-    assert_eq!(ticket(&v).0, second, "a young pointer is trusted");
+    assert_eq!(s.start().await.0, second, "a young pointer is trusted");
     tokio::time::sleep(Duration::from_secs(16)).await;
-    let (st, v) = s.post(1, "/v1/calls/group", &start).await;
-    assert_eq!(st, 200);
-    let (third, _, _) = ticket(&v);
+    let (third, _, _) = s.start().await;
     assert_ne!(third, second);
     assert!(records.get(&second).await.unwrap().is_none());
 }
@@ -1296,7 +1108,7 @@ async fn two_livekit_nodes_share_rooms_through_valkey() {
         .post(
             0,
             "/v1/calls",
-            &serde_json::json!({"callee": hex::encode(s.people[3].mls.account.as_bytes()), "media": "video"}),
+            &serde_json::json!({"callee": hex::encode(s.people[3].account.as_bytes()), "media": "video"}),
         )
         .await;
     assert_eq!(st, 200);

@@ -41,14 +41,14 @@ fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
 }
 fn tables(store: &Store) -> Result<()> {
     db(store.db_ref().execute_batch("
-    CREATE TABLE IF NOT EXISTS pg3_changes(g BLOB,epoch INTEGER,at_ms INTEGER,actor BLOB,kind INTEGER,people BLOB,PRIMARY KEY(g,epoch));
-    CREATE TABLE IF NOT EXISTS pg3_change(g BLOB PRIMARY KEY,request BLOB,echo BLOB,
+    CREATE TABLE IF NOT EXISTS pg1_changes(g BLOB,epoch INTEGER,at_ms INTEGER,actor BLOB,kind INTEGER,people BLOB,PRIMARY KEY(g,epoch));
+    CREATE TABLE IF NOT EXISTS pg1_change(g BLOB PRIMARY KEY,request BLOB,echo BLOB,
         snapshot BLOB,directory BLOB,grant_data BLOB,expires INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS pg3_send(g BLOB,device BLOB,account BLOB,wire BLOB,PRIMARY KEY(g,device));
-    CREATE TABLE IF NOT EXISTS pg3_control(g BLOB,echo BLOB,device BLOB,account BLOB,body BLOB,expires INTEGER,
+    CREATE TABLE IF NOT EXISTS pg1_send(g BLOB,device BLOB,account BLOB,wire BLOB,PRIMARY KEY(g,device));
+    CREATE TABLE IF NOT EXISTS pg1_control(g BLOB,echo BLOB,device BLOB,account BLOB,body BLOB,expires INTEGER,
         PRIMARY KEY(g,echo,device));"))?;
     db(store.db_ref().execute(
-        "DELETE FROM pg3_control WHERE expires<=?1",
+        "DELETE FROM pg1_control WHERE expires<=?1",
         [now_ms() / 1000],
     ))?;
     Ok(())
@@ -60,7 +60,7 @@ pub(crate) fn receive_control(
     persist: impl FnOnce(&Store, &rusqlite::Transaction<'_>) -> Result<()>,
 ) -> Result<()> {
     let mut r = Reader::new(&msg.plaintext);
-    if r.take(4)? != b"PG3U" {
+    if r.take(4)? != b"PG1U" {
         return Err(Error::Malformed);
     }
     let g: Id = r.array()?;
@@ -79,8 +79,8 @@ pub(crate) fn receive_control(
     }
     tables(store)?;
     let tx = db(store.db_ref().unchecked_transaction())?;
-    if db(tx.execute("INSERT OR IGNORE INTO pg3_control
-       SELECT ?1,?2,?3,?4,?5,?6 WHERE (SELECT count(*)<128 AND coalesce(sum(length(body)),0)+length(?5)<=16777216 FROM pg3_control)",
+    if db(tx.execute("INSERT OR IGNORE INTO pg1_control
+       SELECT ?1,?2,?3,?4,?5,?6 WHERE (SELECT count(*)<128 AND coalesce(sum(length(body)),0)+length(?5)<=16777216 FROM pg1_control)",
        params![g,echo,msg.device,msg.account,body,now_ms()/1000+if body.len()==17 {90} else {30*86400}]))?!=1 {return Err(Error::Verify);}
     persist(store, &tx)?;
     db(tx.commit())
@@ -89,13 +89,13 @@ pub(crate) fn receive_control(
 fn clear(store: &Store, g: Id) -> Result<()> {
     db(store
         .db_ref()
-        .execute("DELETE FROM pg3_send WHERE g=?1", [g]))?;
+        .execute("DELETE FROM pg1_send WHERE g=?1", [g]))?;
     db(store
         .db_ref()
-        .execute("DELETE FROM pg3_change WHERE g=?1", [g]))?;
+        .execute("DELETE FROM pg1_change WHERE g=?1", [g]))?;
     db(store.db_ref().execute(
         "DELETE FROM meta WHERE key=?1",
-        [format!("s.pg3-register-{}", hex(&g))],
+        [format!("s.pg1-register-{}", hex(&g))],
     ))?;
     Ok(())
 }
@@ -103,31 +103,31 @@ fn departed(store: &Store, cp: &Checkpoint, author: Id) -> Result<()> {
     let g = cp.group;
     let tx = db(store.db_ref().unchecked_transaction())?;
     clear(store, g)?;
-    db(tx.execute("DELETE FROM pg3_retired WHERE g=?1", [g]))?;
-    db(tx.execute("DELETE FROM pg3_control WHERE g=?1", [g]))?;
-    db(tx.execute("UPDATE messages SET status=-1 WHERE chat=?1 AND author=?2 AND status=0 AND id IN (SELECT id FROM pg3_pending WHERE g=?1)", params![g,author]))?;
-    db(tx.execute("DELETE FROM pg3_pending WHERE g=?1", [g]))?;
+    db(tx.execute("DELETE FROM pg1_retired WHERE g=?1", [g]))?;
+    db(tx.execute("DELETE FROM pg1_control WHERE g=?1", [g]))?;
+    db(tx.execute("UPDATE messages SET status=-1 WHERE chat=?1 AND author=?2 AND status=0 AND id IN (SELECT id FROM pg1_pending WHERE g=?1)", params![g,author]))?;
+    db(tx.execute("DELETE FROM pg1_pending WHERE g=?1", [g]))?;
     for k in [
         Checkpoint::store_key(g),
         enroll::name(g),
-        format!("pg3-review-{}", hex(&g)),
-        format!("pg3-age-{}", hex(&g)),
-        format!("pg3-probe-{}", hex(&g)),
-        format!("pg3-community-parent-{}", hex(&g)),
-        format!("pg3-community-child-{}", hex(&g)),
-        format!("pg3-link-{}", hex(&g)),
-        format!("pg3-applicants-{}", hex(&g)),
-        format!("pg3-shown-{}", hex(&g)),
+        format!("pg1-review-{}", hex(&g)),
+        format!("pg1-age-{}", hex(&g)),
+        format!("pg1-probe-{}", hex(&g)),
+        format!("pg1-community-parent-{}", hex(&g)),
+        format!("pg1-community-child-{}", hex(&g)),
+        format!("pg1-link-{}", hex(&g)),
+        format!("pg1-applicants-{}", hex(&g)),
+        format!("pg1-shown-{}", hex(&g)),
         format!("group_link.{}", hex(&g)),
         format!("group_link_opts.{}", hex(&g)),
-        format!("pg3-grant-{}", hex(&g)),
-        format!("pg3-retire-{}", hex(&g)),
+        format!("pg1-grant-{}", hex(&g)),
+        format!("pg1-retire-{}", hex(&g)),
     ] {
         db(tx.execute("DELETE FROM meta WHERE key=?1", [format!("s.{k}")]))?;
     }
     db(tx.execute(
         "DELETE FROM meta WHERE key=?1",
-        [format!("s.pg3-leaving-{}", hex(&g))],
+        [format!("s.pg1-leaving-{}", hex(&g))],
     ))?;
     // A verified Members record advances all three counters by one.
     // Keep only those floors so a replay cannot resurrect a removed device.
@@ -135,7 +135,7 @@ fn departed(store: &Store, cp: &Checkpoint, author: Id) -> Result<()> {
     for counter in [cp.epoch, cp.rev, cp.seq] {
         floor.extend(counter.checked_add(1).ok_or(Error::Verify)?.to_be_bytes());
     }
-    store.put_secret(&format!("pg3-left-{}", hex(&g)), &floor)?;
+    store.put_secret(&format!("pg1-left-{}", hex(&g)), &floor)?;
     db(tx.commit())
 }
 
@@ -143,7 +143,7 @@ impl<N: Net> Messenger<N> {
     pub(crate) fn private_left(&self, g: Id) -> Result<bool> {
         Ok(self
             .store
-            .secret(&format!("pg3-left-{}", hex(&g)))?
+            .secret(&format!("pg1-left-{}", hex(&g)))?
             .is_some())
     }
     fn decode_directory(&self, g: Id, b: &[u8]) -> Result<Directory> {
@@ -193,13 +193,13 @@ impl<N: Net> Messenger<N> {
             return Ok(true);
         }
         let echo = sha256(&[record]);
-        let review = format!("pg3-review-{}", hex(&g));
+        let review = format!("pg1-review-{}", hex(&g));
         if add {
             cp.verify_echo(record)?;
         }
         let conn = self.store.db_ref();
         let mut stmt = db(conn.prepare(
-            "SELECT device,account,body FROM pg3_control WHERE g=?1 AND echo=?2 ORDER BY rowid",
+            "SELECT device,account,body FROM pg1_control WHERE g=?1 AND echo=?2 ORDER BY rowid",
         ))?;
         let rows = db(stmt.query_map(params![g, echo], |r| {
             Ok((
@@ -260,7 +260,7 @@ impl<N: Net> Messenger<N> {
             }
             self.store.save_verified_directory(g, &dir)?;
             db(tx.execute(
-                "DELETE FROM pg3_control WHERE g=?1 AND echo=?2",
+                "DELETE FROM pg1_control WHERE g=?1 AND echo=?2",
                 params![g, echo],
             ))?;
             db(tx.execute("DELETE FROM meta WHERE key=?1", [format!("s.{review}")]))?;
@@ -280,7 +280,7 @@ impl<N: Net> Messenger<N> {
             // is waiting for review. Poll again after applying the Add.
             db(self.store.db_ref().execute(
                 "DELETE FROM meta WHERE key=?1",
-                [format!("s.pg3-applicants-{}", hex(&g))],
+                [format!("s.pg1-applicants-{}", hex(&g))],
             ))?;
             self.store.put_secret(&review, &echo)?;
         }
@@ -716,7 +716,7 @@ impl<N: Net> Messenger<N> {
             }
             if matches!(change, Change::Retire(_)) {
                 if db(self.store.db_ref().query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pg3_change WHERE g=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM pg1_change WHERE g=?1)",
                     [g],
                     |r| r.get::<_, bool>(0),
                 ))? {
@@ -770,7 +770,7 @@ impl<N: Net> Messenger<N> {
                     &title,
                 )?
             } else {
-                let mut data = Zeroizing::new(b"PG3U".to_vec());
+                let mut data = Zeroizing::new(b"PG1U".to_vec());
                 data.extend(g);
                 data.extend(t.echo);
                 if t.welcome.is_some() {
@@ -800,7 +800,7 @@ impl<N: Net> Messenger<N> {
             t.offer.as_ref(),
         )?;
         db(tx.execute(
-            "INSERT INTO pg3_change VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO pg1_change VALUES(?1,?2,?3,?4,?5,?6,?7)",
             params![
                 g,
                 t.request,
@@ -815,7 +815,7 @@ impl<N: Net> Messenger<N> {
             let sealed = sessions.encrypt(&self.local, &(a, d), &invite)?;
             Store::write_sessions(&tx, &sessions, &(a, d))?;
             db(tx.execute(
-                "INSERT INTO pg3_send VALUES(?1,?2,?3,?4)",
+                "INSERT INTO pg1_send VALUES(?1,?2,?3,?4)",
                 params![g, d, a, sealed],
             ))?;
         }
@@ -829,7 +829,7 @@ impl<N: Net> Messenger<N> {
     fn activate_trial(&self, g: Id, record: &[u8]) -> Result<()> {
         let tx = db(self.store.db_ref().unchecked_transaction())?;
         let (snapshot, dir, grant) = db(tx.query_row(
-            "SELECT snapshot,directory,grant_data FROM pg3_change WHERE g=?1 AND echo=?2",
+            "SELECT snapshot,directory,grant_data FROM pg1_change WHERE g=?1 AND echo=?2",
             params![g, sha256(&[record])],
             |r| {
                 Ok((
@@ -854,7 +854,7 @@ impl<N: Net> Messenger<N> {
             let mut registration = o.expires.to_be_bytes().to_vec();
             registration.extend(o.registration(g, state.checkpoint.rev, &keys)?);
             self.store
-                .put_secret(&format!("pg3-register-{}", hex(&g)), &registration)?;
+                .put_secret(&format!("pg1-register-{}", hex(&g)), &registration)?;
         }
         self.log_private_transition(&old, &view, self.local.account)?;
         admission::save(&self.store, &target, offer.as_ref())?;
@@ -862,7 +862,7 @@ impl<N: Net> Messenger<N> {
         state.checkpoint.save(&state.provider, &self.store)?;
         self.store.save_verified_directory(g, &dir)?;
         self.settle_group(&g)?;
-        db(tx.execute("UPDATE pg3_change SET request=NULL,snapshot=NULL,directory=NULL,grant_data=NULL WHERE g=?1",[g]))?;
+        db(tx.execute("UPDATE pg1_change SET request=NULL,snapshot=NULL,directory=NULL,grant_data=NULL WHERE g=?1",[g]))?;
         db(tx.commit())?;
         self.private_event(crate::messenger::Received::GroupUpdated {
             group: g,
@@ -875,7 +875,7 @@ impl<N: Net> Messenger<N> {
         let conn = self.store.db_ref();
         let Some((request, echo, expires)) = db(conn
             .query_row(
-                "SELECT request,echo,expires FROM pg3_change WHERE g=?1",
+                "SELECT request,echo,expires FROM pg1_change WHERE g=?1",
                 [g],
                 |r| {
                     Ok((
@@ -925,7 +925,7 @@ impl<N: Net> Messenger<N> {
         if !flush {
             return Ok(());
         }
-        let marker = format!("pg3-register-{}", hex(&g));
+        let marker = format!("pg1-register-{}", hex(&g));
         if let Some(wire) = self.store.secret(&marker)? {
             let mut r = Reader::new(&wire);
             if r.u64()? > now_ms() / 1000 {
@@ -934,19 +934,19 @@ impl<N: Net> Messenger<N> {
             db(conn.execute("DELETE FROM meta WHERE key=?1", [format!("s.{marker}")]))?;
         }
         let devices: Vec<Id> = {
-            let mut stmt = db(conn.prepare("SELECT device FROM pg3_send WHERE g=?1"))?;
+            let mut stmt = db(conn.prepare("SELECT device FROM pg1_send WHERE g=?1"))?;
             db(db(stmt.query_map([g], |r| r.get(0)))?.collect())?
         };
         let mut failure = None;
         for d in devices {
             let (a, sealed) = db(conn.query_row(
-                "SELECT account,wire FROM pg3_send WHERE g=?1 AND device=?2",
+                "SELECT account,wire FROM pg1_send WHERE g=?1 AND device=?2",
                 params![g, d],
                 |r| Ok((r.get::<_, Id>(0)?, r.get::<_, Vec<u8>>(1)?)),
             ))?;
             if self.store.retired_binding(g, a, d)?.is_some() {
                 db(conn.execute(
-                    "DELETE FROM pg3_send WHERE g=?1 AND device=?2",
+                    "DELETE FROM pg1_send WHERE g=?1 AND device=?2",
                     params![g, d],
                 ))?;
                 continue;
@@ -958,7 +958,7 @@ impl<N: Net> Messenger<N> {
             {
                 Ok(None) => {
                     db(conn.execute(
-                        "DELETE FROM pg3_send WHERE g=?1 AND device=?2",
+                        "DELETE FROM pg1_send WHERE g=?1 AND device=?2",
                         params![g, d],
                     ))?;
                 }
@@ -969,13 +969,13 @@ impl<N: Net> Messenger<N> {
         if let Some(e) = failure {
             return Err(e);
         }
-        db(conn.execute("DELETE FROM pg3_change WHERE g=?1", [g]))?;
+        db(conn.execute("DELETE FROM pg1_change WHERE g=?1", [g]))?;
         Ok(())
     }
 }
 
 fn proposal_key(cp: &Checkpoint) -> [u8; 32] {
-    sha256(&[b"songbird private departure v3\0", &cp.group, &cp.read_hash])
+    sha256(&[b"songbird private departure v1\0", &cp.group, &cp.read_hash])
 }
 impl<N: Net> Messenger<N> {
     pub(crate) async fn private_depart(&mut self, g: Id) -> Result<()> {
@@ -1013,7 +1013,7 @@ impl<N: Net> Messenger<N> {
         if !owner || admins.is_empty() {
             return Err(Error::Verify);
         }
-        let mut body = b"PG3U".to_vec();
+        let mut body = b"PG1U".to_vec();
         body.extend(g);
         body.extend(proposal_key(&state.checkpoint));
         body.extend(leaves::propose(
@@ -1034,7 +1034,7 @@ impl<N: Net> Messenger<N> {
         let mut sessions = self.sessions.clone();
         let tx = db(self.store.db_ref().unchecked_transaction())?;
         db(tx.execute(
-            "INSERT INTO pg3_change(g,echo,expires) VALUES(?1,?2,?3)",
+            "INSERT INTO pg1_change(g,echo,expires) VALUES(?1,?2,?3)",
             params![
                 g,
                 proposal_key(&state.checkpoint),
@@ -1045,14 +1045,14 @@ impl<N: Net> Messenger<N> {
             let sealed = sessions.encrypt(&self.local, &(a, d), &invite)?;
             Store::write_sessions(&tx, &sessions, &(a, d))?;
             db(tx.execute(
-                "INSERT INTO pg3_send VALUES(?1,?2,?3,?4)",
+                "INSERT INTO pg1_send VALUES(?1,?2,?3,?4)",
                 params![g, d, a, sealed],
             ))?;
         }
         state.checkpoint.save(&state.provider, &self.store)?;
         if action == leaves::Action::Depart {
             self.store.put_secret(
-                &format!("pg3-leaving-{}", hex(&g)),
+                &format!("pg1-leaving-{}", hex(&g)),
                 &state.checkpoint.read_hash,
             )?;
         }
@@ -1079,7 +1079,7 @@ impl<N: Net> Messenger<N> {
         if let Some(rotated) = self.process_retirements(&state).await? {
             return Ok(changed || rotated);
         }
-        if let Some(leaving) = self.store.secret(&format!("pg3-leaving-{}", hex(&g)))? {
+        if let Some(leaving) = self.store.secret(&format!("pg1-leaving-{}", hex(&g)))? {
             if leaving.as_slice() != cp.read_hash {
                 self.private_depart(g).await?;
             }
@@ -1087,7 +1087,7 @@ impl<N: Net> Messenger<N> {
         }
         let key = proposal_key(cp);
         let Some((device,account,wire))=db(self.store.db_ref().query_row(
-           "SELECT device,account,body FROM pg3_control WHERE g=?1 AND echo=?2 ORDER BY rowid LIMIT 1",params![g,key],
+           "SELECT device,account,body FROM pg1_control WHERE g=?1 AND echo=?2 ORDER BY rowid LIMIT 1",params![g,key],
            |r|Ok((r.get::<_,Id>(0)?,r.get::<_,Id>(1)?,r.get::<_,Vec<u8>>(2)?))).optional())? else {
               if self.maintain_leaves(&state,now_ms()/1000).await? {return Ok(true);}
               return Ok(self.poll_applicants(g).await? || changed)
@@ -1098,7 +1098,7 @@ impl<N: Net> Messenger<N> {
             self.change_private(g, Change::Proposal(&wire)).await?;
         }
         db(self.store.db_ref().execute(
-            "DELETE FROM pg3_control WHERE g=?1 AND echo=?2 AND device=?3",
+            "DELETE FROM pg1_control WHERE g=?1 AND echo=?2 AND device=?3",
             params![g, key, device],
         ))?;
         Ok(changed || accepted.is_ok())
@@ -1176,7 +1176,7 @@ impl<N: Net> Messenger<N> {
         };
         let conn = self.store.db_ref();
         db(conn.execute(
-            "INSERT INTO pg3_changes(g,epoch,at_ms,actor,kind,people) VALUES(?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO pg1_changes(g,epoch,at_ms,actor,kind,people) VALUES(?1,?2,?3,?4,?5,?6)",
             params![
                 g,
                 before.checkpoint.epoch,
@@ -1186,7 +1186,7 @@ impl<N: Net> Messenger<N> {
                 people.as_flattened()
             ],
         ))?;
-        db(conn.execute("DELETE FROM pg3_changes WHERE g=?1 AND epoch < (SELECT epoch FROM pg3_changes WHERE g=?1 ORDER BY epoch DESC LIMIT 1 OFFSET 255)",[g]))?;
+        db(conn.execute("DELETE FROM pg1_changes WHERE g=?1 AND epoch < (SELECT epoch FROM pg1_changes WHERE g=?1 ORDER BY epoch DESC LIMIT 1 OFFSET 255)",[g]))?;
         Ok(())
     }
 
@@ -1194,7 +1194,7 @@ impl<N: Net> Messenger<N> {
         use crate::mls::client::LoggedChange;
         tables(&self.store)?;
         let mut stmt = db(self.store.db_ref().prepare(
-            "SELECT epoch,at_ms,actor,kind,people FROM pg3_changes WHERE g=?1 ORDER BY epoch",
+            "SELECT epoch,at_ms,actor,kind,people FROM pg1_changes WHERE g=?1 ORDER BY epoch",
         ))?;
         let entries = db(stmt.query_map([g], |r| {
             let people: Vec<u8> = r.get(4)?;

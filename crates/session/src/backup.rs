@@ -12,7 +12,7 @@
 //!   - the account: its ID, the account identity key's seed (on the main phone), the record
 //!     store's key and the username;
 //!   - the profile;
-//!   - every synced record (settings `s/`, contacts `k/`, chat state `c/`, groups `g/`, the
+//!   - every synced record (settings `s/`, contacts `k/`, chat state `c/`, the
 //!     profile `a/`) and every device-only setting (`d/<name>`);
 //!   - every chat and message app-core keeps, as its `Content` protobuf, with the files this
 //! device has when "Include media" is on (read from a second connection to the
@@ -1169,7 +1169,7 @@ async fn recover(
 
 /// Puts a verified backup back: recovers the account on a device that has none, then the
 /// records the server doesn't already hold, the device's own settings, and every chat,
-/// message and file; the account's groups are joined again by external commit.
+/// message and file. Restoring history cannot grant private group membership.
 #[allow(clippy::too_many_lines, reason = "a restore's steps, in their order")]
 async fn apply(
     shared: &Arc<Shared>,

@@ -200,17 +200,17 @@ impl Registry {
         record.extend(members);
         record.extend(admin);
         let sql="BEGIN TRANSACTION;
-            LET $h = (SELECT epoch,rev,seq,last FROM ONLY pg_head:[$g]);
+            LET $h = (SELECT epoch,rev,seq,last FROM ONLY pg1_head:[$g]);
             IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $s OR $h.last != $w { THROW 'songbird:stale' };
-            LET $ent = (SELECT access,epoch,at FROM ONLY pg_entry:[$g,$slot]);
+            LET $ent = (SELECT access,epoch,at FROM ONLY pg1_entry:[$g,$slot]);
             IF $ent = NONE OR $ent.access != $a OR $ent.epoch != $old OR $ent.at <= time::now() - 30d { THROW 'songbird:stale' };
-            UPDATE pg_entry:[$g,$slot] SET body=$b RETURN NONE;
-            DELETE pg_wake:[$g] RETURN NONE;
+            UPDATE pg1_entry:[$g,$slot] SET body=$b RETURN NONE;
+            DELETE pg1_wake:[$g] RETURN NONE;
             IF array::len($revoked) > 0 {
-                DELETE pg_link WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
-                DELETE pg_request WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
+                DELETE pg1_link WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
+                DELETE pg1_request WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
             };
-            UPDATE pg_head:[$g] SET epoch=$old+1, rev+=1, access=$next, roles=$roles, last=$winner RETURN NONE;
+            UPDATE pg1_head:[$g] SET epoch=$old+1, rev+=1, access=$next, roles=$roles, last=$winner RETURN NONE;
             COMMIT TRANSACTION;";
         self.retry(
             sql,

@@ -1,6 +1,6 @@
-//! Anonymous v3 requests use a single fixed path and never carry a device authorization.
+//! Anonymous v1 requests use a single fixed path and never carry a device authorization.
 use super::{MAX_ENTRY, MAX_POST, VERSION};
-pub const PATH: &str = "/v3/log";
+pub const PATH: &str = "/v1/log";
 pub const MAX_WIRE: usize = MAX_ENTRY + 1024;
 pub const HEAD: u8 = 1;
 pub const RECORD: u8 = 2;
@@ -30,7 +30,7 @@ pub const VIDEO: u8 = 3;
 #[must_use]
 pub fn call_permit(group: &[u8; 16], post: &[u8; 32]) -> Vec<u8> {
     [
-        b"songbird private call starters v3\0".as_slice(),
+        b"songbird private call starters v1\0".as_slice(),
         group,
         post,
     ]
@@ -41,7 +41,7 @@ pub fn call_permit(group: &[u8; 16], post: &[u8; 32]) -> Vec<u8> {
 #[must_use]
 pub fn call_input(group: &[u8; 16], epoch: u64, rev: u64, mode: u8, room: &[u8; 16]) -> Vec<u8> {
     [
-        b"songbird private call ticket v3\0".as_slice(),
+        b"songbird private call ticket v1\0".as_slice(),
         group,
         &epoch.to_be_bytes(),
         &rev.to_be_bytes(),
@@ -51,7 +51,7 @@ pub fn call_input(group: &[u8; 16], epoch: u64, rev: u64, mode: u8, room: &[u8; 
     .concat()
 }
 
-pub const CREATE_PREFIX: &[u8] = b"songbird private create v3\0";
+pub const CREATE_PREFIX: &[u8] = b"songbird private create v1\0";
 
 pub struct Frame<'a> {
     pub kind: u8,
@@ -134,14 +134,14 @@ mod tests {
     // Literal wire examples, independent of the client encoder. The signature
     // and ciphertext here are opaque framing fixtures, not a valid signed post.
     #[test]
-    fn v3_request_bytes() {
+    fn v1_request_bytes() {
         let target = std::array::from_fn(|i| u8::try_from(i).unwrap());
         let epoch = 0x0102_0304_0506_0708;
         let seq = 0x8182_8384_8586_8788;
         assert_eq!(
             hex::encode(record(target, epoch, seq, &[0xaa; 16])),
             concat!(
-                "0302000102030405060708090a0b0c0d0e0f",
+                "0102000102030405060708090a0b0c0d0e0f",
                 "01020304050607088182838485868788",
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             )
@@ -149,7 +149,7 @@ mod tests {
         assert_eq!(
             hex::encode(post(target, epoch, 9, seq, &[0xbb; 64], &[0, 255])),
             concat!(
-                "0303000102030405060708090a0b0c0d0e0f",
+                "0103000102030405060708090a0b0c0d0e0f",
                 "010203040506070800000000000000098182838485868788",
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb00ff"
@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn v3_envelope_boundaries() {
+    fn v1_envelope_boundaries() {
         // Payload lengths, excluding the 18-byte header. The dispatcher
         // separately validates fields, authorizations and variable lengths.
         let bounds = [
@@ -181,7 +181,7 @@ mod tests {
             (CALL, 177, 177),
         ];
         let mut wire = vec![0; MAX_WIRE + 1];
-        wire[0] = 3;
+        wire[0] = VERSION;
         for (index, (kind, min, max)) in bounds.into_iter().enumerate() {
             assert_eq!(usize::from(kind), index + 1);
             wire[1] = kind;
@@ -212,6 +212,8 @@ mod tests {
         bad[0] = 2;
         assert!(Frame::parse(&bad).is_none());
         bad[0] = 3;
+        assert!(Frame::parse(&bad).is_none());
+        bad[0] = 1;
         bad[1] = 255;
         assert!(Frame::parse(&bad).is_none());
         assert_eq!(Frame::parse(&wire).unwrap().target, [1; 16]);

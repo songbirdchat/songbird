@@ -235,7 +235,7 @@ pub(crate) async fn adopt(
         && p != view.get()
     {
         let kept = p.clone();
-        view.set(p);
+        actor.replace(view, p);
         let _ = actor
             .with(move |m| kv::put(&m.store, kv::key::PROFILE, &kept))
             .await;

@@ -77,16 +77,12 @@ fn s3_config(s: &S3Settings) -> Result<songbird_s3::Config, BoxError> {
 /// `PUT /v1/messages`: the send path over a send-only mailbox client (stores on the partition
 /// owners over node links), a publish-only router, the registry's directory and push
 /// jobs. Returns the endpoint and its background tasks (directory follower, push batcher).
-/// What `PUT /v1/messages` enforces beyond limits: franking, the gate (requests, broadcasts and
-/// the channel rate class) and group rosters.
+/// The send policy enforces franking, requests, broadcasts and account standing.
 fn send_policy(
     s: &SendSettings,
     gate: Option<(Arc<dyn songbird_send::Gate>, songbird_send::RequestLimits)>,
-    registry: &Arc<songbird_accounts::Registry>,
     standings: &Arc<songbird_entitlements::Live>,
 ) -> Result<songbird_send::Policy, BoxError> {
-    #[cfg(not(feature = "legacy-groups"))]
-    let _ = registry;
     let limits = gate
         .as_ref()
         .map_or_else(songbird_send::RequestLimits::default, |(_, l)| *l);
@@ -101,19 +97,7 @@ fn send_policy(
             })
             .transpose()?,
         max_broadcast_accounts: limits.max_broadcast_accounts,
-        // The channel rate class's per-node part, at the cluster's rates.
-        channels: Arc::new(songbird_send::groups::ChannelBudget::new(
-            limits.channel_per_sec,
-            limits.channel_burst,
-        )),
         gate: gate.map(|(g, _)| g),
-        #[cfg(not(feature = "legacy-groups"))]
-        rosters: None,
-        #[cfg(feature = "legacy-groups")]
-        rosters: Some(Arc::new(songbird_send::RegistryRosters::new(
-            Arc::clone(registry),
-            songbird_send::groups::ROSTER_TTL,
-        ))),
         standings: Some(Arc::clone(standings)),
     })
 }
@@ -184,7 +168,7 @@ async fn build_messages(
             router,
             push,
             metrics: metrics.send.clone(),
-            policy: send_policy(s, gate, registry, standings)?,
+            policy: send_policy(s, gate, standings)?,
         }),
         limits: s.limits.limits(),
         sends_per_sec: s.sends_per_sec,
@@ -194,16 +178,8 @@ async fn build_messages(
         rate_key: songbird_api::messages::rate_key(&cluster_secret)
             .map_err(|_| "rate-limit key derivation failed")?,
         metrics: metrics.send.clone(),
-        // MLS groups: keys derived from the cluster secret, so every `api` node
-        // computes the same fan-out keys; limits at their defaults (1,024 devices, 4 MiB).
-        #[cfg(not(feature = "legacy-groups"))]
         groups: Some(
             songbird_api::groups::Groups::new(&cluster_secret)
-                .ok_or("groups key derivation failed")?,
-        ),
-        #[cfg(feature = "legacy-groups")]
-        groups: Some(
-            songbird_api::groups::Groups::new(&cluster_secret, songbird_groups::Limits::default())
                 .ok_or("groups key derivation failed")?,
         ),
     };
@@ -429,7 +405,7 @@ async fn build(
 ) -> Result<(Arc<App>, Vec<tokio::task::JoinHandle<()>>), BoxError> {
     let db = songbird_accounts::Db::connect(s.surrealdb.config()?).await?;
     let registry = Arc::new(songbird_accounts::Registry::connect(db).await?);
-    #[cfg(all(feature = "private-groups", not(feature = "legacy-groups")))]
+    #[cfg(feature = "private-groups")]
     if !registry.legacy_groups_empty().await? {
         return Err("prelaunch groups remain, refusing to start on this registry".into());
     }
@@ -639,10 +615,9 @@ impl Service for Api {
                 stop_rx.clone(),
             )));
         }
-        // Group commit fan-outs a crash interrupted.
-        let redrive = tokio::spawn(songbird_api::groups::redrive(
+        #[cfg(feature = "private-groups")]
+        let expiry = tokio::spawn(songbird_api::groups::expire_entries(
             Arc::clone(&app.registry),
-            Arc::clone(&app),
             stop_rx.clone(),
         ));
         let relay_app = Arc::clone(&app);
@@ -690,7 +665,8 @@ impl Service for Api {
         let _ = server.await;
         let _ = relay.await;
         let _ = keying.await;
-        let _ = redrive.await;
+        #[cfg(feature = "private-groups")]
+        let _ = expiry.await;
         for t in send_tasks {
             let _ = t.await;
         }

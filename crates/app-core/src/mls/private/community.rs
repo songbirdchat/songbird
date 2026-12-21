@@ -11,11 +11,11 @@ use std::collections::BTreeSet;
 
 type Id = [u8; 16];
 const LIMIT: usize = 256;
-const PARENT: &str = "pg3-community-parent-";
-const CHILD: &str = "pg3-community-child-";
+const PARENT: &str = "pg1-community-parent-";
+const CHILD: &str = "pg1-community-child-";
 
 fn binding(parent: Id, child: Id, actor: Id) -> [u8; 32] {
-    sha256(&[b"songbird private community v3\0", &parent, &child, &actor])
+    sha256(&[b"songbird private community v1\0", &parent, &child, &actor])
 }
 impl<N: Net> Messenger<N> {
     fn endorsements(&self, group: Id, side: &str) -> Result<BTreeSet<[u8; 48]>> {

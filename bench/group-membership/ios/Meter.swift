@@ -163,7 +163,7 @@ private struct AdditionView: View {
 
 private struct LiveView: View {
     let address: String
-    private var session: Bool { ProcessInfo.processInfo.arguments.contains("--v3") }
+    private var session: Bool { ProcessInfo.processInfo.arguments.contains("--private-groups") }
     private var metering: Bool { ProcessInfo.processInfo.arguments.contains("--meter") }
     @State private var status = "Preparing live test"
     @State private var started = false

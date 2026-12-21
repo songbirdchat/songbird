@@ -401,7 +401,7 @@ pub(crate) async fn refresh(
     let states = states(records);
     let now = now_ms();
     if let Ok(Ok(list)) = actor.with(move |m| build(m, &states, now)).await {
-        view.update(|v| {
+        actor.publish(view, |v| {
             if *v == list {
                 return false;
             }

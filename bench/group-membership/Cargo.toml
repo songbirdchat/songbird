@@ -10,12 +10,12 @@ publish = false
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
-songbird-app-core = { path = "../../crates/app-core", features = ["benchmark-adds", "private-groups"] }
+songbird-app-core = { path = "../../crates/app-core", features = ["benchmark-adds"] }
 openmls = { version = "0.9.2", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }
 
 songbird-groups = { path = "../../crates/groups" }
 songbird-types = { path = "../../crates/types" }
-#. Isolated live trial with per-run, mutually authenticated TLS.
+# Isolated live trial with per-run, mutually authenticated TLS.
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 
@@ -43,14 +43,14 @@ version = "1.54.1"
 optional = true
 features = ["rt", "net", "time"]
 
-#. Local-only registry integration test, never linked into the phone.
+# Local-only registry integration test, never linked into the phone.
 [dev-dependencies]
 songbird-accounts = { path = "../../crates/accounts", features = ["private-groups"] }
 songbird-surreal = { path = "../../crates/surreal" }
 songbird-proto = { path = "../../crates/proto" }
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "time", "macros"] }
-#. Exercise the service admission and mailbox path in-process, without live push.
+# Exercise the service admission and mailbox path in-process, without live push.
 songbird-api = { path = "../../services/api", features = ["private-groups"] }
 songbird-send = { path = "../../crates/send" }
 songbird-router = { path = "../../crates/router" }

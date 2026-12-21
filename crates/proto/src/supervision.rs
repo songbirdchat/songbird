@@ -18,7 +18,7 @@
 //! A group add of a child whose policy has [`GROUP_APPROVAL`] carries the parent's approval:
 //!
 //! ```text
-//! expires_s u64 | signature [64]   over "songbird.v1/group-approval\0" ‖ group [16] ‖ child [16] ‖ expires_s
+//! expires_s u64 | signature [64]   over the bytes returned by welcome_approval
 //! ```
 
 use songbird_types::AccountId;
@@ -42,8 +42,6 @@ pub const MAX_CLIENT_RULES: usize = 512;
 pub const MAX_POLICY_LEN: usize = 1 + 16 + 32 + 8 + 1 + 8 + 2 + MAX_CLIENT_RULES + 64;
 /// Domain separation of the policy signature.
 pub const POLICY_CONTEXT: &[u8] = b"songbird.v1/supervision\0";
-/// Domain separation of a group approval.
-pub const APPROVAL_CONTEXT: &[u8] = b"songbird.v1/group-approval\0";
 /// The longest an approval may be valid.
 pub const MAX_APPROVAL_S: u64 = 7 * 24 * 3600;
 /// An approval's length.
@@ -149,18 +147,7 @@ impl Policy {
     }
 }
 
-/// The bytes a group approval's signature covers.
-#[must_use]
-pub fn approval_bytes(group: &[u8; 16], child: &AccountId, expires_s: u64) -> Vec<u8> {
-    let mut b = Vec::with_capacity(APPROVAL_CONTEXT.len() + 16 + ID_LEN + 8);
-    b.extend_from_slice(APPROVAL_CONTEXT);
-    b.extend_from_slice(group);
-    b.extend_from_slice(child.as_bytes());
-    b.extend_from_slice(&expires_s.to_be_bytes());
-    b
-}
-
-/// Parent approval for one version 3 sealed Welcome. The service can check
+/// Parent approval for one v1 sealed Welcome. The service can check
 /// the recipient and envelope without learning the group ID.
 #[must_use]
 pub fn welcome_approval(
@@ -169,7 +156,7 @@ pub fn welcome_approval(
     digest: &[u8; 32],
     expires_s: u64,
 ) -> Vec<u8> {
-    let mut out = b"songbird.v3/welcome-approval\0".to_vec();
+    let mut out = b"songbird.v1/welcome-approval\0".to_vec();
     out.extend(account.as_bytes());
     out.extend(device.as_bytes());
     out.extend(digest);

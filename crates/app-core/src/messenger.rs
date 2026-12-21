@@ -76,11 +76,7 @@ pub type Progress = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
     reason = "used through generics, never as a trait object"
 )]
 pub trait Net {
-    /// Native v3 clients discard old mailbox frames, including a backlog
-    /// delivered after the beta registry is retired.
-    const PRIVATE_GROUPS_ONLY: bool = false;
-
-    /// A v3 request must use a separate anonymous connection. Never fall back to signed HTTP.
+    /// A v1 request must use a separate anonymous connection. Never fall back to signed HTTP.
     async fn private_log(&self, _body: Vec<u8>) -> Result<(u16, Vec<u8>)> {
         Err(Error::Network)
     }
@@ -135,13 +131,6 @@ pub trait Net {
     async fn ephemeral(&self, device: DeviceIdBytes, payload: Vec<u8>) -> Result<()>;
     /// An attention event (a nudge) to one device, in the server's attention class (§10.5).
     async fn attention(&self, device: DeviceIdBytes, payload: Vec<u8>) -> Result<()>;
-    /// A group message: one shared body the server fans out to the group's roster (§6.5).
-    async fn send_group(
-        &self,
-        idempotency_key: [u8; 16],
-        hints: SendHints,
-        body: Vec<u8>,
-    ) -> Result<SendStatus>;
     /// A `Send` over the delivery connection (or `PUT /v1/messages`).
     async fn send(
         &self,
@@ -168,21 +157,8 @@ pub trait Net {
         let _ = (idempotency_key, hints, recipients, access);
         Ok(Sealed::Off)
     }
-    /// A sealed group message (`PUT /v1/messages/sealed`): the shared MLS body, with
-    /// the group access key of its epoch in place of a device signature. The answers mean what
-    /// [`Self::send_sealed`]'s do.
-    async fn send_group_sealed(
-        &self,
-        idempotency_key: [u8; 16],
-        hints: SendHints,
-        body: Vec<u8>,
-        access: [u8; 16],
-    ) -> Result<Sealed> {
-        let _ = (idempotency_key, hints, body, access);
-        Ok(Sealed::Off)
-    }
     /// A sealed batch of ephemeral events (`PUT /v1/ephemeral/sealed`): typing, under
-    /// the contact's access key, or a group's batch under the group access key of its epoch.
+    /// one contact's access key.
     /// `Ok(true)` when the server takes sealed batches (it answers the same whether or not the
     /// key was right); `Ok(false)` when it takes none (sealed sender off there, or a
     /// host without it), so the caller may send them identified.
@@ -528,11 +504,8 @@ pub struct Messenger<N> {
     /// Groups: OpenMLS state and this device's group signing key.
     pub(crate) mls: crate::mls::DeviceProvider,
     pub(crate) mls_signer: crate::mls::crypto::DeviceSigner,
-    /// Creating a group: its "created" update hands out the change log's key.
-    pub(crate) creating: bool,
     /// Told when a send leaves a message waiting in an outbox.
     pub(crate) waiting: OutboxWaiting,
-    #[cfg(feature = "private-groups")]
     private_events: PrivateEvents,
     /// How many times the server refused the access key a waiting message was sent with, by
     /// its idempotency key: kept in memory, a restart only gives it its tries again.
@@ -542,18 +515,15 @@ pub struct Messenger<N> {
     pub sealed_only: bool,
 }
 
-#[cfg(feature = "private-groups")]
 #[derive(Default)]
 struct PrivateEvents(Option<Box<dyn Fn(Received) + Send>>);
 
-#[cfg(feature = "private-groups")]
 impl std::fmt::Debug for PrivateEvents {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("PrivateEvents(..)")
     }
 }
 
-#[cfg(feature = "private-groups")]
 impl<N: Net> Messenger<N> {
     /// Observe private log effects after their local transaction commits.
     pub fn on_private_event(&mut self, notify: impl Fn(Received) + Send + 'static) {
@@ -771,9 +741,7 @@ impl<N: Net> Messenger<N> {
             system_key,
             mls,
             mls_signer,
-            creating: false,
             waiting: OutboxWaiting::default(),
-            #[cfg(feature = "private-groups")]
             private_events: PrivateEvents::default(),
             access_refused: std::collections::HashMap::new(),
             sealed_only: false,
@@ -1026,8 +994,7 @@ impl<N: Net> Messenger<N> {
             .map_err(|_| Error::Malformed)?;
         self.store.pin_account(&self.local.account, &key)?;
         let pairs: Vec<_> = list.devices.iter().map(|(d, _, ik, _)| (*d, *ik)).collect();
-        #[cfg(feature = "private-groups")]
-        self.store.put_secret("pg3-own-list", &body)?;
+        self.store.put_secret("pg1-own-list", &body)?;
         let removed = self
             .store
             .set_devices(&self.local.account, list.version, &pairs)?;
@@ -1137,9 +1104,8 @@ impl<N: Net> Messenger<N> {
             .map(|(d, _)| d)
             .collect();
         let removed = self.store.set_devices(account, list.version, &pairs)?;
-        #[cfg(feature = "private-groups")]
         if account == &self.local.account {
-            self.store.put_secret("pg3-own-list", &raw)?;
+            self.store.put_secret("pg1-own-list", &raw)?;
         }
         // New devices on an account this device already knew: a security notice.
         let added = pairs.iter().filter(|(d, _)| !before.contains(d)).count();
@@ -1438,7 +1404,6 @@ impl<N: Net> Messenger<N> {
         }
         self.store
             .pending_media_put(&id, chat, is_group, &bytes, shown, sent_at)?;
-        #[cfg(feature = "private-groups")]
         if is_group && self.has_private_group(*chat)? {
             self.bind_private_upload(*chat, id)?;
         }
@@ -1973,14 +1938,14 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Whether this account may delete other people's messages in group `gid` for everyone:
-    /// moderators and above (§6.6; every member checks it as the delete arrives).
+    /// moderators and above (§6; every member checks it as the delete arrives).
     pub fn may_delete_others(&self, gid: &[u8; 16]) -> Result<bool> {
         let roles = self.group_roles(gid)?;
         Ok(roles.may_delete_others(&songbird_types::AccountId::from_bytes(self.local.account)))
     }
 
     /// A received `Delete`: the author deletes their own; in a group, a moderator or above may
-    /// delete anyone's message of that group too (§6.6, checked here as on the sender).
+    /// delete anyone's message of that group too (§6, checked here as on the sender).
     fn apply_delete(
         &self,
         chat: &[u8; 16],
@@ -2169,15 +2134,12 @@ impl<N: Net> Messenger<N> {
                 .profile_key(to)?
                 .map(|k| songbird_keys::sealed::access_key(&k))
         };
-        self.send_typing(None, access, events).await
+        self.send_typing(access, events).await
     }
 
-    /// Sends typing `events` sealed under `access` (a contact's access key, or the group access
-    /// key of `group`'s epoch), else identified one by one, unless [`Self::sealed_only`] (then
-    /// not at all). Best effort, as typing is.
-    pub(crate) async fn send_typing(
+    /// Direct typing may go identified unless [`Self::sealed_only`] is set.
+    async fn send_typing(
         &self,
-        group: Option<([u8; 16], u64)>,
         access: Option<[u8; 16]>,
         events: Vec<([u8; 16], Vec<u8>)>,
     ) -> Result<()> {
@@ -2186,7 +2148,6 @@ impl<N: Net> Messenger<N> {
         }
         if let Some(access) = access {
             let batch = songbird_proto::ephemeral::SealedBatch {
-                group,
                 events: events
                     .iter()
                     .map(|(d, e)| (songbird_types::DeviceId::from_bytes(*d), e.clone()))
@@ -2218,11 +2179,10 @@ impl<N: Net> Messenger<N> {
     /// more than [`GROUP_TYPING_DEVICES`] devices get none: the fan-out would cost more than
     /// "typing" is worth.
     pub async fn group_typing(&mut self, gid: &[u8; 16], started: bool) -> Result<()> {
-        let devices = self.group_devices(gid)?;
-        if devices.len() > GROUP_TYPING_DEVICES {
+        let accounts = self.account_cache(gid)?;
+        if accounts.len() > GROUP_TYPING_DEVICES {
             return Ok(());
         }
-        let accounts = self.account_cache(gid)?;
         let content = Content {
             version: songbird_content::VERSION,
             required_version: 1,
@@ -2234,27 +2194,38 @@ impl<N: Net> Messenger<N> {
             })),
         };
         let (padded, _) = songbird_content::seal(&content, None).map_err(|_| Error::Malformed)?;
-        let mut events = Vec::new();
-        for d in devices {
-            let Some(a) = accounts.get(&d).copied() else {
+        // Only the encrypted payload names the group. One sealed batch per
+        // contact, with no identified fallback and no ratchet advance for
+        // devices we cannot reach privately.
+        let mut contacts = std::collections::BTreeMap::new();
+        for (device, account) in accounts {
+            if account != self.local.account && self.sessions.has(&(account, device)) {
+                contacts
+                    .entry(account)
+                    .or_insert_with(Vec::new)
+                    .push(device);
+            }
+        }
+        for (account, devices) in contacts {
+            let Some(key) = self.store.profile_key(&account)? else {
                 continue;
             };
-            let addr = (a, d);
-            if a == self.local.account || !self.sessions.has(&addr) {
-                continue;
+            let mut events = Vec::with_capacity(devices.len());
+            for device in devices {
+                let addr = (account, device);
+                let env = self.sessions.encrypt(&self.local, &addr, &padded)?;
+                self.store.save_sessions(&self.sessions, &addr)?;
+                events.push((songbird_types::DeviceId::from_bytes(device), env));
             }
-            let env = self.sessions.encrypt(&self.local, &addr, &padded)?;
-            self.store.save_sessions(&self.sessions, &addr)?;
-            events.push((d, env));
+            let batch = songbird_proto::ephemeral::SealedBatch { events };
+            if let Ok(bytes) = batch.encode() {
+                let _ = self
+                    .net
+                    .ephemeral_sealed(bytes, songbird_keys::sealed::access_key(&key))
+                    .await;
+            }
         }
-        // Sealed under the group access key of this epoch, as the messages that follow
-        // are: typing would otherwise name their sender.
-        let sealing = self.group_sealing(gid)?;
-        let (group, access) = match sealing {
-            Some((epoch, key)) => (Some((*gid, epoch)), Some(key)),
-            None => (None, None),
-        };
-        self.send_typing(group, access, events).await
+        Ok(())
     }
 
     /// Whether `device` of `account` is a member of group `gid` as this device knows it: in the
@@ -2362,11 +2333,10 @@ impl<N: Net> Messenger<N> {
     /// # Errors
     /// The store's.
     pub fn outbox_waits(&self) -> Result<bool> {
-        #[cfg(feature = "private-groups")]
         if !self.private_work()?.is_empty() {
             return Ok(true);
         }
-        Ok(!self.store.outbox()?.is_empty() || !self.store.group_outbox()?.is_empty())
+        Ok(!self.store.outbox()?.is_empty())
     }
 
     /// Tells the host that a message waits in an outbox, to try again after `ms`.
@@ -2383,11 +2353,7 @@ impl<N: Net> Messenger<N> {
             let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
             self.deliver(idem, &chat, &id, &content).await?;
         }
-        self.flush_group_outbox().await?;
-        #[cfg(feature = "private-groups")]
-        self.flush_private().await?;
-        // Leaves whose commit failed when they arrived.
-        self.commit_pending_all().await
+        self.flush_private().await
     }
 
     /// [`Self::ensure_sessions`] for a message: `false` when a device of `to` linked moments ago
@@ -2568,7 +2534,7 @@ impl<N: Net> Messenger<N> {
     ) -> Result<(SendStatus, SentAs)> {
         let how = if *to == self.local.account {
             SentAs::Own
-        } else if hints.request || hints.group.is_some() {
+        } else if hints.request {
             SentAs::Request
         } else if let Some(access) = hints.access {
             let sealed = SendHints {
@@ -3047,14 +3013,9 @@ impl<N: Net> Messenger<N> {
 
     /// Whether `id` is one of this device's groups (else a 1:1 chat's account).
     pub fn is_group(&self, id: &[u8; 16]) -> bool {
-        #[cfg(feature = "private-groups")]
-        if self.known_group_chat(*id).unwrap_or(true)
+        self.known_group_chat(*id).unwrap_or(true)
             || self.has_private_group(*id).unwrap_or(true)
             || self.private_left(*id).unwrap_or(true)
-        {
-            return true;
-        }
-        self.load_group(id).is_ok()
     }
 
     /// Applies a received event (`data` in `chat`, from `account`): reactions, edits, deletes,
@@ -3162,10 +3123,11 @@ impl<N: Net> Messenger<N> {
                 let Some((author, id)) = target(p.target.as_ref()) else {
                     return nothing;
                 };
-                // In a group, only those its roles let pin (§6.6, checked by clients).
-                if let Ok(group) = self.load_group(chat)
-                    && let Ok(roles) = songbird_groups::ds::roles_in(group.extensions())
-                    && !roles.may_pin(&songbird_types::AccountId::from_bytes(*account))
+                // In a group, only those its roles let pin (§6, checked by clients).
+                if self.is_group(chat)
+                    && !self
+                        .group_roles(chat)?
+                        .may_pin(&songbird_types::AccountId::from_bytes(*account))
                 {
                     return nothing;
                 }
@@ -3923,7 +3885,6 @@ impl<N: Net> Messenger<N> {
         reason = "one match over the content kinds, read top to bottom"
     )]
     pub async fn receive(&mut self, envelope: &[u8]) -> Result<Received> {
-        #[cfg(feature = "private-groups")]
         if let Some(sealed) = songbird_proto::private_group::welcome(envelope) {
             return match self.receive_private_welcome(sealed).await {
                 Err(
@@ -3945,14 +3906,6 @@ impl<N: Net> Messenger<N> {
             }
             Err(_) => (None, envelope),
         };
-        // MLS (commits, Welcomes, group messages) are `MLSMessage`s, version mls10 (0x0001):
-        // they begin with a zero byte, which no sealed envelope does.
-        if envelope.first() == Some(&0) {
-            if N::PRIVATE_GROUPS_ONLY {
-                return Ok(Received::Nothing);
-            }
-            return self.receive_mls(envelope, stamp).await;
-        }
         let Ok(inner) = Sessions::open(&self.local, envelope) else {
             dropped!("an envelope that doesn't open");
             return Ok(Received::Nothing);
@@ -4329,7 +4282,6 @@ fn file_of_mut(m: &mut schema::Message, idx: usize) -> Option<&mut schema::Attac
 
 /// Drop every previous upload grant before sending files to an expanded
 /// group. Keep the metadata used to encrypt the locally retained copies.
-#[cfg(feature = "private-groups")]
 pub(crate) fn reset_uploads(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     let mut content = Content::decode(bytes).map_err(|_| Error::Malformed)?;
     let Some(Body::Data(DataMessage {
@@ -4731,7 +4683,6 @@ mod receipts {
     }
 }
 
-#[cfg(feature = "private-groups")]
 impl<N: Net> Messenger<N> {
     /// Only reserved mailbox frames reach here. Discard the trial ratchet
     /// on failure, including when a remote Welcome cannot be fetched yet.
@@ -4766,7 +4717,7 @@ impl<N: Net> Messenger<N> {
             }
             Ok(())
         };
-        let group = if msg.plaintext.starts_with(b"PG3U") {
+        let group = if msg.plaintext.starts_with(b"PG1U") {
             crate::mls::private::admin::receive_control(&self.store, &msg, persist)?;
             None
         } else {

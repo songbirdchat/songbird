@@ -146,7 +146,7 @@ pub(crate) async fn keep(
         })
         .await;
     if let Ok(list) = list {
-        view.set(list);
+        actor.replace(view, list);
     }
 }
 
@@ -209,8 +209,8 @@ pub(crate) fn from_sync(c: &HistoryCall, device: &str) -> Option<CallRecord> {
     })
 }
 
-/// Merges what another of this account's devices said about its history into this one's
-///: its calls replace what this device knew of them, unless this device held the call
+/// Merges what another of this account's devices said about its history into this one's:
+/// its calls replace what this device knew of them, unless this device held the call
 /// itself; its removals and clears apply here too, and a call removed stays removed.
 pub(crate) async fn merge(
     actor: &crate::actor::Actor,
@@ -263,7 +263,7 @@ pub(crate) async fn merge(
         })
         .await;
     match list {
-        Ok(Ok(list)) => view.set(list),
+        Ok(Ok(list)) => actor.replace(view, list),
         Ok(Err(e)) => log::warn!("another device's call history wasn't merged: {e}"),
         Err(_) => {}
     }
@@ -450,7 +450,7 @@ pub(crate) async fn load(actor: &crate::actor::Actor, view: &Observable<Vec<Call
         .with(|m| kv::get_or_default::<Vec<CallRecord>>(&m.store, kv::key::CALL_HISTORY))
         .await
     {
-        view.set(list);
+        actor.replace(view, list);
     }
 }
 

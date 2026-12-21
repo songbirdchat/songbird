@@ -5139,7 +5139,6 @@ dependencies = [
  "songbird-proto",
  "songbird-proxy",
  "songbird-s3",
- "songbird-send",
  "songbird-surreal",
  "songbird-sync",
  "songbird-tokens",

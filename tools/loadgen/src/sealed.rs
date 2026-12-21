@@ -636,7 +636,6 @@ async fn person(s: Arc<Shared>, me: usize, partner: usize, a: Arc<RunParams>, un
         // Typing first, on the same connection as the message that follows.
         if a.typing_secs > 0.0 {
             let batch = SealedBatch {
-                group: None,
                 events: vec![(to, envelope(s.epoch, TYPING_BYTES).to_vec())],
             };
             if let Ok(b) = batch.encode() {

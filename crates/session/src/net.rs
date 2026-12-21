@@ -25,14 +25,10 @@ use crate::wire;
 /// app-core's calls that only read, though sent as POSTs: a second try after a dead
 /// connection wastes at most a fetched key, which is refilled.
 const POST_READS: &[&str] = &[
-    "/v1/communities/state",
     "/v1/devices/identity",
     "/v1/devices/list/fetch",
     "/v1/gifs/search",
     "/v1/gifs/trending",
-    "/v1/groups/ds",
-    "/v1/groups/log",
-    "/v1/groups/state",
     "/v1/keypackages/fetch",
     "/v1/keys/fetch",
     "/v1/kt/audit",
@@ -401,8 +397,10 @@ fn signed_path_allowed(path: &str) -> bool {
     if base == songbird_proto::private_group::rpc::PATH {
         return false;
     }
-    !(matches!(base, "/v1/groups" | "/v1/communities" | "/v1/calls/group")
-        || base.starts_with("/v1/groups/")
+    !(matches!(
+        base,
+        "/v3/log" | "/v1/groups" | "/v1/communities" | "/v1/calls/group"
+    ) || base.starts_with("/v1/groups/")
         || base.starts_with("/v1/communities/"))
 }
 
@@ -415,8 +413,6 @@ fn private_request(url: String, body: Vec<u8>) -> Request {
 }
 
 impl Net for CoreNet {
-    const PRIVATE_GROUPS_ONLY: bool = true;
-
     async fn private_log(&self, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
         use songbird_proto::private_group::rpc::{Frame, PATH};
         Frame::parse(&body).ok_or(CoreError::Malformed)?;
@@ -557,15 +553,6 @@ impl Net for CoreNet {
             .map_err(|_| CoreError::Network)
     }
 
-    fn send_group(
-        &self,
-        _idempotency_key: [u8; 16],
-        _hints: SendHints,
-        _body: Vec<u8>,
-    ) -> impl Future<Output = CoreResult<SendStatus>> {
-        std::future::ready(Err(CoreError::Verify))
-    }
-
     async fn send(
         &self,
         idempotency_key: [u8; 16],
@@ -621,22 +608,10 @@ impl Net for CoreNet {
             .map_err(|e| network("PUT", "/v1/ephemeral/sealed", &e))?;
         Ok(r.status == 204)
     }
-
-    fn send_group_sealed(
-        &self,
-        _idempotency_key: [u8; 16],
-        _hints: SendHints,
-        _body: Vec<u8>,
-        _access: [u8; 16],
-    ) -> impl Future<Output = CoreResult<Sealed>> {
-        std::future::ready(Err(CoreError::Verify))
-    }
 }
 
 impl CoreNet {
-    /// `PUT /v1/messages/sealed` on an unlinked connection, the burst's while sends keep coming
-    ///: 1:1 sends with the recipients' combined access key, group sends with the
-    /// group's.
+    /// Send to contacts on an unlinked connection using their combined access key.
     async fn put_sealed(
         &self,
         idempotency_key: [u8; 16],
@@ -750,19 +725,19 @@ mod tests {
 
     #[test]
     fn private_log_never_uses_device_headers_or_shared_connections() {
-        assert!(!signed_path_allowed("/v3/log?x"));
+        assert!(!signed_path_allowed("/v1/log?x"));
+        assert!(!signed_path_allowed("/v3/log"));
         for path in [
             "/v1/groups",
             "/v1/groups/state",
             "/v1/groups/avatar/fetch",
             "/v1/calls/group",
-            "/v1/communities/state",
         ] {
             assert!(!signed_path_allowed(path));
         }
         assert!(signed_path_allowed("/v1/keypackages/fetch"));
         assert!(signed_path_allowed("/v1/account/groups"));
-        let req = private_request("https://example.invalid/v3/log".into(), vec![1, 2]);
+        let req = private_request("https://example.invalid/v1/log".into(), vec![1, 2]);
         assert!(req.unlinked && !req.burst);
         assert_eq!(
             req.response_limit,

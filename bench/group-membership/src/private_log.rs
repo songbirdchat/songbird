@@ -1,4 +1,4 @@
-//!. Three full MLS states and the real registry, no network service.
+//! Three full MLS states and the real registry, no network service.
 //! Role tokens are supplied by the test. Client role distribution is separate.
 use super::*;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
@@ -12,7 +12,7 @@ use std::time::Duration;
 const G: [u8; 16] = [0x42; 16];
 
 fn read(c: &Client, g: &MlsGroup) -> [u8; 16] {
-    let label = "songbird private group read v3";
+    let label = "songbird private group read v1";
     let key = if let Some(p) = g.pending_commit() {
         p.export_secret(c.provider.crypto(), label, &G, 16).unwrap()
     } else {
@@ -439,7 +439,7 @@ fn sealed_delivery(plain: &[u8]) -> (Vec<u8>, usize, usize) {
 /// Estimate two routing choices for a tree-bearing Welcome. Every counted
 /// payload is serialized. No service request headers or fan-out modeled.
 #[test]
-#[ignore = "complete version 3 transfer study"]
+#[ignore = "complete version 1 transfer study"]
 fn private_transfer_sweep() {
     let mut csv =
         String::from("size,helper,request,commit,welcome,envelope,attachment,direct,returned\n");

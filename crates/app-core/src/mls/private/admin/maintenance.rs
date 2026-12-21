@@ -15,7 +15,7 @@ const READY: u8 = 2;
 fn channel(state: &Advance) -> [u8; 32] {
     let cp = &state.checkpoint;
     sha256(&[
-        b"songbird private refresh readiness v3\0",
+        b"songbird private refresh readiness v1\0",
         &cp.group,
         &cp.read_hash,
     ])
@@ -44,7 +44,7 @@ impl<N: Net> Messenger<N> {
         if self.store.is_blocked(&addr.0)? || !self.sessions.has(&addr) {
             return Ok(());
         }
-        let mut body = b"PG3U".to_vec();
+        let mut body = b"PG1U".to_vec();
         body.extend(state.checkpoint.group);
         body.extend(channel(state));
         body.push(tag);
@@ -73,12 +73,12 @@ impl<N: Net> Messenger<N> {
         let echo = channel(state);
         let conn = self.store.db_ref();
         let incoming=db(conn.query_row(
-            "SELECT account,device,body FROM pg3_control WHERE g=?1 AND echo=?2 ORDER BY rowid LIMIT 1",
+            "SELECT account,device,body FROM pg1_control WHERE g=?1 AND echo=?2 ORDER BY rowid LIMIT 1",
             params![g,echo],|r|Ok((r.get::<_,Id>(0)?,r.get::<_,Id>(1)?,r.get::<_,Vec<u8>>(2)?))).optional())?;
         // Avoid rescanning every leaf and writing the clock at the
         // foreground poll interval. A new epoch always needs observation.
         if incoming.is_none()
-            && let Some(data) = self.store.secret(&format!("pg3-age-{}", hex(&g)))?
+            && let Some(data) = self.store.secret(&format!("pg1-age-{}", hex(&g)))?
             && let Some((at, rest)) = data.split_first_chunk::<8>()
             && rest.starts_with(&cp.epoch.to_be_bytes())
             && now.saturating_sub(u64::from_be_bytes(*at)) < RETRY
@@ -93,11 +93,11 @@ impl<N: Net> Messenger<N> {
         let tasks = view.maintenance(&self.store, now)?;
         let role = |a: Id| view.roles.role(&AccountId::from_bytes(a));
         let admin = role(self.local.account) >= Role::Admin;
-        let name = format!("pg3-probe-{}", hex(&g));
+        let name = format!("pg1-probe-{}", hex(&g));
         let previous = self.store.secret(&name)?;
         if let Some((a, d, body)) = incoming {
             db(conn.execute(
-                "DELETE FROM pg3_control WHERE g=?1 AND echo=?2 AND device=?3",
+                "DELETE FROM pg1_control WHERE g=?1 AND echo=?2 AND device=?3",
                 params![g, echo, d],
             ))?;
             if !view

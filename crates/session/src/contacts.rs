@@ -117,7 +117,7 @@ pub(crate) fn book(records: &Records) -> Vec<SavedContact> {
 /// Reads the address book into `view`.
 pub(crate) fn reload(records: &Records, view: &Observable<Vec<SavedContact>>) {
     let now = book(records);
-    view.update(|v| {
+    records.actor().publish(view, |v| {
         if *v == now {
             return false;
         }

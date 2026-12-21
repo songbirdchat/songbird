@@ -33,15 +33,15 @@ impl<N: Net> Messenger<N> {
         let mut reviews = Vec::new();
         for (table, sql) in [
             (
-                "pg3_deferred",
+                "pg1_deferred",
                 "SELECT account,device,identity,body,expires,NULL,NULL
-             FROM pg3_deferred WHERE expires>?1 ORDER BY rowid",
+             FROM pg1_deferred WHERE expires>?1 ORDER BY rowid",
             ),
             (
-                "pg3_control",
+                "pg1_control",
                 "SELECT account,device,NULL,body,expires,g,echo
-             FROM pg3_control JOIN meta ON key='s.pg3-review-'||lower(hex(g)) AND value=echo
-             WHERE expires>?1 ORDER BY pg3_control.rowid",
+             FROM pg1_control JOIN meta ON key='s.pg1-review-'||lower(hex(g)) AND value=echo
+             WHERE expires>?1 ORDER BY pg1_control.rowid",
             ),
         ] {
             if !db(conn.query_row(
@@ -105,7 +105,7 @@ impl<N: Net> Messenger<N> {
             return Err(Error::Verify);
         }
         let token = hex(&sha256(&[
-            b"pg3 local key review\0",
+            b"pg1 local key review\0",
             &self.local.device,
             &group,
             &sender,

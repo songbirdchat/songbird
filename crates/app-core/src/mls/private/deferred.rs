@@ -17,7 +17,7 @@ fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
 
 fn prune(store: &Store) -> Result<()> {
     db(store.db_ref().execute(
-        "DELETE FROM pg3_deferred WHERE expires<=?1",
+        "DELETE FROM pg1_deferred WHERE expires<=?1",
         [now_ms() / 1000],
     ))?;
     Ok(())
@@ -31,7 +31,7 @@ pub(crate) fn hold(
 ) -> Result<()> {
     let tx = db(store.db_ref().unchecked_transaction())?;
     db(tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS pg3_deferred(
+        "CREATE TABLE IF NOT EXISTS pg1_deferred(
         account BLOB NOT NULL, device BLOB NOT NULL, identity BLOB NOT NULL,
         body BLOB NOT NULL, expires INTEGER NOT NULL);",
     ))?;
@@ -39,9 +39,9 @@ pub(crate) fn hold(
     // Bound disk and retry work even for a malicious authenticated inviter.
     // A full queue must not block other mailbox traffic or evict earlier invites.
     if db(tx.execute(
-        "INSERT INTO pg3_deferred(account,device,identity,body,expires)
+        "INSERT INTO pg1_deferred(account,device,identity,body,expires)
          SELECT ?1,?2,?3,?4,?5 WHERE (SELECT count(*) < 32 AND
-         coalesce(sum(length(body)),0)+length(?4)<=8388608 FROM pg3_deferred)",
+         coalesce(sum(length(body)),0)+length(?4)<=8388608 FROM pg1_deferred)",
         params![
             msg.account,
             msg.device,
@@ -105,7 +105,7 @@ impl<N: Net> Messenger<N> {
     pub fn retry_private_invitations(&mut self) -> Result<Vec<Id>> {
         let conn = self.store.db_ref();
         if !db(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pg3_deferred')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pg1_deferred')",
             [],
             |r| r.get::<_, bool>(0),
         ))? {
@@ -113,13 +113,13 @@ impl<N: Net> Messenger<N> {
         }
         prune(&self.store)?;
         let ids: Vec<i64> = {
-            let mut stmt = db(conn.prepare("SELECT rowid FROM pg3_deferred ORDER BY rowid"))?;
+            let mut stmt = db(conn.prepare("SELECT rowid FROM pg1_deferred ORDER BY rowid"))?;
             db(db(stmt.query_map([], |r| r.get(0)))?.collect())?
         };
         let mut joined = Vec::new();
         for row in ids {
             let (msg, identity) = db(self.store.db_ref().query_row(
-                "SELECT account,device,identity,body FROM pg3_deferred WHERE rowid=?1",
+                "SELECT account,device,identity,body FROM pg1_deferred WHERE rowid=?1",
                 [row],
                 |r| {
                     Ok((
@@ -140,7 +140,7 @@ impl<N: Net> Messenger<N> {
                     .contains(&(msg.device, identity))
             {
                 match self.admit_private(&msg, |_, tx| {
-                    db(tx.execute("DELETE FROM pg3_deferred WHERE rowid=?1", [row]))?;
+                    db(tx.execute("DELETE FROM pg1_deferred WHERE rowid=?1", [row]))?;
                     Ok(())
                 }) {
                     Ok(g) => {
@@ -155,7 +155,7 @@ impl<N: Net> Messenger<N> {
             db(self
                 .store
                 .db_ref()
-                .execute("DELETE FROM pg3_deferred WHERE rowid=?1", [row]))?;
+                .execute("DELETE FROM pg1_deferred WHERE rowid=?1", [row]))?;
         }
         Ok(joined)
     }
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(
             store
                 .db_ref()
-                .execute("UPDATE pg3_deferred SET expires=0", [])
+                .execute("UPDATE pg1_deferred SET expires=0", [])
                 .unwrap(),
             32
         );

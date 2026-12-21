@@ -20,7 +20,7 @@
 //! | `/v1/attachments…` | Grants, single and resumable uploads, downloads ([`media`]) |
 //! | `DELETE /v1/account` | Deletes the device's account from every store (outbox job; the primary only) |
 //! | `GET /v1/account/export`; `PUT /v1/account/inactivity` | GDPR export; the inactivity period (the primary only) |
-//! | `POST /v1/calls`, `/v1/calls/group`, `/v1/calls/join`, `/v1/calls/links…` | Calls: LiveKit rooms and tokens, call links ([`calls`]) |
+//! | `POST /v1/calls`, `/v1/calls/join`, `/v1/calls/links…` | Calls: LiveKit rooms and tokens, call links ([`calls`]) |
 //! | `PUT /v1/messages` | A WebSocket `Send` frame, for clients with no open socket; answers its `SendResult` ([`messages`]) |
 //!
 //! Every request but the two registration steps, opening and reading a provisioning channel,
@@ -38,16 +38,10 @@ pub mod admin;
 pub mod auth;
 pub mod calls;
 pub mod client;
-#[cfg(feature = "legacy-groups")]
-pub mod communities;
 mod compact;
 pub mod config;
 pub mod devices;
 pub mod gifs;
-#[cfg(feature = "legacy-groups")]
-pub mod groups;
-#[cfg(not(feature = "legacy-groups"))]
-#[path = "groups/v3.rs"]
 pub mod groups;
 pub mod keys;
 pub mod kt;
@@ -487,7 +481,7 @@ impl App {
                 let peer = routes::peer(&req)?;
                 let key = header_key(&req, "unidentified-access-key");
                 let body = bounded_body(req, songbird_proto::ephemeral::MAX_BODY).await?;
-                let to = (&*self.registry, &self.hot, self.messages.as_ref());
+                let to = (&self.hot, self.messages.as_ref());
                 p.sealed_presence(to, peer, key, &body).await
             }
             Op::Certificate => {
@@ -971,15 +965,6 @@ impl App {
         Ok(json(StatusCode::OK, &serde_json::json!({ "live": out })))
     }
 
-    /// A device's account's standing (Good when the device is unknown: the request fails later).
-    #[cfg(feature = "legacy-groups")]
-    async fn standing_of_device(&self, device: &DeviceId) -> songbird_entitlements::Standing {
-        match self.registry.device(device).await {
-            Ok(Some(r)) => self.plans.live.standing(&r.account),
-            _ => songbird_entitlements::Standing::Good,
-        }
-    }
-
     /// Signed directory reads and the limited unsigned subset. A supplied
     /// signature always takes the signed path, even if it is invalid.
     async fn kt(
@@ -1116,111 +1101,7 @@ impl App {
         Ok(v)
     }
 
-    /// `POST /v1/groups`, `/v1/groups/commit`, `/v1/groups/state` (`groups.rs`).
-    #[cfg(feature = "legacy-groups")]
-    async fn groups(
-        &self,
-        op: routes::GroupAction,
-        req: Request<Incoming>,
-    ) -> Result<Response<Body>, Refusal> {
-        use routes::GroupAction as Op;
-        let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
-        let m = self.messages.as_ref().ok_or_else(unavailable)?;
-        let g = m.groups.as_ref().ok_or_else(unavailable)?;
-        // proof that the committer is a contact of every added account that
-        // takes group adds from contacts only.
-        let proofs = groups::AddProofs {
-            add_key: header_key(&req, "group-add-access-key"),
-            approvals: groups::AddProofs::approvals_from(
-                req.headers()
-                    .get("group-add-approval")
-                    .and_then(|v| v.to_str().ok()),
-            ),
-        };
-        let (device, body) = self.authenticate_body(req, groups::MAX_BODY).await?;
-        let row = self
-            .registry
-            .device(&device)
-            .await
-            .map_err(|_| unavailable())?
-            .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
-        if row.pending {
-            return Ok(device_outcome(devices::Outcome::Forbidden("pending")));
-        }
-        let budget = match op {
-            // Reads rebuild the tree: their own budget.
-            Op::State
-            | Op::Access
-            | Op::Log
-            | Op::FetchAvatar
-            | Op::CommunityState
-            | Op::DistributionKey => Some((g.read_record(&device), g.reads_per_sec, g.read_burst)),
-            // Anything a link opens has its own, smaller budget per account, shared by
-            // its devices: links are not guessable, but a leaked one should not be tried at speed.
-            Op::Open | Op::Join | Op::Request => {
-                Some((g.link_record(&row.account), g.links_per_sec, g.link_burst))
-            }
-            // Validating a commit costs CPU: a per-device budget, shared by creations,
-            // proposals, metadata writes and link and request management.
-            _ => Some((g.rate_record(&device), g.commits_per_sec, g.commit_burst)),
-        };
-        if let Some((record, per_sec, burst)) = budget {
-            let wait = self
-                .gcra(&record, per_sec, burst)
-                .await
-                .map_err(|()| unavailable())?;
-            if wait > 0 {
-                return Ok(device_outcome(devices::Outcome::Throttled(wait)));
-            }
-        }
-        let r = &self.registry;
-        // A commit may remove devices from a live call (§8.6): `version | group | …`.
-        let committed = matches!(op, Op::Commit)
-            .then(|| body.get(1..17).and_then(|g| <[u8; 16]>::try_from(g).ok()))
-            .flatten();
-        let outcome = match op {
-            Op::Create => g.create(r, m, device, body).await,
-            Op::Commit => g.commit(r, m, device, body, proofs).await,
-            Op::Propose => g.propose(r, m, device, body).await,
-            Op::Meta => g.meta(r, device, body).await,
-            Op::Log => g.log(r, m, device, body).await,
-            Op::PutAvatar => g.put_avatar(r, &self.s3, device, body).await,
-            Op::FetchAvatar => match g.avatar_allowed(r, m, device, &body).await {
-                Ok(name) => return self.serve_object(&name).await,
-                Err(o) => o,
-            },
-            Op::Link
-                if self.standing_of_device(&device).await
-                    != songbird_entitlements::Standing::Good =>
-            {
-                devices::Outcome::Forbidden("standing")
-            }
-            Op::Link => g.create_link(r, device, body).await,
-            Op::Revoke => g.revoke_link(r, device, body).await,
-            Op::Open => g.open(r, body).await,
-            Op::Join => g.join(r, m, device, body, proofs).await,
-            Op::Request => g.request(r, m, device, body).await,
-            Op::List => g.requests(r, device, body).await,
-            Op::Decline => g.decline(r, device, body).await,
-            Op::DistributionKey => g.ds_key(&body),
-            Op::Access => g.access(r, m, device, body).await,
-            Op::CreateCommunity => g.create_community(r, device, body).await,
-            Op::AddGroup => g.add_community_group(r, device, body).await,
-            Op::RemoveGroup => g.remove_community_group(r, device, body).await,
-            Op::CommunityMeta => g.community_meta(r, device, body).await,
-            Op::CommunityState => g.community_state(r, m, device, body).await,
-            Op::DeleteCommunity => g.delete_community(r, device, body).await,
-            Op::State => g.state(&self.registry, m, device, body).await,
-        };
-        if let (Some(group), Some(c), devices::Outcome::Json(_)) =
-            (committed, self.calls.as_ref(), &outcome)
-        {
-            c.reconcile_group(&self.hot, &self.registry, &group).await;
-        }
-        Ok(device_outcome(outcome))
-    }
-
-    /// `POST /v1/calls`, `/v1/calls/group`, `/v1/calls/join` ([`calls`]).
+    /// `POST /v1/calls`, `/v1/calls/join` ([`calls`]).
     async fn calls(
         &self,
         op: routes::Call,
@@ -1242,7 +1123,7 @@ impl App {
         }
         // A suspended account starts no call and makes no link; it may still answer.
         if self.plans.live.standing(&row.account) == songbird_entitlements::Standing::Suspended
-            && matches!(op, Op::Start | Op::Group | Op::CreateLink)
+            && matches!(op, Op::Start | Op::CreateLink)
         {
             return Ok(device_outcome(devices::Outcome::Forbidden("suspended")));
         }
@@ -1252,7 +1133,7 @@ impl App {
         };
         let (hot, r) = (&self.hot, &self.registry);
         let outcome = match (op, self.messages.as_ref()) {
-            (Op::Join, _) => c.join(hot, r, caller, &body).await,
+            (Op::Join, _) => c.join(hot, caller, &body).await,
             (Op::CreateLink, _) => c.create_link(hot, r, caller, &body).await,
             (Op::JoinLink, _) => c.join_link(hot, r, caller, &body).await,
             (Op::Lobby, _) => c.admin_link(hot, r, caller, "lobby", &body).await,
@@ -1260,11 +1141,6 @@ impl App {
             (Op::Revoke, _) => c.admin_link(hot, r, caller, "revoke", &body).await,
             (_, None) => return Err(unavailable()),
             (Op::Start, Some(m)) => c.one_to_one(&self.hot, &self.queue, m, caller, &body).await,
-            (Op::Group, Some(m)) => {
-                c.group(&self.hot, &self.queue, m, &self.registry, caller, &body)
-                    .await
-            }
-            (Op::Unknown, Some(_)) => devices::Outcome::NotFound,
         };
         Ok(device_outcome(outcome))
     }
@@ -1317,8 +1193,8 @@ impl App {
         Ok(device_outcome(out))
     }
 
-    /// `/v1/account/…`: second factors ([`devices`]), the export and the inactivity period
-    ///; the primary's to change.
+    /// `/v1/account/…`: second factors ([`devices`]), the export and the inactivity period;
+    /// the primary's to change.
     async fn factors(
         &self,
         op: routes::Factor,

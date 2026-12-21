@@ -64,10 +64,6 @@ pub struct LinkTerms {
     pub max_uses: u32,
 }
 
-fn link_terms_key(gid: &[u8; 16]) -> String {
-    format!("app.group_link_terms.{}", wire::hex(gid))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -426,7 +422,7 @@ impl Core {
     ) -> Result<Option<Vec<[u8; 16]>>, CoreError> {
         let s = self.session()?;
         Ok(s.actor
-            .run(move |m| Box::pin(async move { m.community_groups(&cid).await }))
+            .run(move |m| Box::pin(async move { m.community_groups(&cid) }))
             .await??)
     }
 
@@ -489,17 +485,13 @@ impl Core {
                         admins_call: p.call >= Role::Admin,
                         approval: p.flags & FLAG_APPROVAL != 0,
                     },
-                    link_terms: if m.has_private_group(gid)? {
-                        m.group_link_limits(&gid)?
-                            .map(|(expires_ms, max, approval)| LinkTerms {
-                                expires_ms,
-                                approval,
-                                max_uses: if max == u32::MAX { 0 } else { max },
-                            })
-                    } else {
-                        m.group_link(&gid)?
-                            .and_then(|_| kv::get::<LinkTerms>(&m.store, &link_terms_key(&gid)))
-                    },
+                    link_terms: m
+                        .group_link_limits(&gid)?
+                        .map(|(expires_ms, max, approval)| LinkTerms {
+                            expires_ms,
+                            approval,
+                            max_uses: if max == u32::MAX { 0 } else { max },
+                        }),
                     link: m.group_link(&gid)?,
                     may_edit: roles.may_edit_info(&my),
                     may_manage_links: roles.may_manage_links(&my),
@@ -623,58 +615,25 @@ impl Core {
         Ok(())
     }
 
-    /// Sets a group's photo, or takes it away (`None`): `image` (a JPEG the app
-    /// made small, at most 640 pixels a side) is sealed under a fresh key, uploaded to the
-    /// group's slot, and the object and key go to the members inside the group. For those the
-    /// roles let edit the group's info.
-    ///
-    /// # Errors
-    /// [`CoreError::Refused`] for a photo too large; the upload's; the send's.
+    /// Encrypt the photo as an attachment and send its pointer inside the group.
     pub async fn set_group_photo(
         &self,
         gid: [u8; 16],
         image: Option<Vec<u8>>,
     ) -> Result<(), CoreError> {
-        use songbird_app_core::blob::{GROUP_PHOTO, seal_blob};
-        let s = self.session()?;
-        let mut body = vec![1u8];
-        body.extend_from_slice(&gid);
-        let photo = match &image {
-            Some(image) if image.is_empty() => {
+        if let Some(bytes) = &image {
+            if bytes.is_empty() {
                 return Err(CoreError::Invalid("that photo is empty"));
             }
-            Some(image) => {
-                let key: [u8; 32] = wire::random();
-                let blob = seal_blob(GROUP_PHOTO, &key, image)
-                    .map_err(|_| CoreError::Refused("The photo couldn't be encrypted.".into()))?;
-                if blob.len() > profile::AVATAR_MAX {
-                    return Err(CoreError::Refused(
-                        "That photo is too large. Pick a smaller one.".into(),
-                    ));
-                }
-                body.extend_from_slice(&blob);
-                let r =
-                    crate::answers::call(&s.net, "POST", "/v1/groups/avatar", Some(body)).await?;
-                let v = crate::answers::ok_json(&r)?;
-                let id = v
-                    .get("avatar")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(wire::unhex_array::<32>)
-                    .ok_or_else(crate::answers::incomplete)?;
-                self.keep_avatar(&id, image);
-                Some((id, key))
+            if bytes.len() > songbird_app_core::mls::links::MAX_PHOTO {
+                return Err(CoreError::Refused(
+                    "That photo is too large. Pick a smaller one.".into(),
+                ));
             }
-            None => {
-                let r =
-                    crate::answers::call(&s.net, "POST", "/v1/groups/avatar", Some(body)).await?;
-                if !(200..300).contains(&r.status) {
-                    return Err(crate::answers::explain(r.status, &r.body));
-                }
-                None
-            }
-        };
-        s.actor
-            .run(move |m| Box::pin(async move { m.set_group_photo(&gid, photo).await }))
+        }
+        self.session()?
+            .actor
+            .run(move |m| Box::pin(async move { m.set_group_photo(&gid, image.as_deref()).await }))
             .await??;
         self.shared().views.touch();
         Ok(())
@@ -686,28 +645,11 @@ impl Core {
     /// # Errors
     /// The fetch's, or [`CoreError::Refused`] when it doesn't open.
     pub async fn group_photo(&self, gid: [u8; 16]) -> Result<Option<Vec<u8>>, CoreError> {
-        use songbird_app_core::blob::{GROUP_PHOTO, open_blob};
-        let s = self.session()?;
-        let Some((id, key)) = s.actor.with(move |m| m.group_photo(&gid)).await?? else {
-            return Ok(None);
-        };
-        if let Some(kept) = self.kept_avatar(&id) {
-            return Ok(Some(kept));
-        }
-        let mut body = vec![1u8];
-        body.extend_from_slice(&gid);
-        body.extend_from_slice(&id);
-        let r = crate::answers::call(&s.net, "POST", "/v1/groups/avatar/fetch", Some(body)).await?;
-        if r.status == 404 {
-            return Ok(None);
-        }
-        if r.status != 200 {
-            return Err(crate::answers::explain(r.status, &r.body));
-        }
-        let image = open_blob(GROUP_PHOTO, &key, &r.body)
-            .map_err(|_| CoreError::Refused("A photo couldn't be opened.".into()))?;
-        self.keep_avatar(&id, &image);
-        Ok(Some(image))
+        Ok(self
+            .session()?
+            .actor
+            .run(move |m| Box::pin(async move { m.group_photo(&gid).await }))
+            .await??)
     }
 
     /// Makes an invite link with optional admin approval. For private groups
@@ -725,24 +667,7 @@ impl Core {
         let s = self.session()?;
         Ok(s.actor
             .run(move |m| {
-                Box::pin(async move {
-                    let url = m.create_link_with(&gid, approval, ttl_s, max_uses).await?;
-                    // Private groups keep the signed offer's terms with its grant.
-                    if m.has_private_group(gid)? {
-                        return Ok(url);
-                    }
-                    let terms = LinkTerms {
-                        approval,
-                        expires_ms: if ttl_s == 0 {
-                            0
-                        } else {
-                            wire::now_ms().saturating_add(ttl_s.saturating_mul(1000))
-                        },
-                        max_uses,
-                    };
-                    kv::put(&m.store, &link_terms_key(&gid), &terms)?;
-                    Ok::<_, songbird_app_core::Error>(url)
-                })
+                Box::pin(async move { m.create_link_with(&gid, approval, ttl_s, max_uses).await })
             })
             .await??)
     }
@@ -757,10 +682,7 @@ impl Core {
             .run(move |m| {
                 Box::pin(async move {
                     match m.group_link(&gid)? {
-                        Some(url) => {
-                            m.revoke_link(&gid, &url).await?;
-                            kv::clear(&m.store, &link_terms_key(&gid))
-                        }
+                        Some(url) => m.revoke_link(&gid, &url).await,
                         None => Ok(()),
                     }
                 })
@@ -768,23 +690,16 @@ impl Core {
             .await??)
     }
 
-    /// Joins a group by its link (or asks to, when it needs approval).
+    /// Request admission. The group appears only after verifying its Welcome.
     ///
     /// # Errors
     /// [`CoreError`].
     pub async fn join_by_link(&self, url: String) -> Result<Found, CoreError> {
-        let s = self.session()?;
-        let opened = s
+        self.session()?
             .actor
-            .run(move |m| Box::pin(async move { m.open_link(url.trim()).await }))
+            .run(move |m| Box::pin(async move { m.open_link(&url).await }))
             .await??;
-        Ok(match opened {
-            songbird_app_core::mls::links::Opened::Joined(group) => {
-                self.shared().views.touch();
-                Found::Group { group }
-            }
-            songbird_app_core::mls::links::Opened::Requested => Found::WaitingForApproval,
-        })
+        Ok(Found::WaitingForApproval)
     }
 
     /// Who asked to join by link, and when (ms).
@@ -834,7 +749,7 @@ impl Core {
             .run(move |m| {
                 Box::pin(async move {
                     let me = m.local().account;
-                    let log = m.change_log(&gid).await?;
+                    let log = m.change_log(&gid)?;
                     let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
                     Ok::<_, songbird_app_core::Error>(
                         log.iter()

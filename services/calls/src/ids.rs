@@ -114,11 +114,11 @@ impl CallKeys {
         out
     }
 
-    /// A v3 room pointer cannot outlive its exact group branch.
+    /// A v1 room pointer cannot outlive its exact group branch.
     #[must_use]
     pub fn private_branch(&self, group: &[u8; 16], epoch: u64, rev: u64) -> [u8; 16] {
         self.tag(
-            b"private group v3",
+            b"private group v1",
             &[group.as_slice(), &epoch.to_be_bytes(), &rev.to_be_bytes()].concat(),
         )
     }

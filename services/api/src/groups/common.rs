@@ -11,36 +11,17 @@ pub(super) fn derive(secret: &[u8; 32], label: &[u8]) -> Option<zeroize::Zeroizi
     Some(key)
 }
 
-/// What a group add may need to carry: the `Group-Add-Access-Key` header (the XOR of
-/// the access keys of every added account that takes adds from contacts only) and the
-/// `Group-Add-Approval` header (a parent's approvals for supervised children:
-/// comma-separated hex of `expires_s u64 | signature [64]`, at most 8).
+/// Proofs for one private Welcome addressed to one device.
 #[derive(Debug, Clone, Default)]
 pub struct AddProofs {
-    /// The combined access key.
+    /// Recipient access key.
     pub add_key: Option<[u8; 16]>,
-    /// Approvals: expiry and signature.
-    pub approvals: Vec<(u64, [u8; 64])>,
+    /// Optional parent approval over this exact Welcome.
+    pub approval: Option<(u64, [u8; 64])>,
 }
 
-impl AddProofs {
-    /// Parses the approvals header (malformed entries are ignored: they approve nothing).
-    #[must_use]
-    pub fn approvals_from(header: Option<&str>) -> Vec<(u64, [u8; 64])> {
-        header
-            .map(|h| {
-                h.split(',')
-                    .take(8)
-                    .filter_map(|x| hex::decode(x.trim()).ok())
-                    .filter_map(|b| songbird_proto::supervision::split_approval(&b).ok())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-}
 impl super::Groups {
-    /// A fan-out key only servers can derive: HMAC over a length-framed kind, the group and
-    /// `data` (the epoch for commits and Welcomes, the message's hash for proposals).
+    /// Derive the retry key from the Welcome domain, device and ciphertext hash.
     pub(super) fn idempotency_of(&self, kind: &[u8], group: &[u8; 16], data: &[u8]) -> [u8; 16] {
         let mut ctx = hmac::Context::with_key(&self.key);
         ctx.update(&[u8::try_from(kind.len()).unwrap_or(u8::MAX)]);

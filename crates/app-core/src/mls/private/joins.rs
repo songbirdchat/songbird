@@ -13,17 +13,17 @@ use openmls::prelude::{
 };
 use openmls_traits::{OpenMlsProvider as _, signatures::Signer as _};
 use songbird_proto::group_link::GroupLink;
-const DOMAIN: &[u8] = b"songbird private join v3\0";
+const DOMAIN: &[u8] = b"songbird private join v1\0";
 const WEEK: u64 = 7 * 86400;
 
 pub fn auth(link: &GroupLink) -> Result<Zeroizing<[u8; 32]>> {
-    derive(&link.secret, b"pg3 request authorization")
+    derive(&link.secret, b"pg1 request authorization")
 }
 /// The committed link key also binds whether human approval is required.
 pub fn proof(link: &GroupLink, approval: bool) -> Result<[u8; 32]> {
     let seed = derive(
         &link.secret,
-        &[b"pg3 proof".as_slice(), &link.handle, &[u8::from(approval)]].concat(),
+        &[b"pg1 proof".as_slice(), &link.handle, &[u8::from(approval)]].concat(),
     )?;
     DeviceSigner::from_seed(seed.as_ref())
         .map_err(|_| Error::Verify)?
@@ -59,7 +59,7 @@ pub fn seal_request(
     let signature = signer.sign(&body).map_err(|_| Error::Verify)?;
     body.extend(signature);
     let nonce = *random::<12>()?;
-    let key = derive(&link.secret, b"pg3 sealed join request")?;
+    let key = derive(&link.secret, b"pg1 sealed join request")?;
     let mut out = nonce.to_vec();
     out.extend(seal(&key, &nonce, &aad, &body)?);
     if out.len() > 16384 {
@@ -80,7 +80,7 @@ pub(super) fn inspect(
         return Err(Error::Malformed);
     }
     let aad = context(link);
-    let key = derive(&link.secret, b"pg3 sealed join request")?;
+    let key = derive(&link.secret, b"pg1 sealed join request")?;
     let (nonce, cipher) = wire.split_first_chunk().ok_or(Error::Malformed)?;
     let plain = Zeroizing::new(open(&key, nonce, &aad, cipher)?);
     let (signed, sig) = plain.split_last_chunk::<64>().ok_or(Error::Malformed)?;

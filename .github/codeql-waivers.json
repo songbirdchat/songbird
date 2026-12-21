@@ -68,12 +68,6 @@
       "reason": "A context label for blob sealing; the key is a fresh random link key."
     },
     {
-      "rule": "rust/hard-coded-cryptographic-value",
-      "path": "crates/app-core/src/blob.rs",
-      "line": "pub const GROUP_PHOTO: &[u8] = b\"songbird.v1/group-photo\";",
-      "reason": "A context label (HKDF salt and AEAD associated data), as AVATAR above; the key is the group's random photo key, which travels only inside the group, and the nonce is random."
-    },
-    {
       "rule": "rust/cleartext-logging",
       "path": "apps/desktop/examples/test_peer.rs",
       "line": "other => panic!(\"the peer's core didn't start: {other:?}\"),",

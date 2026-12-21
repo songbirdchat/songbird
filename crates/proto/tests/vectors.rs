@@ -2,9 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use bytes::Bytes;
-use songbird_proto::frame::{
-    Recipient, RejectReason, SendFrame, SendHints, SendPayload, SendStatus,
-};
+use songbird_proto::frame::{Recipient, RejectReason, SendFrame, SendHints, SendStatus};
 use songbird_proto::{ClientFrame, Limits, ServerFrame};
 use songbird_types::DeviceId;
 
@@ -46,24 +44,6 @@ fn client_frames() {
              22222222222222222222222222222222 00000003 616263 \
              33333333333333333333333333333333 00000001 7a",
         ),
-        (
-            // A group message: `SHARED | GROUP`, the group last, no devices.
-            ClientFrame::Send(SendFrame {
-                hints: SendHints {
-                    group: Some([0x44; 16]),
-                    ..SendHints::default()
-                },
-                req_id: 8,
-                idempotency_key: [0x11; 16],
-                payload: SendPayload::Shared {
-                    devices: Vec::new(),
-                    body: Bytes::from_static(b"grp"),
-                },
-            }),
-            "01 00000008 11111111111111111111111111111111 42 \
-             44444444444444444444444444444444 0000 \
-             00000003 677270",
-        ),
     ];
     for (frame, hex) in cases {
         let want = unhex(hex);
@@ -96,7 +76,6 @@ fn send_frames_with_hints() {
         request: true,
         commitment: Some([0x55; 32]),
         expire_after_s: Some(3600),
-        group: None,
         silent: false,
     };
     let mut contact = SendFrame::per_device(10, [0x11; 16], one(b"z"));
@@ -230,7 +209,7 @@ const IDENTITY_TRANSCRIPT: &str = "736f6e67626972642e76312f72656769737465722d696
 fn private_group_requests() {
     use songbird_proto::private_group::rpc::{self, Frame};
 
-    let vectors = include_str!("../../../docs/vectors/private-group-v3.txt");
+    let vectors = include_str!("../../../docs/vectors/private-group-v1.txt");
     let mut seen = [0_u8; 17];
     for line in vectors
         .lines()
@@ -278,6 +257,8 @@ fn private_group_requests() {
         bad[0] = 2;
         assert!(Frame::parse(&bad).is_none());
         bad[0] = 3;
+        assert!(Frame::parse(&bad).is_none());
+        bad[0] = 1;
         bad[1] = 0;
         assert!(Frame::parse(&bad).is_none());
         bad[1] = kind;

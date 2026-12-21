@@ -3,7 +3,7 @@
 //! which keys, and never hands a key to any server.
 //!
 //! - **Tickets** (§8.6): `POST /v1/calls` (1:1, presenting the callee's access key so the server
-//!   may wake them), `/v1/calls/group`, `/v1/calls/join`.
+//!   may wake them), `/v1/log`, `/v1/calls/join`.
 //! - **Signalling** (§8.5): `Content.call` sealed per device like any message (1:1, with
 //!   `EXPIRES` 60 s so a missed offer never lingers) or as an MLS message (groups).
 //! - **Keys** (§8.2): a 1:1 call's epoch secret from the offer's `call_secret`; a group call's from
@@ -417,15 +417,7 @@ impl<N: Net> Messenger<N> {
 
     /// Starts (or joins) a group's call and rings the group.
     pub async fn start_group_call(&mut self, gid: &[u8; 16], video: bool) -> Result<Ticket> {
-        #[cfg(feature = "private-groups")]
         let t = self.private_call_ticket(*gid, None, video).await?;
-        #[cfg(not(feature="private-groups"))]
-        let t = self
-            .call_api(
-                "/v1/calls/group",
-                serde_json::json!({ "group": hex(gid), "media": if video { "video" } else { "audio" }, "ring": true }),
-            )
-            .await?;
         let offer = CallOffer {
             media: if video {
                 call_event::Kind::Video
@@ -480,14 +472,10 @@ impl<N: Net> Messenger<N> {
         call: &[u8; 16],
         group: Option<&[u8; 16]>,
     ) -> Result<Ticket> {
-        #[cfg(feature = "private-groups")]
         if let Some(g) = group {
             return self.private_call_ticket(*g, Some(*call), false).await;
         }
-        let mut body = serde_json::json!({ "call": hex(call) });
-        if let (Some(g), Some(o)) = (group, body.as_object_mut()) {
-            o.insert("group".into(), serde_json::Value::String(hex(g)));
-        }
+        let body = serde_json::json!({ "call": hex(call) });
         self.call_api("/v1/calls/join", body).await
     }
 
@@ -567,16 +555,11 @@ impl<N: Net> Messenger<N> {
         gid: &[u8; 16],
         call: &[u8; 16],
     ) -> Result<(Zeroizing<[u8; 32]>, u64)> {
-        #[cfg(feature = "private-groups")]
         if self.private_removal_pending(*gid)? {
             return Err(Error::KeysPending);
         }
-        #[cfg(feature = "private-groups")]
         let state = crate::mls::private::Checkpoint::load(*gid, &self.store)?;
-        #[cfg(feature = "private-groups")]
         let (group, provider) = (&state.group, &state.provider);
-        #[cfg(not(feature = "private-groups"))]
-        let (group, provider) = (self.load_group(gid)?, &self.mls);
         let exported = Zeroizing::new(
             group
                 .export_secret(
@@ -650,9 +633,6 @@ impl<N: Net> Messenger<N> {
             .and_then(|b| b.try_into().ok())
             .ok_or(Error::Malformed)?;
         let msg = hello_message(call, identity, &account, &device)?;
-        #[cfg(not(feature = "private-groups"))]
-        let _ = group;
-        #[cfg(feature = "private-groups")]
         if let Some(g) = group {
             // A room participant cannot trigger a directory lookup.
             let (roles, members) = self.private_members(g)?;

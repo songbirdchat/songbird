@@ -1,9 +1,9 @@
-//!. Fixed, domain-separated role authorization for version 3 groups.
+//! Fixed, domain-separated role authorization for version 1 groups.
 //! Never reuse a signed device request, a group access key or a role key across classes.
 use crate::mls;
 pub mod rpc;
 
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 1;
 /// Anonymous commitment in the authenticated data of a native post.
 #[must_use]
 pub fn post_commitment(msg: &[u8]) -> Option<&[u8; 32]> {
@@ -14,7 +14,7 @@ pub fn post_commitment(msg: &[u8]) -> Option<&[u8; 32]> {
 }
 
 /// Only the server can put this class in a mailbox.
-pub const WELCOME: &[u8; 8] = b"\xf5SBWEL\0\x03";
+pub const WELCOME: &[u8; 8] = b"\xf5SBWEL\0\x01";
 pub const MAX_SEALED: usize = 64 * 1024 - WELCOME.len();
 
 #[must_use]
@@ -24,12 +24,12 @@ pub fn welcome(frame: &[u8]) -> Option<&[u8]> {
         .filter(|b| !b.is_empty() && b.len() <= MAX_SEALED)
 }
 
-pub const ADD_RECORD: &[u8; 4] = b"PG3A";
-pub const MEMBERS_RECORD: &[u8; 4] = b"PG3M";
-pub const POST_RECORD: &[u8; 4] = b"PG3P";
-pub const EDIT_RECORD: &[u8; 4] = b"PG3E";
-pub const VOID: &[u8] = b"songbird private group void v3\0";
-pub const REPAIR: &[u8] = b"songbird private group repair v3\0";
+pub const ADD_RECORD: &[u8; 4] = b"PG1A";
+pub const MEMBERS_RECORD: &[u8; 4] = b"PG1M";
+pub const POST_RECORD: &[u8; 4] = b"PG1P";
+pub const EDIT_RECORD: &[u8; 4] = b"PG1E";
+pub const VOID: &[u8] = b"songbird private group void v1\0";
+pub const REPAIR: &[u8] = b"songbird private group repair v1\0";
 pub const MAX_ENTRY: usize = 4 << 20;
 pub const MAX_POST: usize = 256 << 10;
 
@@ -123,7 +123,7 @@ impl Class {
 
 /// A referenced self-update or departure proposal travels with the commit.
 /// Both are encrypted MLS messages under the same epoch.
-pub const BUNDLE: &[u8; 4] = b"PG3B";
+pub const BUNDLE: &[u8; 4] = b"PG1B";
 #[must_use]
 pub fn unbundle(input: &[u8]) -> Option<(&[u8], &[u8])> {
     if input.len() > MAX_ENTRY {
@@ -211,7 +211,7 @@ mod tests {
         let mut b = vec![0, 1, 0, 2, 16];
         b.extend([7; 16]);
         b.extend(3u64.to_be_bytes());
-        b.extend([1, 2, 3, 1, 1, 1, 1, 2]);
+        b.extend([1, 2, VERSION, 1, 1, 1, 1, 2]);
         assert!(Class::Post.matches(&[7; 16], 3, &b));
         assert!(!Class::Edit.matches(&[7; 16], 3, &b));
         assert!(!Class::Post.matches(&[1; 16], 3, &b));

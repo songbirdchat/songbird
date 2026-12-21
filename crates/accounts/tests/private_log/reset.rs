@@ -7,18 +7,43 @@ async fn reset_refuses_wrong_targets_and_preserves_accounts_and_private_groups()
     let (d, key) = dev(1);
     let account = AccountId::random().unwrap();
     r.create_account(&account, &[(d, key)]).await.unwrap();
-    let mut roster = vec![2, 1, 1, 1, 3, 1, 1, 0];
-    roster.extend(d.as_bytes());
-    roster.push(4);
-    r.create_group(&GROUP, b"tree", &roster).await.unwrap();
-    r.create_group_link(&[8; 16], &GROUP, &[9; 32], None, 3, true)
+    // Only the disposable lab creates prelaunch tables. No old writer is
+    // linked into the registry.
+    assert!(r.legacy_groups_empty().await.unwrap());
+    r.db()
+        .exec(
+            "DEFINE TABLE pg_head SCHEMALESS; CREATE pg_head:old SET epoch=1;",
+            vec![],
+        )
         .await
         .unwrap();
-    r.add_group_request(&GROUP, account.as_bytes())
+    assert!(!r.legacy_groups_empty().await.unwrap());
+    r.db()
+        .exec(
+            "DELETE pg_head:old;
+                 DEFINE TABLE grp SCHEMALESS;
+                 DEFINE TABLE grp_link SCHEMALESS;
+                 DEFINE TABLE grp_req SCHEMALESS;
+                 DEFINE TABLE grp_prune SCHEMALESS;
+                 DEFINE TABLE grp_log SCHEMALESS;
+                 DEFINE TABLE grp_fanout SCHEMALESS;
+                 DEFINE TABLE gavatar SCHEMALESS;
+                 DEFINE TABLE cmty SCHEMALESS;
+                 DEFINE TABLE cmty_grp SCHEMALESS;
+                 CREATE grp:old SET epoch=1;
+                 CREATE grp_link:old SET uses=0;
+                 CREATE grp_req:old SET at=time::now();
+                 CREATE gavatar:old SET grp='old';",
+            vec![],
+        )
         .await
         .unwrap();
-    r.reserve_group_avatar(&GROUP, &[7; 32]).await.unwrap();
-    r.make_group_avatar_current(&GROUP, &[7; 32]).await.unwrap();
+    let photo_current = || {
+        r.db().query1(
+            "RETURN count(SELECT id FROM gavatar WHERE replaced_at=NONE);",
+            vec![],
+        )
+    };
     let other = [12; 16];
     r.new_private_group(&other, &keys(10)).await.unwrap();
     let config = r.db().config_clone().unwrap();
@@ -38,9 +63,12 @@ async fn reset_refuses_wrong_targets_and_preserves_accounts_and_private_groups()
     assert!(r.db().exec(RESET, vec![]).await.is_err());
     assert!(run("wrong", 1).await.is_err());
     assert!(run(&config.database, 2).await.is_err());
-    r.create_community(&[11; 16], &GROUP).await.unwrap();
+    r.db()
+        .exec("CREATE cmty:old SET ann=true;", vec![])
+        .await
+        .unwrap();
     assert!(run(&config.database, 1).await.is_err());
-    r.delete_community(&[11; 16]).await.unwrap();
+    r.db().exec("DELETE cmty:old;", vec![]).await.unwrap();
     let interrupted = RESET.replace(
         "COMMIT TRANSACTION;",
         "THROW 'interrupted'; COMMIT TRANSACTION;",
@@ -51,13 +79,12 @@ async fn reset_refuses_wrong_targets_and_preserves_accounts_and_private_groups()
             .await
             .is_err()
     );
-    assert!(r.group(&GROUP).await.unwrap().is_some());
-    assert!(r.group_avatar_current(&GROUP, &[7; 32]).await.unwrap());
+    assert!(!r.legacy_groups_empty().await.unwrap());
+    assert_eq!(photo_current().await.unwrap().as_i64(), Some(1));
     run(&config.database, 1).await.unwrap();
     assert!(r.legacy_groups_empty().await.unwrap());
     assert!(run(&config.database, 1).await.is_err());
-    assert!(r.group(&GROUP).await.unwrap().is_none());
-    assert!(!r.group_avatar_current(&GROUP, &[7; 32]).await.unwrap());
+    assert_eq!(photo_current().await.unwrap().as_i64(), Some(0));
     assert_eq!(r.device(&d).await.unwrap().unwrap().account, account);
     assert!(r.private_head(&other, &[10; 16]).await.unwrap().is_some());
 }

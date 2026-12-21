@@ -6,7 +6,7 @@ use super::{Keys, Registry, RegistryError, Result, bytes, hash, int, stale, var}
 /// AAD for the existing push-token sealer. A void can reuse an epoch, never a revision.
 #[must_use]
 pub fn context(group: &[u8; 16], rev: u64) -> [u8; 32] {
-    let mut label = b"songbird private group wake v3\0".to_vec();
+    let mut label = b"songbird private group wake v1\0".to_vec();
     label.extend(group);
     label.extend(rev.to_be_bytes());
     hash(&label)
@@ -32,16 +32,16 @@ impl Registry {
             return Err(RegistryError::Shape);
         }
         let sql = "BEGIN TRANSACTION;
-            LET $h = (SELECT rev, access FROM ONLY pg_head:[$g]);
+            LET $h = (SELECT rev, access FROM ONLY pg1_head:[$g]);
             IF $h = NONE OR $h.rev != $v OR $h.access != $a { THROW 'songbird:stale' };
-            LET $w = (SELECT handles, rev, at FROM ONLY pg_wake:[$g]);
+            LET $w = (SELECT handles, rev, at FROM ONLY pg1_wake:[$g]);
             IF $w = NONE OR $w.rev != $v OR $w.at <= time::now() - 30d {
-                UPSERT pg_wake:[$g] SET rev=$v, handles=[$b], at=time::now() RETURN NONE;
+                UPSERT pg1_wake:[$g] SET rev=$v, handles=[$b], at=time::now() RETURN NONE;
             } ELSE IF $b NOT IN $w.handles {
                 IF array::len($w.handles) >= 1024 { THROW 'songbird:stale' };
-                UPDATE pg_wake:[$g] SET handles=array::append(handles,$b) RETURN NONE;
+                UPDATE pg1_wake:[$g] SET handles=array::append(handles,$b) RETURN NONE;
             };
-            UPDATE pg_head:[$g] SET rev=$v RETURN NONE;
+            UPDATE pg1_head:[$g] SET rev=$v RETURN NONE;
             COMMIT TRANSACTION;";
         self.retry(
             sql,
@@ -70,7 +70,7 @@ impl Registry {
         let v = self
             .db
             .query1(
-                "SELECT handles FROM pg_wake:[$g] WHERE rev=$v AND at > time::now() - 30d;",
+                "SELECT handles FROM pg1_wake:[$g] WHERE rev=$v AND at > time::now() - 30d;",
                 vec![var("g", bytes(g)), var("v", int(rev))],
             )
             .await?;

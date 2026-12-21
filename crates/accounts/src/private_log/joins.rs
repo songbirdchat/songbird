@@ -1,4 +1,4 @@
-//! Anonymous, bounded version 3 link requests. Handles are single-use
+//! Anonymous, bounded version 1 link requests. Handles are single-use
 //! registrations. No joiner's account, device or KeyPackage in cleartext.
 use super::{
     Change, Class, Keys, Position, Registry, RegistryError, Result, ResultOfWrite, Value, bytes,
@@ -23,7 +23,7 @@ impl Link {
     #[must_use]
     pub fn statement(&self, g: &Id, rev: u64) -> Vec<u8> {
         [
-            b"pg3 register link\0".as_slice(),
+            b"pg1 register link\0".as_slice(),
             g,
             &rev.to_be_bytes(),
             &self.handle,
@@ -48,7 +48,7 @@ impl std::fmt::Debug for Admission {
 #[must_use]
 pub fn requests(g: &Id, rev: u64, key: &Id) -> Vec<u8> {
     [
-        b"pg3 read requests\0".as_slice(),
+        b"pg1 read requests\0".as_slice(),
         g,
         &rev.to_be_bytes(),
         &Keys::read_hash(key),
@@ -59,7 +59,7 @@ pub fn requests(g: &Id, rev: u64, key: &Id) -> Vec<u8> {
 #[must_use]
 pub fn decision(g: &Id, rev: u64, a: &Admission, change: &[u8]) -> Vec<u8> {
     [
-        b"pg3 decide request\0".as_slice(),
+        b"pg1 decide request\0".as_slice(),
         g,
         &rev.to_be_bytes(),
         &a.handle,
@@ -82,19 +82,19 @@ impl Registry {
         }
         verify(&head.keys.admin, &l.statement(g, rev), sig)?;
         let sql="BEGIN TRANSACTION;
-          LET $h = (SELECT rev FROM ONLY pg_head:[$g]);
+          LET $h = (SELECT rev FROM ONLY pg1_head:[$g]);
           LET $now = time::unix(time::now());
           IF $h = NONE OR $h.rev != $v OR $exp <= $now OR $exp > $now + 31536000 { THROW 'songbird:stale' };
-          LET $old = (SELECT grp,sha,max,approval,expires FROM ONLY pg_link:[$link]);
+          LET $old = (SELECT grp,sha,max,approval,expires FROM ONLY pg1_link:[$link]);
           IF $old != NONE {
               IF $old.grp != $g OR $old.sha != $sha OR $old.max != $max OR $old.approval != $approval
                   OR $old.expires != time::from_unix($exp) { THROW 'songbird:stale' };
           } ELSE {
-              DELETE pg_link WHERE grp=$g AND (expires <= time::now() OR uses >= max) RETURN NONE;
-              IF count((SELECT VALUE id FROM pg_link WHERE grp=$g)) >= 16 { THROW 'songbird:stale' };
-              CREATE pg_link:[$link] SET grp=$g, sha=$sha, max=$max, uses=0, approval=$approval, expires=time::from_unix($exp) RETURN NONE;
+              DELETE pg1_link WHERE grp=$g AND (expires <= time::now() OR uses >= max) RETURN NONE;
+              IF count((SELECT VALUE id FROM pg1_link WHERE grp=$g)) >= 16 { THROW 'songbird:stale' };
+              CREATE pg1_link:[$link] SET grp=$g, sha=$sha, max=$max, uses=0, approval=$approval, expires=time::from_unix($exp) RETURN NONE;
           };
-          UPDATE pg_head:[$g] SET rev=$v RETURN NONE;
+          UPDATE pg1_head:[$g] SET rev=$v RETURN NONE;
           COMMIT TRANSACTION;";
         self.retry(
             sql,
@@ -123,17 +123,17 @@ impl Registry {
             return Err(RegistryError::Shape);
         }
         let sql="BEGIN TRANSACTION;
-          LET $l = (SELECT grp,sha,uses,max,expires FROM ONLY pg_link:[$link]);
+          LET $l = (SELECT grp,sha,uses,max,expires FROM ONLY pg1_link:[$link]);
           IF $l = NONE OR $l.sha != $bearer OR $l.uses >= $l.max OR $l.expires <= time::now() { THROW 'songbird:stale' };
           LET $g = $l.grp;
-          LET $h = (SELECT rev FROM ONLY pg_head:[$g]);
+          LET $h = (SELECT rev FROM ONLY pg1_head:[$g]);
           IF $h = NONE { THROW 'songbird:stale' };
-          IF !record::exists(pg_request:[$link,$req]) {
-            DELETE pg_request WHERE grp=$g AND at <= time::now() - 7d RETURN NONE;
-            IF count((SELECT VALUE id FROM pg_request WHERE grp=$g)) >= 256 { THROW 'songbird:stale' };
-            CREATE pg_request:[$link,$req] SET grp=$g, body=$body, at=time::now() RETURN NONE;
+          IF !record::exists(pg1_request:[$link,$req]) {
+            DELETE pg1_request WHERE grp=$g AND at <= time::now() - 7d RETURN NONE;
+            IF count((SELECT VALUE id FROM pg1_request WHERE grp=$g)) >= 256 { THROW 'songbird:stale' };
+            CREATE pg1_request:[$link,$req] SET grp=$g, body=$body, at=time::now() RETURN NONE;
           };
-          UPDATE pg_head:[$g] SET rev=$h.rev RETURN NONE;
+          UPDATE pg1_head:[$g] SET rev=$h.rev RETURN NONE;
           COMMIT TRANSACTION;";
         self.retry(
             sql,
@@ -169,9 +169,9 @@ impl Registry {
             return Err(RegistryError::StaleEpoch);
         }
         verify(&head.keys.add, &requests(g, rev, key), sig)?;
-        let sql = "SELECT VALUE body FROM pg_request WHERE grp=$g AND at > time::now() - 7d
-          AND record::id(id)[0] IN (SELECT VALUE record::id(id)[0] FROM pg_link WHERE grp=$g AND uses<max AND expires>time::now())
-          AND (SELECT VALUE rev FROM pg_head:[$g] WHERE access=$a) = [$v] LIMIT 256;";
+        let sql = "SELECT VALUE body FROM pg1_request WHERE grp=$g AND at > time::now() - 7d
+          AND record::id(id)[0] IN (SELECT VALUE record::id(id)[0] FROM pg1_link WHERE grp=$g AND uses<max AND expires>time::now())
+          AND (SELECT VALUE rev FROM pg1_head:[$g] WHERE access=$a) = [$v] LIMIT 256;";
         let v = self
             .db
             .query1(
@@ -209,10 +209,10 @@ impl Registry {
         )?;
         self.retry(
             "BEGIN TRANSACTION;
-            LET $h = (SELECT rev FROM ONLY pg_head:[$g]);
+            LET $h = (SELECT rev FROM ONLY pg1_head:[$g]);
             IF $h = NONE OR $h.rev != $v { THROW 'songbird:stale' };
-            DELETE pg_request:[$link,$req] WHERE grp=$g RETURN NONE;
-            UPDATE pg_head:[$g] SET rev=$v RETURN NONE;
+            DELETE pg1_request:[$link,$req] WHERE grp=$g RETURN NONE;
+            UPDATE pg1_head:[$g] SET rev=$v RETURN NONE;
             COMMIT TRANSACTION;",
             || {
                 vec![

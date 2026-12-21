@@ -21,7 +21,7 @@ pub fn config(roles: &Roles, ds: &[u8; 32]) -> crate::Result<MlsGroupCreateConfi
         .max_past_epochs(1)
         .ciphersuite(GROUP_CIPHERSUITE)
         .capabilities(capabilities())
-        .with_group_context_extensions(client::context_extensions(roles, ds)?)
+        .with_group_context_extensions(context_extensions(roles, ds)?)
         .build())
 }
 
@@ -91,4 +91,22 @@ pub fn select(
         return Some(candidate);
     }
     Some(local)
+}
+
+fn context_extensions(roles: &Roles, ds: &[u8; 32]) -> crate::Result<Extensions<GroupContext>> {
+    Extensions::from_vec(vec![
+        Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
+            &[ExtensionType::Unknown(
+                songbird_groups::roles::ROLES_EXTENSION,
+            )],
+            &[ProposalType::SelfRemove],
+            &[CredentialType::Basic],
+        )),
+        Extension::Unknown(
+            songbird_groups::roles::ROLES_EXTENSION,
+            UnknownExtension(roles.encode()),
+        ),
+        Extension::ExternalSenders(songbird_groups::ds::ds_external_senders(ds)),
+    ])
+    .map_err(|_| crate::Error::Malformed)
 }

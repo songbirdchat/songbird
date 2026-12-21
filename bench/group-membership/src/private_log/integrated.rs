@@ -678,7 +678,7 @@ async fn post(
         (
             6,
             Class::Post,
-            [b"PG3D".as_slice(), &retry.id, b"replay"].concat(),
+            [b"PG1D".as_slice(), &retry.id, b"replay"].concat(),
         ),
         (7, Class::Edit, b"settings".to_vec()),
     ] {
@@ -767,9 +767,6 @@ mod large {
             Err(Error::Network)
         }
         async fn attention(&self, _: [u8; 16], _: Vec<u8>) -> Result<()> {
-            Err(Error::Network)
-        }
-        async fn send_group(&self, _: [u8; 16], _: SendHints, _: Vec<u8>) -> Result<SendStatus> {
             Err(Error::Network)
         }
         async fn send(
@@ -1003,7 +1000,7 @@ async fn fresh_group_recovers_create_and_add_then_exchanges_posts() {
         *start.publish(&net, &a.local, dir).await.unwrap()
     );
     start.activate(&local, &a.local, dir).unwrap();
-    assert!(r.group(&G).await.unwrap().is_none());
+    assert!(r.legacy_groups_empty().await.unwrap());
     let active = Checkpoint::load(G, &local).unwrap();
     let body = enroll::packet(
         &active,
@@ -1298,9 +1295,6 @@ mod native {
         async fn attention(&self, _: [u8; 16], _: Vec<u8>) -> Result<()> {
             Err(Error::Network)
         }
-        async fn send_group(&self, _: [u8; 16], _: SendHints, _: Vec<u8>) -> Result<SendStatus> {
-            panic!("legacy send")
-        }
         async fn send(
             &self,
             _: [u8; 16],
@@ -1548,11 +1542,11 @@ mod native {
         outage.set(Outage::Online);
         interrupted_promotion(alice, bob, &b, &sent, net()).await;
         assert!(race.borrow().is_none());
-        assert!(reg.group(&G).await.unwrap().is_none());
+        assert!(reg.legacy_groups_empty().await.unwrap());
     }
 
     fn age_leaves(store: &Store, days: u64) {
-        let key = format!("pg3-age-{:032x}", u128::from_be_bytes(G));
+        let key = format!("pg1-age-{:032x}", u128::from_be_bytes(G));
         let mut ages = store.secret(&key).unwrap().unwrap();
         let past = u64::from_be_bytes(ages[..8].try_into().unwrap()) - days * 86400;
         ages[..8].copy_from_slice(&past.to_be_bytes());

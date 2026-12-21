@@ -21,7 +21,7 @@ Implemented in `crates/proto` (shared by server and clients); decisions.
 
 | Type | Direction | Frame | Body |
 | --- | --- | --- | --- |
-| `0x01` | C→S | `Send` | `req_id u32`, `idempotency_key [16]`, `flags u8`, [if flag `0x01`: `group [16]`, `epoch u64`], [if `0x04`: `access_key [16]`], [if `0x10`: `commitment [32]`], [if `0x20`: `expire_after_s u32`], [if `0x40`: `group [16]`], `count u16` (≥ 1; 0 with `0x40`), then per device (no flag `0x02`) `count ×` (`device_id [16]`, `len u32` (≥ 1), `envelope [len]`), or shared (flag `0x02`) `count × device_id [16]`, `len u32` (≥ 1), `body [len]` |
+| `0x01` | C→S | `Send` | `req_id u32`, `idempotency_key [16]`, `flags u8`, [if `0x04`: `access_key [16]`], [if `0x10`: `commitment [32]`], [if `0x20`: `expire_after_s u32`], `count u16` (≥ 1), then per device (no flag `0x02`) `count ×` (`device_id [16]`, `len u32` (≥ 1), `envelope [len]`), or shared (flag `0x02`) `count × device_id [16]`, `len u32` (≥ 1), `body [len]` |
 | `0x02` | C→S | `Ack` | `up_to_seq u64` |
 | `0x03` | C→S | `Ephemeral` | `to [16]`, `payload` (≥ 1 byte) |
 | `0x04` | C→S | `Attention` | `to [16]`, `payload` (≥ 1 byte): a nudge, routed within budgets per pair of accounts and blocks (§10.5); the recipient gets `0x84` |
@@ -39,13 +39,13 @@ above, so every frame has one encoding):
 
 | Flag | Meaning | Rules |
 | --- | --- | --- |
-| `0x01` | Retired (was MLS commit block); never reused | Refused since commits go to `POST /v1/groups/commit` (§6.3) |
+| `0x01` | Reserved | Refused. MLS commits go to `POST /v1/log` (§6). |
 | `0x02` | One shared body for every device | |
 | `0x04` | `ACCESS`: the XOR of the access keys of every addressed account that is not open (§5.10), per device or with a shared body | Not with `0x08` |
 | `0x08` | `REQUEST`: a message request (§5.10) | Not with `0x04`, `0x02` or `0x01` |
 | `0x10` | `FRANKED`: the sender's franking commitment (§5.3), stamped by the server (§5.13) | |
 | `0x20` | `EXPIRES`: the disappearing hint, 1 s to 30 days (§5.13) | Zero or more than 30 days refused |
-| `0x40` | `GROUP`: a group message; `group [16]` follows every other block, `count` is 0 and the server fans the shared body out to the group's roster (§6.5) | Needs `0x02`; not with `0x01`, `0x04` or `0x08` |
+| `0x40` | Reserved | Refused. All mailbox sends list recipients. |
 | `0x80` | `SILENT`: stored and delivered as usual, but an offline recipient gets no push wake-up. For delivery and read receipts, sync messages to one's own devices, and anything else the recipient need not see at once. The server keeps the bit only while it routes the send. | No block; goes with any other flag. Every bit of `flags` is now assigned: a future flag needs a new block. |
 
 Rejection reasons: 1 rate limited, 2 too large, 3 too many recipients, 4 unknown recipient
@@ -58,8 +58,7 @@ envelope begins with `F5 53 42`, the prefix reserved for what the server writes 
 §3.9, franking stamps §5.13; never retryable), 10 access required (a send to another account with
 neither its access key, nor the right one, nor `REQUEST`: fetch the profile key again or send a
 request, §5.10), 11 an invalid request (not franked, or for more than one other account, §5.10),
-12 not a member of the group (or no such group, §6.5), 13 an invalid group message (§6.5), 14 the
-group's roles do not let the sender send ("only admins can send", a channel's subscribers, §6.6).
+12–14 reserved for retired group errors.
 1 and 6 are retryable after `retry_after_ms`, with the
 same idempotency key. Unknown reason codes are kept (forward compatibility).
 
@@ -237,8 +236,8 @@ drain window (default 2 s) so clients do not return all at once.
 ### 3.1 Sending
 
 A `Send` carries either one opaque, client-encrypted envelope per recipient device (pairwise
-sessions) or, with flag `0x02`, one ciphertext for every listed device (an MLS group or channel
-message), which the server stores once with a small entry per device. The server checks limits,
+sessions) or, with flag `0x02`, one ciphertext shared by the listed devices. The server stores
+the shared body once with a small entry per device. The server checks limits,
 rate limits and recipients, stores every envelope in the recipients' mailboxes with each device's
 next `seq` (fsynced), and only then answers `SendResult` accepted (invariant 1) and routes the
 envelopes to connected recipients. A send rejected for a reason other than 6 stored nothing. After
@@ -252,9 +251,7 @@ address all of that account's devices except the sending device. Otherwise the a
 not exist), `stale` (devices whose keys changed; filled from identity). The client updates its view,
 re-encrypts and retries with the same idempotency key.
 
-**MLS commits** no longer travel in a `Send`: `POST /v1/groups/commit` validates a
-commit against the group, orders it by epoch and fans it out (§6.3). The `Send` flag `0x01` that
-carried one is refused.
+**MLS commits and group posts** use the anonymous log (§6). Neither travels in a `Send`.
 
 ### 3.2 Idempotency
 
@@ -796,20 +793,11 @@ whenever it is on):
   - The device-list check applies as for any send.
   - Throttles: per IP range and per recipient account.
   - The server sees the recipients. IP and timing can still identify the sender.
-- **Sealed group send**: the same endpoint with a `Send` carrying `GROUP` and a shared
-  MLS application message; the header holds the **group access key** of the message's epoch,
-  not a combination of recipients' keys (MLS exporter, label `songbird group access v1`, the
-  group ID as context, 16 bytes).
-  - The server compares its SHA-256 in constant time with the hash stored for the group's epoch
-  (§6.3); a different epoch, an epoch without a hash, an unknown group or another key all get
-  401.
-  - Then the per-range throttle and one per group. The send path requires the epoch to still be
-  the group's and refuses channels (`NotAllowed`); it fans out to every member device, the
-  sender's own included (its app drops it). Roles are the recipients' to enforce (§6.6).
-- **What the apps send sealed**: every 1:1 send to another account whose
-  profile key they hold (messages, receipts and other silent notes, call signals), and every
-  group message, title and call signal except a channel's. Sends to their own devices and
-  message requests go identified.
+- **Private groups** use authenticated MLS posts on the anonymous log (§6).
+  There is no identified retry for group traffic.
+- **Direct messages** to another account use sealed delivery when the sender holds
+  the contact's profile key. Sends to the sender's own devices and message
+  requests go identified.
   - Each sealed send goes on an **unlinked** connection: never shared with the device's own
     requests, TLS resumption off (through the proxy, in both sessions). Sealed message sends and
     typing can reuse a **burst** connection for the same origin and access key.
@@ -825,23 +813,15 @@ whenever it is on):
     unreadable answer: it stays in the outbox and goes sealed again, never identified
     for a moment's trouble. 429: it stays in the outbox. No answer: likewise, and the retry
     tries sealed first again.
-  - **Each sent message records how it went**, on this device only: sealed, or
-    identified because it was a message request, a channel post, sealed sender was off, the
-    server refused it, or this device's group commit was in flight. Message info shows it.
+  - Message info records the delivery mode locally on the sending device.
   - **Refusals the server can't explain**. After a 401 on a 1:1 send that then goes
     identified anyway, the app fetches the contact's profile: if it still opens with the
-    profile key the access key came from, the server refused a key it holds. After a 401 or
-    `NotAllowed` on a group send, `POST /v1/groups/access`: the group at this device's epoch
-    with this device's hash is the same contradiction (a missing or wrong hash is replaced by a
-    commit, once per epoch). Three in one chat within a day leave a notice in that chat, at most
-    once a week. A sealed send that goes through starts the count again.
-  - **"Only send sealed"** (`s/sealed_only`, synced, off by default): nothing to another
-    account goes identified. What can't go sealed fails with its reason (`NotSealed`): a
-    message request, a channel post, a refused or off server, a nudge; a group message waits
-    while this device's commit is in flight. Typing with no key isn't sent. Neither refusal
-    check runs (each is a signed request whose timing would tell the server whose sealed send it
-    refused), so a group's wrong hash is replaced only by the next commit of any member. Sends
-    to this account's own devices are unaffected.
+    profile key the access key came from, the server refused a key it holds.
+    Three such refusals in one chat within a day leave a notice in that chat,
+    at most once a week. A successful sealed send restarts the count.
+  - **Only send sealed** (`s/sealed_only`, synced, off by default) prevents
+    identified retries to other accounts. When enabled, typing with no key
+    is skipped and a refusal cannot trigger an identifying profile lookup.
 
 **Timing in native apps.** New automatic delivered receipts for direct and group
 messages share a flush after 250–1,270 ms. A separate timer with an independent draw in that
@@ -970,8 +950,8 @@ about new devices.
   - username links, passkeys and avatars;
   - every device: keys, flags, prekey and KeyPackage counts, whether a sealed push registration
     exists, pending uploads;
-  - groups: each group the account's devices are in, its epoch, those
-    devices with their roles and its community; pending requests to join groups.
+  - a notice that group membership is known to member devices only.
+    Private log records have no account index.
   Secrets derived from what the user knows (the PIN and username-key verifiers) are reported as
   present, not handed out. What cannot be attributed to the account (mailbox ciphertext, sent
   attachments, keyed throttle records, transparency leaves once the salt is gone, encrypted
@@ -984,10 +964,9 @@ about new devices.
   - username (held 30 days, unlinked) and links;
   - link tokens;
   - the profile, device list, PIN and transparency salt on the account row;
-  - pending requests to join groups;
-  - the record store's records and objects. Group messages are no longer stored for the
-    devices. Their leaves, and the account ID if it held a role, stay in each group's MLS state
-    until a member commits the removal.
+  - the record store's records and objects.
+  Deletion disables mailbox delivery. Members must still rotate group access
+  to remove devices. Previously delivered content can remain on other devices.
   Encrypted backups keep the data until they expire (at most 93 days); a restore deletes it
   again through the journal.
 - **Inactivity** (owner): each account chooses 6, 12 or 24 months
@@ -1223,8 +1202,8 @@ Decisions,  (kept until sent),  (groups).
   fake nor hide them. They travel through the mailbox (never the ephemeral lane), so an offline
   sender gets its ticks later. Every device that saves a message sends a delivered receipt.
 - **Only to the author.** In a 1:1 chat a receipt goes to every device of the message's author.
-  In a group it goes **into the group** as one `GroupReceipt` (an MLS application
-  message, sealed under the group access key and `SILENT`), so the server never sees receipts
+  A group carries `GroupReceipt` inside a private MLS post (§6).
+  The server never sees receipts
   converge on whoever wrote; inside, each author's `GroupReceiptBatch` (at most one receipt per
   kind, listing message IDs) is sealed to each of that author's devices in the group:
   `ChaCha20-Poly1305(key, nonce 0)` with `key = HKDF-SHA256(salt "", X25519(ephemeral, device
@@ -1377,17 +1356,15 @@ sealed).
 | Lane | Limit |
 | --- | --- |
 | Every send | 50 a second, burst 200 (per connection, and across `api` nodes for HTTP) |
-| Group sends (shared bodies) | Also 10 a second, burst 40 |
+| Shared bodies | Also 10 a second, burst 40 |
 | Requests and broadcasts | The budgets above, per account across the cluster |
-| Channels | groups, once the server can tell a channel from a group |
 
 What is not gated, stated plainly:
 
 - **Ephemeral frames** (typing) to a stranger's device are not checked. They are end-to-end
   encrypted, so a client without a session with the sender drops them; per-connection limits
   bound them.
-- **Group invitations from strangers** go as a message request first (a Welcome to a
-  non-contact needs that member's key, like any shared body).
+- Private group invitations use the WELCOME checks in §6 and §10.3.
 
 ### 5.11 Blocking
 
@@ -1516,26 +1493,35 @@ Then the server seals a **minimal report** to the moderation key and queues it (
   decodes it, and never stores it unsealed.
 - **A report does not block:** an app that reports usually also blocks the sender (§5.11).
 
-## 6. Private groups v3 (launch candidate)
+## 6. Private groups v1
 
-This section defines the intended format for new groups. It is **not frozen**.
-The existing beta uses the historical specification below. The new native session refuses its group routes.
-No in-place upgrade, automatic server reset or downgrade negotiation is defined.
+This is the only supported group protocol. All participants need the same
+build generation and fresh groups. There is no downgrade negotiation.
 
-- Send a binary `POST /v3/log` on a separate anonymous connection. No query,
+- Send a binary `POST /v1/log` on a separate anonymous connection. No query,
   device signature, cookie or unidentified access header. The request starts
-  with version 3 and an operation (one byte each), then 16 nonzero target bytes.
+  with version 1 and an operation (one byte each), then 16 nonzero target bytes.
   JOIN targets a link handle, WELCOME targets a device, other operations target
   a group. The [codec](../crates/proto/src/private_group/rpc.rs) defines operation
   numbers and exact lengths. The [dispatcher](../crates/accounts/src/private_log/rpc.rs)
   checks the operation-specific fields. Requests and client responses are bounded
   by 4 MiB plus 1024 bytes. No anonymous request retries on a signed connection.
-  The [request examples](vectors/private-group-v3.txt) show field order for
+  The [request examples](vectors/private-group-v1.txt) show field order for
   all 17 operations. Signatures and ciphertexts are placeholders. Use these
   examples to check framing only.
+- The encrypted MLS context extension `0xF5B0` contains byte 1, a big-endian
+  u32 length, that many bytes of roles, then one exclusion list per invite
+  link in handle order. Roles contain byte 1, seven policy bytes, a u16 count
+  of sorted (account [16], role u8) pairs followed by those pairs, and a u8
+  count of sorted (handle [16], key [32]) pairs followed by those pairs.
+  The link count is mandatory even at zero. Each exclusion list has a u16
+  count and strictly sorted 32-byte tags. Reject trailing data.
+- Group photos use the encrypted attachment format (§7). The encrypted metadata
+  value is lowercase hex of object ID [32], key [64], digest [32] and big-endian
+  plaintext length u64 (1–524288 bytes). An empty value removes the photo.
 - A private KeyPackage advertises extension `0xF5B1`. Its extension value is
   a 64-byte XEdDSA signature by the device identity over ASCII
-  `songbird private signing key v3`, one zero byte, account ID (16), device ID
+  `songbird private signing key v1`, one zero byte, account ID (16), device ID
   (16) and Ed25519 MLS signing key (32). Verify the package, its credential,
   the account-signed device list and the binding. Last-resort packages advertise
   their extension as well. Never substitute unverified server keys.
@@ -1544,7 +1530,7 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   The initial group uses encrypted handshakes, the roles extension, the X-Wing
   suite and the embedded ratchet tree. The creator is the sole initial owner.
   No server external sender. See [bootstrap](../crates/app-core/src/mls/private/bootstrap.rs).
-- The first invitation starts with `PG3I`, group and recipient device IDs, five
+- The first invitation starts with `PG1I`, group and recipient device IDs, five
   32-byte permission keys in public form, then title, signed directory and MLS
   Welcome, each prefixed by a big-endian u32 length. The remaining bytes are
   a recipient-specific grant bound to the exact MLS epoch and device. Directory
@@ -1563,9 +1549,9 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   automatically from the invitation. Expire after 30 days. Limit pending bodies to 32
   invitations and 8 MiB in total. Discard excess without evicting earlier ones.
   Sender retries reuse the stored sealed bytes and original creation deadline.
-- A later admission starts with `PG3J`. After the same group and recipient
+- A later admission starts with `PG1J`. After the same group and recipient
   IDs come epoch, revision and sequence (three big-endian u64 values), then
-  the same fields as in `PG3I`. Validate the issuer's Add authority and match
+  the same fields as in `PG1I`. Validate the issuer's Add authority and match
   the epoch with the MLS Welcome. On verified removal discard active state
   and retain the removal epoch, revision and sequence. A fresh admission
   must exceed each of these values. The previous history remains local.
@@ -1576,7 +1562,7 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   On a restored chat without a removal marker, only an authenticated later
   Add from another device on that account may reuse the local group history.
   Never reclassify a one-to-one conversation.
-- A sealed supplement starts with `PG3U`, group ID (16) and SHA-256 of
+- A sealed supplement starts with `PG1U`, group ID (16) and SHA-256 of
   the winning record (32). For Add the rest is the signed directory.
   Existing members check that all original bindings remain and rebind their
   unchanged permission keys. For a Members change the rest is a new grant
@@ -1585,7 +1571,7 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   without a new grant. Retain at most 128 pending controls and 16 MiB
   across groups in the encrypted store for at most 30 days.
 - A voluntary leave uses the same sealed prefix with a different tag in
-  the digest field. Hash ASCII `songbird private departure v3`, a zero byte,
+  the digest field. Hash ASCII `songbird private departure v1`, a zero byte,
   group ID and current read-key hash, in that order. The body is an MLS
   self-removal proposal. A current admin checks the sender's device, account
   and proposing leaf against the removed leaf before committing. The
@@ -1611,7 +1597,7 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   before requesting an unfamiliar applicant's keys. Recheck the pending
   ciphertext before lookup and again against the admin's displayed request
   before approving or declining. Require contact access for delivery.
-- A sealed grant may prefix its capabilities with `PG3L`, handle (16 bytes),
+- A sealed grant may prefix its capabilities with `PG1L`, handle (16 bytes),
   secret (32 bytes), approval (one byte, 0 or 1), Unix expiry in seconds
   (u64 BE) and use limit (u32 BE). Check the proof against the authenticated
   roles and verify eligibility. Distribute approval links to admins and
@@ -1622,7 +1608,7 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   At the current revision, an identical registration for a live handle
   succeeds without changing its usage. Reject conflicting parameters.
   See [native link handling](../crates/app-core/src/mls/private/admission.rs).
-- Native application data starts with `PG3D`, the 16-byte message ID,
+- Native application data starts with `PG1D`, the 16-byte message ID,
   then the padded content. A group information change uses EDIT. Text,
   attachments, actions and sealed group receipts use POST. Verify the signed
   class, MLS associated data, verified actor, inner type and local permission.
@@ -1631,8 +1617,8 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   Failed log or MLS verification still stops advancement.
 - Community associations require a matching admin edit from the same
   account in each log. The encrypted settings values use
-  `pg3-community-parent-` and `pg3-community-child-` followed by lowercase
-  hex of SHA-256 over `songbird private community v3\0`, parent ID, child ID
+  `pg1-community-parent-` and `pg1-community-child-` followed by lowercase
+  hex of SHA-256 over `songbird private community v1\0`, parent ID, child ID
   and actor account ID, with each ID 16 bytes. Match only against local
   memberships. One side alone grants no discovery or membership. A device
   joining later may need an admin to repeat the association.
@@ -1650,7 +1636,7 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   out of downloads. Keep the message ID and expiry. Check the approved
   set again before posting and discard late callbacks after expiry.
 - A post carries padded Songbird content inside the authenticated MLS application
-  message. For POST, MLS authenticated data is version 3, class 1 and
+  message. For POST, MLS authenticated data is version 1, class 1 and
   the 32-byte §5.14 commitment with a fresh random key inside the padded
   content. This includes receipt traffic. The API prepends the existing
   franked-envelope header to the stored signed record. Both account
@@ -1661,8 +1647,8 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   and match the exact signed record. EDIT carries no stamp.
   Match the inner group and message IDs. Advance local send status only
   after the exact signed log slot is read back. Network success alone is insufficient.
-- A device retirement request is a sealed `PG3U` control. Follow the
-  16-byte group ID with SHA-256 over ASCII `songbird private device retirement v3`,
+- A device retirement request is a sealed `PG1U` control. Follow the
+  16-byte group ID with SHA-256 over ASCII `songbird private device retirement v1`,
   a zero byte, the group ID and the current 32-byte read hash. Append the
   account's signed device list exactly as published. An unchanged request
   is retried at most once per minute during sync. The sending device must
@@ -1673,8 +1659,8 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   account. An administrator may remove its own siblings or those of a
   lower role. Verify the winning commit and the resulting directory before
   clearing the local warning. Logout alone does not rotate group keys.
-- A readiness query is a sealed `PG3U` control packet. After the group ID
-  use SHA-256 over ASCII `songbird private refresh readiness v3`, a zero
+- A readiness query is a sealed `PG1U` control packet. After the group ID
+  use SHA-256 over ASCII `songbird private refresh readiness v1`, a zero
   byte, the group ID and current read hash as the 32-byte selector.
   The body is a one-byte kind (1 request, 2 ready) followed by 16 random
   bytes chosen by the requester. Verify the sealed sender and current
@@ -1703,402 +1689,8 @@ No in-place upgrade, automatic server reset or downgrade negotiation is defined.
   against current posting members and locally verified devices. Listeners
   subscribe without publishing a microphone, camera, screen or data track.
   A listener does not send a hello or hand signal. Opening
-  a new room after membership changes replaces in-place rekeying in §8.
+  a new room after membership changes requires a new ticket (§8).
   The [recovery runbook](RUNBOOKS/private-groups.md) covers conflicts and retries.
-
-## Historical group format used by the beta
-
-Decisions  (the owner's),  (the delivery-service core) and  (its integration).
-groups, commits, Welcomes and group messages. Roles, invite links, communities and
-channels are specified separately.
-
-### 6.1 The model
-
-- **Members are devices.** Each device is one MLS leaf whose basic credential is its 16-byte
-  device ID, and only devices their account's signed list vouches for (§4.6) may be in a group.
-- **Every group uses X-Wing**, `MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519` (`0x004F`):
-  post-quantum key exchange and Ed25519 signatures. KeyPackages for it are published as in
-  §4.5.
-- **Handshakes are `PublicMessage`s** (OpenMLS's pure-plaintext wire policy), so the server can
-  check them. **Application messages are `PrivateMessage`s**; the server reads only their group,
-  epoch and content type.
-- **The server keeps** each group's public state (OpenMLS `PublicGroup`), its epoch, its roster
-  (member devices), the `GroupInfo` of the current epoch, and the hash of the commit that made
-  it. Never a group secret, a name or any content (threat model §1).
-
-### 6.2 Creating a group: `POST /v1/groups`
-
-`version u8 (1) | group [16] | info_len u32 | GroupInfo | tree_len u32 | ratchet tree`, both parts
-`MLSMessage`/TLS as OpenMLS exports them, at most 4 MiB in all.
-
-- **Version 2** is the same body followed by `access_hash [32]`: SHA-256 of the group
-  access key at epoch 0 (§4.8), which sealed group sends present. Version 1 leaves the epoch
-  without one.
-- The group is at epoch 0, uses `0x004F`, and its only leaf is the requesting device, which
-  signed the `GroupInfo`. Its context carries the extensions of §6.6 and `external_senders`
-  naming the delivery service, exactly (§6.11).
-- Answers:
-  - 204;
-  - 409 `exists`;
-  - 400 with one of `request`, `malformed`, `kind`, `group`, `ciphersuite`, `sender`,
-    `credential`, `group_info` or `invalid`;
-  - 403 `pending`;
-  - 429 after the per-device commit budget (2 a second, burst 10, shared with commits).
-
-### 6.3 Committing: `POST /v1/groups/commit`
-
-`version u8 (1) | group [16] | bundle`, where the bundle is
-`version u8 (1) | commit_len u32 | commit | welcome_len u32 | Welcome | info_len u32 | GroupInfo`
-(`welcome_len` is 0 when nobody is added).
-
-The server validates the commit fully (RFC 9420, OpenMLS `PublicGroup`), then checks that:
-
-1. a member's commit is signed by the leaf whose credential is the requesting device;
-2. every added KeyPackage names a listed device that is not already in the group;
-3. updates keep their leaf's identity;
-4. the proposals are add, remove, update, self-remove and (§6.6) group-context changes only.
-   Pre-shared keys, re-init and custom proposals are refused. A proposal by reference is a
-   member's, or a `Remove` from the delivery service (§6.11);
-5. an external commit comes from a device whose account already has a device in the group, and
-   removes at most that device's own old leaf. A reinstalled device (a new device ID) joins
-   without removing anything, and a member then removes the dead leaf;
-6. the group stays within 1,024 leaves;
-7. the Welcome holds exactly one secret per added KeyPackage, and nothing else;
-8. the `GroupInfo` is the new epoch's, signed by the committer's leaf.
-
-**Version 2**: `version u8 (2) | group [16] | bundle | access_hash [32]`, the hash of
-the new epoch's group access key (§4.8), stored with the new state. `/v1/groups/join` (§6.8)
-takes version 2 the same way. A commit in version 1 leaves the new epoch without a hash, so
-sealed group sends at it are refused (401) and go identified.
-
-**`POST /v1/groups/access`**: `version u8 (1) | group [16]` →
-`epoch u64 | n u8 | access_hash [32 × n]`, to a device that may read the group (else 404). A
-member whose sealed send was refused checks the hash at its own epoch, and replaces a missing or
-wrong one with an empty commit. Budget: the group reads'.
-
-The new state is written only if the group is still at the commit's epoch, in the same
-transaction as its fan-out. So of several concurrent commits from one epoch exactly one wins.
-
-**Fan-out.** The commit (`MLSMessage` bytes, as uploaded) goes to every device in the group
-before or after it, except the committer and the added devices. Removed devices get it, so they
-learn they were removed. The Welcome goes to the added devices.
-
-The answer comes only once every recipient's mailbox holds it (invariant 1):
-
-- 200 `{"epoch": n}`, the new epoch;
-- 409 `{"error": "stale", "epoch": n}`: another commit won. Process it (it is in your mailbox),
-  then commit again from epoch `n`;
-- 404: no such group, or the device may not read it (neither in it nor a device of an account in
-  it: the same answer, before any work);
-- 400 with a reason (as §6.2, plus `proposal`, `external`, `duplicate`, `size`, `welcome`);
-- 403 `pending`; 403 `key_package` if an added KeyPackage is not one its device published to the
-  key directory (a claimed single-use package or its last-resort one);
-- 429 or 503: retry the same bundle.
-
-A commit that already won is answered 200 again, with its fan-out finished. Fan-outs a crash
-interrupted are finished by every `api` node within seconds. They are stored under idempotency
-keys only the servers can derive, so a member cannot pre-empt them.
-
-### 6.4 Joining: `POST /v1/groups/state`
-
-Reads (`/state`, `/log`, `/v1/communities/state`) take 5 a second per device, bursting to 20
-
-`version u8 (1) | group [16]`. Answers 200 `epoch u64 | info_len u32 | GroupInfo | tree_len u32 |
-ratchet tree` to:
-
-- a device in the group (a device added by a Welcome fetches the tree here);
-- a listed device of an account with a device in the group (it joins by external commit, §6.3,
-  rule 5).
-
-Anyone else gets 404, the same answer as for no group.
-
-- **Member accounts**: for a device in the group, the answer to `POST
-  /v1/groups/state` ends, after the meta blob, with `n u16 | n × (device [16] | account [16])`:
-  each member device's account. Devices check every pair against that account's signed device
-  list before using it, so the server can leave a device out but not attribute it to another
-  account. A link's state (`/v1/groups/links/open`) has no such part.
-- **Clients check commits too**: before merging a member's commit, a device builds
-  the commit's change in accounts from pairs it verified and runs the same `authorize` the
-  server ran; a commit it refuses ends its following of the group (it shows why). It also drops
-  group messages from accounts the roles do not let send, and pins from accounts that may not
-  pin.
-
-### 6.5 Group messages: `Send` with `GROUP` (`0x40`)
-
-Flags `SHARED | GROUP`; the `GROUP` block (`group [16]`) comes after every other block; `count`
-is 0 and no device is listed. The shared body is one `MLSMessage` carrying a `PrivateMessage`.
-The server reads its prefix, never decrypting it, and requires:
-
-- that it is an application message of the frame's group;
-- that the sending device is in the roster;
-- that its epoch is the group's current epoch or the one before (a message sent just as a commit
-  landed).
-
-It stores the body once for the roster minus the sender. `FRANKED` and `EXPIRES` may be set;
-`ACCESS`, `REQUEST` and `MLS` may not. Refusals:
-
-- 12 not a member (also for no such group);
-- 13 an invalid group message;
-- 8 a stale epoch;
-- 6 unavailable.
-
-Delivery nodes cache rosters for at most a second, or less when a message names a newer epoch.
-A removed device can therefore still post at its last epoch for up to a second on a node that
-has not refreshed. Members who processed the removal know it was removed.
-
-A sealed group message (§4.8) has no sending device: the group access key of its
-epoch is the authorization instead. It must be at the roster's epoch (not the one before: a
-member removed since holds that key), the group must not be a channel (`NotAllowed`), and every
-member device receives it, the sender's own included.
-
-The flag `0x01` (the MLS commit in a `Send`) is retired: the decoder refuses it. The
-mailboxes still hold their unused epoch table; it goes with their next storage
-format change.
-
-### 6.6 Roles and permissions
-
-Every group's context carries two extensions from creation:
-
-- **`required_capabilities`**, naming the roles extension and the `SelfRemove` proposal. Every
-  member must support both; OpenMLS refuses to add a KeyPackage that does not.
-- **The roles extension** (`0xF5B0`):
-
-  ```text
-  version u8 (1) | send u8 | add u8 | edit_info u8 | links u8 | call u8 | default_role u8 |
-  flags u8 | n u16 | n × (account [16] | role u8)    accounts strictly ascending
-  ```
-
-  Version 2 is the same followed by the invite links' proof keys (§6.8): `m u8 | m ×
-  (handle [16] | Ed25519 public key [32])`, 1 ≤ m ≤ 16, handles strictly ascending. A group
-  with no link keys uses version 1, so each value has one encoding. Publishing or withdrawing a
-  key needs the `links` role.
-
-  - **Roles:** 0 read-only, 1 member, 2 moderator, 3 admin, 4 owner.
-  - **Flags:** `0x01` channel, `0x02` joining needs approval.
-  - **Unlisted accounts** have `default_role` (1 in a group, 0 in a channel). An entry never
-    names the default role.
-
-  A new group's only entry is its creator's account, as owner.
-
-Roles are per account: every device of an account has its role. The server and every client
-apply the same rule to a commit (`songbird_groups::roles::authorize`):
-
-| Action | Who may |
-| --- | --- |
-| Add a person (an account not in the group) | Role ≥ `add` |
-| Add a device of an account already in it | Member and above (one's own: anyone) |
-| Remove another person's device | An admin or owner who outranks that person |
-| Remove one's own devices, or a device no longer listed | Anyone |
-| Commit the delivery service's proposal to remove a device (§6.11) | Anyone, and only for a device no longer in its account's signed list: one for a listed device refuses the commit, whoever commits it |
-| Change the policy (send, add, edit info, links, call, default role, flags) | Admin and above |
-| Change someone's role | An admin who outranks both the old and the new role, or an owner (who may make owners) |
-| Lower one's own role | Anyone |
-| Afterwards | At least one owner; entries only for accounts still in the group. When no owner is left (they left, or their devices are gone), the committer may name new owners from the highest role left. Changing the default role is a role change for every member it applies to |
-| Send a message | Role ≥ `send`: the send path refuses others with reason 14 |
-| Edit the group's info | Role ≥ `edit_info`: `POST /v1/groups/meta` |
-| Manage invite links | Role ≥ `links` (§6.8) |
-| See, approve (add) and decline join requests | Role ≥ `add` (§6.8) |
-| Start a group call | Role ≥ `call` |
-| Pin a message, delete others' messages | Moderator and above, **enforced by clients only** (inside the ciphertext) |
-
-A commit the rule refuses gets 403 `role`, and clients drop it.
-
-### 6.7 Leaving, metadata and the change log
-
-- **Leaving:** `POST /v1/groups/propose` with `version u8 (1) | group [16] | MLSMessage`, a
-  `PublicMessage` with the member's own `SelfRemove`. No other proposal is taken standalone.
-  - The server queues it in the group's state and stores it in every other member's mailbox;
-    the answer is 204.
-  - The next committer includes it by reference and needs no role to. Members store it with
-    OpenMLS's `store_pending_proposal`.
-  - 409 `stale` with the epoch if a commit came first: propose again from that epoch.
-- **The group's info:** `POST /v1/groups/meta` with `version u8 (1) | group [16] | expected u64
-  | blob` (1 byte to 16 KiB). The blob is encrypted by the members; the server never reads it.
-  - 200 `{"version": n}`;
-  - 409 `stale` (the current version);
-  - 403 `role` below `edit_info`.
-
-  `POST /v1/groups/state` now ends with `meta_v u64 | meta_len u32 | meta`.
-- **The group's photo**: sealed like an avatar, under a fresh 32-byte key with
-  the context `songbird.v1/group-photo` (at most 512 KiB sealed).
-  - `POST /v1/groups/avatar` with `version u8 (1) | group [16] | blob`, for role ≥ `edit_info`:
-    200 `{"avatar": hex}`. The previous photo is marked replaced and swept after an hour. An
-    empty blob takes the photo away (204).
-  - The object ID and key go to the members inside the group, as a `GroupUpdate` of kind
-    `AvatarChanged` whose value is `hex(id) || hex(key)` (empty: no photo). Members accept it
-    only from a member whose role reaches `edit_info`.
-  - `POST /v1/groups/avatar/fetch` with `version u8 (1) | group [16] | id [32]`, for the same
-    devices as the state: the sealed photo if it is the group's current one; 404 otherwise.
-- **The change log** ("View member changes", for devices that join later):
-  - **Writing:** a commit bundle of version 2 adds `log_len u32 | entry`, where entry is
-    `ciphertext_len u16 | ciphertext (≤ 2 KiB) | signature [64]`. The signature is the
-    committer's leaf key (Ed25519) over `"songbird.v1/change-log\0" | group | from_epoch u64 |
-    ciphertext`.
-  - **Checking:** the server verifies it and refuses the commit otherwise (400 `log`). An entry
-    cannot be forged by the server, or replayed onto another epoch.
-  - **Keeping:** the newest 1,000 entries per group.
-  - **Reading:** `POST /v1/groups/log` with `version u8 (1) | group [16] | after u64`
-    (`u64::MAX` for all) answers `n u16 | n × (epoch u64 | len u16 | entry)`, at most 200, for
-    the same devices as the state.
-
-- **The log key and entries on the device**: a group's creator draws a random 32-byte
-  **log key**; it reaches members in a group message (`GroupUpdate.log_key`) sent after every
-  add (the "created" update for the first members) and by a member that processes a join by
-  link. An entry's ciphertext is `nonce [12] | ChaCha20-Poly1305(log key, nonce, 1 | at_ms u64 |
-  GroupUpdate{kind, actor, subjects}, aad = "songbird.v1/change-log-entry\0" | group |
-  from_epoch u64)`. Apps write one with each add, removal, committed leave and settings change
-  they commit, and show the entries they can open as "Member changes". Entries that do not
-  open (written before a member had the key, or with another) are left out.
-
-### 6.8 Invite links and join requests
-
-- **A link** is `handle [16]` (random, chosen by the app) and a 32-byte secret. Both travel
-  only in the link itself (`https://…/g#<handle><secret>`, in the fragment). The app derives
-  three keys from the secret with HKDF-SHA-256 (salt `"songbird.v1/group-link"`):
-  - `auth` (info `"auth"`), shown to the server to open or use the link;
-  - a key for the group's info (info `"info"`), which the server never sees;
-  - `proof` (info `"proof"`), the seed of the link's Ed25519 key pair. Before sharing
-    the link, its creator commits the public key under the handle into the roles extension
-    (§6.6, version 2); revoking the link also withdraws it.
-
-  The server keeps `SHA-256(auth)`, the group, whether a join must be approved, a use count,
-  an optional limit and an optional expiry (at most a year).
-- **Managing:** for roles at least the policy's `links` role (admins, by default):
-  - `POST /v1/groups/links` with `version | group | handle | SHA-256(auth) [32] | ttl u64
-    (seconds, 0: none) | max_uses u32 (0: any) | approval u8`. 204; 409 `exists` (draw another
-    handle) or `full` (16 links per group).
-  - `POST /v1/groups/links/revoke` with `version | group | handle`. 204.
-- **Opening:** `POST /v1/groups/links/open` with `version | handle | auth`. Every link that
-  cannot be used (unknown handle, wrong `auth`, used up, expired, revoked) gets one answer: 404.
-  The secret is compared in constant time. Otherwise 200:
-  - `0 | group [16] | state` (as `/v1/groups/state`) if the device may join now;
-  - `1 | meta_v u64 | meta_len u32 | meta` if a join needs approval: the encrypted name and
-    picture only, no members.
-- **Joining:** `POST /v1/groups/join` with `version | handle | auth | bundle`. The bundle is an
-  external commit adding the device (`Sender::NewMemberCommit`), with the group's default role
-  (it cannot change roles: RFC 9420 forbids external commits from changing extensions).
-  - **The link proof**: the external commit's authenticated data is `version u8 (1) |
-    handle [16] | signature [64]`. The signature is the link's `proof` key over
-    `"songbird.v1/link-proof\0" | group [16] | epoch u64 (the GroupInfo's) | handle | device
-    [16] | key_len u16 | the new leaf's signature key`. The server requires it to name this
-    link and to verify under the key the roles extension publishes for it.
-  - Answers as `/v1/groups/commit`, including a retried join that already won.
-  - 404 for a link that cannot be used; 403 `approval` if joins need approval; 403 `proof`
-    without a valid proof (nothing is spent).
-  - The link's use is counted in the same transaction as the commit, so two joins can never
-    both take the last use.
-- **Asking:** a link needs approval if the link says so or the group's policy has the approval
-  flag (`0x02`).
-  - `POST /v1/groups/requests` with `version | handle | auth`: the device's account asks to
-    join. 204, also when it asked before (the first request's time is kept). 409 `open` (join
-    instead), `member`, or `full` (256 pending per group). Requests lapse after 7 days.
-  - `POST /v1/groups/requests/list` with `version | group`, for roles at least the policy's
-    `add` role: `n u16 | n × (account [16] | age_secs u64)`, oldest first.
-  - **Approving** is adding the account's devices in an ordinary commit. That commit removes
-    the request.
-  - `POST /v1/groups/requests/decline` with `version | group | account [16]`, the same role.
-    204.
-- **Budgets:** opening, joining and asking share a per-account budget of 1 a second, bursting
-  to 5. Managing links and requests uses the commit budget.
-- **What members see:** every join by link is an external commit from a new account, with the
-  default role (OpenMLS refuses an external commit that changes extensions). Apps show it in
-  the chat. Before following any external commit, an app applies the rule the server applies
-  (`songbird_groups::ds::check_external_commit`): only the joiner's own `ExternalInit`
-  and `Remove`, inline; the joiner's leaf is its device; the only leaf removed is that
-  device's own old one. From an account not yet in the group, it also checks the link proof
-  against the keys its own roles extension publishes (`songbird_groups::links::verify`), and
-  refuses one without a valid proof: a server cannot admit someone who never held a link the
-  members made. Link keys are honest Ed25519 points (no small order, canonical), and apps
-  verify proofs strictly (RFC 8032), so every implementation agrees.
-
-### 6.9 Communities
-
-A community is a container of groups around an **announcement group**: a group whose policy lets
-only admins send. The server keeps opaque links between IDs and an encrypted info blob (name,
-description, picture: ciphertext under a key the members share). The community's admins are the
-announcement group's admins, as its roles extension says, which every member verifies (§6.6).
-
-- `POST /v1/communities` with `version | community [16] | announcement [16]`. For an admin of
-  the announcement group.
-  - 204;
-  - 400 `announcement` if its members may send;
-  - 409 `exists` if the community ID is taken or the group is already in a community.
-- `POST /v1/communities/groups/add` with `version | community | group [16]`. For a device that
-  is an admin of both the announcement group and the group (a community admin cannot claim
-  someone else's group).
-  - 204;
-  - 409 `exists` (the group is in a community) or `full` (100 groups).
-- `POST /v1/communities/groups/remove` with `version | community | group`. For an admin of the
-  announcement group or of the group (a group may leave). 204.
-- `POST /v1/communities/meta` with `version | community | expected u64 | blob` (1 byte to
-  16 KiB), for the announcement group's admins. 200 `{"version": n}`; 409 `stale`.
-- `POST /v1/communities/state` with `version | community`, for the announcement group's members
-  (and their accounts' other devices). It answers `announcement [16] | meta_v u64 | meta_len u32
-  | meta | n u16 | n × group [16]`.
-- `POST /v1/communities/delete` with `version | community`, for the announcement group's owners.
-  204. The groups stay.
-
-Where the device is not in a group it must be in, or the community does not exist, the answer is
-404. Joining a community is joining its announcement group (§6.8); its groups are joined one by
-one, by their own links.
-
-### 6.10 Private channels and group tiers
-
-- **A private channel** is a group whose policy has the channel flag (`0x01`): admins post, add,
-  edit and manage links; subscribers join read-only (`Policy::CHANNEL`).
-  - **Size:** up to 2,048 devices; a group is up to 1,024 (`Limits`). The limit follows the
-    policy a commit leaves.
-  - **Rate class:** a channel takes at most 1 post a second, bursting to 10, across the whole
-    cluster and both transports (WebSocket and `PUT /v1/messages`), whoever of its admins
-    posts. This is on top of each device's own budget. Over it, reason 1
-    `RateLimited` with the wait. While the cluster's store is unreachable, each node applies
-    the class on its own.
-  - **Subscribers see each other's devices** in the ratchet tree, as in any MLS group. Channels
-    suit audiences that know each other; public channels are not built.
-- **Tiers and receipts** (`songbird_groups::tiers`, the apps' rule; receipts are encrypted):
-
-  | Tier | People | Delivered receipts | Read receipts | Window |
-  | --- | --- | --- | --- | --- |
-  | Small group | up to 32 | every device, into the group | if enabled | 1 s |
-  | Large group | 33 and more | none | none | — |
-  | Channel | any | none | none | — |
-
-### 6.11 Server-proposed removals
-
-When a device leaves the directory (its account is deleted, its primary's new list leaves it
-out, or it removes itself), its leaf would stay in every group until a member removed it. The
-delivery service proposes that removal itself, as the group's MLS external sender
-(RFC 9420 §12.1.8.1). It can only propose; a member commits.
-
-- **The service's key:** Ed25519, the same on every node. `POST /v1/groups/ds` with `version u8
-  (1)` answers it (32 bytes); apps should also pin it.
-- **Every group names it.** Its context's `external_senders` holds exactly one entry: that key
-  with the basic credential `songbird.v1/ds`. The server refuses a group created without it
-  (400 `kind`), and a commit that drops it or adds another sender (400 `proposal`).
-- **The proposal:** a `PublicMessage` from `external(0)` carrying `Remove(leaf)`, at the
-  group's current epoch, signed by the key (`SignWithLabel(…, "FramedContentTBS", …)`, no
-  membership tag). The server queues it in the group's state and stores it in every listed
-  member's mailbox. Signing is deterministic: the same leaf at the same epoch is the same
-  bytes.
-- **When:** within seconds of the device leaving, confirmed against the registry; and again
-  after any commit that leaves a departed device in the group (proposals do not outlive an
-  epoch).
-- **What apps do** (the trust rule, `songbird_groups::roles::authorize`):
-  1. On receiving a proposal from `external(0)`: keep it (`store_pending_proposal`) only if it
-     is a `Remove` of a leaf that exists and whose device is no longer in its account's signed
-     device list (after refreshing that list). Drop anything else: the service may propose
-     nothing but removals. A removal of a device the app still sees listed is not stored, but
-     kept aside: before processing a commit that references a proposal it lacks, the app
-     refreshes the device lists and judges the kept proposals again.
-  2. Commit kept proposals soon (after a random delay of a few seconds, so members do not race;
-     another member's commit may include them first). Committing them needs no role.
-  3. Refuse a commit that includes a server removal of a still-listed device, whoever commits
-     it, and any external proposal that is not a `Remove`.
-  4. Refuse a commit whose context does not name exactly the service key the app pins
-     (`songbird_groups::ds::extensions_allowed`).
-- **The server applies the same rule** to commits. A commit removing a device the node's
-  directory still lists is answered 503 (retry): the service proposes only removals the
-  registry confirmed, and devices never come back, so that node's directory is seconds behind.
 
 ## 7. Attachments and packs
 
@@ -2378,15 +1970,9 @@ timestamp, counter) cannot collide across senders.
   epoch secret = MLS-Exporter("songbird.v1/call", call ID, 32)      key index = e mod 16
   ```
 
-  For fresh private groups, a commit ends the call. The API
-  requests deletion of the previous room and clients leave on processing
-  the change. The following in-place transition is historical.
-
-  Every commit (an add, a removal, an update) starts a new MLS epoch and so a new secret that a
-  removed device cannot compute. On processing a commit, a participant installs the new keys for
-  every identity at the new index at once and **switches its own sending to the new index 1
-  second later**, so others have installed it before frames arrive; it keeps the old keys in the
-  ring for late frames. The server also disconnects removed devices from the SFU (§8.6).
+  A commit ends the call. The API requests deletion of the previous room
+  and clients leave on processing the change. A new call uses a fresh room
+  and the current epoch secret (§6).
 - **Call links** are §8.4.
 
 - **The verification code** both people compare: the first 24 bits of
@@ -2508,32 +2094,10 @@ a 1:1 call.
   The ringing itself is the encrypted offer (§8.5).
 - 200 with the caller's ticket.
 
-**`POST /v1/calls/group`** `{"group": hex, "media": …, "ring": bool}`: the group's call.
-
-- The requesting device must be in the group's roster (404 otherwise, as for no group).
-- If the group has a live call, the device gets a ticket for it, whatever `media` says.
-- Otherwise starting one needs the role the group's policy sets for `call` (§6.6; 403 `role`).
-  Two members starting at once get the same room.
-- `ring: true` wakes every other member account's devices, if the group has at most 32 accounts.
-- Read-only members (a channel's subscribers) get tickets that publish nothing.
-
-**`POST /v1/calls/join`** `{"call": hex, "group": hex?}`: a ticket for a live call.
-
-- A 1:1 call admits only listed devices of its two accounts.
-- A group call needs `group` (the call's record holds only a keyed tag of it) and admits only
-  devices in the group's **current** roster.
-- Anything else, and a call that does not exist or has ended, is 404.
-
-**Removal mid-call.** When `api` accepts a commit to a group with a live call, it asks LiveKit for
-the room's participants, records every identity that is not one of the roster's devices' in the
-room's deny set (§8.8), and disconnects them (three attempts). A removed device is therefore cut
-off at once; its next ticket is refused; if it reconnects with a token it still holds (LiveKit does
-not revoke tokens), the `calls` service disconnects it again on that join's webhook; and the new
-MLS epoch's keys (§8.2) are ones it cannot compute anyway.
-
-A group's call pointer younger than 15 seconds is trusted without asking LiveKit (its starter may
-still be creating the room); an older one is checked with `ListRooms`. Each join keeps a live
-call's records for another 24 hours.
+**`POST /v1/calls/join`** `{"call": hex}` issues a live direct call ticket
+only to listed devices of the two participants. Missing and ended calls
+return 404. Group tickets use the anonymous CALL operation (§6), including
+for joining an existing room.
 
 **Budgets** (`[api.calls.limits]`, keyed records in `valkey-hot`):
 
@@ -2542,10 +2106,10 @@ call's records for another 24 hours.
 | Calls started per account | 60 an hour, burst 20 |
 | Wake-ups received per account | 60 an hour, burst 20 (over it: no wake-up; the stored offer still arrives) |
 | Wake-ups one caller causes one account | 20 an hour, burst 6 |
-| Tickets per device (every ticket, group joins and link tickets included) | 600 an hour, burst 60 |
+| Tickets per device (direct calls and link tickets) | 600 an hour, burst 60 |
 
-Answers: 200 ticket; 400 `request`, `callee`, `group`, `call`, `access_key`; 403 `role`,
-`pending`; 404; 429 with a wait; 503 (LiveKit or `valkey-hot` unavailable: retry).
+The direct call endpoints return 200 for a ticket. Invalid requests, refusals,
+missing calls, rate limits and service failures return 400, 403, 404, 429 and 503 respectively.
 
 ### 8.7 Call links
 
@@ -2703,7 +2267,6 @@ Inside the ciphertext only:
 | --- | --- |
 | `s/<name>` | An account-wide setting |
 | `c/<chat>/<name>` | A per-chat preference; `<chat>` is the hex of the peer's account ID or the group ID |
-| `g/<group>` | The account is in this group (`1`): its other devices join it by external commit |
 | `c/<chat>/state` | The chat's list state: `a=,p=,m=<muted until ms>,u=,f=,l=<lists>` joined by `;` |
 | `k/<id>` | A saved contact (name, notes, buddy-list groups) |
 | `l/<id>` | A custom chat list |
@@ -2732,13 +2295,10 @@ linked device cannot open the account up. A pending device changes nothing (403 
   username (same budgets, one statement of the same work), unless the request carries
   `"link": <handle hex>` naming one of the account's own username links: a link or QR code the
   user handed out keeps working. Existing contacts need no lookup.
-- **Group adds from contacts only:** a `POST /v1/groups/commit` that adds devices of such an
-  account must carry the header `Group-Add-Access-Key: hex(16)`, the XOR of the access keys of
-  every such account it adds (as broadcasts do, §5.10), compared in constant time; otherwise 403
-  `access`, the same whichever account was missing. Exempt: the committer's own account, and an
-  account with a pending request to join that group (it asked). Apps offer "Nobody" by
-  answering adds with an invitation the user accepts (a client rule). The app sets "contacts" at
-  registration (question 9); the server's default for older accounts is "everyone".
+- **Group invitations from contacts only.** A WELCOME request (§6) addressed
+  to a protected device must carry the recipient's access key. An unknown
+  device and a missing or incorrect proof have the same outcome. The service
+  does not receive a group identifier with that request.
 
 ### 10.4 The profile's contents
 
@@ -2774,17 +2334,12 @@ contact's devices:
 PUT /v1/ephemeral/sealed   (no device signature)
 Unidentified-Access-Key: hex(16)   the XOR of the access keys of every addressed account that is not open
 body: version u8 (1) | n u16 (1..=1024) | (device [16] | len u16 (1..=4096) | payload) * n   (at most 512 KiB)
-      version u8 (2) | group [16] | epoch u64 | n u16 | (device [16] | len u16 | payload) * n   (a group's batch)
 ```
 
-The same batch carries **typing**: to a contact under their access key, version 1; to a
-group, version 2, under the group access key of `epoch` (§4.8). For a version 2 batch the server
-loads the group's epoch, roster and access key hash from the registry; the epoch must be the
-group's and the key's SHA-256 must equal the hash (constant time), else the batch is dropped
-with the same 204 and counted refused. Then a budget per group (counted per device addressed,
-the presence rate, under a keyed name), and only devices in the roster and the directory get
-it. A chat with no key, a channel, or a group with this device's commit in flight types
-identified over the WebSocket, unless "Only send sealed" (then not at all).
+Typing uses the same batch. For a private group, encrypt the group ID inside
+each device's payload and send a separate sealed batch per contact. Skip
+devices without sessions and contacts without a profile key. Never send
+group typing over the identified WebSocket.
 
 - The server maps devices to accounts from its directory snapshot, recomputes the combined key
   and compares it in constant time: "contacts only" is enforced cryptographically, and a stranger
@@ -2851,7 +2406,7 @@ signature = Ed25519(policy key, "songbird.v1/supervision\0" ‖ every byte befor
 | Flag | The server enforces |
 | --- | --- |
 | `0x01` no message requests | `requests_off` set and locked |
-| `0x02` group adds need approval | `grp_contacts` set and locked; every commit adding the child's devices (its own joins included) carries an approval |
+| `0x02` group adds need approval | `grp_contacts` set and locked. Each WELCOME for a supervised device requires an approval. |
 | `0x04` not discoverable | `hidden` set and locked |
 | `0x80` unlink | supervision ends; the locks lift, the settings stay for the child to change |
 
@@ -2871,17 +2426,17 @@ first 8 bytes big-endian mod 10^8, which the child types.
 | `GET /v1/supervision` | The child's devices | the policy as signed; 404 when none |
 
 - A locked setting answers 403 `supervised` to every device of the child, the primary included.
-- **Group approvals:** `Group-Add-Approval: hex(expires_s u64 | signature [64])` (several
-  comma-separated, at most 8), the signature by the policy key over
-  `"songbird.v1/group-approval\0" ‖ group [16] ‖ child [16] ‖ expires_s`; valid only if not
-  expired and at most a week ahead. Without one: 403 `approval`.
+- **Group approvals** travel in WELCOME as a big-endian u64 expiry and a
+  64-byte signature. The policy key signs `songbird.v1/welcome-approval\0`
+  followed by account [16], device [16], SHA-256 of the sealed Welcome
+  and the expiry. The expiry must be in the future and at most one week away.
 - **The date:** the worker removes a policy past `unlink_at_s` and lifts its locks. A later
   policy may move the date earlier, never later (409 `date`): supervision never outlives the date
   set at linking.
 - **No message requests** also closes the account to "anyone may send": the policy sets
   `uak_open` off, and a profile upload opening it answers 403 `supervised`.
-- **Group adds** check the contacts-only rule before the approval, so a stranger is refused
-  (403 `access`) as for any such account and never learns of the supervision.
+- The access check precedes the approval check. Both failures are
+  indistinguishable from an unavailable device.
 - **The child may delete their own account**: the policy goes with it.
 - `GET /v1/account/settings` reports `"supervised"`.
 
@@ -3201,7 +2756,6 @@ Frames (hex; from `crates/proto` tests and the fuzz seeds in `fuzz/corpus/proto_
 | `SendResult{req_id: 7, rejected: rate limited, retry 500 ms}` | `82 00000007 01 0001 000001f4` |
 | `Ephemeral{to: 44…44, "typing"}` | `03 44444444444444444444444444444444 747970696e67` |
 | `Send{req_id 7, key 11…11, [(22…22, "abc"), (33…33, "z")]}` | `01 00000007 11111111111111111111111111111111 00 0002 22222222222222222222222222222222 00000003 616263 33333333333333333333333333333333 00000001 7a` |
-| `Send{req_id 8, key 11…11, group message (group 44…44), shared "grp", no devices}` (replaces MLS commit vector, whose bytes are now refused) | `01 00000008 11111111111111111111111111111111 42 44444444444444444444444444444444 0000 00000003 677270` |
 
 Authentication transcript for server name `chat.example`, nonce 32 × `11`, device 16 × `22`,
 version 1, channel binding 32 × `33`:
@@ -3563,11 +3117,11 @@ lifted), a reason category and its source (`auto` or `moderator`). Changes bump 
 
 - **New accounts** (created in the last `young_days`, 30): 5 requests an hour per sender,
   burst 10.
-- **Limited**: 1 request an hour, burst 2; `POST /v1/groups/links` answers 403 `standing`.
+- **Limited** accounts get 1 request an hour, burst 2.
   Contacts are not affected.
 - **Suspended**: every send (WebSocket and `PUT /v1/messages`) is rejected with reason **15
   `Suspended`** (`SendResult` status 1); `GET /v1/certificate` answers 403 `suspended` (sealed
-  sends stop when the certificate held expires); `POST /v1/calls`, `/v1/calls/group` and
+  sends stop when the certificate held expires). `POST /v1/calls` and
   `/v1/calls/links` answer 403 `suspended`. Receiving, `GET /v1/account/export`, `DELETE
   /v1/account` and support (appeals) work.
 

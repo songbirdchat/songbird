@@ -12,7 +12,7 @@ use openmls::prelude::tls_codec::Serialize as _;
 use rusqlite::{OptionalExtension as _, params};
 use songbird_proto::private_group::{EDIT_RECORD, MAX_POST, POST_RECORD, VERSION, statement};
 type Id = [u8; 16];
-const PREFIX: &[u8] = b"PG3D";
+const PREFIX: &[u8] = b"PG1D";
 const LIMIT: usize = MAX_POST - 1024;
 const TTL: u64 = 30 * 86400;
 
@@ -136,12 +136,12 @@ impl<'a> Delivery<'a> {
     pub fn open(group: Id, store: &'a Store) -> Result<Self> {
         db(store.db_ref().execute_batch(
             "
-         CREATE TABLE IF NOT EXISTS pg3_pending(
+         CREATE TABLE IF NOT EXISTS pg1_pending(
           g BLOB NOT NULL,id BLOB NOT NULL,author BLOB NOT NULL,audience BLOB NOT NULL,
           expires INTEGER NOT NULL,body BLOB,branch BLOB,wire BLOB,echo BLOB,PRIMARY KEY(g,id));
-         CREATE TABLE IF NOT EXISTS pg3_edits(
+         CREATE TABLE IF NOT EXISTS pg1_edits(
           g BLOB NOT NULL,slot INTEGER NOT NULL,author BLOB NOT NULL,body BLOB NOT NULL,PRIMARY KEY(g,slot));
-         CREATE TABLE IF NOT EXISTS pg3_received(
+         CREATE TABLE IF NOT EXISTS pg1_received(
           g BLOB NOT NULL,author BLOB NOT NULL,id BLOB NOT NULL,slot INTEGER NOT NULL,
           body BLOB NOT NULL,PRIMARY KEY(g,author,id),UNIQUE(g,slot));",
         ))?;
@@ -244,7 +244,7 @@ impl<'a> Delivery<'a> {
                 // during upload must take the same review path as text.
                 allowed = db(tx
                     .query_row(
-                        "SELECT audience FROM pg3_media WHERE message=?1 AND g=?2",
+                        "SELECT audience FROM pg1_media WHERE message=?1 AND g=?2",
                         params![row.id, chat],
                         |r| r.get(0),
                     )
@@ -266,8 +266,8 @@ impl<'a> Delivery<'a> {
             .checked_add(if call { 60 } else { TTL })
             .ok_or(Error::Malformed)?;
         if db(tx.execute(
-            "INSERT INTO pg3_pending(g,id,author,audience,expires,body,branch)
-             SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE (SELECT count(*) FROM pg3_pending WHERE g=?1)<128",
+            "INSERT INTO pg1_pending(g,id,author,audience,expires,body,branch)
+             SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE (SELECT count(*) FROM pg1_pending WHERE g=?1)<128",
             params![self.group, id, local.device, allowed, expires, body, branch],
         ))? != 1
         {
@@ -279,7 +279,7 @@ impl<'a> Delivery<'a> {
 
     pub fn expire(&self, now: u64) -> Result<()> {
         db(self.store.db_ref().execute(
-            "UPDATE pg3_pending SET body=NULL,wire=NULL,audience=zeroblob(0) WHERE expires<=?1 AND body IS NOT NULL",
+            "UPDATE pg1_pending SET body=NULL,wire=NULL,audience=zeroblob(0) WHERE expires<=?1 AND body IS NOT NULL",
             [now],
         ))?;
         Ok(())
@@ -315,7 +315,7 @@ impl<'a> Delivery<'a> {
         if self.native.is_some() && !original.is_empty() && matches!(decision, Next::Review { .. })
         {
             db(tx.execute(
-                "UPDATE pg3_pending SET audience=zeroblob(0) WHERE g=?1 AND id=?2",
+                "UPDATE pg1_pending SET audience=zeroblob(0) WHERE g=?1 AND id=?2",
                 params![self.group, id],
             ))?;
             db(tx.commit())?;
@@ -326,7 +326,7 @@ impl<'a> Delivery<'a> {
     fn first(&self, tx: &rusqlite::Transaction<'_>) -> Result<Option<Draft>> {
         db(tx
             .query_row(
-                "SELECT id,body,audience,branch,wire,author FROM pg3_pending
+                "SELECT id,body,audience,branch,wire,author FROM pg1_pending
              WHERE g=?1 ORDER BY rowid LIMIT 1",
                 [self.group],
                 |r| {
@@ -434,7 +434,7 @@ impl<'a> Delivery<'a> {
         };
         let echo = sha256(&[prefix, &signature, &wire]);
         db(tx.execute(
-            "UPDATE pg3_pending SET branch=?3,wire=?4,echo=?5 WHERE g=?1 AND id=?2",
+            "UPDATE pg1_pending SET branch=?3,wire=?4,echo=?5 WHERE g=?1 AND id=?2",
             params![self.group, id, branch, wire, echo],
         ))?;
         db(tx.commit())?;
@@ -460,7 +460,7 @@ impl<'a> Delivery<'a> {
         let tx = db(self.store.db_ref().unchecked_transaction())?;
         let state = Checkpoint::load(self.group, self.store)?;
         let body = db(tx.query_row(
-            "SELECT body FROM pg3_pending WHERE g=?1 AND id=?2 AND body IS NOT NULL",
+            "SELECT body FROM pg1_pending WHERE g=?1 AND id=?2 AND body IS NOT NULL",
             params![self.group, id],
             |r| r.get::<_, Vec<u8>>(0),
         ))?;
@@ -474,7 +474,7 @@ impl<'a> Delivery<'a> {
         }
 
         let changed = db(tx.execute(
-            "UPDATE pg3_pending SET audience=?4
+            "UPDATE pg1_pending SET audience=?4
               WHERE g=?1 AND id=?2 AND author=?3 AND body IS NOT NULL",
             params![self.group, id, local.device, allowed],
         ))?;
@@ -492,7 +492,7 @@ impl<'a> Delivery<'a> {
     pub(super) fn fail_head(&self, id: Id) -> Result<()> {
         let account = self.native.ok_or(Error::Verify)?;
         let tx = db(self.store.db_ref().unchecked_transaction())?;
-        if db(tx.execute("DELETE FROM pg3_pending WHERE g=?1 AND id=?2 AND rowid=(SELECT min(rowid) FROM pg3_pending WHERE g=?1)",params![self.group,id]))?!=1 {
+        if db(tx.execute("DELETE FROM pg1_pending WHERE g=?1 AND id=?2 AND rowid=(SELECT min(rowid) FROM pg1_pending WHERE g=?1)",params![self.group,id]))?!=1 {
             return Err(Error::Verify);
         }
         if self
@@ -509,7 +509,7 @@ impl<'a> Delivery<'a> {
     /// An expired draft retains only its identifier and possible echo digest until dismissed.
     pub fn dismiss_expired(&self, id: Id) -> Result<()> {
         db(self.store.db_ref().execute(
-            "DELETE FROM pg3_pending WHERE g=?1 AND id=?2 AND body IS NULL",
+            "DELETE FROM pg1_pending WHERE g=?1 AND id=?2 AND body IS NULL",
             params![self.group, id],
         ))?;
         Ok(())
@@ -543,7 +543,7 @@ impl<'a> Delivery<'a> {
         let echo = if record.starts_with(POST_RECORD) || edit {
             db(tx
                 .query_row(
-                    "DELETE FROM pg3_pending WHERE g=?1 AND echo=?2 AND branch=?3 RETURNING id,body",
+                    "DELETE FROM pg1_pending WHERE g=?1 AND echo=?2 AND branch=?3 RETURNING id,body",
                     params![self.group, sha256(&[record]), cp.read_hash],
                     |r| Ok((r.get::<_, Id>(0)?,r.get::<_, Option<Vec<u8>>>(1)?.map(Zeroizing::new))),
                 )
@@ -571,7 +571,7 @@ impl<'a> Delivery<'a> {
             if let Some((class, plain)) = next.event {
                 if class == Class::Edit && self.native.is_none() {
                     db(tx.execute(
-                        "INSERT INTO pg3_edits(g,slot,author,body) VALUES(?1,?2,?3,?4)",
+                        "INSERT INTO pg1_edits(g,slot,author,body) VALUES(?1,?2,?3,?4)",
                         params![
                             self.group,
                             next.checkpoint.seq,
@@ -604,7 +604,7 @@ impl<'a> Delivery<'a> {
                         }
                     } else {
                         db(tx.execute(
-                            "INSERT INTO pg3_received(g,author,id,slot,body) VALUES(?1,?2,?3,?4,?5)
+                            "INSERT INTO pg1_received(g,author,id,slot,body) VALUES(?1,?2,?3,?4,?5)
                      ON CONFLICT(g,author,id) DO NOTHING",
                             params![
                                 self.group,
@@ -627,7 +627,7 @@ impl<'a> Delivery<'a> {
             .store
             .db_ref()
             .query_row(
-                "SELECT body FROM pg3_edits WHERE g=?1 AND slot=?2",
+                "SELECT body FROM pg1_edits WHERE g=?1 AND slot=?2",
                 params![self.group, slot],
                 |r| r.get(0),
             )
@@ -639,7 +639,7 @@ impl<'a> Delivery<'a> {
             .store
             .db_ref()
             .query_row(
-                "SELECT body FROM pg3_received WHERE g=?1 AND author=?2 AND id=?3",
+                "SELECT body FROM pg1_received WHERE g=?1 AND author=?2 AND id=?3",
                 params![self.group, sender, id],
                 |r| r.get(0),
             )
@@ -679,7 +679,7 @@ impl Delivery<'_> {
                     .group
                     .export_secret(
                         state.provider.crypto(),
-                        "songbird private group read v3",
+                        "songbird private group read v1",
                         &self.group,
                         16,
                     )
@@ -734,12 +734,12 @@ impl<N: crate::messenger::Net> crate::messenger::Messenger<N> {
         let original = audience(&view, &self.local, Class::Post)?;
         let conn = self.store.db_ref();
         db(conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS pg3_media(
+            "CREATE TABLE IF NOT EXISTS pg1_media(
              message BLOB PRIMARY KEY REFERENCES pending_media(message) ON DELETE CASCADE,
              g BLOB NOT NULL, audience BLOB NOT NULL);",
         ))?;
         db(conn.execute(
-            "INSERT INTO pg3_media(message,g,audience) VALUES (?1,?2,?3)",
+            "INSERT INTO pg1_media(message,g,audience) VALUES (?1,?2,?3)",
             params![id, g, original],
         ))?;
         Ok(())
@@ -750,15 +750,15 @@ impl<N: crate::messenger::Net> crate::messenger::Messenger<N> {
     pub fn private_send_reviews(&self) -> Result<Vec<SendReview>> {
         let conn = self.store.db_ref();
         if !db(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='pg3_pending' AND type='table')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='pg1_pending' AND type='table')",
             [],
             |r| r.get::<_, bool>(0),
         ))? {
             return Ok(vec![]);
         }
         let mut stmt = db(conn.prepare(
-            "SELECT g,id FROM pg3_pending
-            WHERE rowid IN (SELECT min(rowid) FROM pg3_pending GROUP BY g)
+            "SELECT g,id FROM pg1_pending
+            WHERE rowid IN (SELECT min(rowid) FROM pg1_pending GROUP BY g)
             AND author=?1 AND body IS NOT NULL AND expires>?2 AND length(audience)=0",
         ))?;
         let mut rows = db(stmt.query(params![
@@ -823,7 +823,7 @@ impl<N: crate::messenger::Net> crate::messenger::Messenger<N> {
         let now = crate::messenger::now_ms();
         if self.store.message_expired(&me, &id, now)?
             || db(tx.execute(
-                "DELETE FROM pg3_pending WHERE g=?1 AND id=?2 AND author=?3
+                "DELETE FROM pg1_pending WHERE g=?1 AND id=?2 AND author=?3
                  AND length(audience)=0 AND body IS NOT NULL AND expires>?4",
                 params![group, id, self.local.device, now / 1000],
             ))? != 1
@@ -867,7 +867,7 @@ impl<N: crate::messenger::Net> crate::messenger::Messenger<N> {
     }
 }
 fn review_token(group: Id, branch: [u8; 32]) -> String {
-    crate::messenger::hex(&sha256(&[b"pg3 local send review\0", &group, &branch]))
+    crate::messenger::hex(&sha256(&[b"pg1 local send review\0", &group, &branch]))
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ mod tests;
 /// The five registered keys in fixed order. The caller pins them from the
 /// verified generation, never from a role grant.
 pub type Public = [[u8; 32]; 5];
-const GRANT: &[u8] = b"songbird private grant v3\0";
+const GRANT: &[u8] = b"songbird private grant v1\0";
 
 pub struct Capabilities {
     public: Public,
@@ -283,7 +283,7 @@ impl<'a> Roster<'a> {
             .map_err(|_| Error::Verify)?;
         Ok(serde_json::json!({
             "group":format!("{:032x}",u128::from_be_bytes(id)),
-            "version":3,
+            "version":songbird_proto::private_group::VERSION,
             "epoch":self.group.epoch().as_u64(),
             "role":self.roles.role(&AccountId::from_bytes(local.account)).as_u8()
         }))
@@ -301,7 +301,7 @@ impl<'a> Roster<'a> {
         let grant = self.grant(local.device, keys.public)?;
         let packet = keys.encode(&grant)?;
         store.put_secret(
-            &format!("pg3-grant-{:032x}", u128::from_be_bytes(grant.group)),
+            &format!("pg1-grant-{:032x}", u128::from_be_bytes(grant.group)),
             &packet,
         )
     }
@@ -317,7 +317,7 @@ impl<'a> Roster<'a> {
         let grant = self.grant(local.device, public)?;
         let packet = store
             .secret(&format!(
-                "pg3-grant-{:032x}",
+                "pg1-grant-{:032x}",
                 u128::from_be_bytes(grant.group)
             ))?
             .ok_or(Error::KeysPending)?;

@@ -27,10 +27,8 @@ use songbird_types::AccountId;
 
 /// The extension's type: MLS private use (RFC 9420 §17.3, `0xF000`–`0xFFFF`).
 pub const ROLES_EXTENSION: u16 = 0xF5B0;
-/// The encoding without invite-link keys.
+/// Canonical group roles encoding, including the link count.
 pub const ROLES_V1: u8 = 1;
-/// The encoding with invite-link keys.
-pub const ROLES_V2: u8 = 2;
 /// Most explicit role entries (a group's 1,024 leaves are at most 1,024 accounts).
 pub const MAX_ENTRIES: usize = 1_024;
 
@@ -208,16 +206,11 @@ impl Roles {
             .unwrap_or(self.policy.default_role)
     }
 
-    /// The extension's bytes: version 1 without link keys, version 2 (the same, then the link
-    /// keys) with them, so each value has one encoding.
+    /// Roles and link keys in canonical order, including empty lists.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(11 + self.explicit.len() * 17 + self.links.len() * 48);
-        out.push(if self.links.is_empty() {
-            ROLES_V1
-        } else {
-            ROLES_V2
-        });
+        out.push(ROLES_V1);
         out.extend_from_slice(&self.policy.to_bytes());
         out.extend_from_slice(
             &u16::try_from(self.explicit.len())
@@ -228,25 +221,23 @@ impl Roles {
             out.extend_from_slice(a.as_bytes());
             out.push(r.as_u8());
         }
-        if !self.links.is_empty() {
-            out.push(u8::try_from(self.links.len()).unwrap_or(u8::MAX));
-            for (handle, key) in &self.links {
-                out.extend_from_slice(handle);
-                out.extend_from_slice(key);
-            }
+        out.push(u8::try_from(self.links.len()).unwrap_or(u8::MAX));
+        for (handle, key) in &self.links {
+            out.extend_from_slice(handle);
+            out.extend_from_slice(key);
         }
         out
     }
 
     /// Parses the extension: one encoding only (ascending accounts, no default-role entries,
-    /// in version 2 one to [`crate::links::MAX_LINK_KEYS`] link keys by ascending handle, no
+    /// up to the link limit by ascending handle, no
     /// trailing bytes).
     pub fn decode(bytes: &[u8]) -> Result<Self, Denied> {
         let (head, rest) = bytes.split_at_checked(10).ok_or(Denied::Malformed)?;
         let [version, policy @ .., count_hi, count_lo] = head else {
             return Err(Denied::Malformed);
         };
-        if *version != ROLES_V1 && *version != ROLES_V2 {
+        if *version != ROLES_V1 {
             return Err(Denied::Malformed);
         }
         let policy: [u8; 7] = policy.try_into().map_err(|_| Denied::Malformed)?;
@@ -256,13 +247,7 @@ impl Roles {
             return Err(Denied::Malformed);
         }
         let (rest, link_part) = rest.split_at_checked(count * 17).ok_or(Denied::Malformed)?;
-        let links = if *version == ROLES_V2 {
-            decode_links(link_part)?
-        } else if link_part.is_empty() {
-            BTreeMap::new()
-        } else {
-            return Err(Denied::Malformed);
-        };
+        let links = decode_links(link_part)?;
         let (entries, tail) = rest.as_chunks::<17>();
         if entries.len() != count || !tail.is_empty() {
             return Err(Denied::Malformed);
@@ -304,7 +289,7 @@ fn decode_links(b: &[u8]) -> Result<BTreeMap<[u8; 16], [u8; 32]>, Denied> {
     let (&m, rest) = b.split_first().ok_or(Denied::Malformed)?;
     let m = usize::from(m);
     let (keys, tail) = rest.as_chunks::<48>();
-    if m == 0 || m > crate::links::MAX_LINK_KEYS || keys.len() != m || !tail.is_empty() {
+    if m > crate::links::MAX_LINK_KEYS || keys.len() != m || !tail.is_empty() {
         return Err(Denied::Malformed);
     }
     let mut out = BTreeMap::new();
@@ -540,8 +525,10 @@ mod tests {
         swapped[y].copy_from_slice(&first);
         assert_eq!(Roles::decode(&swapped), Err(Denied::Malformed));
         let mut d = Roles::new(acc(1), Policy::GROUP).encode();
+        d.pop();
         d.extend_from_slice(acc(9).as_bytes());
         d.push(Role::Member.as_u8());
+        d.push(0);
         d[9] = 2;
         assert_eq!(Roles::decode(&d), Err(Denied::Malformed));
         for cut in 0..r.encode().len() {
@@ -808,26 +795,21 @@ mod tests {
 
     #[test]
     fn link_keys_have_one_encoding_and_are_the_links_roles() {
-        // version 2 carries the link keys; without any it is version 1, byte for byte.
         let r = roles();
         let mut l = r.clone();
         l.links.insert([2; 16], link_key(7));
         l.links.insert([1; 16], link_key(8));
         let b = l.encode();
-        assert_eq!(b.first(), Some(&ROLES_V2));
+        assert_eq!(b.first(), Some(&ROLES_V1));
         assert_eq!(Roles::decode(&b), Ok(l.clone()));
         assert_eq!(r.encode().first(), Some(&ROLES_V1));
         for cut in 0..b.len() {
             assert!(Roles::decode(&b[..cut]).is_err(), "{cut}");
         }
-        // Version 2 with no keys, version 1 with keys, handles out of order, too many keys.
-        let mut empty = r.encode();
-        empty[0] = ROLES_V2;
-        empty.push(0);
-        assert_eq!(Roles::decode(&empty), Err(Denied::Malformed));
-        let mut v1 = b.clone();
-        v1[0] = ROLES_V1;
-        assert_eq!(Roles::decode(&v1), Err(Denied::Malformed));
+        for mut bytes in [r.encode(), b.clone()] {
+            bytes[0] = 2;
+            assert_eq!(Roles::decode(&bytes), Err(Denied::Malformed));
+        }
         let mut swapped = b.clone();
         let at = b.len() - 96;
         swapped[at..at + 16].copy_from_slice(&[2; 16]);

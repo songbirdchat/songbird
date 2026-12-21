@@ -251,13 +251,20 @@ impl PolicyKey {
         p.signature.copy_from_slice(sig.as_ref());
     }
 
-    /// Approves adding `child` to `group` until `expires_s`: the `Group-Add-Approval` value
-    /// (hex of these bytes).
+    /// Authorize one sealed Welcome for one supervised device.
     #[must_use]
-    pub fn approve(&self, group: &[u8; 16], child: &[u8; 16], expires_s: u64) -> Vec<u8> {
-        let child = songbird_types::AccountId::from_bytes(*child);
-        let sig = self.0.sign(&songbird_proto::supervision::approval_bytes(
-            group, &child, expires_s,
+    pub fn approve_welcome(
+        &self,
+        child: &songbird_types::AccountId,
+        device: &songbird_types::DeviceId,
+        sealed: &[u8],
+        expires_s: u64,
+    ) -> Vec<u8> {
+        let hash = digest::digest(&digest::SHA256, sealed);
+        let mut digest = [0; 32];
+        digest.copy_from_slice(hash.as_ref());
+        let sig = self.0.sign(&songbird_proto::supervision::welcome_approval(
+            child, device, &digest, expires_s,
         ));
         let mut out = expires_s.to_be_bytes().to_vec();
         out.extend_from_slice(sig.as_ref());
@@ -429,17 +436,25 @@ mod tests {
             &p.signed_bytes(),
             &p.signature
         ));
-        let a = k.approve(&[4; 16], &[3; 16], 99);
+        let child = songbird_types::AccountId::from_bytes([3; 16]);
+        let device = songbird_types::DeviceId::from_bytes([4; 16]);
+        let a = k.approve_welcome(&child, &device, b"sealed", 99);
         let (e, sig) = songbird_proto::supervision::split_approval(&a).unwrap();
-        assert!(songbird_keys::ed25519_verify(
-            &k.public(),
-            &songbird_proto::supervision::approval_bytes(
-                &[4; 16],
-                &songbird_types::AccountId::from_bytes([3; 16]),
-                e
-            ),
-            &sig
-        ));
+        let verify = |sealed: &[u8]| {
+            let hash = digest::digest(&digest::SHA256, sealed);
+            songbird_keys::ed25519_verify(
+                &k.public(),
+                &songbird_proto::supervision::welcome_approval(
+                    &child,
+                    &device,
+                    hash.as_ref().try_into().unwrap(),
+                    e,
+                ),
+                &sig,
+            )
+        };
+        assert!(verify(b"sealed"));
+        assert!(!verify(b"other"));
         assert_eq!(link_code(&[1; 32], &[2; 32], &[3; 16]).len(), 6);
     }
 }

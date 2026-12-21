@@ -1,4 +1,4 @@
-//!. Policy check on ONE sealed Welcome, before storage or delivery.
+//! Policy check on ONE sealed Welcome, before storage or delivery.
 //! Account and policy must come from the server directory.
 use super::AddProofs;
 use songbird_send::directory::Access;
@@ -15,10 +15,7 @@ pub fn allowed(
     proofs: &AddProofs,
     now_s: u64,
 ) -> bool {
-    if sealed.is_empty()
-        || sealed.len() > songbird_proto::private_group::MAX_SEALED
-        || proofs.approvals.len() > 8
-    {
+    if sealed.is_empty() || sealed.len() > songbird_proto::private_group::MAX_SEALED {
         return false;
     }
     if !access.open || access.groups_contacts || access.approval_key.is_some() {
@@ -32,7 +29,7 @@ pub fn allowed(
     let Some(key) = access.approval_key else {
         return true;
     };
-    proofs.approvals.iter().any(|(expires, sig)| {
+    proofs.approval.as_ref().is_some_and(|(expires, sig)| {
         *expires > now_s
             && *expires <= now_s.saturating_add(songbird_proto::supervision::MAX_APPROVAL_S)
             && songbird_keys::ed25519_verify(
@@ -51,7 +48,7 @@ fn approval(account: &AccountId, device: &DeviceId, sealed: &[u8], expires: u64)
 }
 
 impl super::Groups {
-    /// Internal version 3 entry point. The caller supplies the service clock.
+    /// Internal version 1 entry point. The caller supplies the service clock.
     /// No account, group, sender, idempotency key or policy from the request.
     pub async fn private_welcome(
         &self,
@@ -78,7 +75,7 @@ impl super::Groups {
             return Outcome::NotFound;
         }
         let key = self.idempotency_of(
-            b"private welcome v3",
+            b"private welcome v1",
             device.as_bytes(),
             &super::sha256(sealed),
         );
@@ -118,7 +115,7 @@ mod tests {
         assert!(!allowed(&access, &a, &d, sealed, &proofs, 10));
         proofs.add_key = access.key;
         assert!(!allowed(&access, &a, &d, sealed, &proofs, 10));
-        proofs.approvals.push((20, approve(20)));
+        proofs.approval = Some((20, approve(20)));
         let wire = rpc::encode(
             rpc::WELCOME,
             *d.as_bytes(),
@@ -132,7 +129,7 @@ mod tests {
         );
         assert_eq!(
             hex::encode(&wire),
-            include_str!("../../../../docs/vectors/private-group-v3-welcome.hex").trim()
+            include_str!("../../../../docs/vectors/private-group-v1-welcome.hex").trim()
         );
         assert!(allowed(&access, &a, &d, sealed, &proofs, 10));
         assert!(!allowed(&access, &a, &d, sealed, &proofs, 20));
@@ -198,10 +195,7 @@ mod delivery {
             metrics: songbird_send::SendMetrics::default(),
             policy: songbird_send::Policy::default(),
         };
-        #[cfg(not(feature = "legacy-groups"))]
         let groups = Groups::new(&[4; 32]).unwrap();
-        #[cfg(feature = "legacy-groups")]
-        let groups = Groups::new(&[4; 32], songbird_groups::Limits::default()).unwrap();
         let data = b"sealed";
         let mut proofs = AddProofs::default();
         assert!(matches!(

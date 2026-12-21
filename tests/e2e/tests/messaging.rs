@@ -1,4 +1,4 @@
-//! messaging server side, against the real stores (SurrealDB for the registry and block
+//! Server-side messaging with persistent storage (SurrealDB for the registry and block
 //! rows, `valkey-hot` for the request budgets): the contact gate, message requests, blocking, the
 //! request policy, broadcast lists and request floods, over the WebSocket and `PUT /v1/messages`
 //! alike; reporting with message franking. Runs when the compose stack is
@@ -150,8 +150,6 @@ async fn stack(limits: RequestLimits) -> Option<Stack> {
         franking: Some(Franker::from_secret(&secret).unwrap()),
         gate: Some(Arc::clone(&gate)),
         max_broadcast_accounts: limits.max_broadcast_accounts,
-        rosters: None,
-        channels: Arc::default(),
         standings: None,
     };
     let mailbox = Arc::new(test_mailbox().await);

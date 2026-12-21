@@ -1,7 +1,7 @@
 //! What keeps the services' state current: the views loaded when the session opens, rebuilt
 //! after each change (coalesced) and every minute (mutes and statuses end, disappearing
 //! messages go), the records synced while connected, and the inbox's hooks (an archived chat
-//! comes back, a contact's new profile is fetched, the account's groups are recorded).
+//! comes back, a contact's new profile is fetched, verified private logs catch up).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,7 +30,7 @@ async fn device_settings(actor: &Actor) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
-/// Applies what a sync brought: settings, contacts, groups, chat state.
+/// Applies what a sync brought: settings, contacts and chat state.
 pub(crate) async fn apply_synced(
     actor: &Actor,
     records: &Records,
@@ -44,9 +44,6 @@ pub(crate) async fn apply_synced(
     }
     if keys.iter().any(|k| k.starts_with("k/")) {
         contacts::reload(records, &views.contacts);
-    }
-    if keys.iter().any(|k| k.starts_with("g/")) {
-        groups::sync(actor).await;
     }
     if keys.iter().any(|k| k.starts_with("a/")) {
         profile::adopt(actor, records, &views.profile).await;
@@ -133,10 +130,6 @@ pub(crate) async fn start(
                 if ticked {
                     // Disappearing messages whose time came go now.
                     let _ = actor.with(|m| m.expire_messages().map(|_| ())).await;
-                    // A leave whose commit the server's budget refused goes again.
-                    let _ = actor
-                        .run(|m| Box::pin(async move { m.commit_pending_all().await }))
-                        .await;
                     // Delivered receipts that didn't go when their message came.
                     let _ = actor
                         .run(|m| {
@@ -160,42 +153,46 @@ pub(crate) async fn start(
         });
     }
 
-    // The records, synced while connected.
-    {
-        let link = Arc::clone(&shared.link);
-        let handle = shared.handle.clone();
-        let weak_actor = actor.downgrade();
-        let weak_records = Arc::downgrade(records);
-        let synced_views = Arc::clone(&views);
-        let problem_views = Arc::clone(&views);
-        let synced_net = net.clone();
-        records.run(
-            move || link.get() == Link::Connected,
-            move |keys| {
-                let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
-                else {
-                    return;
-                };
-                let views = Arc::clone(&synced_views);
-                let net = synced_net.clone();
-                handle.spawn(
-                    async move { apply_synced(&actor, &records, &net, &views, &keys).await },
-                );
-            },
-            // Cleared by any sync that goes through, not only one that brings changes: a
-            // blip's words stayed up until another device changed a setting.
-            move |e| {
-                problem_views
-                    .sync_problem
-                    .set(e.map(|e| records::explain(e).to_owned()));
-            },
-        );
-    }
+    follow_records(shared, actor, net, records);
     watch_calls(shared, actor, records, &views);
     views
         .presence
         .start(actor, net, &views.settings, views.focus.get())
         .await;
+}
+
+/// Keep the records and their views current for this session only.
+fn follow_records(shared: &Shared, actor: &Actor, net: &CoreNet, records: &Arc<Records>) {
+    let link = Arc::clone(&shared.link);
+    let handle = shared.handle.clone();
+    let weak_actor = actor.downgrade();
+    let weak_records = Arc::downgrade(records);
+    let synced_views = Arc::clone(&shared.views);
+    let problem_views = Arc::clone(&shared.views);
+    let problem_actor = actor.downgrade();
+    let synced_net = net.clone();
+    records.run(
+        move || link.get() == Link::Connected,
+        move |keys| {
+            let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
+            else {
+                return;
+            };
+            let views = Arc::clone(&synced_views);
+            let net = synced_net.clone();
+            handle.spawn(async move { apply_synced(&actor, &records, &net, &views, &keys).await });
+        },
+        // Cleared by any sync that goes through, not only one that brings changes: a
+        // blip's words stayed up until another device changed a setting.
+        move |e| {
+            if let Some(actor) = problem_actor.upgrade() {
+                actor.replace(
+                    &problem_views.sync_problem,
+                    e.map(|e| records::explain(e).to_owned()),
+                );
+            }
+        },
+    );
 }
 
 /// The scene packs this account's records name, on a device that lacks them, and
@@ -307,8 +304,7 @@ impl Hooks {
         crate::uploads::resume(&handle, actor, &self.net, &self.views).await;
     }
 
-    /// After the delivery connection is made: the records sync and the account's groups are
-    /// joined here.
+    /// Sync records and catch up verified groups after delivery connects.
     pub(crate) fn connected(&self) {
         self.records.schedule();
         self.views.presence.connected(self.views.focus.get());

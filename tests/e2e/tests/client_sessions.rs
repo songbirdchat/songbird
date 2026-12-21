@@ -73,11 +73,6 @@ struct TestNet {
     offline_uploads: std::sync::atomic::AtomicBool,
     /// Fails group sends before they leave (no connection) while set.
     offline_groups: std::sync::atomic::AtomicBool,
-    /// Group messages that went sealed, and those the server refused sealed.
-    sealed_groups: std::sync::atomic::AtomicUsize,
-    unsealed_groups: std::sync::atomic::AtomicUsize,
-    /// The next group commit stores a wrong access key hash.
-    poison_access: std::sync::atomic::AtomicBool,
     /// Sends group messages but loses the server's answer (a connection that died after the
     /// send) while set.
     lose_group_answers: std::sync::atomic::AtomicBool,
@@ -95,6 +90,22 @@ struct TestNet {
 }
 
 impl Net for TestNet {
+    async fn private_log(&self, body: Vec<u8>) -> songbird_app_core::Result<(u16, Vec<u8>)> {
+        use songbird_proto::private_group::rpc;
+        use std::sync::atomic::Ordering::SeqCst;
+        let post = rpc::Frame::parse(&body).unwrap().kind == rpc::POST;
+        if post && self.offline_groups.load(SeqCst) {
+            return Err(songbird_app_core::Error::Network);
+        }
+        let (code, reply) =
+            songbird_api::client::unsigned(self.addr, API, "POST", rpc::PATH, Some(&body))
+                .await
+                .map_err(|_| songbird_app_core::Error::Network)?;
+        if post && self.lose_group_answers.load(SeqCst) {
+            return Err(songbird_app_core::Error::Network);
+        }
+        Ok((code, reply.to_vec()))
+    }
     fn defers_proofs(&self) -> bool {
         self.deferred.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -136,17 +147,11 @@ impl Net for TestNet {
         {
             return Err(songbird_app_core::Error::Network);
         }
-        // A committer storing a wrong group access key hash.
-        let mut body = body;
-        if path == "/v1/groups/commit"
-            && body.first() == Some(&2)
-            && self
-                .poison_access
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
-            && let Some(last) = body.last_mut()
-        {
-            *last ^= 1;
-        }
+        assert!(
+            !path.starts_with("/v1/groups")
+                && !path.starts_with("/v1/communities")
+                && path != "/v1/log"
+        );
         let has_body = !body.is_empty();
         let (authz, hash) = self
             .api
@@ -199,39 +204,6 @@ impl Net for TestNet {
             .await
             .map(|(s, _)| s)
             .map_err(|_| songbird_app_core::Error::Network)
-    }
-
-    async fn send_group(
-        &self,
-        idempotency_key: [u8; 16],
-        hints: SendHints,
-        body: Vec<u8>,
-    ) -> songbird_app_core::Result<SendStatus> {
-        if self
-            .offline_groups
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(songbird_app_core::Error::Network);
-        }
-        let status = self
-            .ws
-            .send_with(
-                idempotency_key,
-                hints,
-                songbird_proto::frame::SendPayload::Shared {
-                    devices: Vec::new(),
-                    body: Bytes::from(body),
-                },
-            )
-            .await
-            .map_err(|_| songbird_app_core::Error::Network)?;
-        if self
-            .lose_group_answers
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(songbird_app_core::Error::Network);
-        }
-        Ok(status)
     }
 
     async fn ephemeral(
@@ -322,41 +294,6 @@ impl Net for TestNet {
         Ok(answer)
     }
 
-    async fn send_group_sealed(
-        &self,
-        idempotency_key: [u8; 16],
-        hints: SendHints,
-        body: Vec<u8>,
-        mut access: [u8; 16],
-    ) -> songbird_app_core::Result<Sealed> {
-        use std::sync::atomic::Ordering::SeqCst;
-        if self.offline_groups.load(SeqCst) {
-            return Err(songbird_app_core::Error::Network);
-        }
-        if self.stale_access.load(SeqCst) {
-            access[0] ^= 1;
-        }
-        let frame = songbird_proto::frame::SendFrame {
-            req_id: 0,
-            idempotency_key,
-            hints,
-            payload: songbird_proto::frame::SendPayload::Shared {
-                devices: Vec::new(),
-                body: Bytes::from(body),
-            },
-        };
-        let answer = self.put_sealed(frame, access).await?;
-        if self.lose_group_answers.load(SeqCst) {
-            return Err(songbird_app_core::Error::Network);
-        }
-        match &answer {
-            Sealed::Sent(SendStatus::Accepted) => self.sealed_groups.fetch_add(1, SeqCst),
-            Sealed::Off | Sealed::Refused => self.unsealed_groups.fetch_add(1, SeqCst),
-            Sealed::Sent(_) => 0,
-        };
-        Ok(answer)
-    }
-
     /// `PUT /v1/ephemeral/sealed` as the apps send it: unsigned, the access key in its
     /// header.
     async fn ephemeral_sealed(
@@ -423,6 +360,7 @@ struct Person {
     account_key: Ed25519KeyPair,
     core: Messenger<TestNet>,
     events: mpsc::Receiver<Event>,
+    groups: mpsc::UnboundedReceiver<Received>,
 }
 
 struct Registered {
@@ -476,9 +414,6 @@ async fn person(r: Registered, api: std::net::SocketAddr, ws: std::net::SocketAd
         fail_device_list: std::sync::atomic::AtomicBool::new(false),
         offline_uploads: std::sync::atomic::AtomicBool::new(false),
         offline_groups: std::sync::atomic::AtomicBool::new(false),
-        sealed_groups: std::sync::atomic::AtomicUsize::new(0),
-        unsealed_groups: std::sync::atomic::AtomicUsize::new(0),
-        poison_access: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
         lagging_directory: false.into(),
         stale_access: std::sync::atomic::AtomicBool::new(false),
@@ -503,7 +438,12 @@ async fn person(r: Registered, api: std::net::SocketAddr, ws: std::net::SocketAd
     core.publish_profile(&songbird_content::profile::ProfilePlain::default(), false)
         .await
         .unwrap();
+    let (tx, groups) = mpsc::unbounded_channel();
+    core.on_private_event(move |event| {
+        let _ = tx.send(event);
+    });
     Person {
+        groups,
         account: *r.n.account.as_bytes(),
         account_key: r.account_key,
         core,
@@ -522,12 +462,28 @@ fn songbird_send_system_public() -> [u8; 32] {
 
 /// Delivers the next envelope to `p`'s app-core, then acknowledges it.
 async fn pump(p: &mut Person) -> Received {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let ev = tokio::time::timeout(Duration::from_secs(10), p.events.recv())
-            .await
-            .expect("an event within 10 s")
-            .expect("events open");
-        if let Event::Deliver { seq, envelope } = ev {
+        if let Ok(event) = p.groups.try_recv() {
+            return event;
+        }
+        let ids = p.core.private_group_ids().unwrap();
+        if !ids.is_empty() {
+            for g in ids {
+                p.core.refresh_private_group(g).await.unwrap();
+            }
+            if let Ok(event) = p.groups.try_recv() {
+                return event;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "an event within 10 s"
+        );
+        let Ok(ev) = tokio::time::timeout(Duration::from_millis(100), p.events.recv()).await else {
+            continue;
+        };
+        if let Event::Deliver { seq, envelope } = ev.expect("events open") {
             let r = p.core.receive(&envelope).await.unwrap();
             p.core.net().ws.ack(seq).await.unwrap();
             // Delivered receipts wait in a queue; the app's session sends them right
@@ -602,11 +558,6 @@ async fn stack3() -> Option<(Arc<App>, Person, Person, Person, watch::Sender<boo
         franking: Some(songbird_send::Franker::from_secret(&secret).unwrap()),
         gate: Some(Arc::clone(&gate)),
         max_broadcast_accounts: limits.max_broadcast_accounts,
-        rosters: Some(Arc::new(songbird_send::RegistryRosters::new(
-            Arc::clone(&registry),
-            songbird_send::groups::ROSTER_TTL,
-        ))),
-        channels: Arc::default(),
         standings: None,
     };
 
@@ -662,18 +613,7 @@ async fn stack3() -> Option<(Arc<App>, Person, Person, Person, watch::Sender<boo
         group_send_burst: 200,
         rate_key: songbird_api::messages::rate_key(&random32()).unwrap(),
         metrics: metrics.send.clone(),
-        groups: Some({
-            let mut g =
-                songbird_api::groups::Groups::new(&random32(), songbird_groups::Limits::default())
-                    .unwrap();
-            // A test does in a second what people do over minutes; the budgets themselves are
-            // `gate_p05`'s.
-            g.commits_per_sec = 1_000;
-            g.commit_burst = 1_000;
-            g.links_per_sec = 1_000;
-            g.link_burst = 1_000;
-            g
-        }),
+        groups: Some(songbird_api::groups::Groups::new(&random32()).unwrap()),
     };
     let app = Arc::new(App {
         plans: songbird_api::plans::Plans::default(),
@@ -1297,21 +1237,34 @@ async fn no_message(p: &mut Person) -> bool {
     }
 }
 
+// Only contacts have the capability needed to invite a closed account.
+async fn share_access(from: &Person, to: &mut Person) {
+    to.core.devices_of(&from.account, true).await.unwrap();
+    to.core
+        .store
+        .set_profile_key(&from.account, &from.core.profile_key().unwrap())
+        .unwrap();
+}
+
 /// A group with Alice and Bob, Bob having joined and read its title.
 async fn group_of_two(alice: &mut Person, bob: &mut Person) -> [u8; 16] {
+    share_access(bob, alice).await;
     let gid = alice
         .core
         .create_group("Trip", &[bob.account])
         .await
         .unwrap();
-    assert_eq!(pump_app(bob).await, Received::Joined { group: gid });
-    assert!(matches!(pump_app(bob).await, Received::GroupUpdated { .. }));
+    assert_eq!(
+        pump_app(bob).await,
+        Received::GroupUpdated {
+            group: gid,
+            title: "Trip".into()
+        }
+    );
     gid
 }
 
-/// A group message sent with no connection waits (Sending) and goes later once, with its own
-/// id. The group moved on meanwhile (Carol joined), so it is sealed again for the new
-/// epoch: Carol, who has only that epoch's keys, can read it too.
+/// A private message queued offline waits for review when the audience changes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_group_message_sent_offline_goes_later_once_with_its_id() {
     let Some((_app, mut alice, mut bob, mut carol, _stop)) = stack3().await else {
@@ -1332,19 +1285,30 @@ async fn a_group_message_sent_offline_goes_later_once_with_its_id() {
     let row = alice.core.store.message(&me, &id).unwrap().unwrap();
     assert_eq!(row.status, Status::Sending);
     assert!(alice.core.flush_outbox().await.is_err(), "still offline");
+    share_access(&carol, &mut bob).await;
+    share_access(&alice, &mut bob).await;
+    alice.core.devices_of(&carol.account, true).await.unwrap();
+    carol.core.devices_of(&alice.account, true).await.unwrap();
     // The group moves to a new epoch while it waits.
-    alice
-        .core
-        .add_members(&gid, &[carol.account])
-        .await
-        .unwrap();
-    assert_eq!(pump_app(&mut carol).await, Received::Joined { group: gid });
+    bob.core.add_members(&gid, &[carol.account]).await.unwrap();
+    receive_invite(&mut carol, gid).await;
+    assert!(
+        matches!(pump_app(&mut alice).await, Received::GroupUpdated {group,..} if group == gid)
+    );
     alice
         .core
         .net()
         .offline_groups
         .store(false, std::sync::atomic::Ordering::SeqCst);
     alice.core.flush_outbox().await.unwrap();
+    let review = alice.core.private_send_reviews().unwrap().pop().unwrap();
+    assert_eq!(review.group, gid);
+    assert!(no_message(&mut carol).await);
+    alice
+        .core
+        .decide_private_send(gid, &review.token, true)
+        .await
+        .unwrap();
     let got = loop {
         if let Received::Message(m) = pump_app(&mut bob).await {
             break m;
@@ -1965,17 +1929,6 @@ async fn pump_past_key(p: &mut Person) -> Received {
     }
 }
 
-/// The next envelope's result past this device's own sealed group messages, which it
-/// drops as `Nothing`.
-async fn pump_past_own(p: &mut Person) -> Received {
-    loop {
-        let r = pump(p).await;
-        if r != Received::Nothing {
-            return r;
-        }
-    }
-}
-
 async fn pump_app(p: &mut Person) -> Received {
     loop {
         let r = pump(p).await;
@@ -1994,96 +1947,7 @@ async fn pump_app(p: &mut Person) -> Received {
     }
 }
 
-/// Group members write sealed: the server checks the epoch's group access key, never
-/// learns which member wrote, and members still see who did. A committer storing a wrong hash
-/// sends members identified for that epoch only: the next one to be refused checks the hash and
-/// commits again with the right one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn group_members_write_sealed_and_a_wrong_key_hash_heals() {
-    use std::sync::atomic::Ordering::SeqCst;
-    let Some((app, mut alice, mut bob, _stop)) = stack().await else {
-        return;
-    };
-    let server = || app.profiles.as_ref().unwrap().metrics.sealed_groups.get();
-    let gid = group_of_two(&mut alice, &mut bob).await;
-    // The title went as a group message already, sealed too.
-    let (a0, s0) = (alice.core.net().sealed_groups.load(SeqCst), server());
-    assert!(a0 >= 1, "the title went sealed");
-    assert_eq!(alice.core.net().unsealed_groups.load(SeqCst), 0);
-    let id = alice
-        .core
-        .send_group_text(&gid, "Sealed hello")
-        .await
-        .unwrap();
-    assert_eq!(alice.core.net().sealed_groups.load(SeqCst), a0 + 1);
-    assert_eq!(server(), s0 + 1);
-    let Received::Message(m) = pump_app(&mut bob).await else {
-        panic!("a group message")
-    };
-    assert_eq!(
-        (m.chat, m.author, m.id, m.text.as_str()),
-        (gid, alice.account, id, "Sealed hello")
-    );
-    // Alice's own device dropped its copy: one row, hers.
-    let id = bob.core.send_group_text(&gid, "Sealed back").await.unwrap();
-    let Received::Message(m) = pump_app(&mut alice).await else {
-        panic!("a group message")
-    };
-    assert_eq!((m.author, m.id), (bob.account, id));
-    let b0 = bob.core.net().sealed_groups.load(SeqCst);
-    assert!(b0 >= 1);
-    assert_eq!(
-        alice.core.store.messages(&gid, None, 50).unwrap().len(),
-        2,
-        "no copy of her own message"
-    );
-
-    // Alice commits a wrong hash (a link's commit): the new epoch's sealed sends are refused.
-    alice.core.net().poison_access.store(true, SeqCst);
-    alice.core.create_link(&gid, false).await.unwrap();
-    assert!(!alice.core.net().poison_access.load(SeqCst), "it went");
-    // Bob drops his own copy of "Sealed back", reads Alice's receipt for it, then takes
-    // the commit (no event of its own).
-    assert_eq!(pump(&mut bob).await, Received::Nothing);
-    while matches!(pump(&mut bob).await, Received::Status { .. }) {}
-    let id = bob
-        .core
-        .send_group_text(&gid, "Refused sealed")
-        .await
-        .unwrap();
-    assert_eq!(bob.core.net().unsealed_groups.load(SeqCst), 1, "refused");
-    assert_eq!(bob.core.net().sealed_groups.load(SeqCst), b0);
-    // It went identified, and Bob replaced the hash with an empty commit.
-    let Received::Message(m) = pump_app(&mut alice).await else {
-        panic!("a group message")
-    };
-    assert_eq!((m.author, m.id), (bob.account, id));
-    // Alice's receipt for it went out before she took Bob's commit, so the server may
-    // have sent it identified and Alice committed again: both take what's waiting first.
-    assert!(no_message(&mut alice).await);
-    assert!(no_message(&mut bob).await);
-    // Sealed again.
-    let id = bob.core.send_group_text(&gid, "Healed").await.unwrap();
-    assert_eq!(bob.core.net().sealed_groups.load(SeqCst), b0 + 1);
-    loop {
-        if let Received::Message(m) = pump_app(&mut alice).await {
-            assert_eq!((m.author, m.id), (bob.account, id));
-            break;
-        }
-    }
-    // Every sealed send reached the server: the messages, and the members' receipts.
-    let sealed = |p: &Person| u64::try_from(p.core.net().sealed_groups.load(SeqCst)).unwrap();
-    assert_eq!(
-        server(),
-        s0 + sealed(&alice) - u64::try_from(a0).unwrap() + sealed(&bob)
-    );
-}
-
-/// end to end: typing goes sealed, 1:1 under the contact's access key and in a group
-/// under the epoch's group access key, and a wrong key reaches nobody; each sent message keeps
-/// how it went; refusals the server can't explain leave a notice in the chat after three; and
-/// with "Only send sealed" nothing goes identified: a refused message fails, saying why, and a
-/// nudge isn't sent.
+/// Both kinds of typing are sealed with contact access keys.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn typing_goes_sealed_and_a_sender_can_see_and_insist() {
     use songbird_app_core::store::{NOTICE_SEALED_REFUSED, SentAs};
@@ -2124,24 +1988,24 @@ async fn typing_goes_sealed_and_a_sender_can_see_and_insist() {
         }
     );
 
-    // Group typing, sealed under the group access key.
+    // Private group typing uses per-contact sealed delivery.
     let gid = group_of_two(&mut alice, &mut bob).await;
-    let presence = metrics().group_batches.get();
+    let presence = metrics().presence.get();
     alice.core.group_typing(&gid, true).await.unwrap();
     assert_eq!(batches(&alice), 2);
-    assert_eq!(metrics().group_batches.get(), presence + 1);
+    assert_eq!(metrics().presence.get(), presence + 1);
     loop {
         if let Received::GroupTyping { account, group, .. } = next_ephemeral(&mut bob).await {
             assert_eq!((account, group), (alice.account, gid));
             break;
         }
     }
-    // A wrong group key: the same 204, and it reaches nobody.
+    // A stale contact key reaches nobody.
     alice.core.net().stale_access.store(true, SeqCst);
     let refused = metrics().sealed_refused.get();
     alice.core.group_typing(&gid, false).await.unwrap();
     assert_eq!(metrics().sealed_refused.get(), refused + 1);
-    assert_eq!(metrics().group_batches.get(), presence + 1);
+    assert_eq!(metrics().presence.get(), presence + 1);
 
     // The server refuses a key that opens Bob's current profile, three times: each message goes
     // identified, says why, and the third leaves the notice.
@@ -2197,16 +2061,23 @@ async fn typing_goes_sealed_and_a_sender_can_see_and_insist() {
         alice.core.nudge(&bob.account).await,
         Err(songbird_app_core::Error::NotSealed(SentAs::Nudge))
     );
-    // A group message too: refused sealed, failed, not sent identified.
+    // A stale contact key cannot affect private log authorization.
     let id = alice
         .core
         .send_group_text(&gid, "only sealed")
         .await
         .unwrap();
     assert_eq!(
-        alice.core.store.sent_as(&alice.account, &id).unwrap(),
-        SentAs::Refused
+        alice
+            .core
+            .store
+            .message(&alice.account, &id)
+            .unwrap()
+            .unwrap()
+            .status,
+        Status::Sent
     );
+    assert_eq!(next_message(&mut bob).await.id, id);
     // With the right key again, it goes sealed.
     alice.core.net().stale_access.store(false, SeqCst);
     let id = alice
@@ -2227,17 +2098,13 @@ async fn a_group_is_created_joined_and_talked_in() {
     let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
         return;
     };
-    // Alice creates "Hiking" with Bob: the server validates the group and the commit, and fans
-    // the Welcome out to Bob's device.
+    share_access(&bob, &mut alice).await;
     let gid = alice
         .core
         .create_group("Hiking", &[bob.account])
         .await
         .unwrap();
     assert_eq!(alice.core.group_devices(&gid).unwrap().len(), 2);
-    assert_eq!(pump_app(&mut bob).await, Received::Joined { group: gid });
-    assert_eq!(bob.core.group_devices(&gid).unwrap().len(), 2);
-    // The title arrives as an encrypted group update.
     assert_eq!(
         pump_app(&mut bob).await,
         Received::GroupUpdated {
@@ -2245,6 +2112,7 @@ async fn a_group_is_created_joined_and_talked_in() {
             title: "Hiking".into()
         }
     );
+    assert_eq!(bob.core.group_devices(&gid).unwrap().len(), 2);
     assert_eq!(bob.core.group_title(&gid).unwrap(), "Hiking");
     // Messages both ways, one shared body each, stored under the group.
     let id = alice
@@ -2283,12 +2151,12 @@ async fn group_photos_removals_and_leaving() {
     let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
         return;
     };
+    share_access(&bob, &mut alice).await;
     let gid = alice
         .core
         .create_group("Trip", &[bob.account])
         .await
         .unwrap();
-    assert_eq!(pump_app(&mut bob).await, Received::Joined { group: gid });
     assert!(matches!(
         pump_app(&mut bob).await,
         Received::GroupUpdated { .. }
@@ -2317,7 +2185,25 @@ async fn group_photos_removals_and_leaving() {
         &photo
     );
 
-    // Alice (the owner) removes Bob: Bob's device learns it is out.
+    alice
+        .core
+        .set_group_photo(&gid, Some(&photo))
+        .await
+        .unwrap();
+    assert!(
+        matches!(pump_app(&mut bob).await, Received::GroupUpdated { group, .. } if group == gid)
+    );
+    assert_eq!(
+        bob.core.group_photo(&gid).await.unwrap().as_ref(),
+        Some(&photo)
+    );
+    alice.core.set_group_photo(&gid, None).await.unwrap();
+    assert!(
+        matches!(pump_app(&mut bob).await, Received::GroupUpdated { group, .. } if group == gid)
+    );
+    assert!(bob.core.group_photo(&gid).await.unwrap().is_none());
+
+    // Removal invalidates the old group's read capability.
     alice
         .core
         .remove_members(&gid, &[bob.account])
@@ -2329,57 +2215,64 @@ async fn group_photos_removals_and_leaving() {
         Received::RemovedFromGroup { group: gid }
     );
 
-    // A second group; this time Bob leaves by himself and Alice's device commits his removal.
+    share_access(&alice, &mut bob).await;
     let gid2 = alice
         .core
         .create_group("Book club", &[bob.account])
         .await
         .unwrap();
-    assert_eq!(pump_app(&mut bob).await, Received::Joined { group: gid2 });
     assert!(matches!(
         pump_app(&mut bob).await,
         Received::GroupUpdated { .. }
     ));
     bob.core.leave_group(&gid2).await.unwrap();
-    assert!(
-        matches!(pump_app(&mut alice).await, Received::GroupUpdated { group, .. } if group == gid2)
-    );
+    loop {
+        if let Received::GroupUpdated { group, .. } = pump_app(&mut alice).await
+            && group == gid2
+        {
+            break;
+        }
+    }
     assert_eq!(alice.core.group_devices(&gid2).unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invite_links_and_join_requests() {
-    use songbird_app_core::mls::links::Opened;
-    let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
+    let Some((_app, mut alice, mut bob, carol, _stop)) = stack3().await else {
         return;
     };
-    // A link anyone may use: its proof key goes into the roles first, then Bob joins with it
-    // by external commit, carrying the proof; Alice's device checks the proof and follows.
-    let gid = alice.core.create_group("Open club", &[]).await.unwrap();
+    exchange_profiles(&mut alice, &mut bob).await;
+    share_access(&carol, &mut alice).await;
+    let gid = alice
+        .core
+        .create_group("Open club", &[carol.account])
+        .await
+        .unwrap();
     let url = alice.core.create_link(&gid, false).await.unwrap();
     assert!(url.starts_with("https://songbird.chat/g#"));
-    assert_eq!(bob.core.open_link(&url).await.unwrap(), Opened::Joined(gid));
-    assert!(
-        matches!(pump_app(&mut alice).await, Received::GroupUpdated { group, .. } if group == gid)
-    );
-    assert_eq!(alice.core.group_devices(&gid).unwrap().len(), 2);
+    bob.core.open_link(&url).await.unwrap();
+    alice.core.refresh_private_group(gid).await.unwrap();
+    receive_invite(&mut bob, gid).await;
+    assert_eq!(alice.core.group_devices(&gid).unwrap().len(), 3);
     let id = bob
         .core
         .send_group_text(&gid, "Thanks for the link")
         .await
         .unwrap();
-    let Received::Message(m) = pump_app(&mut alice).await else {
-        panic!("a message")
-    };
+    let m = next_message(&mut alice).await;
     assert_eq!((m.id, m.chat), (id, gid));
     // A revoked link opens nothing.
     alice.core.revoke_link(&gid, &url).await.unwrap();
     assert!(bob.core.open_link(&url).await.is_err());
 
     // A link that needs approval: Bob asks; Alice sees the request and approves (adds him).
-    let gid2 = alice.core.create_group("Private club", &[]).await.unwrap();
+    let gid2 = alice
+        .core
+        .create_group("Private club", &[carol.account])
+        .await
+        .unwrap();
     let url2 = alice.core.create_link(&gid2, true).await.unwrap();
-    assert_eq!(bob.core.open_link(&url2).await.unwrap(), Opened::Requested);
+    bob.core.open_link(&url2).await.unwrap();
     let waiting = alice.core.join_requests(&gid2).await.unwrap();
     assert_eq!(
         waiting.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
@@ -2390,21 +2283,17 @@ async fn invite_links_and_join_requests() {
         .approve_request(&gid2, &bob.account)
         .await
         .unwrap();
-    assert_eq!(
-        pump_past_key(&mut bob).await,
-        Received::Joined { group: gid2 }
-    );
+    receive_invite(&mut bob, gid2).await;
     assert_eq!(alice.core.join_requests(&gid2).await.unwrap().len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn channels_and_communities() {
-    use songbird_app_core::mls::links::Opened;
     use songbird_groups::roles::Role;
     let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
         return;
     };
-    // A private channel: Alice posts; Bob subscribes by link, read-only.
+    exchange_profiles(&mut alice, &mut bob).await;
     let ch = alice
         .core
         .create_channel([0x0c; 16], "Town news")
@@ -2415,11 +2304,9 @@ async fn channels_and_communities() {
         (true, false, Role::Owner)
     );
     let url = alice.core.create_link(&ch, false).await.unwrap();
-    assert_eq!(bob.core.open_link(&url).await.unwrap(), Opened::Joined(ch));
-    assert!(matches!(
-        pump_app(&mut alice).await,
-        Received::GroupUpdated { .. }
-    ));
+    bob.core.open_link(&url).await.unwrap();
+    alice.core.refresh_private_group(ch).await.unwrap();
+    receive_invite(&mut bob, ch).await;
     assert_eq!(
         bob.core.group_kind(&ch).unwrap(),
         (true, false, Role::ReadOnly)
@@ -2442,33 +2329,25 @@ async fn channels_and_communities() {
         .create_community([0xc0; 16], "Neighbours", &[bob.account])
         .await
         .unwrap();
-    assert_eq!(pump_app(&mut bob).await, Received::Joined { group: cid });
-    assert!(matches!(
-        pump_app(&mut bob).await,
-        Received::GroupUpdated { .. }
-    ));
+    receive_invite(&mut bob, cid).await;
     assert_eq!(
         bob.core.group_kind(&cid).unwrap(),
         (false, true, Role::Member)
     );
-    assert_eq!(
-        bob.core.community_groups(&cid).await.unwrap(),
-        Some(Vec::new())
-    );
+    assert_eq!(bob.core.community_groups(&cid).unwrap(), Some(Vec::new()));
     // Alice adds a group of hers; members of the announcement group see it listed.
     let garden = alice
         .core
         .create_group("Garden", &[bob.account])
         .await
         .unwrap();
-    assert_eq!(pump_app(&mut bob).await, Received::Joined { group: garden });
+    receive_invite(&mut bob, garden).await;
     alice.core.community_add_group(&cid, &garden).await.unwrap();
-    assert_eq!(
-        bob.core.community_groups(&cid).await.unwrap(),
-        Some(vec![garden])
-    );
+    bob.core.refresh_private_group(cid).await.unwrap();
+    bob.core.refresh_private_group(garden).await.unwrap();
+    assert_eq!(bob.core.community_groups(&cid).unwrap(), Some(vec![garden]));
     // A plain group is no community.
-    assert_eq!(bob.core.community_groups(&garden).await.unwrap(), None);
+    assert_eq!(bob.core.community_groups(&garden).unwrap(), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2582,7 +2461,6 @@ async fn calls_ring_answer_and_agree_on_keys() {
         .create_group("Call me", &[bob.account])
         .await
         .unwrap();
-    assert_eq!(pump_app(&mut bob).await, Received::Joined { group: gid });
     assert!(matches!(
         pump_app(&mut bob).await,
         Received::GroupUpdated { .. }
@@ -2901,26 +2779,20 @@ async fn timers_pins_polls_and_group_events() {
         .create_group("Club", &[bob.account])
         .await
         .unwrap();
-    assert_eq!(pump_app(&mut bob).await, Received::Joined { group: gid });
-    // Joining, Bob learned (and checked against Alice's signed device list) whose device is
-    // whose: what he checks every later commit's roles with.
-    let known = bob
-        .core
-        .store
-        .secret(&format!("group_accounts.{}", hex::encode(gid)))
-        .unwrap()
-        .unwrap();
+    receive_invite(&mut bob, gid).await;
     assert!(
-        known
-            .as_chunks::<32>()
-            .0
-            .iter()
-            .any(|c| c[..16] == alice.core.local().device && c[16..] == alice.account)
+        bob.core
+            .group_accounts(&gid)
+            .unwrap()
+            .unwrap()
+            .contains(&alice.account)
     );
-    assert!(matches!(
-        pump_app(&mut bob).await,
-        Received::GroupUpdated { .. }
-    ));
+    assert!(
+        bob.core
+            .group_devices(&gid)
+            .unwrap()
+            .contains(&alice.core.local().device)
+    );
     let gpoll = alice
         .core
         .send_poll(&gid, "When?", &["Mon".into(), "Tue".into()], true)
@@ -2984,27 +2856,29 @@ async fn the_change_log_is_written_encrypted_and_read_by_members() {
     let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
         return;
     };
+    share_access(&bob, &mut alice).await;
     let gid = alice
         .core
         .create_group("Choir", &[bob.account])
         .await
         .unwrap();
-    assert_eq!(pump_app(&mut bob).await, Received::Joined { group: gid });
-    // The "created" update hands Bob the change log's key.
+    receive_invite(&mut bob, gid).await;
+    alice
+        .core
+        .set_role(&gid, &bob.account, songbird_groups::roles::Role::Admin)
+        .await
+        .unwrap();
     assert!(matches!(
         pump_app(&mut bob).await,
         Received::GroupUpdated { .. }
     ));
+    let log = bob.core.change_log(&gid).unwrap();
+    assert_eq!(log.last().unwrap().actor, alice.account);
+    let local = alice.core.change_log(&gid).unwrap();
+    let (a, b) = (local.last().unwrap(), log.last().unwrap());
     assert_eq!(
-        bob.core.log_key(&gid).unwrap().as_deref(),
-        alice.core.log_key(&gid).unwrap().as_deref()
-    );
-    // The add is in the log, written by Alice, readable by Bob (the server cannot read it).
-    let log = bob.core.change_log(&gid).await.unwrap();
-    assert_eq!(log.len(), 1);
-    assert_eq!(
-        (log[0].kind, log[0].actor, log[0].subjects.clone()),
-        (Kind::MembersAdded, alice.account, vec![bob.account])
+        (a.epoch, a.actor, a.kind, &a.subjects),
+        (b.epoch, b.actor, b.kind, &b.subjects)
     );
     // A removal is logged too.
     alice
@@ -3012,12 +2886,10 @@ async fn the_change_log_is_written_encrypted_and_read_by_members() {
         .remove_members(&gid, &[bob.account])
         .await
         .unwrap();
-    let log = alice.core.change_log(&gid).await.unwrap();
-    assert_eq!(
-        log.iter().map(|c| c.kind).collect::<Vec<_>>(),
-        vec![Kind::MembersAdded, Kind::MembersRemoved]
-    );
-    assert_eq!(log[1].subjects, vec![bob.account]);
+    let log = alice.core.change_log(&gid).unwrap();
+    let removal = log.last().unwrap();
+    assert_eq!(removal.kind, Kind::MembersRemoved);
+    assert_eq!(removal.subjects, vec![bob.account]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3366,90 +3238,57 @@ async fn a_voice_note_arrives_with_its_waveform_and_is_marked_played() {
     }
 }
 
-/// a member account's new device joins the account's group by external commit
-/// (§6.3 rule 5); the other members follow it only because it is on that account's signed device
-/// list. The account's own device hands it the change log's key and the title, and removes the
-/// account's leaf of a device no longer listed (a reinstall). Another account's device can't join.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_new_device_joins_its_accounts_groups() {
+async fn a_linked_device_needs_an_explicit_private_invitation() {
     let Some((app, mut alice, mut bob, _stop)) = stack().await else {
         return;
     };
-    let gid = alice
+    let gid = group_of_two(&mut alice, &mut bob).await;
+    let (mut phone, _) = link_device(&app, &mut alice, &[]).await;
+    assert!(!phone.core.in_group(&gid).unwrap());
+    assert!(
+        phone
+            .core
+            .send_group_text(&gid, "not a member")
+            .await
+            .is_err()
+    );
+    phone.core.devices_of(&bob.account, true).await.unwrap();
+    bob.core.devices_of(&alice.account, true).await.unwrap();
+    alice
         .core
-        .create_group("Family", &[bob.account])
+        .add_members(&gid, &[alice.account])
         .await
         .unwrap();
-    assert_eq!(pump_app(&mut bob).await, Received::Joined { group: gid });
-    let _ = pump_app(&mut bob).await; // the title
-    // Alice's own device drops its copy of the sealed title.
-    assert_eq!(pump(&mut alice).await, Received::Nothing);
-
-    // An old device of Alice's joins; Alice's phone hands it the key and the title.
-    let (mut old, old_device) = link_device(&app, &mut alice, &[]).await;
-    old.core.join_own_group(&gid).await.unwrap();
-    assert_eq!(pump(&mut alice).await, Received::System);
-    assert_eq!(pump(&mut bob).await, Received::System);
-    assert_eq!(
-        pump_app(&mut old).await,
-        Received::GroupUpdated {
-            group: gid,
-            title: "Family".into()
-        }
-    );
-    assert!(old.core.log_key(&gid).unwrap().is_some());
-    assert_eq!(old.core.group_title(&gid).unwrap(), "Family");
-    let _ = pump_app(&mut bob).await; // the same handover, nothing new for Bob
-    assert_eq!(bob.core.group_devices(&gid).unwrap().len(), 3);
-
-    // The old device goes from her list (a reinstall); her new device joins. Alice's phone
-    // follows, then removes the old leaf.
-    let (mut phone, _) = link_device(&app, &mut alice, &[old_device]).await;
-    phone.core.join_own_group(&gid).await.unwrap();
-    assert!(phone.core.in_group(&gid).unwrap());
-    assert_eq!(pump_past_own(&mut alice).await, Received::System);
-    let devices: Vec<[u8; 16]> = alice.core.group_devices(&gid).unwrap();
-    assert_eq!(devices.len(), 3, "the old leaf is gone");
-    assert!(!devices.contains(old_device.as_bytes()));
-    let mut want = devices.clone();
-    want.sort_unstable();
-    for p in [&mut bob, &mut phone] {
-        // The join, the handover and the removal, in whatever order they come.
-        for _ in 0..6 {
-            let mut have = p.core.group_devices(&gid).unwrap();
-            have.sort_unstable();
-            if have == want && p.core.log_key(&gid).unwrap().is_some() {
-                break;
-            }
-            let _ = pump(p).await;
-        }
-        let mut have = p.core.group_devices(&gid).unwrap();
-        have.sort_unstable();
-        assert_eq!(have, want);
-    }
-    assert!(phone.core.log_key(&gid).unwrap().is_some());
-
-    let id = bob.core.send_group_text(&gid, "Hi both").await.unwrap();
-    let Received::Message(m) = pump_app(&mut phone).await else {
-        panic!("a group message on the new device")
-    };
-    assert_eq!((m.id, m.text.as_str()), (id, "Hi both"));
+    receive_invite(&mut phone, gid).await;
+    assert_eq!(phone.core.group_devices(&gid).unwrap().len(), 3);
+    assert_eq!(phone.core.group_title(&gid).unwrap(), "Trip");
     let id = phone
         .core
         .send_group_text(&gid, "From my laptop")
         .await
         .unwrap();
-    let Received::Message(m) = pump_app(&mut bob).await else {
-        panic!("a group message from the new device")
-    };
-    assert_eq!((m.author, m.id), (alice.account, id));
+    assert_eq!(next_message(&mut bob).await.id, id);
+}
 
-    // Another account's device: the server refuses its state, so it can't join.
-    let gid2 = alice.core.create_group("Just us", &[]).await.unwrap();
-    assert!(matches!(
-        bob.core.join_own_group(&gid2).await,
-        Err(songbird_app_core::Error::Server(404))
-    ));
+async fn exchange_profiles(a: &mut Person, b: &mut Person) {
+    a.core.send_text(&b.account, "hello").await.unwrap();
+    next_message(b).await;
+    b.core.send_text(&a.account, "hi").await.unwrap();
+    next_message(a).await;
+}
+async fn receive_invite(p: &mut Person, gid: [u8; 16]) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !p.core.in_group(&gid).unwrap() {
+            let _ = pump(p).await;
+            for review in p.core.private_key_reviews().unwrap() {
+                p.core.request_private_keys(&review.token).await.unwrap();
+            }
+            p.core.retry_private_invitations().unwrap();
+        }
+    })
+    .await
+    .expect("verified invitation did not arrive");
 }
 
 /// A delivery snapshot can lag the signed list. Retain the verified session
@@ -3716,9 +3555,6 @@ async fn linked(
         fail_device_list: std::sync::atomic::AtomicBool::new(false),
         offline_uploads: std::sync::atomic::AtomicBool::new(false),
         offline_groups: std::sync::atomic::AtomicBool::new(false),
-        sealed_groups: std::sync::atomic::AtomicUsize::new(0),
-        unsealed_groups: std::sync::atomic::AtomicUsize::new(0),
-        poison_access: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
         lagging_directory: false.into(),
         stale_access: std::sync::atomic::AtomicBool::new(false),
@@ -3742,7 +3578,12 @@ async fn linked(
         core.publish_keys(true).await.unwrap();
         core.publish_key_packages(5, true).await.unwrap();
     }
+    let (tx, groups) = mpsc::unbounded_channel();
+    core.on_private_event(move |event| {
+        let _ = tx.send(event);
+    });
     Person {
+        groups,
         account: *r.n.account.as_bytes(),
         account_key: r.account_key,
         core,

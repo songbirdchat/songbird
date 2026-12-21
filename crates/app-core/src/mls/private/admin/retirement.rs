@@ -14,11 +14,11 @@ impl Store {
         let owner = self.account_key(account)?.ok_or(Error::Verify)?;
         let old = self.devices(account)?;
         let mut stmt =
-            db(conn.prepare("SELECT key,value FROM meta WHERE key GLOB 's.pg3-directory-*'"))?;
+            db(conn.prepare("SELECT key,value FROM meta WHERE key GLOB 's.pg1-directory-*'"))?;
         let mut rows = db(stmt.query([]))?;
         while let Some(row) = db(rows.next())? {
             let key: String = db(row.get(0))?;
-            let g: Id = unhex(key.strip_prefix("s.pg3-directory-").ok_or(Error::Storage)?)?;
+            let g: Id = unhex(key.strip_prefix("s.pg1-directory-").ok_or(Error::Storage)?)?;
             let bytes: Vec<u8> = db(row.get(1))?;
             let (entries, rest) = bytes.as_chunks::<{ super::super::directory::ROW }>();
             if !rest.is_empty() {
@@ -29,7 +29,7 @@ impl Store {
                 if rest.starts_with(account) && removed.contains(device) {
                     let (_, identity) =
                         old.iter().find(|(d, _)| d == device).ok_or(Error::Verify)?;
-                    db(conn.execute("INSERT OR IGNORE INTO pg3_retired(g,account,device,identity,owner) VALUES(?1,?2,?3,?4,?5)",params![g,account,device,identity,owner]))?;
+                    db(conn.execute("INSERT OR IGNORE INTO pg1_retired(g,account,device,identity,owner) VALUES(?1,?2,?3,?4,?5)",params![g,account,device,identity,owner]))?;
                 }
             }
         }
@@ -37,13 +37,13 @@ impl Store {
     }
 
     pub(crate) fn retired_binding(&self, g: Id, a: Id, d: Id) -> Result<Option<[u8; 32]>> {
-        db(self.db_ref().query_row("SELECT identity FROM pg3_retired r JOIN accounts a ON a.account=r.account AND a.identity_key=r.owner WHERE g=?1 AND r.account=?2 AND device=?3", params![g,a,d],|r|r.get(0)).optional())
+        db(self.db_ref().query_row("SELECT identity FROM pg1_retired r JOIN accounts a ON a.account=r.account AND a.identity_key=r.owner WHERE g=?1 AND r.account=?2 AND device=?3", params![g,a,d],|r|r.get(0)).optional())
     }
 
     fn retired(&self, g: Id) -> Result<Vec<(Id, Id)>> {
         let mut st = db(self
             .db_ref()
-            .prepare("SELECT account,device FROM pg3_retired WHERE g=?1"))?;
+            .prepare("SELECT account,device FROM pg1_retired WHERE g=?1"))?;
         db(db(st.query_map([g], |r| Ok((r.get(0)?, r.get(1)?))))?.collect())
     }
 
@@ -52,7 +52,7 @@ impl Store {
         for (a, d) in self.retired(g)? {
             if !dir.addresses().any(|pair| pair == (a, d)) {
                 db(self.db_ref().execute(
-                    "DELETE FROM pg3_retired WHERE g=?1 AND account=?2 AND device=?3",
+                    "DELETE FROM pg1_retired WHERE g=?1 AND account=?2 AND device=?3",
                     params![g, a, d],
                 ))?;
             }
@@ -128,14 +128,14 @@ impl<N: Net> Messenger<N> {
         let mut st = db(self
             .store
             .db_ref()
-            .prepare("SELECT DISTINCT g FROM pg3_retired WHERE account=?1"))?;
+            .prepare("SELECT DISTINCT g FROM pg1_retired WHERE account=?1"))?;
         db(db(st.query_map([self.local.account], |r| r.get(0)))?.collect())
     }
 
     /// At least one logged-out device could still have this epoch's keys.
     pub fn private_removal_pending(&self, g: Id) -> Result<bool> {
         db(self.store.db_ref().query_row(
-            "SELECT EXISTS(SELECT 1 FROM pg3_retired WHERE g=?1)",
+            "SELECT EXISTS(SELECT 1 FROM pg1_retired WHERE g=?1)",
             [g],
             |r| r.get(0),
         ))
@@ -145,12 +145,12 @@ impl<N: Net> Messenger<N> {
         let cp = &state.checkpoint;
         let g = cp.group;
         let echo = sha256(&[
-            b"songbird private device retirement v3\0",
+            b"songbird private device retirement v1\0",
             &g,
             &cp.read_hash,
         ]);
         let conn = self.store.db_ref();
-        let incoming=db(conn.query_row("SELECT account,device,body FROM pg3_control WHERE g=?1 AND echo=?2 ORDER BY rowid LIMIT 1",params![g,echo],|r|Ok((r.get::<_,Id>(0)?,r.get::<_,Id>(1)?,r.get::<_,Vec<u8>>(2)?))).optional())?;
+        let incoming=db(conn.query_row("SELECT account,device,body FROM pg1_control WHERE g=?1 AND echo=?2 ORDER BY rowid LIMIT 1",params![g,echo],|r|Ok((r.get::<_,Id>(0)?,r.get::<_,Id>(1)?,r.get::<_,Vec<u8>>(2)?))).optional())?;
         if incoming.is_none() && !self.private_removal_pending(g)? {
             return Ok(None);
         }
@@ -167,7 +167,7 @@ impl<N: Net> Messenger<N> {
                     // A notice is bound to this group. Unlike a local
                     // list refresh it cannot change another group.
                     for device in removed {
-                        db(tx.execute("INSERT OR IGNORE INTO pg3_retired(g,account,device,identity,owner)
+                        db(tx.execute("INSERT OR IGNORE INTO pg1_retired(g,account,device,identity,owner)
                             SELECT ?1,d.account,d.device,d.identity_key,a.identity_key FROM devices d
                             JOIN accounts a ON a.account=d.account WHERE d.account=?2 AND d.device=?3",
                             params![g,a,device]))?;
@@ -175,7 +175,7 @@ impl<N: Net> Messenger<N> {
                 }
             }
             db(tx.execute(
-                "DELETE FROM pg3_control WHERE g=?1 AND echo=?2 AND device=?3",
+                "DELETE FROM pg1_control WHERE g=?1 AND echo=?2 AND device=?3",
                 params![g, echo, d],
             ))?;
             db(tx.commit())?;
@@ -207,10 +207,10 @@ impl<N: Net> Messenger<N> {
         admins: &[(Id, Id)],
     ) -> Result<()> {
         let me = self.local.account;
-        let Some(proof) = self.store.secret("pg3-own-list")? else {
+        let Some(proof) = self.store.secret("pg1-own-list")? else {
             return Ok(());
         };
-        let name = format!("pg3-retire-{}", hex(&g));
+        let name = format!("pg1-retire-{}", hex(&g));
         let key = sha256(&[&echo, &proof]);
         let now = now_ms() / 1000;
         if let Some(previous) = self.store.secret(&name)?
@@ -231,7 +231,7 @@ impl<N: Net> Messenger<N> {
         {
             return Ok(());
         }
-        let mut body = b"PG3U".to_vec();
+        let mut body = b"PG1U".to_vec();
         body.extend(g);
         body.extend(echo);
         body.extend_from_slice(&proof);

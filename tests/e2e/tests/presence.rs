@@ -136,8 +136,6 @@ async fn stack(limits: RequestLimits) -> Option<Stack> {
         franking: None,
         gate: Some(Arc::clone(&gate)),
         max_broadcast_accounts: limits.max_broadcast_accounts,
-        rosters: None,
-        channels: Arc::default(),
         standings: None,
     };
     let mailbox = Arc::new(test_mailbox().await);
@@ -355,12 +353,7 @@ async fn attentions_within(ev: &mut mpsc::Receiver<Event>, ms: u64) -> Vec<Bytes
 
 /// `PUT /v1/ephemeral/sealed`: no signature, the recipients' combined key in the header.
 async fn sealed(s: &Stack, key: [u8; 16], events: Vec<(DeviceId, Vec<u8>)>) -> (u16, Bytes) {
-    let body = SealedBatch {
-        group: None,
-        events,
-    }
-    .encode()
-    .unwrap();
+    let body = SealedBatch { events }.encode().unwrap();
     unsigned_body(
         s.api,
         API,
@@ -743,8 +736,8 @@ async fn a_parents_policy_locks_rules_and_only_the_parent_or_the_date_ends_it() 
             .await,
         Err(songbird_accounts::RegistryError::Supervised)
     ));
-    // A signed policy for another account is refused with one answer, supervised or not
-    //: the endpoint tells nobody who is a child.
+    // A signed policy for another account is refused with one answer, supervised or not:
+    // the endpoint tells nobody who is a child.
     let stranger = person(&s, 1).await;
     let mut probe = first.clone();
     probe.child = stranger.account;

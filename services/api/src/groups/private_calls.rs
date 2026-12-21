@@ -18,7 +18,7 @@ impl Call {
     #[must_use]
     pub fn statement(&self) -> Vec<u8> {
         [
-            b"pg3 call room\0".as_slice(),
+            b"pg1 call room\0".as_slice(),
             &self.group,
             &self.epoch.to_be_bytes(),
             &self.rev.to_be_bytes(),
@@ -29,7 +29,7 @@ impl Call {
     }
     #[must_use]
     pub fn publish(&self) -> Vec<u8> {
-        [b"pg3 call publish\0".as_slice(), &self.statement()].concat()
+        [b"pg1 call publish\0".as_slice(), &self.statement()].concat()
     }
 }
 pub struct Tickets {
@@ -344,7 +344,7 @@ mod tests {
         );
         assert_eq!(
             hex::encode(&wire),
-            include_str!("../../../../docs/vectors/private-group-v3-call.hex").trim()
+            include_str!("../../../../docs/vectors/private-group-v1-call.hex").trim()
         );
         let parsed = Admission::parse(rpc::Frame::parse(&wire).unwrap().payload)
             .ok()

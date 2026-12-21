@@ -374,10 +374,10 @@ fn private_messages() -> songbird_api::messages::Messages {
         messages::{Messages, SendStack, rate_key},
     };
     use songbird_send::{Directory, LiveDirectory, Pusher};
-    #[cfg(feature = "legacy-groups")]
-    let groups = Groups::new(&[4; 32], songbird_groups::Limits::default()).unwrap();
-    #[cfg(not(feature = "legacy-groups"))]
     let groups = Groups::new(&[4; 32]).unwrap();
+    // Independent test servers share Valkey, but never a rate-limit namespace.
+    let mut secret = [0; 32];
+    aws_lc_rs::rand::fill(&mut secret).unwrap();
     Messages {
         path: Box::new(SendStack {
             directory: Arc::new(LiveDirectory::from(Directory::from_accounts([]))),
@@ -395,7 +395,7 @@ fn private_messages() -> songbird_api::messages::Messages {
         send_burst: 100,
         group_sends_per_sec: 10,
         group_send_burst: 10,
-        rate_key: rate_key(&[7; 32]).unwrap(),
+        rate_key: rate_key(&secret).unwrap(),
         metrics: songbird_send::SendMetrics::default(),
         groups: Some(groups),
     }
@@ -434,6 +434,9 @@ async fn anonymous_log_over_http() {
     .await
     .unwrap();
     assert_eq!(identified.0, 400);
+    let mut retired = create.clone();
+    retired[0] = 3;
+    assert_eq!(post(retired).await.unwrap().0, 400);
     let mut bad = create.clone();
     *bad.last_mut().unwrap() ^= 1;
     assert_eq!(post(bad).await.unwrap().0, 403);
@@ -441,7 +444,7 @@ async fn anonymous_log_over_http() {
     let mut m = vec![0, 1, 0, 2, 16];
     m.extend(g);
     m.extend(0u64.to_be_bytes());
-    m.extend([1, 34, 3, 1]);
+    m.extend([1, 34, songbird_proto::private_group::VERSION, 1]);
     m.extend([42; 32]);
     m.extend([1, 1, 1, 7]);
     let input = statement(&g, 0, 0, 1, Class::Post, &m);
@@ -476,7 +479,7 @@ async fn anonymous_log_over_http() {
         &[POST_RECORD.as_slice(), signer(1).sign(&input).as_ref(), &m].concat()
     );
     assert_eq!(post(rpc::record(g, 0, 1, &read)).await.unwrap().1, b);
-    assert!(s.app.registry.group(&g).await.unwrap().is_none());
+    assert!(s.app.registry.legacy_groups_empty().await.unwrap());
     s.stop.send(true).unwrap();
 }
 
@@ -518,12 +521,15 @@ async fn routing_keeps_public_signed_and_sealed_paths_distinct() {
         ("PUT", "/v1/messages/sealed", 503), // profiles disabled on this stack
         ("POST", "/v1/groups/state/extra", 404),
         ("GET", "/v1/groups/state", 404),
-        #[cfg(not(feature = "legacy-groups"))]
+        ("POST", "/v1/groups", 404),
+        ("POST", "/v1/communities", 404),
+        ("POST", "/v1/calls/group", 404),
         ("POST", "/v1/groups/state", 404),
-        ("GET", "/v3/log", 404),
-        ("POST", "/v3/log/", 404),
+        ("POST", "/v3/log", 404),
+        ("GET", "/v1/log", 404),
+        ("POST", "/v1/log/", 404),
         #[cfg(feature = "private-groups")]
-        ("POST", "/v3/log", 413), // bounded_body rejects a zero Content-Length
+        ("POST", "/v1/log", 413), // bounded_body rejects a zero Content-Length
         ("GET", "/v1/kt/head", 503),
         ("HEAD", "/v1/kt/keys", 503),
         ("GET", "/v1/family/invalid/slots/missing/extra", 503),
@@ -551,7 +557,7 @@ async fn routing_keeps_public_signed_and_sealed_paths_distinct() {
     {
         // A nonempty, malformed frame reaches the unsigned private-log parser.
         let (status, body) =
-            songbird_api::client::unsigned(s.addr, SERVER, "POST", "/v3/log", Some(&[0]))
+            songbird_api::client::unsigned(s.addr, SERVER, "POST", "/v1/log", Some(&[0]))
                 .await
                 .unwrap();
         assert_eq!(status, 400);

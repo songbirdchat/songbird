@@ -20,7 +20,7 @@ impl<N: Net> Messenger<N> {
             || self.private_removal_pending(g)?
             || self
                 .store
-                .secret(&format!("pg3-leaving-{:032x}", u128::from_be_bytes(g)))?
+                .secret(&format!("pg1-leaving-{:032x}", u128::from_be_bytes(g)))?
                 .is_some()
         {
             return Err(Error::KeysPending);

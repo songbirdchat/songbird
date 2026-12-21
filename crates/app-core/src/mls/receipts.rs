@@ -1,7 +1,7 @@
 //! Receipts in groups (PROTOCOL §5.6).
 //!
 //! A member's delivered, read and played receipts for a group's messages go **into the group**,
-//! as one MLS message (sealed under the group access key), never pairwise to the
+//! as one MLS message in the private log, never pairwise to the
 //! message's author: receipts converging on one account right after a sealed group message
 //! would name its author to the server (Brigham and Hopper, "No safety in numbers", 2023,
 //! arXiv 2305.09799), which hides. Inside, each author's receipts are sealed to that
@@ -37,25 +37,10 @@ const PER_MESSAGE: usize = 256;
 
 impl<N: Net> Messenger<N> {
     /// The receipt rule for this device in group `gid` (`None`: not a group of this device's).
-    /// A group whose accounts aren't all named yet counts its devices: never fewer people.
     pub(crate) fn group_receipt_rule(&self, gid: &[u8; 16]) -> Option<tiers::Receipts> {
-        #[cfg(feature = "private-groups")]
-        if self.has_private_group(*gid).ok()? {
-            let (roles, devices) = self.private_members(*gid).ok()?;
-            let people = devices.into_values().collect::<BTreeSet<_>>().len();
-            return Some(tiers::receipts(Tier::of(&roles.policy, people)));
-        }
-        let group = self.load_group(gid).ok()?;
-        let people = match self.group_accounts(gid) {
-            Ok(Some(accounts)) => accounts.len(),
-            _ => group.members().count(),
-        };
-        let tier = match songbird_groups::ds::roles_in(group.extensions()) {
-            Ok(roles) => Tier::of(&roles.policy, people),
-            Err(_) if people <= tiers::SMALL_GROUP => Tier::Small,
-            Err(_) => Tier::Large,
-        };
-        Some(tiers::receipts(tier))
+        let (roles, devices) = self.private_members(*gid).ok()?;
+        let people = devices.into_values().collect::<BTreeSet<_>>().len();
+        Some(tiers::receipts(Tier::of(&roles.policy, people)))
     }
 
     /// Whether members of group `gid` send each other receipts: small groups only, never a
@@ -149,8 +134,7 @@ impl<N: Net> Messenger<N> {
         gid: &[u8; 16],
         entries: &[queue::Entry],
     ) -> Result<()> {
-        let devices: BTreeSet<[u8; 16]> = self.group_devices(gid)?.into_iter().collect();
-        let owners = self.member_accounts(gid, &devices).await?;
+        let owners = self.account_cache(gid)?;
         let ephemeral = X25519Pair::generate()?;
         let mut parts = Vec::new();
         let authors: BTreeSet<[u8; 16]> = entries.iter().map(|e| e.author).collect();
@@ -184,24 +168,12 @@ impl<N: Net> Messenger<N> {
                 parts,
             })),
         };
-        self.send_group_silent(gid, content).await
+        self.send_group_body(gid, content).await
     }
 
     /// A member's receipts, from group `gid` (`from`: the account MLS names as the sender):
     /// the part sealed to this device, if any, applied to this account's messages in that
     /// group. Answers the last message whose status it moved.
-    pub(crate) async fn apply_group_receipt(
-        &mut self,
-        gid: &[u8; 16],
-        from: &[u8; 16],
-        g: &GroupReceipt,
-    ) -> Result<Received> {
-        if self.group_accounts(gid)?.is_none() {
-            let _ = self.name_group_members(gid).await;
-        }
-        self.record_group_receipt(gid, from, g)
-    }
-
     pub(crate) fn record_group_receipt(
         &self,
         gid: &[u8; 16],

@@ -916,7 +916,7 @@ pub(crate) async fn refresh(
     let Some(chat) = open.chat else { return };
     let window = open.window.clamp(1, MAX_PAGE);
     if let Some((messages, notices)) = build(actor, records, chat, window).await {
-        view.update(|v| {
+        actor.publish(view, |v| {
             if v.chat != Some(chat) || (v.messages == messages && v.notices == notices) {
                 return false;
             }

@@ -106,6 +106,8 @@ impl Views {
         self.settings.set(Settings::default());
         self.profile.set(MyProfile::default());
         self.contacts.set(Vec::new());
+        self.stickers
+            .set(crate::sticker_shelf::StickerShelf::default());
         self.sync_problem.set(None);
         self.conversation.set(Conversation::default());
         self.calls.set(Vec::new());

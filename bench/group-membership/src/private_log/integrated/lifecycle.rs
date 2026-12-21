@@ -299,7 +299,7 @@ async fn member_link_join_offline_admin_and_approval() {
         );
         let empty = reg
             .db()
-            .query1("RETURN count(SELECT id FROM pg_request)=0;", vec![])
+            .query1("RETURN count(SELECT id FROM pg1_request)=0;", vec![])
             .await
             .unwrap();
         assert!(matches!(empty, songbird_surreal::Value::Bool(true)));
@@ -739,7 +739,7 @@ async fn link_expiration_denial_revocation_and_retention() {
     );
     r.private_request(&l.handle, &auth, &cipher).await.unwrap();
     r.db()
-        .exec("UPDATE pg_request SET at=time::now()-8d;", vec![])
+        .exec("UPDATE pg1_request SET at=time::now()-8d;", vec![])
         .await
         .unwrap();
     assert!(
@@ -802,7 +802,7 @@ async fn link_expiration_denial_revocation_and_retention() {
             .await
             .is_err()
     );
-    for table in ["pg_request", "pg_link"] {
+    for table in ["pg1_request", "pg1_link"] {
         let result = r
             .db()
             .query1(&format!("RETURN count(SELECT id FROM {table})=0;"), vec![])

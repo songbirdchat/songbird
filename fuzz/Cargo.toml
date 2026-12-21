@@ -23,7 +23,6 @@ songbird-s3 = { path = "../crates/s3" }
 songbird-groups = { path = "../crates/groups" }
 songbird-calls = { path = "../services/calls" }
 songbird-groups-harness = { path = "../tests/groups" }
-songbird-send = { path = "../crates/send" }
 songbird-sync = { path = "../crates/sync" }
 # The backup format.
 songbird-backup-format = { path = "../crates/backup-format" }

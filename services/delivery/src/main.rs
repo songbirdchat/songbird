@@ -361,16 +361,6 @@ impl Service for Delivery {
             None => None,
         };
         let franking = franker(self.settings.franking_key.as_ref())?;
-        // The channel rate class's per-node part, at the cluster's rates.
-        let channels = Arc::new(self.settings.requests.as_ref().map_or_else(
-            songbird_send::groups::ChannelBudget::default,
-            |r| {
-                songbird_send::groups::ChannelBudget::new(
-                    r.limits.channel_per_sec,
-                    r.limits.channel_burst,
-                )
-            },
-        ));
         let gate = match (&self.settings.requests, &follow) {
             (Some(r), Some((registry, ..))) => {
                 let secret = r.secret.resolve_key32()?;
@@ -413,20 +403,6 @@ impl Service for Delivery {
                 |(_, n)| *n,
             ),
             gate: gate.map(|(g, _)| g),
-            // Group rosters come from the registry; a static development directory
-            // has no groups, and group messages are refused as unavailable.
-            #[cfg(not(feature = "legacy-groups"))]
-            rosters: None,
-            #[cfg(feature = "legacy-groups")]
-            rosters: follow.as_ref().map(|(registry, ..)| {
-                let r: Arc<dyn songbird_send::Rosters> =
-                    Arc::new(songbird_send::RegistryRosters::new(
-                        Arc::clone(registry),
-                        songbird_send::groups::ROSTER_TTL,
-                    ));
-                r
-            }),
-            channels,
             standings: standings.clone(),
         });
         let standings_task = match (&follow, standings) {
@@ -575,7 +551,7 @@ async fn load_directory(
     };
     let db = songbird_accounts::Db::connect(cfg).await?;
     let registry = Arc::new(songbird_accounts::Registry::connect(db).await?);
-    #[cfg(all(feature = "private-groups", not(feature = "legacy-groups")))]
+    #[cfg(feature = "private-groups")]
     if !registry.legacy_groups_empty().await? {
         return Err("prelaunch groups remain, refusing to start on this registry".into());
     }

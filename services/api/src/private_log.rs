@@ -1,4 +1,4 @@
-//!. A separate unsigned endpoint. No device ID in a log access,
+//! A separate unsigned endpoint. No device ID in a log access,
 //! no group ID in a Welcome. Rate limits have disjoint domains.
 use super::{
     App, Body, Incoming, Refusal, Request, Response, StatusCode, bounded_body, device_outcome,
@@ -11,11 +11,11 @@ use songbird_types::DeviceId;
 
 fn budget(key: &hmac::Key, domain: &[u8], subject: &[u8]) -> String {
     let mut ctx = hmac::Context::with_key(key);
-    ctx.update(b"private log v3\0");
+    ctx.update(b"private log v1\0");
     ctx.update(domain);
     ctx.update(&[0]);
     ctx.update(subject);
-    format!("pg3:{}", hex::encode(ctx.sign().as_ref()))
+    format!("pg1:{}", hex::encode(ctx.sign().as_ref()))
 }
 fn unavailable() -> Refusal {
     Refusal::Status(StatusCode::SERVICE_UNAVAILABLE)
@@ -35,15 +35,15 @@ fn welcome(mut s: &[u8]) -> Result<(groups::AddProofs, &[u8]), Refusal> {
         return Err(malformed());
     }
     let add_key = (access == 1).then(|| take(&mut s)).transpose()?;
-    let approvals = if approval == 1 {
-        vec![(u64::from_be_bytes(take(&mut s)?), take(&mut s)?)]
+    let approval = if approval == 1 {
+        Some((u64::from_be_bytes(take(&mut s)?), take(&mut s)?))
     } else {
-        vec![]
+        None
     };
     if s.is_empty() || s.len() > songbird_proto::private_group::MAX_SEALED {
         return Err(malformed());
     }
-    Ok((groups::AddProofs { add_key, approvals }, s))
+    Ok((groups::AddProofs { add_key, approval }, s))
 }
 
 impl App {
@@ -183,7 +183,7 @@ mod tests {
     use super::*;
     #[test]
     fn published_welcome_variants() {
-        let fixtures = include_str!("../../../docs/vectors/private-group-v3.txt");
+        let fixtures = include_str!("../../../docs/vectors/private-group-v1.txt");
         let mut count = 0;
         for line in fixtures.lines().filter(|l| l.starts_with("welcome")) {
             let (name, data) = line.split_once(' ').unwrap();
@@ -198,11 +198,8 @@ mod tests {
             let (proof, body) = welcome(payload).ok().unwrap();
             assert_eq!(proof.add_key, with_access.then_some([0xaa; 16]));
             assert_eq!(
-                proof.approvals,
-                with_approval
-                    .then_some((0x7fff_ffff, [0xcc; 64]))
-                    .into_iter()
-                    .collect::<Vec<_>>()
+                proof.approval,
+                with_approval.then_some((0x7fff_ffff, [0xcc; 64]))
             );
             assert_eq!(body, [6, 255]);
             let mut max = payload[..header].to_vec();

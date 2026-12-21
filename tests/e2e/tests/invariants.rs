@@ -926,8 +926,7 @@ async fn unacked_window_bounds_in_flight() {
 }
 
 /// The send path: device lists per account and shared bodies
-/// stored once. MLS commits are ordered by `api` since groups (`gate_p05`,
-/// `tests/groups/tests/convergence.rs`); the frame's MLS flag is retired.
+/// stored once. MLS commits travel separately through the private log.
 #[tokio::test]
 async fn send_path_device_lists_and_shared_bodies() {
     // Account A: devices 0, 1. Account B: devices 2, 3, 4.

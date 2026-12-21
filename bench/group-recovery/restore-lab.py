@@ -47,7 +47,11 @@ def query(db, sql, step):
 
 def counts(db):
     result = []
-    for table in ("account", "device", "pg_head", "pg_entry", "grp"):
+    tables = query(db, "INFO FOR DB;", "inspect fixture tables")["tables"]
+    for table in ("account", "device", "pg1_head", "pg1_entry", "grp"):
+        if table == "grp" and table not in tables:
+            result.append(0)
+            continue
         rows = query(db, f"SELECT count() FROM {table} GROUP ALL;", "count " + table)
         result.append(rows[0]["count"] if rows else 0)
     return result
@@ -61,7 +65,17 @@ query(source, f"DEFINE DB {target};", "create destination")
 request(target, "import", snapshot)
 require(counts(target) == before, "restored counts")
 # Only the disposable restore receives the obsolete row. The original is unchanged.
-query(target, """CREATE grp:[<bytes>'synthetic-group!'] SET epoch=0, rev=0,
+query(target, """
+    DEFINE TABLE grp SCHEMALESS;
+    DEFINE TABLE grp_link SCHEMALESS;
+    DEFINE TABLE grp_req SCHEMALESS;
+    DEFINE TABLE grp_prune SCHEMALESS;
+    DEFINE TABLE grp_log SCHEMALESS;
+    DEFINE TABLE grp_fanout SCHEMALESS;
+    DEFINE TABLE gavatar SCHEMALESS;
+    DEFINE TABLE cmty SCHEMALESS;
+    DEFINE TABLE cmty_grp SCHEMALESS;
+    CREATE grp:[<bytes>'synthetic-group!'] SET epoch=0, rev=0,
     state=<bytes>'tree', roster=<bytes>'test', last=<bytes>'', meta=<bytes>'',
     meta_v=0, devs=[] RETURN NONE;""", "old fixture")
 require(counts(target)[4] == 1, "one obsolete group")

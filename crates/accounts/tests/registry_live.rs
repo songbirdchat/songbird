@@ -1410,7 +1410,15 @@ mod private_log {
         b.extend(GROUP);
         b.extend(epoch.to_be_bytes());
         b.push(class.content_type());
-        b.extend([2, 3, class.code(), 1, 1, 1, n]);
+        b.extend([
+            2,
+            songbird_proto::private_group::VERSION,
+            class.code(),
+            1,
+            1,
+            1,
+            n,
+        ]);
         b
     }
     fn sig(n: u8, statement: &[u8]) -> [u8; 64] {
@@ -1423,7 +1431,7 @@ mod private_log {
         let k = keys(1);
         r.new_private_group(&GROUP, &k).await.unwrap();
         assert!(r.new_private_group(&GROUP, &keys(11)).await.is_err());
-        assert!(r.group(&GROUP).await.unwrap().is_none());
+        assert!(r.legacy_groups_empty().await.unwrap());
         assert!(r.private_head(&GROUP, &[2; 16]).await.unwrap().is_none());
         let pos = Position::default();
         let Head { position, .. } = r.private_head(&GROUP, &[1; 16]).await.unwrap().unwrap();
@@ -1493,7 +1501,7 @@ mod private_log {
                 .is_none()
         );
         r.db()
-            .exec("UPDATE pg_entry SET at = time::now() - 31d;", vec![])
+            .exec("UPDATE pg1_entry SET at = time::now() - 31d;", vec![])
             .await
             .unwrap();
         assert!(
@@ -1505,7 +1513,7 @@ mod private_log {
         r.purge_private_groups().await.unwrap();
         assert_eq!(
             r.db()
-                .query1("RETURN count(SELECT id FROM pg_entry);", vec![])
+                .query1("RETURN count(SELECT id FROM pg1_entry);", vec![])
                 .await
                 .unwrap()
                 .as_i64(),
@@ -1841,7 +1849,7 @@ mod private_log {
             assert_eq!(push_token::open(&secret, &bind, &x).unwrap(), reg);
         }
         r.db()
-            .exec("UPDATE pg_wake SET at=time::now() - 31d;", vec![])
+            .exec("UPDATE pg1_wake SET at=time::now() - 31d;", vec![])
             .await
             .unwrap();
         assert!(r.private_wakes(&GROUP, 0).await.unwrap().is_empty());
@@ -1870,7 +1878,7 @@ mod private_log {
         assert!(r.private_wakes(&GROUP, 1).await.unwrap().is_empty());
         assert_eq!(
             r.db()
-                .query1("RETURN count(SELECT id FROM pg_wake);", vec![])
+                .query1("RETURN count(SELECT id FROM pg1_wake);", vec![])
                 .await
                 .unwrap()
                 .as_i64(),

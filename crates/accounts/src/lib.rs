@@ -22,19 +22,6 @@
 //! row).
 #![forbid(unsafe_code)]
 
-/// `SurrealQL`, inside a transaction that disables or deletes the devices in `$gone`: marks every
-/// group holding one of them with those of its devices, so `api` proposes their removal as the
-/// groups' external sender (`groups::Registry::groups_to_prune`). The mark lives until
-/// `api` has proposed (seconds).
-macro_rules! mark_prune {
-    () => {
-        "FOR $pg IN (SELECT meta::id(id)[0] AS g, devs FROM grp WHERE devs CONTAINSANY $gone) {
-           UPSERT grp_prune:[$pg.g] SET n = (n ?? 0) + 1, at = time::now(),
-             gone = array::union(gone ?? [], array::intersect($pg.devs, $gone)) RETURN NONE;
-         };"
-    };
-}
-
 mod db;
 pub mod push_store;
 pub mod push_token;
@@ -48,12 +35,10 @@ use songbird_types::{AccountId, DeviceId, JobId};
 
 pub mod blocks;
 pub mod call_links;
-pub mod communities;
 pub mod devices;
 pub mod entitlements;
 pub mod family;
 pub mod gdpr;
-pub mod groups;
 pub mod journal;
 pub mod kt;
 pub mod packs;
@@ -229,49 +214,6 @@ DEFINE TABLE IF NOT EXISTS outbox SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS job ON outbox TYPE bytes;
 DEFINE FIELD IF NOT EXISTS at ON outbox TYPE datetime;
 DEFINE INDEX IF NOT EXISTS outbox_at ON outbox FIELDS at;
-DEFINE TABLE IF NOT EXISTS grp SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS epoch ON grp TYPE int;
-DEFINE FIELD IF NOT EXISTS state ON grp TYPE bytes;
-DEFINE FIELD IF NOT EXISTS roster ON grp TYPE bytes;
-DEFINE FIELD IF NOT EXISTS last ON grp TYPE bytes;
-DEFINE TABLE IF NOT EXISTS grp_fanout SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS body ON grp_fanout TYPE bytes;
-DEFINE FIELD IF NOT EXISTS at ON grp_fanout TYPE datetime;
-DEFINE INDEX IF NOT EXISTS grp_fanout_at ON grp_fanout FIELDS at;
-DEFINE FIELD IF NOT EXISTS rev ON grp TYPE int;
-DEFINE FIELD IF NOT EXISTS meta ON grp TYPE bytes;
-DEFINE FIELD IF NOT EXISTS meta_v ON grp TYPE int;
-DEFINE FIELD IF NOT EXISTS devs ON grp TYPE array<bytes> DEFAULT [];
-DEFINE INDEX IF NOT EXISTS grp_devs ON grp FIELDS devs;
-DEFINE FIELD IF NOT EXISTS avatar ON grp TYPE option<bytes>;
-DEFINE FIELD IF NOT EXISTS access ON grp TYPE option<bytes>;
-DEFINE TABLE IF NOT EXISTS gavatar SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS grp ON gavatar TYPE bytes;
-DEFINE FIELD IF NOT EXISTS at ON gavatar TYPE datetime;
-DEFINE FIELD IF NOT EXISTS replaced_at ON gavatar TYPE option<datetime>;
-DEFINE INDEX IF NOT EXISTS gavatar_replaced ON gavatar FIELDS replaced_at;
-DEFINE INDEX IF NOT EXISTS gavatar_grp ON gavatar FIELDS grp;
-DEFINE TABLE IF NOT EXISTS grp_log SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS entry ON grp_log TYPE bytes;
-DEFINE FIELD IF NOT EXISTS at ON grp_log TYPE datetime;
-DEFINE FIELD IF NOT EXISTS grp ON grp_log TYPE bytes;
-DEFINE INDEX IF NOT EXISTS grp_log_grp ON grp_log FIELDS grp;
-DEFINE TABLE IF NOT EXISTS grp_link SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS grp ON grp_link TYPE bytes;
-DEFINE FIELD IF NOT EXISTS sha ON grp_link TYPE bytes;
-DEFINE FIELD IF NOT EXISTS max ON grp_link TYPE int;
-DEFINE FIELD IF NOT EXISTS uses ON grp_link TYPE int;
-DEFINE FIELD IF NOT EXISTS approval ON grp_link TYPE bool;
-DEFINE FIELD IF NOT EXISTS expires ON grp_link TYPE option<datetime>;
-DEFINE INDEX IF NOT EXISTS grp_link_grp ON grp_link FIELDS grp;
-DEFINE TABLE IF NOT EXISTS grp_req SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS at ON grp_req TYPE datetime;
-DEFINE FIELD IF NOT EXISTS grp ON grp_req TYPE bytes;
-DEFINE INDEX IF NOT EXISTS grp_req_grp ON grp_req FIELDS grp;
-DEFINE INDEX IF NOT EXISTS grp_req_at ON grp_req FIELDS at;
-DEFINE FIELD IF NOT EXISTS acct ON grp_req TYPE bytes;
-DEFINE INDEX IF NOT EXISTS grp_req_acct ON grp_req FIELDS acct;
-DEFINE INDEX IF NOT EXISTS grp_link_expires ON grp_link FIELDS expires;
 DEFINE TABLE IF NOT EXISTS pack SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS objects ON pack TYPE array<bytes>;
 DEFINE FIELD IF NOT EXISTS sizes ON pack TYPE array<int>;
@@ -290,19 +232,6 @@ DEFINE FIELD IF NOT EXISTS media ON call_link TYPE int;
 DEFINE FIELD IF NOT EXISTS lobby ON call_link TYPE bool;
 DEFINE FIELD IF NOT EXISTS expires ON call_link TYPE datetime;
 DEFINE INDEX IF NOT EXISTS call_link_expires ON call_link FIELDS expires;
-DEFINE TABLE IF NOT EXISTS cmty SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS ann ON cmty TYPE bytes;
-DEFINE FIELD IF NOT EXISTS meta ON cmty TYPE bytes;
-DEFINE FIELD IF NOT EXISTS meta_v ON cmty TYPE int;
-DEFINE TABLE IF NOT EXISTS cmty_grp SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS cmty ON cmty_grp TYPE bytes;
-DEFINE FIELD IF NOT EXISTS ann ON cmty_grp TYPE bool;
-DEFINE INDEX IF NOT EXISTS cmty_grp_cmty ON cmty_grp FIELDS cmty;
-DEFINE TABLE IF NOT EXISTS grp_prune SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS n ON grp_prune TYPE int;
-DEFINE FIELD IF NOT EXISTS at ON grp_prune TYPE datetime;
-DEFINE FIELD IF NOT EXISTS gone ON grp_prune TYPE array<bytes> DEFAULT [];
-DEFINE INDEX IF NOT EXISTS grp_prune_at ON grp_prune FIELDS at;
 UPSERT directory:v SET version = version ?? 1 RETURN NONE;
 DEFINE TABLE IF NOT EXISTS store SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS generation ON store TYPE int;
@@ -508,10 +437,7 @@ pub enum RegistryError {
     /// a group that does not exist.
     #[error("stale group epoch")]
     StaleEpoch,
-    /// An invite link that is unknown, of another group, used up or expired (one answer).
-    #[error("group link refused")]
-    GroupLink,
-    /// No such community.
+    /// The requested record does not exist.
     #[error("not found")]
     NotFound,
     /// The transaction kept losing write conflicts to concurrent changes of the same rows for
@@ -825,10 +751,6 @@ pub struct Remnants {
     pub links: u64,
     /// One-time prekeys (both kinds) and single-use KeyPackages of the devices.
     pub prekeys: u64,
-    /// Pending requests to join groups.
-    pub group_requests: u64,
-    /// Group prune marks still naming the devices.
-    pub group_marks: u64,
     /// Storage records and storage object records of the account. Backup
     /// vaults name no account.
     pub storage: u64,
@@ -854,6 +776,10 @@ fn var(name: &str, v: Value) -> (String, Value) {
 
 fn int(v: u64) -> Value {
     Value::Int(i64::try_from(v).unwrap_or(i64::MAX))
+}
+
+fn u64_of(v: &Value) -> Option<u64> {
+    v.as_i64().and_then(|n| u64::try_from(n).ok())
 }
 
 fn first_int(v: &Value) -> Option<i64> {
@@ -884,40 +810,40 @@ pub struct Registry {
 
 #[cfg(feature = "private-groups")]
 const PRIVATE_GROUP_SCHEMA: &str = "
-DEFINE TABLE IF NOT EXISTS pg_head SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS epoch ON pg_head TYPE int;
-DEFINE FIELD IF NOT EXISTS seq ON pg_head TYPE int;
-DEFINE FIELD IF NOT EXISTS rev ON pg_head TYPE int;
-DEFINE FIELD IF NOT EXISTS access ON pg_head TYPE bytes;
-DEFINE FIELD IF NOT EXISTS roles ON pg_head TYPE bytes;
-DEFINE FIELD IF NOT EXISTS last ON pg_head TYPE bytes;
-DEFINE TABLE IF NOT EXISTS pg_entry SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS epoch ON pg_entry TYPE int;
-DEFINE FIELD IF NOT EXISTS access ON pg_entry TYPE bytes;
-DEFINE FIELD IF NOT EXISTS body ON pg_entry TYPE bytes;
-DEFINE FIELD IF NOT EXISTS at ON pg_entry TYPE datetime;
-DEFINE INDEX IF NOT EXISTS pg_entry_at ON pg_entry FIELDS at;
-DEFINE TABLE IF NOT EXISTS pg_link SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS grp ON pg_link TYPE bytes;
-DEFINE FIELD IF NOT EXISTS sha ON pg_link TYPE bytes;
-DEFINE FIELD IF NOT EXISTS max ON pg_link TYPE int;
-DEFINE FIELD IF NOT EXISTS uses ON pg_link TYPE int;
-DEFINE FIELD IF NOT EXISTS approval ON pg_link TYPE bool;
-DEFINE FIELD IF NOT EXISTS expires ON pg_link TYPE datetime;
-DEFINE INDEX IF NOT EXISTS pg_link_grp ON pg_link FIELDS grp;
-DEFINE INDEX IF NOT EXISTS pg_link_exp ON pg_link FIELDS expires;
+DEFINE TABLE IF NOT EXISTS pg1_head SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS epoch ON pg1_head TYPE int;
+DEFINE FIELD IF NOT EXISTS seq ON pg1_head TYPE int;
+DEFINE FIELD IF NOT EXISTS rev ON pg1_head TYPE int;
+DEFINE FIELD IF NOT EXISTS access ON pg1_head TYPE bytes;
+DEFINE FIELD IF NOT EXISTS roles ON pg1_head TYPE bytes;
+DEFINE FIELD IF NOT EXISTS last ON pg1_head TYPE bytes;
+DEFINE TABLE IF NOT EXISTS pg1_entry SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS epoch ON pg1_entry TYPE int;
+DEFINE FIELD IF NOT EXISTS access ON pg1_entry TYPE bytes;
+DEFINE FIELD IF NOT EXISTS body ON pg1_entry TYPE bytes;
+DEFINE FIELD IF NOT EXISTS at ON pg1_entry TYPE datetime;
+DEFINE INDEX IF NOT EXISTS pg1_entry_at ON pg1_entry FIELDS at;
+DEFINE TABLE IF NOT EXISTS pg1_link SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS grp ON pg1_link TYPE bytes;
+DEFINE FIELD IF NOT EXISTS sha ON pg1_link TYPE bytes;
+DEFINE FIELD IF NOT EXISTS max ON pg1_link TYPE int;
+DEFINE FIELD IF NOT EXISTS uses ON pg1_link TYPE int;
+DEFINE FIELD IF NOT EXISTS approval ON pg1_link TYPE bool;
+DEFINE FIELD IF NOT EXISTS expires ON pg1_link TYPE datetime;
+DEFINE INDEX IF NOT EXISTS pg1_link_grp ON pg1_link FIELDS grp;
+DEFINE INDEX IF NOT EXISTS pg1_link_exp ON pg1_link FIELDS expires;
 
-DEFINE TABLE IF NOT EXISTS pg_request SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS grp ON pg_request TYPE bytes;
-DEFINE FIELD IF NOT EXISTS body ON pg_request TYPE bytes;
-DEFINE FIELD IF NOT EXISTS at ON pg_request TYPE datetime;
-DEFINE INDEX IF NOT EXISTS pg_request_grp ON pg_request FIELDS grp;
-DEFINE INDEX IF NOT EXISTS pg_request_at ON pg_request FIELDS at;
-DEFINE TABLE IF NOT EXISTS pg_wake SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS handles ON pg_wake TYPE array<bytes>;
-DEFINE FIELD IF NOT EXISTS rev ON pg_wake TYPE int;
-DEFINE FIELD IF NOT EXISTS at ON pg_wake TYPE datetime;
-DEFINE INDEX IF NOT EXISTS pg_wake_at ON pg_wake FIELDS at;
+DEFINE TABLE IF NOT EXISTS pg1_request SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS grp ON pg1_request TYPE bytes;
+DEFINE FIELD IF NOT EXISTS body ON pg1_request TYPE bytes;
+DEFINE FIELD IF NOT EXISTS at ON pg1_request TYPE datetime;
+DEFINE INDEX IF NOT EXISTS pg1_request_grp ON pg1_request FIELDS grp;
+DEFINE INDEX IF NOT EXISTS pg1_request_at ON pg1_request FIELDS at;
+DEFINE TABLE IF NOT EXISTS pg1_wake SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS handles ON pg1_wake TYPE array<bytes>;
+DEFINE FIELD IF NOT EXISTS rev ON pg1_wake TYPE int;
+DEFINE FIELD IF NOT EXISTS at ON pg1_wake TYPE datetime;
+DEFINE INDEX IF NOT EXISTS pg1_wake_at ON pg1_wake FIELDS at;
 ";
 
 impl Registry {
@@ -2194,17 +2120,13 @@ impl Registry {
         let v = self
             .db
             .query(
-                concat!(
-                    "BEGIN TRANSACTION;
+                "BEGIN TRANSACTION;
                  IF !record::exists(account:[$a]) { THROW 'no_account' };
                  UPDATE account:[$a] SET deleting = true RETURN NONE;
-                 LET $gone = (SELECT VALUE meta::id(id)[0] FROM device WHERE account = $a);
-                 UPDATE device SET disabled = true WHERE account = $a RETURN NONE;",
-                    mark_prune!(),
-                    "UPDATE directory:v SET version += 1 RETURN NONE;
+                 UPDATE device SET disabled = true WHERE account = $a RETURN NONE;
+                 UPDATE directory:v SET version += 1 RETURN NONE;
                  UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
-                 COMMIT TRANSACTION;"
-                ),
+                 COMMIT TRANSACTION;",
                 vec![
                     var("a", bytes(account.as_bytes())),
                     var("j", bytes(job.id.as_bytes())),
@@ -2240,19 +2162,15 @@ impl Registry {
         let v = self
             .db
             .query(
-                concat!(
-                    "BEGIN TRANSACTION;
+                "BEGIN TRANSACTION;
                  LET $row = (SELECT account, disabled, prim FROM ONLY device:[$d]);
                  IF $row = NONE OR $row.disabled OR $row.prim != true OR $row.account != $a
                    { THROW 'songbird:primary' };
                  UPDATE account:[$a] SET deleting = true, dgen = (dgen ?? 0) + 1 RETURN NONE;
-                 LET $gone = (SELECT VALUE meta::id(id)[0] FROM device WHERE account = $a);
-                 UPDATE device SET disabled = true WHERE account = $a RETURN NONE;",
-                    mark_prune!(),
-                    "UPDATE directory:v SET version += 1 RETURN NONE;
+                 UPDATE device SET disabled = true WHERE account = $a RETURN NONE;
+                 UPDATE directory:v SET version += 1 RETURN NONE;
                  UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
-                 COMMIT TRANSACTION;"
-                ),
+                 COMMIT TRANSACTION;",
                 vec![
                     var("d", bytes(device.as_bytes())),
                     var("a", bytes(row.account.as_bytes())),
@@ -2291,7 +2209,6 @@ impl Registry {
                  DELETE ltoken WHERE account = $a RETURN NONE;
                  DELETE passkey WHERE account = $a RETURN NONE;
                  DELETE avatar WHERE account = $a RETURN NONE;
-                 DELETE grp_req WHERE acct = $a RETURN NONE;
                  DELETE srec WHERE account = $a RETURN NONE;
                  DELETE superv:[$a] RETURN NONE;
                  DELETE sobj WHERE account = $a RETURN NONE;
@@ -2301,8 +2218,6 @@ impl Registry {
                    DELETE standing:[$a] RETURN NONE;
                    UPSERT entver:v SET version = (version ?? 1) + 1 RETURN NONE;
                  };
-                 UPDATE grp_prune SET gone = array::complement(gone, $devs)
-                   WHERE gone CONTAINSANY $devs RETURN NONE;
                  DELETE account:[$a] RETURN NONE;
                  UPDATE directory:v SET version += 1 RETURN NONE;
                  COMMIT TRANSACTION;",
@@ -2343,8 +2258,6 @@ impl Registry {
                    + count(SELECT id FROM otkem WHERE device IN $ds)
                    + count(SELECT id FROM mlskp WHERE device IN $ds)
                    + count(SELECT id FROM mlskp_used WHERE device IN $ds);
-                 RETURN count(SELECT id FROM grp_req WHERE acct = $a);
-                 RETURN count(SELECT id FROM grp_prune WHERE gone CONTAINSANY $ds);
                  RETURN count(SELECT id FROM srec WHERE account = $a)
                    + count(SELECT id FROM sobj WHERE account = $a)
                    + count(SELECT id FROM superv:[$a]);
@@ -2368,10 +2281,8 @@ impl Registry {
             usernames: n(3)?,
             links: n(4)?,
             prekeys: n(5)?,
-            group_requests: n(6)?,
-            group_marks: n(7)?,
-            storage: n(8)?,
-            entitlements: n(9)?,
+            storage: n(6)?,
+            entitlements: n(7)?,
         })
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "songbird-delivery"
-description = "Songbird delivery service: the WebSocket server that authenticates devices, stores envelopes, routes them and streams them in order."
+description = "WebSocket sessions and durable per-device delivery"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -57,7 +57,6 @@ proptest.workspace = true
 
 [features]
 default = ["private-groups"]
-legacy-groups = []
 private-groups = ["songbird-accounts/private-groups"]
 # Benchmark only: the system allocator in place of mimalloc.
 system-allocator = []

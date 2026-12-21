@@ -1,6 +1,6 @@
 [package]
 name = "songbird-app-core"
-description = "Songbird's client core: PQXDH and a post-quantum Double Ratchet for 1:1 sessions (implemented from Signal's specifications, not linked), the sealed per-device envelope, safety numbers, the encrypted on-device store (SQLCipher), and the message pipeline over the delivery client. Never linked by a service."
+description = "Client encryption, local storage, message processing, and session management"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,13 +8,10 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["private-groups"]
 # Public anchors for the TestFlight deployment.
 testflight-kt = []
 # Enable add selection only for the isolated membership benchmark.
 benchmark-adds = []
-#. Fresh private groups. Network rollout is separate.
-private-groups = []
 
 [dependencies]
 # Map tiles arrive gzip-encoded: inflated on the device, bounded. Pure Rust.

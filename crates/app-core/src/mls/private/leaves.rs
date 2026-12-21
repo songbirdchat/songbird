@@ -39,7 +39,7 @@ impl Roster<'_> {
             .as_slice()
             .try_into()
             .map_err(|_| Error::Verify)?;
-        let name = format!("pg3-age-{:032x}", u128::from_be_bytes(id));
+        let name = format!("pg1-age-{:032x}", u128::from_be_bytes(id));
         let epoch = self.group.epoch().as_u64();
         let mut old = BTreeMap::new();
         if let Some(data) = store.secret(&name)? {
@@ -131,7 +131,7 @@ pub fn propose(
 }
 fn binding(group: &MlsGroup) -> Vec<u8> {
     [
-        b"songbird private proposal echo v3\0".as_slice(),
+        b"songbird private proposal echo v1\0".as_slice(),
         group.group_id().as_slice(),
     ]
     .concat()

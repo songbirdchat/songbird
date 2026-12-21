@@ -1,5 +1,5 @@
 //! Presence (PROTOCOL §10.5): the user's own, told to their contacts, and theirs,
-//! shown. Carried over from the NSH app's `backend/presence.rs`.
+//! shown.
 //!
 //! One [`Presencer`] (`songbird_content::presence`) holds the sender's rules: who may see what,
 //! debouncing, never the same state twice, and **invisible sends nothing at all**. It hears the
@@ -174,10 +174,7 @@ fn batch(
         return None;
     }
     Some((
-        SealedBatch {
-            group: None,
-            events,
-        },
+        SealedBatch { events },
         songbird_keys::sealed::combine(keys.iter()),
     ))
 }

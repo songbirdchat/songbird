@@ -5,7 +5,7 @@
 //! **hand-over token** only by the account's enabled primary. Both are `ltoken` rows with a
 //! `kind`, so a link (§4.6) never accepts them and a recovery never accepts a link token. Using
 //! one, in one transaction: the token is consumed, every enabled device of the account is
-//! disabled (and marked for removal from its groups), the new device is created as the enabled
+//! disabled, the new device is created as the enabled
 //! primary, other outstanding tokens are dropped, and a `DeleteDevices` job goes to the outbox.
 //! The caller has already checked the account identity key's signature and, for a recovery
 //! token, the PIN or passkey.
@@ -156,8 +156,7 @@ impl Registry {
         identity: &[u8; 33],
         job: &Job,
     ) -> Result<Vec<DeviceId>, RegistryError> {
-        let sql = concat!(
-            "BEGIN TRANSACTION;
+        let sql = "BEGIN TRANSACTION;
              LET $tok = (DELETE ONLY ltoken:[$t] RETURN BEFORE);
              IF $tok = NONE OR $tok.expires <= time::now() OR $tok.device != $d
                OR $tok.account != $a OR $tok.kind = NONE { THROW 'songbird:token' };
@@ -166,16 +165,14 @@ impl Registry {
              LET $gone = (SELECT VALUE meta::id(id)[0] FROM device
                WHERE account = $a AND disabled = false);
              UPDATE device SET disabled = true, prim = false, pending = NONE, lconf = NONE
-               WHERE account = $a AND disabled = false RETURN NONE;",
-            mark_prune!(),
-            "DELETE ltoken WHERE account = $a RETURN NONE;
+               WHERE account = $a AND disabled = false RETURN NONE;
+             DELETE ltoken WHERE account = $a RETURN NONE;
              CREATE device:[$d] SET account = $a, key = $k, ik = $ik, prim = true,
                disabled = false, at = time::now() RETURN NONE;
              UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
              UPDATE directory:v SET version += 1 RETURN NONE;
              RETURN $gone;
-             COMMIT TRANSACTION;"
-        );
+             COMMIT TRANSACTION;";
         self.retry(
             sql,
             || {

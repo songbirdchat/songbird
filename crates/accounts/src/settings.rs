@@ -4,9 +4,8 @@
 //! - **Discoverable by username** (`account.hidden`): off, a lookup by username answers as for
 //!   an unknown one, except through one of the account's own username links (which it handed
 //!   out on purpose).
-//! - **Who may add me to groups** (`account.grp_contacts`): "contacts" means a commit adding
-//!   the account's devices must carry its access key (the server compares it in constant time),
-//!   unless the account asked to join.
+//! - **Who may add me to groups** (`account.grp_contacts`) requires the recipient access key
+//!   on each sealed Welcome when set.
 //!
 //! Tightening is any listed device's; loosening is the primary's, checked in the same
 //! transaction (as for message requests). Both change the directory version, so the send
@@ -157,25 +156,5 @@ impl Registry {
             }
             Err(e) => Err(e.into()),
         }
-    }
-
-    /// Whether the account has a pending request to join the group (its devices may then be
-    /// added whatever its group setting: it asked).
-    ///
-    /// # Errors
-    /// [`RegistryError`].
-    pub async fn has_join_request(
-        &self,
-        group: &[u8; 16],
-        account: &AccountId,
-    ) -> Result<bool, RegistryError> {
-        let v = self
-            .db
-            .query1(
-                "RETURN grp_req:[$g, $a].acct != NONE;",
-                vec![var("g", bytes(group)), var("a", bytes(account.as_bytes()))],
-            )
-            .await?;
-        Ok(matches!(v, Value::Bool(true)))
     }
 }

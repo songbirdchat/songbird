@@ -1,6 +1,6 @@
 [package]
 name = "songbird-accounts"
-description = "The account registry in SurrealDB: accounts and devices, the directory version, push tokens (sealed, under keyed hashes), upload grants, attachment records and the jobs outbox."
+description = "Accounts, devices, directory state, and background job records in SurrealDB"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-#. Isolated version 3 registry tests only.
+# The private group v1 log and startup checks.
 private-groups = ["dep:songbird-keys"]
 
 [dependencies]

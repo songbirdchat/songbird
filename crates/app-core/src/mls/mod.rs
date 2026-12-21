@@ -9,9 +9,8 @@ pub mod client;
 pub mod crypto;
 pub mod links;
 mod receipts;
-mod rejoin;
 
-/// A member's role in a group (§6.6).
+/// A member's role in a group (§6).
 pub use songbird_groups::roles::{FLAG_APPROVAL, Policy, Role, Roles};
 
 use openmls_memory_storage::MemoryStorage;
@@ -90,5 +89,4 @@ impl DeviceProvider {
 #[cfg(feature = "benchmark-adds")]
 pub mod opportunistic;
 
-#[cfg(feature = "private-groups")]
 pub mod private;

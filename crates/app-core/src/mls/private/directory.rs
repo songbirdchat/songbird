@@ -11,7 +11,7 @@ pub(crate) const BINDING: u16 = 0xF5B1;
 pub(super) const ROW: usize = 128;
 fn statement(account: &Id, device: &Id, key: &[u8]) -> Vec<u8> {
     [
-        b"songbird private signing key v3\0".as_slice(),
+        b"songbird private signing key v1\0".as_slice(),
         account,
         device,
         key,

@@ -111,6 +111,10 @@ impl Records {
         this
     }
 
+    pub(crate) fn actor(&self) -> &Actor {
+        &self.actor
+    }
+
     fn engine(&self) -> std::sync::MutexGuard<'_, Engine> {
         self.engine.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -310,12 +314,18 @@ impl Records {
             let mut failures = Failures::default();
             loop {
                 let Some(this) = weak.upgrade() else { return };
+                if !this.actor.is_running() {
+                    return;
+                }
                 let wait = failures.retry_in().unwrap_or(PERIOD);
                 let woken = tokio::time::timeout(wait, this.wake.notified())
                     .await
                     .is_ok();
                 if woken {
                     tokio::time::sleep(SETTLE).await;
+                }
+                if !this.actor.is_running() {
+                    return;
                 }
                 if !connected() {
                     continue;

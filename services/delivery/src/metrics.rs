@@ -79,9 +79,7 @@ pub struct DeliveryMetrics {
     pub requests_dropped: Counter,
     /// Broadcast sends stored.
     pub broadcasts: Counter,
-    /// Channel posts the per-node budget alone admitted, valkey-hot being unreachable.
-    pub channel_local_only: Counter,
-    /// From a `Send` frame read to the send durably stored (group commit included): the
+    /// From a `Send` frame read to the send durably stored: the
     /// server-side part of send-to-deliver that the 2 ms target is about.
     pub store_seconds: ShardedHistogram,
 }
@@ -102,7 +100,6 @@ impl DeliveryMetrics {
             requests: self.requests.clone(),
             requests_dropped: self.requests_dropped.clone(),
             broadcasts: self.broadcasts.clone(),
-            channel_local_only: self.channel_local_only.clone(),
             store_seconds: self.store_seconds.clone(),
         }
     }
@@ -127,7 +124,7 @@ impl DeliveryMetrics {
             "WebSocket connections open",
             self.connections_open.clone(),
         )?;
-        let counters: [(&str, &str, &Counter); 34] = [
+        let counters = [
             (
                 "delivery_connections",
                 "WebSocket connections accepted",
@@ -289,18 +286,13 @@ impl DeliveryMetrics {
                 "Broadcast sends stored",
                 &self.broadcasts,
             ),
-            (
-                "delivery_channel_rate_local_only",
-                "Channel posts admitted by the per-node budget alone (valkey-hot unreachable)",
-                &self.channel_local_only,
-            ),
         ];
         for (name, help, c) in counters {
             m.register(name, help, c.clone())?;
         }
         m.register(
             "delivery_store_seconds",
-            "From a Send frame read to the send durably stored, group commit included",
+            "From a Send frame read to the send durably stored",
             self.store_seconds.clone(),
         )?;
         Ok(())

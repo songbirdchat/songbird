@@ -9,7 +9,7 @@
 
 use songbird_surreal::Value;
 
-use crate::groups::u64_of;
+use crate::u64_of;
 use crate::{Registry, RegistryError, bytes, id16, int, rows, var};
 
 /// The longest a link lives.

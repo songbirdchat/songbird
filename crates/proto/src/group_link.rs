@@ -1,4 +1,4 @@
-//! Group invite links (PROTOCOL §6.8): `https://songbird.chat/g#<base64url, no padding>`
+//! Group invite links (PROTOCOL §6): `https://songbird.chat/g#<base64url, no padding>`
 //! of `handle [16] || secret [32]`. Both travel only in the fragment, which no server sees; the
 //! app derives the link's `auth`, info and proof keys from the secret.
 

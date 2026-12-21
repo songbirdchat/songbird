@@ -1,6 +1,6 @@
 [package]
 name = "songbird-api"
-description = "Songbird api service: registration and invites, push registration, attachment uploads and downloads, account deletion, sends without a socket; signed device requests."
+description = "Songbird HTTP API for accounts, devices, messaging, and media"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,8 +16,7 @@ path = "src/main.rs"
 
 [features]
 default = ["private-groups"]
-legacy-groups = ["dep:songbird-groups"]
-#. Fresh installations use the anonymous capability log.
+# Fresh installations use the anonymous capability log.
 private-groups = ["songbird-accounts/private-groups"]
 
 [dependencies]
@@ -38,7 +37,6 @@ songbird-router.workspace = true
 songbird-pow.workspace = true
 songbird-keys.workspace = true
 songbird-akd.workspace = true
-songbird-groups = { workspace = true, optional = true }
 songbird-calls.workspace = true
 postcard.workspace = true
 akd.workspace = true

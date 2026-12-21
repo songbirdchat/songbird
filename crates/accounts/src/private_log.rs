@@ -1,10 +1,10 @@
-//!. Separate version 3 log. No device index, roster, tree or reader cursor.
+//! Separate version 1 log. No device index, roster, tree or reader cursor.
 //! The HTTP boundary is responsible for admitting a new group.
 mod repair;
 mod rpc;
 pub use repair::RepairTarget;
 pub mod wake;
-use crate::{Registry, RegistryError, bytes, groups::u64_of, id32, int, var};
+use crate::{Registry, RegistryError, bytes, id32, int, u64_of, var};
 use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
 use songbird_proto::private_group::{Class, statement};
@@ -125,13 +125,13 @@ fn stale(k: &str) -> Option<RegistryError> {
 }
 
 impl Registry {
-    /// Store the initial public capabilities for an admitted version 3 group.
+    /// Store the initial public capabilities for an admitted version 1 group.
     ///
     /// # Errors
     /// Malformed keys, duplicate group or unavailable database.
     pub async fn new_private_group(&self, g: &[u8; 16], k: &Keys) -> Result<()> {
         k.validate()?;
-        let sql = "CREATE pg_head:[$g] SET epoch=0, seq=0, rev=0, access=$a,
+        let sql = "CREATE pg1_head:[$g] SET epoch=0, seq=0, rev=0, access=$a,
                    roles=$r, last=$z RETURN NONE;";
         self.retry(
             sql,
@@ -157,7 +157,7 @@ impl Registry {
         let v = self
             .db
             .query1(
-                "SELECT epoch, seq, rev, access, roles, last FROM pg_head:[$g] WHERE access=$a;",
+                "SELECT epoch, seq, rev, access, roles, last FROM pg1_head:[$g] WHERE access=$a;",
                 vec![var("g", bytes(g)), var("a", bytes(&Keys::read_hash(key)))],
             )
             .await?;
@@ -197,7 +197,7 @@ impl Registry {
         if seq == 0 || i64::try_from(seq).is_err() || i64::try_from(epoch).is_err() {
             return Err(RegistryError::Shape);
         }
-        let sql = "SELECT VALUE body FROM pg_entry:[$g,$s]
+        let sql = "SELECT VALUE body FROM pg1_entry:[$g,$s]
                    WHERE epoch=$e AND access=$a AND at > time::now() - 30d;";
         let v = self
             .db
@@ -218,7 +218,7 @@ impl Registry {
         let row = self
             .db
             .query1(
-                "SELECT epoch, seq, rev, access, roles, last FROM ONLY pg_head:[$g];",
+                "SELECT epoch, seq, rev, access, roles, last FROM ONLY pg1_head:[$g];",
                 vec![var("g", bytes(g))],
             )
             .await?;
@@ -289,10 +289,10 @@ impl Registry {
         let stamped = stamp.map(|s| s.prepend(&signed_entry));
         let entry = stamped.as_deref().unwrap_or(&signed_entry);
         let sql = "BEGIN TRANSACTION;
-             LET $h = (SELECT epoch, rev, seq FROM ONLY pg_head:[$g]);
+             LET $h = (SELECT epoch, rev, seq FROM ONLY pg1_head:[$g]);
              IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $prev { THROW 'songbird:stale' };
-             CREATE pg_entry:[$g,$s] SET epoch=$e, access=$a, body=$b, at=time::now() RETURN NONE;
-             UPDATE pg_head:[$g] SET seq=$s RETURN NONE;
+             CREATE pg1_entry:[$g,$s] SET epoch=$e, access=$a, body=$b, at=time::now() RETURN NONE;
+             UPDATE pg1_head:[$g] SET seq=$s RETURN NONE;
              COMMIT TRANSACTION;";
         let result = self
             .retry(
@@ -318,7 +318,7 @@ impl Registry {
         ) {
             // The first successful insert fixes the stamp time and key. Never
             // replace it on retry, even after the service rotates keys.
-            let query = "SELECT VALUE body FROM pg_entry:[$g,$s]
+            let query = "SELECT VALUE body FROM pg1_entry:[$g,$s]
                          WHERE epoch=$e AND access=$a AND at > time::now() - 30d;";
             let v = self
                 .db
@@ -353,7 +353,7 @@ impl Registry {
     /// Database unavailable.
     pub async fn purge_private_groups(&self) -> Result<()> {
         self.db
-            .exec("DELETE pg_request WHERE at <= time::now() - 7d; DELETE pg_link WHERE expires <= time::now(); DELETE pg_entry WHERE at <= time::now() - 30d; DELETE pg_wake WHERE at <= time::now() - 30d;", vec![])
+            .exec("DELETE pg1_request WHERE at <= time::now() - 7d; DELETE pg1_link WHERE expires <= time::now(); DELETE pg1_entry WHERE at <= time::now() - 30d; DELETE pg1_wake WHERE at <= time::now() - 30d;", vec![])
             .await?;
         Ok(())
     }
@@ -566,27 +566,27 @@ impl Registry {
         let roles = change.next.roles();
         let entry = repair::encode(change, pos, signature, admin);
         let sql = "BEGIN TRANSACTION;
-             LET $h = (SELECT epoch, rev, seq FROM ONLY pg_head:[$g]);
+             LET $h = (SELECT epoch, rev, seq FROM ONLY pg1_head:[$g]);
              IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $prev { THROW 'songbird:stale' };
              IF $join {
-                LET $l = (SELECT grp,max,uses,approval,expires FROM ONLY pg_link:[$link]);
-                LET $q = (SELECT grp,at FROM ONLY pg_request:[$link,$req]);
+                LET $l = (SELECT grp,max,uses,approval,expires FROM ONLY pg1_link:[$link]);
+                LET $q = (SELECT grp,at FROM ONLY pg1_request:[$link,$req]);
                 IF $l = NONE OR $l.grp != $g OR $l.uses >= $l.max OR $l.expires <= time::now()
                   OR ($l.approval AND !$approved) OR $q = NONE OR $q.grp != $g OR $q.at <= time::now() - 7d { THROW 'songbird:stale' };
-                UPDATE pg_link:[$link] SET uses+=1 RETURN NONE;
+                UPDATE pg1_link:[$link] SET uses+=1 RETURN NONE;
                 IF $l.uses + 1 >= $l.max {
-                    DELETE pg_request WHERE grp=$g AND record::id(id)[0]=$link RETURN NONE;
+                    DELETE pg1_request WHERE grp=$g AND record::id(id)[0]=$link RETURN NONE;
                 } ELSE {
-                    DELETE pg_request:[$link,$req] RETURN NONE;
+                    DELETE pg1_request:[$link,$req] RETURN NONE;
                 };
              };
              IF array::len($revoked) > 0 {
-                DELETE pg_link WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
-                DELETE pg_request WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
+                DELETE pg1_link WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
+                DELETE pg1_request WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
              };
-             CREATE pg_entry:[$g,$s] SET epoch=$e, access=$a, body=$b, at=time::now() RETURN NONE;
-             DELETE pg_wake:[$g] RETURN NONE;
-             UPDATE pg_head:[$g] SET epoch+=1, rev+=1, seq=$s, access=$next, roles=$roles, last=$winner RETURN NONE;
+             CREATE pg1_entry:[$g,$s] SET epoch=$e, access=$a, body=$b, at=time::now() RETURN NONE;
+             DELETE pg1_wake:[$g] RETURN NONE;
+             UPDATE pg1_head:[$g] SET epoch+=1, rev+=1, seq=$s, access=$next, roles=$roles, last=$winner RETURN NONE;
              COMMIT TRANSACTION;";
         let result = self
             .retry(
@@ -707,13 +707,13 @@ impl Registry {
         verify(&head.keys.admin, &record, signature)?;
         record.extend(signature);
         let sql = "BEGIN TRANSACTION;
-             LET $h = (SELECT epoch, rev, seq, last FROM ONLY pg_head:[$g]);
+             LET $h = (SELECT epoch, rev, seq, last FROM ONLY pg1_head:[$g]);
              IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $s OR $h.last != $w { THROW 'songbird:stale' };
-             LET $ent = (SELECT access, epoch, at FROM ONLY pg_entry:[$g,$s]);
+             LET $ent = (SELECT access, epoch, at FROM ONLY pg1_entry:[$g,$s]);
              IF $ent = NONE OR $ent.access != $a OR $ent.epoch != $e - 1 OR $ent.at <= time::now() - 30d { THROW 'songbird:stale' };
-             UPDATE pg_entry:[$g,$s] SET body=$b RETURN NONE;
-             DELETE pg_wake:[$g] RETURN NONE;
-             UPDATE pg_head:[$g] SET epoch-=1, rev+=1, access=$a, last=$z RETURN NONE;
+             UPDATE pg1_entry:[$g,$s] SET body=$b RETURN NONE;
+             DELETE pg1_wake:[$g] RETURN NONE;
+             UPDATE pg1_head:[$g] SET epoch-=1, rev+=1, access=$a, last=$z RETURN NONE;
              COMMIT TRANSACTION;";
         self.retry(
             sql,
@@ -738,25 +738,48 @@ impl Registry {
 pub mod joins;
 
 impl Registry {
-    /// Refuse retirement while any legacy roster or delivery work remains.
+    /// Refuse startup while any prelaunch group data or delivery work remains.
     /// # Errors
     /// Any database failure.
     pub async fn legacy_groups_empty(&self) -> Result<bool> {
-        let v = self
-            .db
-            .query1(
-                "RETURN count(SELECT id FROM grp LIMIT 1)=0
-            AND count(SELECT id FROM grp_log LIMIT 1)=0
-            AND count(SELECT id FROM grp_prune LIMIT 1)=0
-            AND count(SELECT id FROM grp_fanout LIMIT 1)=0
-            AND count(SELECT id FROM grp_link LIMIT 1)=0
-            AND count(SELECT id FROM grp_req LIMIT 1)=0
-            AND count(SELECT id FROM cmty LIMIT 1)=0
-            AND count(SELECT id FROM cmty_grp LIMIT 1)=0
-            AND count(SELECT id FROM gavatar WHERE replaced_at=NONE LIMIT 1)=0;",
-                vec![],
-            )
-            .await?;
-        Ok(matches!(v, Value::Bool(true)))
+        // SurrealDB rejects reads of nonexistent tables. A fresh database
+        // should never need to create the retired schema just to check it.
+        let info = self.db.query1("INFO FOR DB;", vec![]).await?;
+        let tables = info.get("tables").ok_or(RegistryError::Shape)?;
+        if tables.get("pg1_head").is_none() {
+            return Err(RegistryError::Shape);
+        }
+        // Only these fixed names enter the query, never values from INFO.
+        let mut checks = Vec::new();
+        for table in [
+            "pg_head",
+            "pg_entry",
+            "pg_link",
+            "pg_request",
+            "pg_wake",
+            "grp",
+            "grp_log",
+            "grp_prune",
+            "grp_fanout",
+            "grp_link",
+            "grp_req",
+            "cmty",
+            "cmty_grp",
+        ] {
+            if tables.get(table).is_some() {
+                checks.push(format!("count(SELECT id FROM {table} LIMIT 1)=0"));
+            }
+        }
+        if tables.get("gavatar").is_some() {
+            checks.push("count(SELECT id FROM gavatar WHERE replaced_at=NONE LIMIT 1)=0".into());
+        }
+        if checks.is_empty() {
+            return Ok(true);
+        }
+        let query = format!("RETURN {};", checks.join(" AND "));
+        match self.db.query1(&query, vec![]).await? {
+            Value::Bool(empty) => Ok(empty),
+            _ => Err(RegistryError::Shape),
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! Per-invitation exclusions inside the encrypted v3 MLS group context.
+//! Per-invitation exclusions inside the encrypted v1 MLS group context.
 //! Never send tags or account identifiers in the log header. A new inviter
 //! learns the same exclusions from the Welcome as an existing group member.
 use super::{AccountId, BTreeMap, Error, Reader, Result, Roles};
@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 type Id = [u8; 16];
 type Tag = [u8; 32];
-const FORMAT: u8 = 3;
+const FORMAT: u8 = songbird_proto::private_group::VERSION;
 const LIMIT: usize = 1024;
 const MAX_ROLES: usize = 20 * 1024;
 
@@ -18,7 +18,7 @@ pub(super) struct Exclusions(BTreeMap<Id, BTreeSet<Tag>>);
 
 fn tag(group: &[u8], link: &Id, kind: u8, id: &Id) -> Tag {
     sha256(&[
-        b"songbird private link exclusion v3\0",
+        b"songbird private link exclusion v1\0",
         group,
         link,
         &[kind],
@@ -32,12 +32,7 @@ impl Exclusions {
         Self::decode(raw)
     }
     fn decode(raw: &[u8]) -> Result<(Roles, Self)> {
-        let Some(input) = raw.strip_prefix(&[FORMAT]) else {
-            return Ok((
-                Roles::decode(raw).map_err(|_| Error::Verify)?,
-                Self::default(),
-            ));
-        };
+        let input = raw.strip_prefix(&[FORMAT]).ok_or(Error::Verify)?;
         let mut r = Reader::new(input);
         let roles = Roles::decode(r.bytes32(MAX_ROLES)?).map_err(|_| Error::Verify)?;
         let mut sets = BTreeMap::new();
@@ -61,17 +56,11 @@ impl Exclusions {
             sets.insert(*handle, tags);
         }
         r.finish()?;
-        if sets.is_empty() {
-            return Err(Error::Malformed);
-        }
         Ok((roles, Self(sets)))
     }
 
     pub(super) fn encode(&self, roles: &Roles) -> Result<Vec<u8>> {
         let encoded = roles.encode();
-        if self.0.is_empty() {
-            return Ok(encoded);
-        }
         let mut out = vec![FORMAT];
         put_bytes32(&mut out, &encoded)?;
         for handle in roles.links.keys() {
@@ -179,6 +168,10 @@ mod tests {
         assert!(Exclusions::decode(&wire).is_err());
         roles.links.remove(&[1; 16]);
         e.retain(&roles);
-        assert_eq!(e.encode(&roles).unwrap(), roles.encode());
+        let mut wire = e.encode(&roles).unwrap();
+        assert_eq!(Exclusions::decode(&wire).unwrap().0, roles);
+        assert!(Exclusions::decode(&roles.encode()).is_err());
+        wire[0] = 3;
+        assert!(Exclusions::decode(&wire).is_err());
     }
 }

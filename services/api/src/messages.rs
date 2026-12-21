@@ -214,8 +214,7 @@ pub struct Messages {
     pub rate_key: hmac::Key,
     /// Counters.
     pub metrics: SendMetrics,
-    /// MLS groups: commits fan out through this send path (absent: `/v1/groups`
-    /// answers 503).
+    /// Sealed Welcome delivery and private log admission.
     pub groups: Option<crate::groups::Groups>,
 }
 

@@ -6,7 +6,7 @@
 //!
 //! | Type | Direction | Frame | Body |
 //! | --- | --- | --- | --- |
-//! | `0x01` | C→S | `Send` | `req_id u32`, `idempotency_key [16]`, `flags u8`, [MLS: `group [16]`, `epoch u64`], [access: `access_key [16]`], [franked: `commitment [32]`], [expires: `expire_after_s u32`], `count u16`, then per device `count ×` (`device_id [16]`, `len u32`, `envelope [len]`) or shared `count × device_id [16]`, `len u32`, `body [len]` |
+//! | `0x01` | C→S | `Send` | `req_id u32`, `idempotency_key [16]`, `flags u8`, [access: `access_key [16]`], [franked: `commitment [32]`], [expires: `expire_after_s u32`], `count u16`, then per device `count ×` (`device_id [16]`, `len u32`, `envelope [len]`) or shared `count × device_id [16]`, `len u32`, `body [len]` |
 //! | `0x02` | C→S | `Ack` | `up_to_seq u64` |
 //! | `0x03` | C→S | `Ephemeral` | `to [16]`, `payload` |
 //! | `0x04` | C→S | `Attention` | `to [16]`, `payload` (a nudge) |
@@ -66,28 +66,20 @@ pub mod ty {
 pub const DELIVER_HEADER_LEN: usize = 1 + 8;
 /// Bytes in a `Send` frame before the first recipient (no MLS block).
 pub const SEND_HEADER_LEN: usize = 1 + 4 + IDEMPOTENCY_KEY_LEN + 1 + 2;
-/// Retired `Send` flag (MLS commit block, `group [16]`, `epoch u64`): refused since
-/// groups. Commits go to `POST /v1/groups/commit`, which validates them against the group
-/// before anything is stored. The bit is never reused.
+/// Reserved flag. Group commits use the private log.
 pub const SEND_FLAG_MLS: u8 = 0x01;
 /// `Send` flag: one shared body for every recipient device.
 pub const SEND_FLAG_SHARED: u8 = 0x02;
 /// `Send` flag: the combined access key of the addressed accounts follows: a send
-/// from a contact (per device or a group's shared body). Not with [`SEND_FLAG_REQUEST`].
+/// from a contact (per device or a shared body). Not with [`SEND_FLAG_REQUEST`].
 pub const SEND_FLAG_ACCESS: u8 = 0x04;
 /// `Send` flag: this send is a message request. Not with [`SEND_FLAG_ACCESS`],
 /// [`SEND_FLAG_SHARED`] or [`SEND_FLAG_MLS`].
 pub const SEND_FLAG_REQUEST: u8 = 0x08;
 /// `Send` flag: a franking commitment follows; the server stamps it.
 pub const SEND_FLAG_FRANKED: u8 = 0x10;
-/// `Send` flag: the disappearing hint follows, a deadline in seconds from the store (messaging,
-/// delivery).
+/// `Send` flag: the disappearing hint follows, a deadline in seconds from the store.
 pub const SEND_FLAG_EXPIRES: u8 = 0x20;
-/// `Send` flag: a group application message: the group ID follows, and the
-/// shared body is one MLS `PrivateMessage` that the server fans out to the group's roster, so
-/// the frame lists no devices. Needs [`SEND_FLAG_SHARED`]; not with [`SEND_FLAG_MLS`],
-/// [`SEND_FLAG_ACCESS`] or [`SEND_FLAG_REQUEST`] (membership is the authorization).
-pub const SEND_FLAG_GROUP: u8 = 0x40;
 /// `Send` flag: wake nobody. The envelopes are stored and delivered as usual,
 /// but a recipient that is offline gets no push for them: receipts, sync messages and other
 /// sends the recipient need not see at once. No block follows; any other flag may go with it.
@@ -100,7 +92,6 @@ pub const SEND_FLAGS: u8 = SEND_FLAG_SHARED
     | SEND_FLAG_REQUEST
     | SEND_FLAG_FRANKED
     | SEND_FLAG_EXPIRES
-    | SEND_FLAG_GROUP
     | SEND_FLAG_SILENT;
 /// Longest disappearing hint: the 30 days an envelope is kept anyway.
 pub const MAX_EXPIRE_AFTER_S: u32 = 30 * 24 * 3600;
@@ -212,7 +203,7 @@ impl std::fmt::Debug for Recipient {
 pub enum SendPayload {
     /// One ciphertext per recipient device (pairwise sessions).
     PerDevice(Vec<Recipient>),
-    /// One ciphertext for every listed device (an MLS group or channel message), stored once.
+    /// One ciphertext for every listed device, stored once.
     Shared {
         /// Recipient devices.
         devices: Vec<DeviceId>,
@@ -273,9 +264,6 @@ pub struct SendHints {
     /// Delete undelivered envelopes this many seconds after the store, and never deliver them
     /// later (`EXPIRES`, 1 to [`MAX_EXPIRE_AFTER_S`]).
     pub expire_after_s: Option<u32>,
-    /// The group of a group application message (`GROUP`): the server fans the shared
-    /// body out to this group's roster.
-    pub group: Option<[u8; 16]>,
     /// Wake no offline recipient (`SILENT`): stored and delivered as usual, no push.
     pub silent: bool,
 }
@@ -287,7 +275,6 @@ impl std::fmt::Debug for SendHints {
             .field("request", &self.request)
             .field("franked", &self.commitment.is_some())
             .field("expire_after_s", &self.expire_after_s)
-            .field("group", &self.group.is_some())
             .field("silent", &self.silent)
             .finish()
     }
@@ -300,7 +287,7 @@ pub struct SendFrame {
     pub req_id: u32,
     /// Random per logical message; a retry reuses it so the server stores it once.
     pub idempotency_key: [u8; IDEMPOTENCY_KEY_LEN],
-    /// Access key, request, franking commitment, disappearing hint, group.
+    /// Access key, request, franking commitment, disappearing hint.
     pub hints: SendHints,
     /// Recipients and ciphertext, at most [`Limits::max_recipients`] devices.
     pub payload: SendPayload,
@@ -322,7 +309,6 @@ impl SendFrame {
                 request: false,
                 commitment: None,
                 expire_after_s: None,
-                group: None,
                 silent: false,
             },
             payload: SendPayload::PerDevice(recipients),
@@ -713,8 +699,6 @@ fn decode_send_blocks(c: &mut Cursor<'_>, flags: u8) -> Result<SendHints, FrameE
         // A contact or a request, not both; a request is one 1:1 message, never a shared body.
         || (has(SEND_FLAG_ACCESS) && has(SEND_FLAG_REQUEST))
         || (has(SEND_FLAG_REQUEST) && has(SEND_FLAG_SHARED))
-        // A group message is one shared body for the roster; membership authorizes it.
-        || (has(SEND_FLAG_GROUP) && (!has(SEND_FLAG_SHARED) || has(SEND_FLAG_ACCESS)))
     {
         return Err(FrameError::Control("send.flags"));
     }
@@ -737,17 +721,11 @@ fn decode_send_blocks(c: &mut Cursor<'_>, flags: u8) -> Result<SendHints, FrameE
     } else {
         None
     };
-    let group = if has(SEND_FLAG_GROUP) {
-        Some(c.array::<16>()?)
-    } else {
-        None
-    };
     let hints = SendHints {
         access,
         request: has(SEND_FLAG_REQUEST),
         commitment,
         expire_after_s,
-        group,
         silent: has(SEND_FLAG_SILENT),
     };
     Ok(hints)
@@ -761,14 +739,8 @@ fn decode_send(msg: &Bytes, limits: &Limits) -> Result<SendFrame, FrameError> {
     let [flags] = c.array::<1>()?;
     let hints = decode_send_blocks(&mut c, flags)?;
     let count = usize::from(c.u16()?);
-    // A group message lists no devices (the server takes the roster); every other send lists
-    // at least one.
-    if (count == 0) != hints.group.is_some() {
-        return Err(if count == 0 {
-            FrameError::NoRecipients
-        } else {
-            FrameError::Control("send.group")
-        });
+    if count == 0 {
+        return Err(FrameError::NoRecipients);
     }
     check_len("recipients", count, limits.max_recipients)?;
     let payload = if flags & SEND_FLAG_SHARED == 0 {
@@ -860,9 +832,6 @@ fn encode_send(s: &SendFrame, out: &mut BytesMut) {
     if h.expire_after_s.is_some() {
         flags |= SEND_FLAG_EXPIRES;
     }
-    if h.group.is_some() {
-        flags |= SEND_FLAG_GROUP;
-    }
     if h.silent {
         flags |= SEND_FLAG_SILENT;
     }
@@ -875,9 +844,6 @@ fn encode_send(s: &SendFrame, out: &mut BytesMut) {
     }
     if let Some(t) = h.expire_after_s {
         out.put_u32(t);
-    }
-    if let Some(g) = &h.group {
-        out.put_slice(g);
     }
     out.put_u16(u16::try_from(s.payload.len()).unwrap_or(u16::MAX));
     match &s.payload {
@@ -1080,7 +1046,6 @@ mod tests {
                             request,
                             commitment,
                             expire_after_s: expire,
-                            group: None,
                             silent: req_id % 7 == 0,
                         };
                         ClientFrame::Send(s)
@@ -1166,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn group_messages_name_the_group_and_list_no_devices() {
+    fn send_refuses_roster_fanout_and_requires_recipients() {
         let frame = |flags: u8, extra: &[u8], devices: u16| {
             let mut b = BytesMut::new();
             b.put_u8(ty::SEND);
@@ -1182,43 +1147,14 @@ mod tests {
             b.put_u8(b'x');
             ClientFrame::decode(&b.freeze(), &Limits::DEFAULT)
         };
-        let g = SEND_FLAG_GROUP | SEND_FLAG_SHARED;
-        let Ok(ClientFrame::Send(s)) = frame(g, &[0x5B; 16], 0) else {
-            panic!("a group message")
-        };
-        assert_eq!(s.hints.group, Some([0x5B; 16]));
-        assert!(matches!(&s.payload, SendPayload::Shared { devices, .. } if devices.is_empty()));
-        let mut out = BytesMut::new();
-        encode_send(&s, &mut out);
-        assert_eq!(
-            ClientFrame::decode(&out.freeze(), &Limits::DEFAULT),
-            Ok(ClientFrame::Send(s))
-        );
-        // Franked and disappearing group messages: the blocks come before the group.
-        let mut extra = vec![9; 32];
-        extra.extend_from_slice(&60u32.to_be_bytes());
-        extra.extend_from_slice(&[0x5B; 16]);
-        assert!(frame(g | SEND_FLAG_FRANKED | SEND_FLAG_EXPIRES, &extra, 0).is_ok());
-
-        let refused = Err(FrameError::Control("send.flags"));
-        assert_eq!(
-            frame(SEND_FLAG_GROUP, &[0x5B; 16], 0),
-            refused,
-            "needs a shared body"
-        );
-        assert_eq!(
-            frame(g | SEND_FLAG_ACCESS, &[0; 32], 0),
-            refused,
-            "membership, not keys"
-        );
-        assert_eq!(frame(g | SEND_FLAG_REQUEST, &[0x5B; 16], 0), refused);
-        assert_eq!(frame(g | SEND_FLAG_MLS, &[0; 40], 0), refused);
-        // The roster is the server's: a listed device is refused, and only a group message may
-        // list none.
-        assert_eq!(
-            frame(g, &[0x5B; 16], 1),
-            Err(FrameError::Control("send.group"))
-        );
+        for flags in 0x40..=0x7f {
+            for count in [0, 1] {
+                assert_eq!(
+                    frame(flags, &[0x5B; 16], count),
+                    Err(FrameError::Control("send.flags"))
+                );
+            }
+        }
         assert_eq!(
             frame(SEND_FLAG_SHARED, &[], 0),
             Err(FrameError::NoRecipients)

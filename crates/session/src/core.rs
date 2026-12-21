@@ -709,6 +709,7 @@ impl Core {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(s) = session {
+            s.actor.retire();
             {
                 let _rt = self.shared.handle.enter();
                 s.calls.stop();
@@ -720,7 +721,9 @@ impl Core {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
             drop(s);
-            drop(thread);
+            if let Some(mut thread) = thread {
+                thread.request_close();
+            }
         }
         self.shared.link.set(Link::Off);
         self.shared.account.set(None);

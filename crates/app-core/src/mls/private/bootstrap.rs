@@ -21,14 +21,14 @@ use songbird_proto::private_group::{ADD_RECORD, MAX_ENTRY, VERSION, rpc, stateme
 type Id = [u8; 16];
 
 pub(super) fn name(g: Id) -> String {
-    format!("pg3-start-{:032x}", u128::from_be_bytes(g))
+    format!("pg1-start-{:032x}", u128::from_be_bytes(g))
 }
 pub(super) fn access(p: &DeviceProvider, group: &MlsGroup) -> Result<Zeroizing<Id>> {
     let key = Zeroizing::new(
         group
             .export_secret(
                 p.crypto(),
-                "songbird private group read v3",
+                "songbird private group read v1",
                 group.group_id().as_slice(),
                 16,
             )
