@@ -21,8 +21,8 @@ name = "songbird-delivery-autobahn"
 path = "src/bin/autobahn.rs"
 
 [dependencies]
-futures-util = { workspace = true, optional = true }
-compio = { workspace = true, optional = true }
+futures-util.workspace = true
+compio.workspace = true
 songbird-service.workspace = true
 songbird-proto.workspace = true
 songbird-mailbox.workspace = true
@@ -39,8 +39,6 @@ songbird-valkey.workspace = true
 redis.workspace = true
 aws-lc-rs.workspace = true
 bytes.workspace = true
-futures-core.workspace = true
-futures-sink.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 mimalloc.workspace = true
@@ -48,10 +46,9 @@ prometheus-client.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
-sockudo-ws.workspace = true
+sockudo-ws = { workspace = true, features = ["compio-runtime"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
-tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
@@ -61,9 +58,8 @@ proptest.workspace = true
 default = ["private-groups"]
 legacy-groups = []
 private-groups = ["songbird-accounts/private-groups"]
-compio-ws = ["dep:futures-util", "dep:compio"]
 # Opt-in Linux comparison only. Keep the default sandbox intact.
-compio-uring = ["compio-ws", "compio/io-uring"]
+compio-uring = ["compio/io-uring"]
 # Benchmark only: the system allocator in place of mimalloc.
 system-allocator = []
 

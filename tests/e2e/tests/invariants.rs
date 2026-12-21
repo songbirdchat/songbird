@@ -440,15 +440,25 @@ fn inv6_no_identifiers_in_logs_or_metrics() {
 async fn inv7_bounded_and_validated_input() {
     let s = start(2, |c| c.session.auth_timeout_ms = 300).await;
 
-    // A frame over the largest legal message: the WebSocket layer refuses it from its header,
-    // before buffering the payload, and fails the connection (RFC 6455 §7.1.7: TCP closed
-    // without a close frame, seen as 1006).
+    // Send only a masked binary header. The server must reject the declared
+    // length before waiting for a single payload byte.
     let mut ws = raw_authenticated(&s, 0).await;
-    let huge = Bytes::from(vec![0x02u8; Limits::DEFAULT.max_message_bytes() + 1]);
-    raw_send_refused(&mut ws, huge).await;
-    assert_eq!(raw_close_code(&mut ws).await, 1006);
-    wait_until("protocol error counted", || {
-        s.shared.metrics.protocol_errors.get() == 1
+    let size = Limits::DEFAULT.max_message_bytes() + 1;
+    let mut header = BytesMut::from(&[0x82, 0xff][..]);
+    header.put_u64(u64::try_from(size).unwrap());
+    header.put_u32(0x0102_0304);
+    tokio::io::AsyncWriteExt::write_all(ws.get_mut(), &header)
+        .await
+        .unwrap();
+    assert_eq!(raw_close_code(&mut ws).await, 1009);
+
+    // With a full oversized frame in flight, a reset from unread TCP data
+    // can hide the Close. Verify the protocol rejection in both cases.
+    let mut ws = raw_authenticated(&s, 0).await;
+    raw_send_refused(&mut ws, Bytes::from(vec![0x02u8; size])).await;
+    assert!(matches!(raw_close_code(&mut ws).await, 1009 | 1006));
+    wait_until("both protocol errors counted", || {
+        s.shared.metrics.protocol_errors.get() == 2
     })
     .await;
 
@@ -554,7 +564,7 @@ async fn inv8_store_unavailable_rejects_retryably_and_keeps_sockets() {
         inner: songbird_e2e::test_mailbox().await,
         down: AtomicBool::new(true),
     };
-    let s = start_with(flaky, 2, |_| {}).await;
+    let s = start_with(flaky, 2, |_| {});
     let (alice, _a) = s.connect(0).await;
     let (_b, mut bev) = s.connect(1).await;
     let k = key();
@@ -843,7 +853,7 @@ fn cfg_tls_for_raw<M: Mailbox>(
 /// resume point, so reused `seq`s are not dropped, and it tells the app to resend.
 #[tokio::test]
 async fn store_generation_change_resets_resume_point() {
-    let s = start_with(MemoryMailbox::new(100, 2), 2, |_| {}).await;
+    let s = start_with(MemoryMailbox::new(100, 2), 2, |_| {});
     let (alice, _a) = s.connect(0).await;
     alice
         .send(key(), vec![to(s.device(1), "after restore")])
@@ -921,7 +931,7 @@ async fn unacked_window_bounds_in_flight() {
 #[tokio::test]
 async fn send_path_device_lists_and_shared_bodies() {
     // Account A: devices 0, 1. Account B: devices 2, 3, 4.
-    let s = songbird_e2e::start_accounts(songbird_e2e::test_mailbox().await, &[2, 3], |_| {}).await;
+    let s = songbird_e2e::start_accounts(songbird_e2e::test_mailbox().await, &[2, 3], |_| {});
     let (a0, _a0e) = s.connect(0).await;
     let (_a1, mut a1e) = s.connect(1).await;
     let (_b2, mut b2e) = s.connect(2).await;

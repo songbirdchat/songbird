@@ -319,10 +319,20 @@ version = "0.2.1"
 criteria = "safe-to-deploy"
 notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
 
+[[exemptions.compio-macros]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "reviewed exact version for the native Sockudo Compio feature, pending audit."
+
 [[exemptions.compio-net]]
 version = "0.12.5"
 criteria = "safe-to-deploy"
 notes = "experimental Compio delivery and clients, reviewed pending audit of this version"
+
+[[exemptions.compio-quic]]
+version = "0.8.2"
+criteria = "safe-to-deploy"
+notes = "reviewed exact version for the native Sockudo Compio feature, pending audit."
 
 [[exemptions.compio-runtime]]
 version = "0.12.6"

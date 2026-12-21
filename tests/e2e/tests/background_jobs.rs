@@ -1,4 +1,4 @@
-//! Background job delivery with persistent storage. Runs when the whole compose stack is
+//! Milestone 5 gate, against the real stores. Runs when the whole compose stack is
 //! configured (`SONGBIRD_TEST_SURREALDB` (+ `_USER`, `_PASS`), `SONGBIRD_TEST_VALKEY`,
 //! `SONGBIRD_TEST_VALKEY_JOBS`, `SONGBIRD_TEST_RUSTFS` (+ `_ACCESS_KEY`, `_SECRET_KEY`), and Iggy
 //! for the mailbox when `SONGBIRD_TEST_IGGY` is set); with `SONGBIRD_REQUIRE_STACK=1` a missing
@@ -207,7 +207,7 @@ async fn account_deletion_is_verified_across_every_store() {
     let rows = registry.load_directory().await.unwrap();
     let mut cfg = settings();
     cfg.listen = "127.0.0.1:0".parse().unwrap();
-    let listener = tokio::net::TcpListener::bind(cfg.listen).await.unwrap();
+    let listener = std::net::TcpListener::bind(cfg.listen).unwrap();
     let addr = listener.local_addr().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,
@@ -547,7 +547,7 @@ async fn device_removal_is_verified_across_every_store_and_spares_the_rest() {
         .unwrap();
     let mut cfg = settings();
     cfg.listen = "127.0.0.1:0".parse().unwrap();
-    let listener = tokio::net::TcpListener::bind(cfg.listen).await.unwrap();
+    let listener = std::net::TcpListener::bind(cfg.listen).unwrap();
     let addr = listener.local_addr().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,
@@ -824,7 +824,7 @@ async fn an_offline_device_receives_a_push_end_to_end() {
     let rows = registry.load_directory().await.unwrap();
     let mut cfg = settings();
     cfg.listen = "127.0.0.1:0".parse().unwrap();
-    let listener = tokio::net::TcpListener::bind(cfg.listen).await.unwrap();
+    let listener = std::net::TcpListener::bind(cfg.listen).unwrap();
     let addr = listener.local_addr().unwrap();
     let metrics = DeliveryMetrics::default();
     let (pusher, rx) = songbird_delivery::Pusher::new(metrics.push());

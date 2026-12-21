@@ -459,6 +459,38 @@ async fn many_devices_ack_in_bulk() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn takeover_keeps_writes_confirmed_while_replaying() {
+    let Some(mut cfg) = config("takeover") else {
+        return;
+    };
+    cfg.partitions = 1;
+    let first = IggyMailbox::connect(cfg.clone()).await.unwrap();
+    let device = d(42);
+    first.store(per(&[(device, "first")])).await.unwrap();
+
+    // Keep appending through the new writer's replay. Some sends can commit
+    // after its last poll but before Iggy accepts the new producer epoch.
+    let send = async {
+        let mut confirmed = 1;
+        while first.store(per(&[(device, "during")])).await.is_ok() {
+            confirmed += 1;
+        }
+        confirmed
+    };
+    let (fresh, confirmed) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(IggyMailbox::connect(cfg), send)
+    })
+    .await
+    .unwrap();
+    let fresh = fresh.unwrap();
+    assert_eq!(fresh.count_pending(&device).await.unwrap(), confirmed);
+    assert_eq!(
+        fresh.store(per(&[(device, "next")])).await.unwrap().seqs,
+        vec![confirmed + 1]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn redriver_completes_remote_parts_in_process_and_after_restart() {
     let Some(mut cfg) = config("redrive") else {
         return;

@@ -906,7 +906,9 @@ dependencies = [
  "compio-driver",
  "compio-io",
  "compio-log",
+ "compio-macros",
  "compio-net",
+ "compio-quic",
  "compio-runtime",
 ]
 
@@ -969,6 +971,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3a354e085c4046dd8d2d9d514cf8c15c615eb8adf6c5f41dbf7899420457e9b"
 dependencies = [
+ "bytemuck",
  "compio-buf",
  "futures-util",
  "libc",
@@ -989,6 +992,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "compio-macros"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1819c20de8e80fbcfc81ca891d206bf64b67db207bb7224d36a54b955bec75f3"
+dependencies = [
+ "darling 0.24.1",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "compio-net"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1006,6 +1022,29 @@ dependencies = [
  "socket2",
  "synchrony",
  "widestring",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-quic"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65b1501ba168bfd2cf63ffc120d81a015a1d78cc853bbd9b4f2a7cb85cd2ab9a"
+dependencies = [
+ "cfg_aliases",
+ "compio-buf",
+ "compio-io",
+ "compio-log",
+ "compio-net",
+ "compio-runtime",
+ "flume",
+ "futures-util",
+ "libc",
+ "quinn-proto",
+ "rustc-hash",
+ "rustls",
+ "synchrony",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
 
@@ -5426,8 +5465,11 @@ checksum = "ce8442fafb4e998e03101f2d4fbf5e0d947fd1782190f29452620e791f91542f"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "compio",
+ "futures-channel",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "http",
  "httparse",
  "parking_lot 0.12.5",
@@ -5791,8 +5833,6 @@ dependencies = [
  "aws-lc-rs",
  "bytes",
  "compio",
- "futures-core",
- "futures-sink",
  "futures-util",
  "getrandom 0.4.4",
  "hex",
@@ -5819,7 +5859,6 @@ dependencies = [
  "songbird-valkey",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "tracing",
 ]
 

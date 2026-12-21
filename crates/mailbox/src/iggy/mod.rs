@@ -1,5 +1,5 @@
-//! Mailbox on Apache Iggy, with deletion on acknowledgement by key destruction
-//!: an append-only log is the durable truth, and every record in it is sealed.
+//! Mailbox on Apache Iggy, with deletion on acknowledgement by key destruction:
+//! an append-only log is the durable truth, and every record in it is sealed.
 //!
 //! - **Partitions and writers.** A topic with `partitions` partitions; each device belongs to one
 //!   (a hash of its ID). One writer task per partition, in this process, owns that partition's
@@ -91,6 +91,14 @@ pub enum IggyMailboxError {
         offset: u64,
         /// Its version byte (this build writes and reads [`RECORD_VERSION`]).
         version: u8,
+    },
+    /// Replay did not reach the new writer's ownership record contiguously.
+    #[error("mailbox replay gap on partition {partition} at offset {offset}")]
+    ReplayGap {
+        /// Partition being taken over.
+        partition: u32,
+        /// Next expected offset.
+        offset: u64,
     },
     /// A key store is unreadable (wrong master key, corruption, a lost page) or cannot be written.
     #[error("mailbox key store of partition {partition} unusable")]
@@ -613,12 +621,12 @@ async fn start_partition(ctx: &Ctx, p: u32) -> Result<(Arc<Part>, Vec<Home>), Ig
         stats: ctx.stats.clone(),
     });
     replay_idem(&shared).await?;
-    let homes = replay(&shared).await?;
+    let mut homes = replay(&shared).await?;
     ctx.stats.partition_starts.fetch_add(1, Ordering::Relaxed);
     let writer_client = cfg.connection.client().await?;
     let (tx, rx) = mpsc::channel(cfg.queue);
     let mut w = Writer::new(shared.clone(), writer_client, cfg, ctx.parts.clone());
-    w.start_epoch().await?;
+    w.start_epoch(&mut homes).await?;
     let tasks = vec![
         tokio::spawn(w.run(rx)).abort_handle(),
         tokio::spawn(key_persister(shared.clone(), cfg.key_interval)).abort_handle(),
@@ -1180,12 +1188,25 @@ async fn replay(shared: &Shared) -> Result<Vec<Home>, IggyMailboxError> {
         )
         .await?
         .map_or(0, |o| o.stored_offset.saturating_add(1));
+    shared.lock().next_offset = start;
+    replay_from(shared, start, None).await
+}
+
+/// Read up to the current end of the log, or exactly to an exclusive fence.
+async fn replay_from(
+    shared: &Shared,
+    mut offset: u64,
+    fence: Option<u64>,
+) -> Result<Vec<Home>, IggyMailboxError> {
+    let consumer = Consumer::new(Identifier::named(LOW_WATER_CONSUMER)?);
     let now = now_ms();
     let window = ms(IDEMPOTENCY_RETENTION);
-    let mut offset = start;
     let mut homes = Vec::new();
-    shared.lock().next_offset = start;
-    loop {
+    let gap = |offset| IggyMailboxError::ReplayGap {
+        partition: shared.partition,
+        offset,
+    };
+    while fence.is_none_or(|end| offset < end) {
         let polled = shared
             .reader
             .poll_messages(
@@ -1203,10 +1224,17 @@ async fn replay(shared: &Shared) -> Result<Vec<Home>, IggyMailboxError> {
         if polled.messages.is_empty() {
             break;
         }
+        let before = offset;
         for m in &polled.messages {
             let o = m.header.offset;
+            if fence == Some(offset) {
+                break;
+            }
             if o < offset {
                 continue;
+            }
+            if o != offset {
+                return Err(gap(offset));
             }
             let unreadable = || IggyMailboxError::Unreadable {
                 partition: shared.partition,
@@ -1227,6 +1255,12 @@ async fn replay(shared: &Shared) -> Result<Vec<Home>, IggyMailboxError> {
             shared.lock().apply(o, s.window, &fact, window, now);
             offset = o + 1;
         }
+        if offset == before {
+            return Err(gap(offset));
+        }
+    }
+    if fence.is_some_and(|end| offset != end) {
+        return Err(gap(offset));
     }
     Ok(homes)
 }
@@ -1343,7 +1377,7 @@ impl Writer {
     }
 
     /// Takes over the partition with a producer epoch above every recorded one.
-    async fn start_epoch(&mut self) -> Result<(), IggyMailboxError> {
+    async fn start_epoch(&mut self, homes: &mut Vec<Home>) -> Result<(), IggyMailboxError> {
         let partition = self.shared.partition;
         let epoch = self
             .shared
@@ -1373,6 +1407,13 @@ impl Writer {
             .seal_all(&[Record::Owner { epoch }], window)
             .ok_or(IggyMailboxError::Keys { partition })?;
         let base = self.append_once(payloads).await?;
+        // Only this append fences the previous producer. Its last confirmed
+        // writes may have landed after replay's empty poll. Apply them before
+        // publishing the writer or advancing past the ownership record.
+        let next = self.shared.lock().next_offset;
+        if next != base {
+            homes.extend(replay_from(&self.shared, next, Some(base)).await?);
+        }
         let now = now_ms();
         let mut st = self.shared.lock();
         st.apply(base, window, &Fact::Owner(epoch), self.tag_window_ms, now);
@@ -2312,8 +2353,8 @@ async fn store_on(
         for (d, s) in part_seqs {
             seq_of.insert(d, s);
         }
-        // A sender (`api`) leaves this to the home partition's re-driver: it may only store
-        //; the re-driver finds the part stored and punctures its slot.
+        // A sender (`api`) leaves this to the home partition's re-driver: it may only store;
+        // the re-driver finds the part stored and punctures its slot.
         if let Some(t) = tag
             && o.mark_done
         {

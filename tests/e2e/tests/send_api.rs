@@ -142,7 +142,7 @@ async fn stack(limits: Limits, sends_per_sec: u32, send_burst: u32) -> Option<St
     let router = Arc::new(LocalRouter::new());
     let mut cfg = settings();
     cfg.listen = "127.0.0.1:0".parse().unwrap();
-    let listener = tokio::net::TcpListener::bind(cfg.listen).await.unwrap();
+    let listener = std::net::TcpListener::bind(cfg.listen).unwrap();
     let ws_addr = listener.local_addr().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,
@@ -752,8 +752,8 @@ async fn a_system_notice_reaches_the_device_signed_and_a_forged_one_never_does()
     );
 }
 
-/// A device whose one-time prekeys run low is told once, with a notice signed by the system key,
-/// and not again within the hour.
+/// A device whose one-time prekeys run low is told once, with a notice signed by the system key
+///, and not again within the hour.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_low_on_prekeys_is_told_once() {
     use aws_lc_rs::kem::{DecapsulationKey, ML_KEM_1024};

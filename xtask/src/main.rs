@@ -49,7 +49,7 @@ cargo xtask <command>
                         fails unless every binary is bit-identical
   dev-env [--force]     write .env with fresh random secrets for docker compose (local only)
   compose up|down|ps    docker compose for local development and CI integration tests
-  autobahn [--compio]   Autobahn WebSocket conformance suite against the delivery service's
+  autobahn              Autobahn WebSocket conformance suite against the delivery service's
                           WebSocket layer (docker or podman); fails on any unexpected result
 ";
 
@@ -900,7 +900,13 @@ fn autobahn_pass(
     r?;
     let index = std::fs::read_to_string(dir.join(name).join("index.json"))
         .map_err(|e| format!("{name}/index.json: {e}"))?;
-    Ok(autobahn_results(&index))
+    let results = autobahn_results(&index);
+    if results.is_empty() {
+        return Err(format!(
+            "{name} ran no Autobahn cases. Check server startup and SONGBIRD_AUTOBAHN_HOST."
+        ));
+    }
+    Ok(results)
 }
 
 fn autobahn(args: &[String]) -> Result {
@@ -915,12 +921,8 @@ fn autobahn(args: &[String]) -> Result {
         "--bin",
         "songbird-delivery-autobahn",
     ]);
-    match args {
-        [] => {}
-        [flag] if flag == "--compio" => {
-            build.args(["--features", "compio-ws"]);
-        }
-        _ => return Err("usage: cargo xtask autobahn [--compio]".into()),
+    if !args.is_empty() && args != ["--compio"] {
+        return Err("usage: cargo xtask autobahn [--compio]".into());
     }
     run(&mut build)?;
     let dir = PathBuf::from("target/autobahn");

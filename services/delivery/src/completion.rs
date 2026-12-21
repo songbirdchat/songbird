@@ -1,30 +1,26 @@
-//! One Compio task per connection, from accept through TLS and WebSocket close.
-//! The backend SDKs run separately. No Tokio I/O or timers on this socket.
-use std::cell::Cell;
-use std::io::{self, Read as _, Write as _};
-use std::pin::Pin;
-use std::rc::Rc;
+//! Compio owns each socket from accept through TLS, upgrade and WebSocket close.
+//! A worker enters the backend runtime only for the storage and routing SDKs.
+use std::io::{self, BufRead as _, Write as _};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use bytes::{Buf as _, Bytes, BytesMut};
-use compio::buf::{BufResult, IntoInner as _, IoBuf as _};
-use compio::io::{AsyncRead as _, AsyncWriteExt as _};
+use bytes::{Buf as _, BytesMut};
+use compio::buf::{BufResult, IoBuf, IoBufMut};
+use compio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use compio::net::{TcpListener, TcpStream};
 use compio::runtime::{Runtime, spawn};
 use compio::time::timeout;
-use futures_util::stream::{self, FuturesUnordered, Stream, StreamExt as _};
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use rustls::{ServerConfig, ServerConnection};
-use sockudo_ws::{Message, Role, error::CloseReason, protocol::Protocol};
+use sockudo_ws::{Message, compio::CompioWebSocketStream};
 use songbird_mailbox::Mailbox;
 use songbird_proto::auth::{CHANNEL_BINDING_LEN, EXPORTER_LABEL, NO_CHANNEL_BINDING};
 use songbird_router::Router;
 use tokio::sync::watch;
 
-use crate::{
-    Shared, server,
-    ws::{self, Socket},
-};
+use crate::{Shared, server, ws};
+
+pub(crate) type Socket = CompioWebSocketStream<Transport>;
 
 /// Run on a dedicated worker with the backend runtime handle entered.
 ///
@@ -49,6 +45,7 @@ pub fn serve<M: Mailbox, R: Router>(
     }
     tracing::info!(driver = ?runtime.driver_type(), "Compio worker ready to bind");
     runtime.block_on(async move {
+        check_cancellation().await?;
         let listener = TcpListener::from_std(listener)?;
         ready();
         let mut accepts = server::accept_bucket(&shared.config.session, core.count);
@@ -90,6 +87,21 @@ pub fn serve<M: Mailbox, R: Router>(
     })
 }
 
+// Sockudo's next_or waits for a cancelled read to return its buffer. Some
+// optimized builds of compio-runtime 0.12.6 lose the token across crates.
+// Fail before advertising readiness instead of stalling outbound deliveries.
+async fn check_cancellation() -> io::Result<()> {
+    use compio::runtime::{CancelToken, FutureExt as _};
+    let token = CancelToken::new();
+    if CancelToken::current().with_cancel(token.clone()).await != Some(token) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Compio cancellation unavailable. Build with the workspace release profile.",
+        ));
+    }
+    Ok(())
+}
+
 async fn connection<M: Mailbox, R: Router>(
     tcp: TcpStream,
     tls: Option<Arc<ServerConfig>>,
@@ -103,395 +115,294 @@ async fn connection<M: Mailbox, R: Router>(
         shared.metrics.handshake_failures.inc();
         return;
     };
-    let mut socket = Connection::new(&tcp, tls, cfg);
-    let Ok(Ok(binding)) = timeout(budget, socket.handshake()).await else {
+    let mut stream = Transport::plain(tcp, shared.config.session.write_timeout());
+    let binding = if let Some(session) = tls {
+        let mut tls = Box::new(Tls {
+            session,
+            input: Vec::with_capacity(16384),
+            output: Vec::new(),
+        });
+        let Ok(Ok(binding)) = timeout(budget, tls.handshake(&mut stream.tcp)).await else {
+            shared.metrics.handshake_failures.inc();
+            return;
+        };
+        stream.tls = Some(tls);
+        binding
+    } else {
+        NO_CHANNEL_BINDING
+    };
+    let Ok(Ok(socket)) = timeout(budget, upgrade(stream, ws::SONGBIRD, cfg)).await else {
         shared.metrics.handshake_failures.inc();
         return;
     };
-    if !matches!(
-        timeout(budget, socket.upgrade(ws::SONGBIRD)).await,
-        Ok(Ok(()))
-    ) {
-        shared.metrics.handshake_failures.inc();
-        return;
-    }
     server::connected(socket, shared, drain, refuse, binding).await;
 }
 
-// A pending read owns its buffer. Keep the operation in a pinned stream,
-// independent of the lifetime of a single select branch. No reader task,
-// channel, per-frame future allocation or speculative read-ahead.
-type ReadResult = BufResult<usize, BytesMut>;
-struct Reads {
-    slot: Rc<Cell<(BytesMut, usize)>>,
-    stream: Pin<Box<dyn Stream<Item = ReadResult>>>,
-    submitted: bool,
-}
-
-impl Reads {
-    fn new(tcp: TcpStream) -> Self {
-        let slot = Rc::new(Cell::new((BytesMut::new(), 0)));
-        let stream = stream::unfold((tcp, slot.clone()), |(mut tcp, slot)| async move {
-            let (mut buf, room) = slot.take();
-            buf.reserve(room);
-            let start = buf.len();
-            let BufResult(result, buf) = tcp.read(buf.slice(start..start + room)).await;
-            Some((BufResult(result, buf.into_inner()), (tcp, slot)))
-        });
-        Self {
-            slot,
-            stream: Box::pin(stream),
-            submitted: false,
-        }
-    }
-
-    async fn append(&mut self, buf: &mut BytesMut, room: usize) -> io::Result<()> {
-        if !self.submitted {
-            self.slot.set((std::mem::take(buf), room));
-            self.submitted = true;
-        }
-        let Some(BufResult(result, bytes)) = self.stream.next().await else {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        };
-        self.submitted = false;
-        *buf = bytes;
-        if result? == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        Ok(())
-    }
-}
-
+// Keep rustls accessible for the authentication channel binding. Feed it
+// directly from Compio so a cancelled read returns its buffer to next_or.
 struct Tls {
     session: ServerConnection,
-    input: BytesMut,
+    input: Vec<u8>,
     output: Vec<u8>,
-    eof: bool,
 }
 
 impl Tls {
-    fn receive(&mut self, plain: &mut BytesMut) -> io::Result<()> {
-        let mut bytes = &self.input[..];
-        while !bytes.is_empty() {
-            if self.session.read_tls(&mut bytes)? == 0 {
+    async fn handshake(&mut self, tcp: &mut TcpStream) -> io::Result<[u8; CHANNEL_BINDING_LEN]> {
+        while self.session.is_handshaking() {
+            self.receive(tcp).await?;
+            self.write_records(tcp).await?;
+        }
+        self.session
+            .export_keying_material([0; CHANNEL_BINDING_LEN], EXPORTER_LABEL, None)
+            .map_err(|_| io::ErrorKind::InvalidData.into())
+    }
+
+    async fn receive(&mut self, tcp: &mut TcpStream) -> io::Result<()> {
+        self.input.clear();
+        let BufResult(result, buf) = tcp.read(std::mem::take(&mut self.input)).await;
+        self.input = buf;
+        if result? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let mut input = self.input.as_slice();
+        while !input.is_empty() {
+            if self.session.read_tls(&mut input)? == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            let state = self
-                .session
+            self.session
                 .process_new_packets()
                 .map_err(|_| io::ErrorKind::InvalidData)?;
-            self.eof |= state.peer_has_closed();
-            let len = plain.len();
-            plain.resize(len + state.plaintext_bytes_to_read(), 0);
-            self.session
-                .reader()
-                .read_exact(plain.split_at_mut(len).1)?;
         }
-        self.input.clear();
         Ok(())
     }
 
-    async fn write_records(&mut self, mut tcp: &TcpStream) -> io::Result<()> {
+    async fn write_records(&mut self, tcp: &mut TcpStream) -> io::Result<()> {
+        self.output.clear();
         while self.session.wants_write() {
             if self.session.write_tls(&mut self.output)? == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
         }
         if !self.output.is_empty() {
-            let BufResult(result, mut buf) = tcp.write_all(std::mem::take(&mut self.output)).await;
-            result?;
-            buf.clear();
-            self.output = buf;
+            let mut written = 0;
+            while written < self.output.len() {
+                let buf = std::mem::take(&mut self.output).slice(written..);
+                let BufResult(result, buf) = write_tcp(tcp, buf).await;
+                self.output = compio::buf::IntoInner::into_inner(buf);
+                match result? {
+                    0 => return Err(io::ErrorKind::WriteZero.into()),
+                    n => written += n,
+                }
+            }
         }
         Ok(())
     }
+
+    async fn write(&mut self, tcp: &mut TcpStream, data: &[u8]) -> io::Result<usize> {
+        for chunk in data.chunks(16384) {
+            self.session.writer().write_all(chunk)?;
+            self.write_records(tcp).await?;
+        }
+        Ok(data.len())
+    }
 }
 
-struct Connection<'a> {
-    tcp: &'a TcpStream,
-    reads: Reads,
+pub(crate) struct Transport {
+    tcp: TcpStream,
     tls: Option<Box<Tls>>,
-    protocol: Protocol,
-    cfg: sockudo_ws::Config,
-    input: BytesMut,
-    out: BytesMut,
-    pending: Vec<Message>,
-    error: Option<sockudo_ws::Error>,
-    last_input: Instant,
-    ping: Option<(Bytes, Instant)>,
-    closing: bool,
+    budget: Duration,
     writing: bool,
 }
 
-impl<'a> Connection<'a> {
-    fn new(tcp: &'a TcpStream, tls: Option<ServerConnection>, cfg: sockudo_ws::Config) -> Self {
+impl Transport {
+    fn plain(tcp: TcpStream, budget: Duration) -> Self {
         Self {
             tcp,
-            reads: Reads::new(tcp.clone()),
-            tls: tls.map(|session| {
-                Box::new(Tls {
-                    session,
-                    input: BytesMut::new(),
-                    output: Vec::new(),
-                    eof: false,
-                })
-            }),
-            protocol: Protocol::new(Role::Server, cfg.max_frame_size, cfg.max_message_size),
-            input: BytesMut::with_capacity(cfg.read_buffer_size),
-            out: BytesMut::with_capacity(cfg.write_buffer_size),
-            cfg,
-            pending: Vec::new(),
-            error: None,
-            last_input: Instant::now(),
-            ping: None,
-            closing: false,
+            tls: None,
+            budget,
             writing: false,
         }
     }
+}
 
-    async fn read_more(&mut self, room: usize) -> io::Result<()> {
-        if let Some(tls) = &mut self.tls {
-            if tls.eof {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            self.reads.append(&mut tls.input, room).await?;
-            tls.receive(&mut self.input)
-        } else {
-            self.reads.append(&mut self.input, room).await
-        }
-    }
-
-    async fn handshake(&mut self) -> io::Result<[u8; CHANNEL_BINDING_LEN]> {
+impl AsyncRead for Transport {
+    async fn read<B: IoBufMut>(&mut self, buf: B) -> BufResult<usize, B> {
         let Some(tls) = &mut self.tls else {
-            return Ok(NO_CHANNEL_BINDING);
+            return self.tcp.read(buf).await;
         };
-        while tls.session.is_handshaking() {
-            self.reads.append(&mut tls.input, 16384).await?;
-            tls.receive(&mut self.input)?;
-            tls.write_records(self.tcp).await?;
-        }
-        tls.session
-            .export_keying_material([0; CHANNEL_BINDING_LEN], EXPORTER_LABEL, None)
-            .map_err(|_| io::ErrorKind::InvalidData.into())
-    }
-
-    async fn upgrade(&mut self, policy: ws::Policy) -> Result<(), ws::UpgradeError> {
         loop {
-            // A TLS record may include frames beyond the header limit.
-            match ws::parse_upgrade(&self.input, policy) {
-                Ok(None) => self
-                    .read_more(ws::MAX_REQUEST_BYTES + 1 - self.input.len())
-                    .await
-                    .map_err(|_| ws::UpgradeError::Io)?,
-                Err(code) => {
-                    self.out.extend_from_slice(ws::status_line(code));
-                    self.out
-                        .extend_from_slice(b"Connection: close\r\nContent-Length: 0\r\n\r\n");
-                    let _ = self.write().await;
-                    return Err(ws::UpgradeError::Rejected(code));
+            let mut reader = tls.session.reader();
+            match reader.fill_buf() {
+                Ok(mut data) => {
+                    let result = AsyncRead::read(&mut data, buf).await;
+                    if let Ok(n) = result.0 {
+                        reader.consume(n);
+                    }
+                    return result;
                 }
-                Ok(Some((response, consumed))) => {
-                    self.input.advance(consumed);
-                    self.out.extend_from_slice(&response);
-                    self.write().await.map_err(|_| ws::UpgradeError::Io)?;
-                    self.last_input = Instant::now();
-                    return Ok(());
-                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return BufResult(Err(e), buf),
+            }
+            if let Err(e) = tls.receive(&mut self.tcp).await {
+                return BufResult(Err(e), buf);
             }
         }
     }
+}
 
-    async fn write(&mut self) -> io::Result<()> {
-        // A timeout may leave a partially written frame. Never send another
-        // frame or reuse the TLS state if that operation was cancelled.
+// Polling sockets are nonblocking. Most writes can complete immediately,
+// without allocating a submission. Completion drivers retain owned writes.
+async fn write_tcp<B: IoBuf>(tcp: &mut TcpStream, buf: B) -> BufResult<usize, B> {
+    #[cfg(unix)]
+    if Runtime::with_current(|rt| rt.driver_type().is_polling()) {
+        let fd = match tcp.to_poll_fd() {
+            Ok(fd) => fd,
+            Err(e) => return BufResult(Err(e), buf),
+        };
+        let result = std::future::poll_fn(|cx| fd.poll_write(cx, buf.as_init())).await;
+        return BufResult(result, buf);
+    }
+    tcp.write(buf).await
+}
+
+impl AsyncWrite for Transport {
+    async fn write<B: IoBuf>(&mut self, buf: B) -> BufResult<usize, B> {
+        // A cancelled or timed-out partial write makes the socket unusable.
         if self.writing {
-            return Err(io::ErrorKind::BrokenPipe.into());
+            return BufResult(Err(io::ErrorKind::BrokenPipe.into()), buf);
         }
         self.writing = true;
-        if let Some(tls) = &mut self.tls {
-            // Stay below rustls's buffer limit even for a large catch-up batch.
-            for chunk in self.out.chunks(16384) {
-                tls.session.writer().write_all(chunk)?;
-                tls.write_records(self.tcp).await?;
-            }
-            if self.closing {
-                tls.session.send_close_notify();
-            }
-            tls.write_records(self.tcp).await?;
-            self.out.clear();
-        } else if !self.out.is_empty() {
-            let BufResult(result, mut buf) =
-                self.tcp.write_all(std::mem::take(&mut self.out)).await;
-            result?;
-            buf.clear();
-            self.out = buf;
-        }
-        self.writing = false;
-        Ok(())
-    }
-    fn queue_close(&mut self, code: u16, reason: &str) -> sockudo_ws::Result<()> {
-        self.closing = true;
-        self.protocol.encode_message(
-            &Message::Close(Some(CloseReason::new(code, reason))),
-            &mut self.out,
-        )
+        let result = if let Some(tls) = &mut self.tls {
+            let result = timeout(self.budget, tls.write(&mut self.tcp, buf.as_init()))
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+            BufResult(result, buf)
+        } else {
+            write_tcp(&mut self.tcp, buf).await
+        };
+        self.writing = result.0.is_err();
+        result
     }
 
-    fn deadline(&self) -> Instant {
-        let idle = self.last_input + Duration::from_secs(self.cfg.idle_timeout.into());
-        if let Some((_, due)) = self.ping {
-            return idle.min(due);
-        }
-        if self.cfg.auto_ping && self.cfg.ping_interval != 0 {
-            return idle.min(self.last_input + Duration::from_secs(self.cfg.ping_interval.into()));
-        }
-        idle
+    async fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush().await
     }
 
-    fn heartbeat(&mut self, now: Instant) -> sockudo_ws::Result<Message> {
-        if self.ping.is_some() {
-            let code = self.cfg.pong_timeout_close_code;
-            let reason = self.cfg.pong_timeout_close_reason.clone();
-            self.queue_close(code, &reason)?;
-            return Err(sockudo_ws::Error::HeartbeatTimeout);
-        }
-        if now.duration_since(self.last_input) >= Duration::from_secs(self.cfg.idle_timeout.into())
+    async fn shutdown(&mut self) -> io::Result<()> {
+        if let Some(tls) = &mut self.tls
+            && !self.writing
         {
-            self.queue_close(1001, "idle timeout")?;
-            return Err(sockudo_ws::Error::IdleTimeout);
+            tls.session.send_close_notify();
+            tls.write_records(&mut self.tcp).await?;
         }
-        let nonce = getrandom::u64().map_err(|_| sockudo_ws::Error::ConnectionClosed)?;
-        let payload = Bytes::copy_from_slice(&nonce.to_be_bytes());
-        self.ping = Some((
-            payload.clone(),
-            now + Duration::from_secs(self.cfg.pong_timeout.into()),
-        ));
-        let ping = Message::Ping(payload);
-        self.protocol.encode_message(&ping, &mut self.out)?;
-        // Hand control back to the session to flush outside its read select.
-        Ok(ping)
-    }
-
-    fn received(&mut self, message: Message) -> Message {
-        self.last_input = Instant::now();
-        match &message {
-            Message::Ping(data) => self.protocol.encode_pong(data, &mut self.out),
-            Message::Pong(data) if self.ping.as_ref().is_some_and(|(key, _)| key == data) => {
-                self.ping = None;
-            }
-            Message::Close(_) => {
-                self.closing = true;
-                self.protocol.encode_close_response(&mut self.out);
-            }
-            _ => {}
-        }
-        message
+        self.tcp.shutdown().await
     }
 }
 
-impl Socket for Connection<'_> {
-    async fn sleep_until(at: Instant) {
-        compio::time::sleep_until(at).await;
-    }
-
-    async fn timeout<F: Future>(duration: Duration, work: F) -> Result<F::Output, ()> {
-        timeout(duration, work).await.map_err(|_| ())
-    }
-
-    async fn next(&mut self) -> Option<sockudo_ws::Result<Message>> {
-        while !self.closing {
-            if let Some(msg) = self.pending.pop() {
-                return Some(Ok(self.received(msg)));
-            }
-            if let Some(error) = self.error.take() {
-                let code = match error {
-                    sockudo_ws::Error::MessageTooLarge | sockudo_ws::Error::FrameTooLarge => 1009,
-                    sockudo_ws::Error::InvalidUtf8 => 1007,
-                    _ => 1002,
-                };
-                let _ = self.queue_close(code, "");
-                return Some(Err(error));
-            }
-            let deadline = self.deadline();
-            let now = Instant::now();
-            if now >= deadline {
-                return Some(self.heartbeat(now));
-            }
-            if !self.input.is_empty() {
-                let before = self.input.len();
-                self.error = self
-                    .protocol
-                    .process_into(&mut self.input, &mut self.pending)
-                    .err();
-                if before != self.input.len() {
-                    self.last_input = Instant::now();
-                }
-                if !self.pending.is_empty() || self.error.is_some() {
-                    self.pending.reverse();
-                    continue;
+async fn upgrade(
+    mut stream: Transport,
+    policy: ws::Policy,
+    cfg: sockudo_ws::Config,
+) -> Result<Socket, ws::UpgradeError> {
+    let mut input = BytesMut::with_capacity(ws::MAX_REQUEST_BYTES + 1);
+    loop {
+        match ws::parse_upgrade(&input, policy) {
+            Ok(None) => {
+                let BufResult(result, buf) = stream.append(input).await;
+                input = buf;
+                if !matches!(result, Ok(n) if n > 0) {
+                    return Err(ws::UpgradeError::Io);
                 }
             }
-            let room = self.cfg.read_buffer_size.clamp(1024, 16384);
-            match compio::time::timeout_at(self.deadline(), self.read_more(room)).await {
-                Err(_) | Ok(Ok(())) => {}
-                Ok(Err(_)) => return None,
+            Err(code) => {
+                let mut out = ws::status_line(code).to_vec();
+                out.extend_from_slice(b"Connection: close\r\nContent-Length: 0\r\n\r\n");
+                let _ = stream.write_all(out).await;
+                let _ = stream.shutdown().await;
+                return Err(ws::UpgradeError::Rejected(code));
+            }
+            Ok(Some((response, consumed))) => {
+                stream
+                    .write_all(response)
+                    .await
+                    .0
+                    .map_err(|_| ws::UpgradeError::Io)?;
+                input.advance(consumed);
+                return Ok(Socket::server_with_leftover(
+                    stream,
+                    cfg,
+                    Some(input.freeze()),
+                ));
             }
         }
-        None
-    }
-
-    fn needs_flush(&self) -> bool {
-        !self.out.is_empty()
-            || self
-                .tls
-                .as_ref()
-                .is_some_and(|tls| tls.session.wants_write())
-    }
-
-    async fn feed(&mut self, msg: Message) -> sockudo_ws::Result<()> {
-        self.protocol.encode_message(&msg, &mut self.out)?;
-        if self.out.len() >= self.cfg.write_buffer_size {
-            self.write().await?;
-        }
-        Ok(())
-    }
-
-    async fn flush(&mut self) -> sockudo_ws::Result<()> {
-        self.write().await?;
-        Ok(())
-    }
-
-    async fn close(&mut self, code: u16, reason: &str) -> sockudo_ws::Result<()> {
-        self.queue_close(code, reason)?;
-        self.flush().await
     }
 }
-/// Run the conformance harness on the same socket, codec and deadlines
-/// as the delivery worker, allowing arbitrary paths and echoing text.
+
+// During upgrade/authentication and in the echo handler no outbound mailbox
+// can interrupt a receive. Parse one message at a time so a malformed frame
+// cannot prevent the reply to its valid predecessor in the same TCP read.
+pub(crate) async fn receive(socket: &mut Socket) -> Option<sockudo_ws::Result<Message>> {
+    use sockudo_ws::compio::Received;
+    socket.next_into(BytesMut::with_capacity).await.map(|item| {
+        item.map(|received| match received {
+            Received::Binary(buf) => Message::Binary(buf.freeze()),
+            Received::Message(msg) => msg,
+        })
+    })
+}
+
+// Sockudo ends the receive stream on a parser error. The server still owes
+// the peer an unmasked RFC 6455 Close with the corresponding status.
+pub(crate) async fn answer_error(socket: &mut Socket, item: Option<&sockudo_ws::Result<Message>>) {
+    use sockudo_ws::Error;
+    let Some(Err(error)) = item else { return };
+    let code: u16 = match error {
+        Error::MessageTooLarge | Error::FrameTooLarge => 1009,
+        Error::InvalidUtf8 => 1007,
+        Error::InvalidFrame(_) | Error::Protocol(_) | Error::InvalidCloseCode(_) => 1002,
+        _ => return,
+    };
+    let [hi, lo] = code.to_be_bytes();
+    let stream = socket.get_mut();
+    let _ = timeout(Duration::from_secs(2), async {
+        let _ = stream.write_all([0x88, 2, hi, lo]).await;
+        let _ = stream.shutdown().await;
+    })
+    .await;
+}
+
+/// Run the conformance suite using the same upgrade, framing and deadlines.
 #[doc(hidden)]
 pub async fn echo(tcp: TcpStream, max: usize) {
     let _ = tcp.set_nodelay(true);
     let session = crate::config::SessionConfig::default();
-    let mut socket = Connection::new(&tcp, None, ws::ws_config(&session, max));
+    let stream = Transport::plain(tcp, session.write_timeout());
     let policy = ws::Policy {
         path: None,
         protocol: None,
     };
-    if !matches!(
-        timeout(session.handshake_timeout(), socket.upgrade(policy)).await,
-        Ok(Ok(()))
-    ) {
+    let Ok(Ok(mut socket)) = timeout(
+        session.handshake_timeout(),
+        upgrade(stream, policy, ws::ws_config(&session, max)),
+    )
+    .await
+    else {
         return;
-    }
-    while let Some(incoming) = socket.next().await {
-        let reply = async {
-            if let Ok(msg @ (Message::Text(_) | Message::Binary(_))) = incoming {
-                socket.feed(msg).await?;
+    };
+    loop {
+        let item = receive(&mut socket).await;
+        answer_error(&mut socket, item.as_ref()).await;
+        match item {
+            Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
+                if !matches!(
+                    timeout(session.write_timeout(), socket.send(msg)).await,
+                    Ok(Ok(()))
+                ) {
+                    return;
+                }
             }
-            socket.flush().await
-        };
-        if !matches!(timeout(session.write_timeout(), reply).await, Ok(Ok(()))) {
-            break;
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            _ => return,
         }
     }
 }
@@ -500,7 +411,8 @@ pub async fn echo(tcp: TcpStream, max: usize) {
 mod tests {
     use super::*;
     use crate::config::SessionConfig;
-    use compio::io::AsyncReadExt as _;
+    use bytes::Bytes;
+    use sockudo_ws::compio::NextOr;
 
     async fn pair() -> (TcpStream, TcpStream) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -521,25 +433,51 @@ mod tests {
     #[test]
     fn only_a_matching_pong_clears_the_heartbeat_deadline() {
         Runtime::new().unwrap().block_on(async {
-            let (server, _peer) = pair().await;
-            let cfg = ws::ws_config(&SessionConfig::default(), 1024);
-            let mut socket = Connection::new(&server, None, cfg);
-            let now = Instant::now();
-            let Message::Ping(payload) = socket.heartbeat(now).unwrap() else {
-                unreachable!()
+            let (server, client) = pair().await;
+            let cfg = SessionConfig {
+                ping_interval_secs: 1,
+                idle_timeout_secs: 3,
+                ..Default::default()
             };
-            let due = socket.deadline();
-            socket.received(Message::Pong(Bytes::new()));
-            assert_eq!(socket.deadline(), due);
-            socket.received(Message::Pong(payload));
-            assert!(socket.ping.is_none());
-            socket.heartbeat(now).unwrap();
-            assert!(matches!(
-                socket.heartbeat(socket.deadline()),
-                Err(sockudo_ws::Error::HeartbeatTimeout)
-            ));
-            assert!(socket.closing);
+            let mut socket = raw(server, &cfg, 1024);
+            let peer = async {
+                let mut ws = CompioWebSocketStream::client(client, sockudo_ws::Config::default());
+                assert!(matches!(ws.next().await, Some(Ok(Message::Ping(_)))));
+                // The first Ping is answered automatically. Send a stale Pong for
+                // the second one without letting the client answer it for us.
+                let client = ws.into_inner();
+                let mut header = Vec::with_capacity(10);
+                let result = (&client).read_exact(header).await;
+                result.0.unwrap();
+                header = result.1;
+                assert_eq!(header.first(), Some(&0x89));
+                send(&client, &[0x8a, 0x80, 1, 2, 3, 4]).await;
+                compio::time::sleep(Duration::from_secs(4)).await;
+            };
+            let check = async {
+                assert!(matches!(socket.next().await, Some(Ok(Message::Pong(b))) if !b.is_empty()));
+                assert!(matches!(socket.next().await, Some(Ok(Message::Pong(b))) if b.is_empty()));
+                assert!(matches!(
+                    socket.next().await,
+                    Some(Err(sockudo_ws::Error::HeartbeatTimeout))
+                ));
+            };
+            timeout(
+                Duration::from_secs(8),
+                Box::pin(async {
+                    tokio::select! { () = check => {}, () = peer => unreachable!() }
+                }),
+            )
+            .await
+            .unwrap();
         });
+    }
+
+    fn raw(server: TcpStream, cfg: &SessionConfig, limit: usize) -> Socket {
+        Socket::server(
+            Transport::plain(server, cfg.write_timeout()),
+            ws::ws_config(cfg, limit),
+        )
     }
 
     #[test]
@@ -547,13 +485,15 @@ mod tests {
         Runtime::new().unwrap().block_on(async {
             timeout(Duration::from_secs(3), async {
                 let (server, client) = pair().await;
-                let cfg = ws::ws_config(&SessionConfig::default(), 1024);
-                let mut socket = Connection::new(&server, None, cfg);
+                let mut socket = raw(server, &SessionConfig::default(), 1024);
                 // One fragmented binary message, then an oversized frame header.
                 send(&client, &[2,129,1,2,3,4,43, 128,129,1,2,3,4,44, 130,254,4,1,1,2,3,4]).await;
-                assert!(matches!(socket.next().await, Some(Ok(Message::Binary(data))) if data.as_ref() == [42,45]));
-                assert!(matches!(socket.next().await, Some(Err(sockudo_ws::Error::FrameTooLarge | sockudo_ws::Error::MessageTooLarge))));
-                socket.flush().await.unwrap();
+                assert!(matches!(receive(&mut socket).await, Some(Ok(Message::Binary(data))) if data.as_ref() == [42,45]));
+                socket.send(Message::Binary(Bytes::from_static(&[42,45]))).await.unwrap();
+                expect(&client, &[0x82, 2, 42,45]).await;
+                let failed = receive(&mut socket).await;
+                assert!(matches!(failed, Some(Err(sockudo_ws::Error::FrameTooLarge | sockudo_ws::Error::MessageTooLarge))));
+                answer_error(&mut socket, failed.as_ref()).await;
                 expect(&client, &[0x88, 2, 3, 241]).await;
                 assert!(socket.next().await.is_none());
             }).await.unwrap();
@@ -565,14 +505,13 @@ mod tests {
         Runtime::new().unwrap().block_on(async {
             timeout(Duration::from_secs(3), async {
                 let (server, client) = pair().await;
-                let cfg = ws::ws_config(&SessionConfig::default(), 1024);
-                let mut socket = Connection::new(&server, None, cfg);
+                let mut socket = raw(server, &SessionConfig::default(), 1024);
                 send(&client, &[0x82, 0x81, 1]).await;
-                assert!(timeout(Duration::from_millis(20), socket.next()).await.is_err());
+                assert!(matches!(socket.next_or(compio::time::sleep(Duration::from_millis(20))).await, NextOr::Other(())));
                 for payload in [b"x", b"y"] {
                     socket.feed(Message::Binary(Bytes::from_static(payload))).await.unwrap();
                 }
-                assert_eq!(socket.out.len(), 6);
+                assert_eq!(socket.write_buffer_len(), 6);
                 socket.flush().await.unwrap();
                 expect(&client, &[0x82, 1, b'x', 0x82, 1, b'y']).await;
                 send(&client, &[2, 3, 4, 43]).await;
@@ -584,16 +523,31 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_rejects_wrong_endpoints() {
+        Runtime::new().unwrap().block_on(async {
+            for (path, protocol, status) in [("/wrong","songbird.v1",404),("/v1/ws","other",400)] {
+                let (server, client) = pair().await;
+                let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {protocol}\r\n\r\n");
+                send(&client, request.as_bytes()).await;
+                let cfg = ws::ws_config(&SessionConfig::default(), 1024);
+                let result = upgrade(Transport::plain(server, Duration::from_secs(1)), ws::SONGBIRD, cfg).await;
+                assert_eq!(result.err(),Some(ws::UpgradeError::Rejected(status)));
+            }
+        });
+    }
+
+    #[test]
     fn upgrade_limit_counts_headers_only() {
         Runtime::new().unwrap().block_on(async {
-            let (server, _peer) = pair().await;
+            let (server, client) = pair().await;
             let cfg = ws::ws_config(&SessionConfig::default(), 16384);
-            let mut socket = Connection::new(&server, None, cfg);
+            let mut request = Vec::new();
             // A single decrypted record can contain the headers and a full frame.
-            socket.input.extend_from_slice(b"GET /v1/ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: songbird.v1\r\n\r\n");
-            socket.input.extend_from_slice(&[0x82, 0xfe, 0x20, 0, 1, 2, 3, 4]);
-            socket.input.extend_from_slice(&[0; 8192]);
-            socket.upgrade(ws::SONGBIRD).await.unwrap();
+            request.extend_from_slice(b"GET /v1/ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: songbird.v1\r\n\r\n");
+            request.extend_from_slice(&[0x82, 0xfe, 0x20, 0, 1, 2, 3, 4]);
+            request.extend_from_slice(&[0; 8192]);
+            send(&client, &request).await;
+            let mut socket = upgrade(Transport::plain(server, Duration::from_secs(1)), ws::SONGBIRD, cfg).await.unwrap();
             assert!(matches!(socket.next().await, Some(Ok(Message::Binary(data))) if data.len() == 8192));
             let mut oversized = b"GET /v1/ws HTTP/1.1\r\nHost: ".to_vec();
             oversized.resize(ws::MAX_REQUEST_BYTES + 1, b'a');
@@ -606,11 +560,11 @@ mod tests {
         Runtime::new().unwrap().block_on(async {
             timeout(Duration::from_secs(3), async {
                 let (server, client) = pair().await;
-                let mut socket = Connection::new(&server, None, ws::ws_config(&SessionConfig::default(), 1024));
+                let cfg = ws::ws_config(&SessionConfig::default(), 1024);
                 let mut request = b"GET /v1/ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: songbird.v1\r\n\r\n".to_vec();
                 request.extend_from_slice(&[0x89,0x81,1,2,3,4,43]);
                 send(&client, &request).await;
-                socket.upgrade(ws::SONGBIRD).await.unwrap();
+            let mut socket = upgrade(Transport::plain(server, Duration::from_secs(1)), ws::SONGBIRD, cfg).await.unwrap();
                 let mut response = Vec::new();
                 while !response.ends_with(b"\r\n\r\n") {
                     let BufResult(result, data) = (&client).read(Vec::with_capacity(1024)).await;
@@ -623,7 +577,6 @@ mod tests {
                 expect(&client,&[0x8a,1,42]).await;
                 send(&client,&[0x88,0x82,1,2,3,4,2,234]).await;
                 assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
-                socket.flush().await.unwrap();
                 expect(&client,&[0x88,2,3,232]).await;
             }).await.unwrap();
         });

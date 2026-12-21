@@ -75,7 +75,7 @@ songbird-proxy = { path = "../../services/proxy" }
 rustls.workspace = true
 rustls-pki-types.workspace = true
 tokio-rustls.workspace = true
-sockudo-ws.workspace = true
+sockudo-ws = { workspace = true, features = ["tokio-runtime"] }
 tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

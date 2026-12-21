@@ -614,7 +614,7 @@ async fn stack3() -> Option<(Arc<App>, Person, Person, Person, watch::Sender<boo
     let router = Arc::new(LocalRouter::new());
     let mut cfg = settings();
     cfg.listen = "127.0.0.1:0".parse().unwrap();
-    let listener = tokio::net::TcpListener::bind(cfg.listen).await.unwrap();
+    let listener = std::net::TcpListener::bind(cfg.listen).unwrap();
     let ws_addr = listener.local_addr().unwrap();
     let shared = Arc::new(
         Shared::new(

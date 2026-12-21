@@ -91,7 +91,7 @@ async fn wait_restored(ev: &mut tokio::sync::mpsc::Receiver<Event>) -> (u64, u64
 
 #[tokio::test]
 async fn a_lost_mailbox_is_refilled_by_senders() {
-    let s = start_with(Losable::new(), 2, |_| {}).await;
+    let s = start_with(Losable::new(), 2, |_| {});
     let (alice, mut aev) = s.connect(0).await;
     let bob = s.device(1);
     // Five messages to Bob while he is offline; Bob's app later confirms the first two through

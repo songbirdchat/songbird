@@ -466,10 +466,7 @@ impl Service for Delivery {
         };
         // The mailbox's tasks stay on this (main) thread's runtime; the cores reach them through
         // channels.
-        #[cfg(feature = "compio-ws")]
         let tls = self.tls;
-        #[cfg(not(feature = "compio-ws"))]
-        let tls = self.tls.map(tokio_rustls::TlsAcceptor::from);
         let worker_shared = shared.clone();
         let worker_config = songbird_runtime::Config {
             workers: cores,
@@ -489,20 +486,6 @@ impl Service for Delivery {
                 stop_rx.clone(),
             ))
         };
-        #[cfg(not(feature = "compio-ws"))]
-        let workers = songbird_runtime::start(worker_config, move |core| {
-            let inputs = prepare(core);
-            async move {
-                let Some((listener, tls, shared, stop)) = inputs else {
-                    return;
-                };
-                match tokio::net::TcpListener::from_std(listener) {
-                    Ok(l) => server::serve_core(l, tls, shared, stop, core).await,
-                    Err(e) => tracing::error!(core = core.index, error = %e, "cannot use listener"),
-                }
-            }
-        })?;
-        #[cfg(feature = "compio-ws")]
         let workers = {
             let backend = tokio::runtime::Handle::current();
             // Registration can fail on an unsupported driver. Report healthy only

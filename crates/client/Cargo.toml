@@ -17,7 +17,7 @@ futures-sink.workspace = true
 getrandom.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
-sockudo-ws.workspace = true
+sockudo-ws = { workspace = true, features = ["tokio-runtime"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros", "io-util"] }
 tokio-rustls.workspace = true

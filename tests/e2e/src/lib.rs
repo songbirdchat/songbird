@@ -159,21 +159,21 @@ pub async fn test_mailbox() -> AnyMailbox {
 
 /// Starts a server with `n` known devices on [`test_mailbox`].
 pub async fn start(n: usize, tweak: impl FnOnce(&mut DeliverySettings)) -> TestServer<AnyMailbox> {
-    start_with(test_mailbox().await, n, tweak).await
+    start_with(test_mailbox().await, n, tweak)
 }
 
 /// Starts a server with `n` known devices and the given mailbox.
-pub async fn start_with<M: Mailbox>(
+pub fn start_with<M: Mailbox>(
     mailbox: M,
     n: usize,
     tweak: impl FnOnce(&mut DeliverySettings),
 ) -> TestServer<M> {
-    start_accounts(mailbox, &vec![1; n], tweak).await
+    start_accounts(mailbox, &vec![1; n], tweak)
 }
 
 /// Starts a server whose devices form accounts: `layout[a]` devices for account `a`, numbered
 /// consecutively (device indices `0..sum(layout)`).
-pub async fn start_accounts<M: Mailbox>(
+pub fn start_accounts<M: Mailbox>(
     mailbox: M,
     layout: &[usize],
     tweak: impl FnOnce(&mut DeliverySettings),
@@ -192,9 +192,9 @@ pub async fn start_accounts<M: Mailbox>(
             seeds.push((device, seed));
         }
     }
-    let listener = tokio::net::TcpListener::bind(cfg.listen).await.unwrap();
+    let listener = std::net::TcpListener::bind(cfg.listen).unwrap();
     let addr = listener.local_addr().unwrap();
-    let tls = cfg.tls.as_ref().map(|t| server::tls_acceptor(t).unwrap());
+    let tls = cfg.tls.as_ref().map(|t| server::tls_config(t).unwrap());
     let shared = Arc::new(Shared::new(
         cfg,
         Directory::from_accounts(keys),

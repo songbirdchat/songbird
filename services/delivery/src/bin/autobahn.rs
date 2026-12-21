@@ -14,10 +14,6 @@
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-#[cfg(not(feature = "compio-ws"))]
-use sockudo_ws::Message;
-#[cfg(not(feature = "compio-ws"))]
-use songbird_delivery::{config::SessionConfig, ws};
 use songbird_proto::Limits;
 
 fn main() -> ExitCode {
@@ -33,7 +29,6 @@ fn main() -> ExitCode {
     run(addr, max)
 }
 
-#[cfg(feature = "compio-ws")]
 fn run(addr: SocketAddr, max: usize) -> ExitCode {
     let Ok(rt) = compio::runtime::Runtime::new() else {
         return ExitCode::FAILURE;
@@ -49,53 +44,6 @@ fn run(addr: SocketAddr, max: usize) -> ExitCode {
                 continue;
             };
             compio::runtime::spawn(songbird_delivery::completion::echo(tcp, max)).detach();
-        }
-    })
-}
-
-#[cfg(not(feature = "compio-ws"))]
-fn run(addr: SocketAddr, max: usize) -> ExitCode {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return ExitCode::FAILURE;
-    };
-    rt.block_on(async move {
-        let Ok(listener) = tokio::net::TcpListener::bind(addr).await else {
-            eprintln!("cannot bind {addr}");
-            return ExitCode::FAILURE;
-        };
-        eprintln!("autobahn echo on {addr}, max message {max} bytes");
-        let session = SessionConfig::default();
-        loop {
-            let Ok((tcp, _)) = listener.accept().await else {
-                continue;
-            };
-            let _ = tcp.set_nodelay(true);
-            let cfg = ws::ws_config(&session, max);
-            let timeout = session.handshake_timeout();
-            tokio::spawn(async move {
-                let policy = ws::Policy {
-                    path: None,
-                    protocol: None,
-                };
-                let Ok(mut w) = ws::upgrade(tcp, policy, cfg, timeout).await else {
-                    return;
-                };
-                while let Some(Ok(msg)) = ws::next(&mut w).await {
-                    let echo = match msg {
-                        Message::Text(_) | Message::Binary(_) => msg,
-                        Message::Close(_) => break,
-                        Message::Ping(_) | Message::Pong(_) => continue,
-                    };
-                    if ws::feed(&mut w, echo).await.is_err() || ws::flush(&mut w).await.is_err() {
-                        break;
-                    }
-                }
-                // Drive the closing handshake to completion.
-                while ws::next(&mut w).await.is_some() {}
-            });
         }
     })
 }

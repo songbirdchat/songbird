@@ -5,9 +5,8 @@
 //!       ─▶ AuthOk ─▶ drain mailbox after last_acked_seq ─▶ live loop
 //! ```
 //!
-//! The live loop waits on, in priority order: shutdown drain, router signals (replaced, lagged),
-//! inbound frames, stored-envelope notifications, ephemeral events and the safety sweep. Every
-//! wake-up writes everything it produced and flushes once.
+//! Drain and router signals take priority. Ready socket frames and batches of queued
+//! notifications alternate so neither starves the other. Each wake flushes its output.
 //!
 //! Hot-path rules applied here:
 //! - Store before acknowledge (invariant 1): `SendResult` is written only after the send path
@@ -18,23 +17,31 @@
 //! - No device ID, IP or content in logs (invariant 6): only codes and counts are logged.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
-use sockudo_ws::Message;
+use sockudo_ws::{Message, compio::NextOr};
 use songbird_mailbox::Mailbox;
 use songbird_proto::auth::CHANNEL_BINDING_LEN;
 use songbird_proto::frame::{self, RejectReason, SendFrame, SendStatus};
 use songbird_proto::{ClientFrame, CloseCode, NONCE_LEN, PROTOCOL_VERSION, ServerFrame, control};
 use songbird_router::{InboxSizes, Live, Routed, Router, class};
 use songbird_types::DeviceId;
-use std::time::Instant;
 use tokio::sync::watch;
 
 use crate::Shared;
 use crate::bucket::Bucket;
+use crate::completion::{Socket, answer_error, receive};
 use crate::ordering::{Cursor, LiveAction};
-use crate::ws::Socket;
+
+enum Wake {
+    Drain(bool),
+    Signal,
+    Live(Live),
+    Ephemeral(Bytes),
+    Sweep,
+}
 
 /// Most live notifications written per wake-up before flushing, so one busy device cannot
 /// starve its own inbound frames.
@@ -53,13 +60,12 @@ enum Exit {
 type Res<T = ()> = Result<T, Exit>;
 
 /// Runs one upgraded connection to completion.
-pub(crate) async fn run<S, M, R>(
-    mut ws: S,
+pub(crate) async fn run<M, R>(
+    mut ws: Socket,
     shared: Arc<Shared<M, R>>,
     drain: watch::Receiver<bool>,
     channel_binding: [u8; CHANNEL_BINDING_LEN],
 ) where
-    S: Socket,
     M: Mailbox,
     R: Router,
 {
@@ -114,7 +120,7 @@ pub(crate) async fn run<S, M, R>(
             .map(songbird_proto::close::retry_reason)
             .unwrap_or_default();
         // Bounded by the WebSocket close timeout; a stuck peer cannot hold the task.
-        let _ = S::timeout(Duration::from_secs(2), ws.close(code.code(), &reason)).await;
+        let _ = compio::time::timeout(Duration::from_secs(2), ws.close(code.code(), &reason)).await;
     }
 }
 
@@ -137,30 +143,26 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-async fn write_frame<S>(ws: &mut S, f: &ServerFrame, timeout: Duration) -> Res
-where
-    S: Socket,
-{
+async fn write_frame(ws: &mut Socket, f: &ServerFrame, timeout: Duration) -> Res {
     let bytes = f.to_bytes();
     let w = async {
         ws.feed(Message::Binary(bytes)).await?;
         ws.flush().await
     };
-    match S::timeout(timeout, w).await {
+    match compio::time::timeout(timeout, w).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(_)) => Err(Exit::Gone),
-        Err(()) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+        Err(_) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
     }
 }
 
 /// `Hello`, then a valid `Auth` within the timeout. Returns the device and its last ACK.
-async fn authenticate<S, M, R>(
-    ws: &mut S,
+async fn authenticate<M, R>(
+    ws: &mut Socket,
     shared: &Shared<M, R>,
     channel_binding: &[u8; CHANNEL_BINDING_LEN],
 ) -> Res<(DeviceId, u64)>
 where
-    S: Socket,
     M: Mailbox,
     R: Router,
 {
@@ -190,26 +192,16 @@ where
         if Instant::now() >= deadline {
             return Err(Exit::Close(CloseCode::AuthTimeout, None));
         }
-        let incoming = S::timeout(
+        let incoming = compio::time::timeout(
             deadline.saturating_duration_since(Instant::now()),
-            ws.next(),
+            receive(ws),
         )
         .await;
-        if incoming.is_ok()
-            && ws.needs_flush()
-            && !matches!(
-                S::timeout(
-                    deadline.saturating_duration_since(Instant::now()),
-                    ws.flush()
-                )
-                .await,
-                Ok(Ok(()))
-            )
-        {
-            return Err(Exit::Gone);
+        if let Ok(item) = &incoming {
+            answer_error(ws, item.as_ref()).await;
         }
         match incoming {
-            Err(()) => return Err(Exit::Close(CloseCode::AuthTimeout, None)),
+            Err(_) => return Err(Exit::Close(CloseCode::AuthTimeout, None)),
             Ok(Some(Ok(Message::Binary(b)))) => match ClientFrame::decode(&b, &shared.limits) {
                 Ok(ClientFrame::Auth(a)) => break a,
                 _ => return Err(Exit::Close(CloseCode::ProtocolError, None)),
@@ -307,15 +299,12 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         Instant::now() + Duration::try_from_secs_f64(secs).unwrap_or(Duration::from_secs(base))
     }
 
-    async fn live<S>(
+    async fn live(
         &mut self,
-        ws: &mut S,
+        ws: &mut Socket,
         mut inbox: songbird_router::Inbox,
         mut drain: watch::Receiver<bool>,
-    ) -> Exit
-    where
-        S: Socket,
-    {
+    ) -> Exit {
         // Attached above, so the first drain cannot miss an envelope stored meanwhile.
         if let Err(e) = self.drain(ws).await {
             return e;
@@ -323,31 +312,59 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         // One timer for the whole session, re-armed in place (re-creating it on every wake-up
         // registered a new timer entry each time: 9 % of user CPU in a CPU profile).
         let mut sweep_at = self.safety_sweep_deadline();
-        let sweep = S::sleep_until(sweep_at);
-        tokio::pin!(sweep);
+        let sweep = compio::time::sleep_until(sweep_at);
+        let mut sweep = std::pin::pin!(sweep);
         // The shutdown and router-signal waits live across iterations too: re-creating them on
         // every wake-up registered and dropped a waiter each time (CPU profile: about 4 % of user
         // CPU at 580,000 messages/s).
         let draining = async { drain.wait_for(|d| *d).await.is_ok() };
-        tokio::pin!(draining);
+        let mut draining = std::pin::pin!(draining);
         let signals = Arc::clone(&inbox.signals);
         let notified = signals.notified();
-        tokio::pin!(notified);
+        let mut notified = std::pin::pin!(notified);
         let write_timeout = self.shared.config.session.write_timeout();
+        let mut prefer_read = false;
         loop {
-            let step: Res = tokio::select! {
-                biased;
-                draining = &mut draining => {
+            // next_or polls the interrupt once before considering buffered frames,
+            // then again if the read would block. Give the socket first chance
+            // after an outbound batch, preserving drain and replacement priority.
+            let wake = std::future::poll_fn(|cx| {
+                if let Poll::Ready(value) = draining.as_mut().poll(cx) {
+                    return Poll::Ready(Wake::Drain(value));
+                }
+                if notified.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Wake::Signal);
+                }
+                if sweep.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Wake::Sweep);
+                }
+                if std::mem::take(&mut prefer_read) {
+                    return Poll::Pending;
+                }
+                if let Poll::Ready(Some(first)) = inbox.live.poll_recv(cx) {
+                    return Poll::Ready(Wake::Live(first));
+                }
+                if let Poll::Ready(Some(tagged)) = inbox.ephemeral.poll_recv(cx) {
+                    return Poll::Ready(Wake::Ephemeral(tagged));
+                }
+                Poll::Pending
+            });
+            // A Compio receive owns the buffer. next_or recovers it before
+            // returning a router wake, including during a partial frame.
+            let event = ws.next_or(wake).await;
+            prefer_read = matches!(event, NextOr::Other(Wake::Live(_) | Wake::Ephemeral(_)));
+            let step: Res = match event {
+                NextOr::Other(Wake::Drain(draining)) => {
                     // Deploy drain: close at a random point in the window so clients do not
                     // reconnect all at once.
                     if draining {
                         let window = self.shared.config.session.drain_window_ms;
                         let at = u64::from(getrandom::u32().unwrap_or(0)) % window.max(1);
-                        S::sleep_until(Instant::now() + Duration::from_millis(at)).await;
+                        compio::time::sleep_until(Instant::now() + Duration::from_millis(at)).await;
                     }
                     return Exit::Close(CloseCode::Draining, None);
                 }
-                () = &mut notified => {
+                NextOr::Other(Wake::Signal) => {
                     notified.set(signals.notified());
                     if signals.is_replaced() {
                         return Exit::Close(CloseCode::Replaced, None);
@@ -359,31 +376,12 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                         Ok(())
                     }
                 }
-                msg = ws.next() => {
-                    if ws.needs_flush() && !matches!(S::timeout(write_timeout, ws.flush()).await, Ok(Ok(()))) {
-                        return Exit::Gone;
-                    }
-                    match msg {
-                        Some(Ok(Message::Binary(b))) => self.on_frame(ws, &b).await,
-                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(()),
-                        Some(Ok(Message::Text(_))) => Err(Exit::Close(CloseCode::ProtocolError, None)),
-                        Some(Err(e)) if e.is_protocol_error() || matches!(
-                            e,
-                            sockudo_ws::Error::MessageTooLarge | sockudo_ws::Error::FrameTooLarge
-                        ) => {
-                            // The WebSocket layer already failed the connection.
-                            self.shared.metrics.protocol_errors.inc();
-                            Err(Exit::Gone)
-                        }
-                        // Peer close, transport error, or idle/heartbeat timeout: the stream has
-                        // already answered or ended the connection.
-                        _ => Err(Exit::Gone),
-                    }
+                NextOr::Next(msg) => self.on_message(ws, msg).await,
+                NextOr::Other(Wake::Live(first)) => {
+                    self.on_live(ws, first, &mut inbox.live, write_timeout)
+                        .await
                 }
-                Some(first) = inbox.live.recv() => {
-                    self.on_live(ws, first, &mut inbox.live, write_timeout).await
-                }
-                Some(tagged) = inbox.ephemeral.recv() => {
+                NextOr::Other(Wake::Ephemeral(tagged)) => {
                     // The class the server wrote; anything else is dropped.
                     let frame = match class::untag(&tagged) {
                         Some((class::EPHEMERAL, payload)) => ServerFrame::Ephemeral { payload },
@@ -394,9 +392,9 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                     let b = self.buf.split().freeze();
                     self.send_now(ws, b, write_timeout).await
                 }
-                () = &mut sweep => {
+                NextOr::Other(Wake::Sweep) => {
                     sweep_at = self.safety_sweep_deadline();
-                    sweep.set(S::sleep_until(sweep_at));
+                    sweep.set(compio::time::sleep_until(sweep_at));
                     self.drain(ws).await
                 }
             };
@@ -407,24 +405,48 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                 let soon = self.safety_sweep_deadline();
                 if soon < sweep_at {
                     sweep_at = soon;
-                    sweep.set(S::sleep_until(soon));
+                    sweep.set(compio::time::sleep_until(soon));
                 }
             }
         }
     }
 
+    async fn on_message(
+        &mut self,
+        ws: &mut Socket,
+        msg: Option<sockudo_ws::Result<Message>>,
+    ) -> Res {
+        answer_error(ws, msg.as_ref()).await;
+        match msg {
+            Some(Ok(Message::Binary(b))) => self.on_frame(ws, &b).await,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(()),
+            Some(Ok(Message::Text(_))) => Err(Exit::Close(CloseCode::ProtocolError, None)),
+            Some(Err(e))
+                if e.is_protocol_error()
+                    || matches!(
+                        e,
+                        sockudo_ws::Error::MessageTooLarge | sockudo_ws::Error::FrameTooLarge
+                    ) =>
+            {
+                // The WebSocket layer already failed the connection.
+                self.shared.metrics.protocol_errors.inc();
+                Err(Exit::Gone)
+            }
+            // Peer close, transport error, or idle/heartbeat timeout: the stream has
+            // already answered or ended the connection.
+            _ => Err(Exit::Gone),
+        }
+    }
+
     /// Writes up to [`LIVE_BATCH`] queued notifications, then flushes once; a gap switches to a
     /// mailbox drain.
-    async fn on_live<S>(
+    async fn on_live(
         &mut self,
-        ws: &mut S,
+        ws: &mut Socket,
         first: Live,
         rx: &mut tokio::sync::mpsc::Receiver<Live>,
         write_timeout: Duration,
-    ) -> Res
-    where
-        S: Socket,
-    {
+    ) -> Res {
         let mut n = 0;
         let mut next = Some(first);
         while let Some(l) = next {
@@ -457,52 +479,40 @@ impl<M: Mailbox, R: Router> Session<M, R> {
     }
 
     /// Queues a `Deliver` frame (written at the next flush or when the buffer fills).
-    async fn queue_deliver<S>(&mut self, ws: &mut S, seq: u64, envelope: &[u8]) -> Res
-    where
-        S: Socket,
-    {
+    async fn queue_deliver(&mut self, ws: &mut Socket, seq: u64, envelope: &[u8]) -> Res {
         // Encode the header and envelope into a single WebSocket frame.
         frame::encode_deliver(&mut self.buf, seq, envelope);
         let b = self.buf.split().freeze();
         let timeout = self.shared.config.session.write_timeout();
-        match S::timeout(timeout, ws.feed(Message::Binary(b))).await {
+        match compio::time::timeout(timeout, ws.feed(Message::Binary(b))).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(Exit::Gone),
-            Err(()) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+            Err(_) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
     }
 
-    async fn flush<S>(&mut self, ws: &mut S, timeout: Duration) -> Res
-    where
-        S: Socket,
-    {
-        match S::timeout(timeout, ws.flush()).await {
+    async fn flush(&mut self, ws: &mut Socket, timeout: Duration) -> Res {
+        match compio::time::timeout(timeout, ws.flush()).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(Exit::Gone),
-            Err(()) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+            Err(_) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
     }
 
-    async fn send_now<S>(&mut self, ws: &mut S, b: Bytes, timeout: Duration) -> Res
-    where
-        S: Socket,
-    {
+    async fn send_now(&mut self, ws: &mut Socket, b: Bytes, timeout: Duration) -> Res {
         let w = async {
             ws.feed(Message::Binary(b)).await?;
             ws.flush().await
         };
-        match S::timeout(timeout, w).await {
+        match compio::time::timeout(timeout, w).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(Exit::Gone),
-            Err(()) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+            Err(_) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
     }
 
     /// Sends everything in the mailbox after the cursor, page by page.
-    async fn drain<S>(&mut self, ws: &mut S) -> Res
-    where
-        S: Socket,
-    {
+    async fn drain(&mut self, ws: &mut Socket) -> Res {
         self.shared.metrics.drains.inc();
         let page = u64::try_from(self.shared.config.session.drain_page).unwrap_or(u64::MAX);
         let timeout = self.shared.config.session.write_timeout();
@@ -541,10 +551,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         }
     }
 
-    async fn on_frame<S>(&mut self, ws: &mut S, b: &Bytes) -> Res
-    where
-        S: Socket,
-    {
+    async fn on_frame(&mut self, ws: &mut Socket, b: &Bytes) -> Res {
         let now = Instant::now();
         if let Err(wait) = self.frames.take(now) {
             let ms = u32::try_from(wait.as_millis())
@@ -637,10 +644,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         }
     }
 
-    async fn reply<S>(&mut self, ws: &mut S, req_id: u32, status: SendStatus) -> Res
-    where
-        S: Socket,
-    {
+    async fn reply(&mut self, ws: &mut Socket, req_id: u32, status: SendStatus) -> Res {
         ServerFrame::SendResult { req_id, status }.encode(&mut self.buf);
         let b = self.buf.split().freeze();
         let t = self.shared.config.session.write_timeout();
@@ -653,10 +657,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
     /// what keeps the acknowledgement ahead of routing in the same write, as before the
     /// extraction; the path is built from borrows and the recipient scratch list is this
     /// session's, so the allocation budget is unchanged.
-    async fn on_send<S>(&mut self, ws: &mut S, mut s: SendFrame, now: Instant) -> Res
-    where
-        S: Socket,
-    {
+    async fn on_send(&mut self, ws: &mut Socket, mut s: SendFrame, now: Instant) -> Res {
         let group = matches!(s.payload, frame::SendPayload::Shared { .. });
         if let Err(wait) = self.sends.take(now).and_then(|()| {
             if group {
@@ -688,10 +689,10 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         frame::encode_send_accepted(&mut self.buf, s.req_id);
         let ack = self.buf.split().freeze();
         let t = self.shared.config.session.write_timeout();
-        match S::timeout(t, ws.feed(Message::Binary(ack))).await {
+        match compio::time::timeout(t, ws.feed(Message::Binary(ack))).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => return Err(Exit::Gone),
-            Err(()) => return Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+            Err(_) => return Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
         path.route(s.payload, outcome.seqs, s.hints.silent).await;
         self.flush(ws, t).await

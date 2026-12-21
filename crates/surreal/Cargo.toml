@@ -1,6 +1,6 @@
 [package]
 name = "songbird-surreal"
-description = "Minimal SurrealDB 4 RPC client: bounded CBOR codec and pipelined requests over one WebSocket (sockudo-ws). Replaces the official SDK's 264-crate dependency tree."
+description = "Bounded CBOR and WebSocket RPC client for SurrealDB"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ futures-core.workspace = true
 futures-sink.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
-sockudo-ws.workspace = true
+sockudo-ws = { workspace = true, features = ["tokio-runtime"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros", "io-util"] }
 tokio-rustls.workspace = true
