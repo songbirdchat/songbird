@@ -15,12 +15,13 @@ use std::sync::Arc;
 use aws_lc_rs::digest;
 use axum::body::Body as Incoming;
 use hyper::header::{CONTENT_LENGTH, HeaderValue};
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Request, Response, StatusCode};
 use serde::Deserialize;
 use songbird_accounts::packs::{MAX_PACK_OBJECTS, PackRow};
 use songbird_jobs::{Job, ObjectKey, Work};
 
-use crate::media::{Media, account_of, now_secs, peer, throttle};
+use crate::media::{account_of, now_secs, throttle};
+use crate::routes::peer;
 use crate::{App, Body, Refusal, empty, json, object_name};
 
 /// Largest object in a pack (the manifest or one asset): one part.
@@ -76,54 +77,83 @@ fn pack_id(hex_id: &str) -> Option<[u8; 16]> {
     (hex_id.len() == 32 && hex::decode_to_slice(hex_id, &mut p).is_ok()).then_some(p)
 }
 
-/// `/v1/packs…`.
-pub(crate) async fn route(
-    app: &Arc<App>,
-    req: Request<Incoming>,
-) -> Result<Response<Body>, Refusal> {
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct Pack([u8; 16]);
+
+impl TryFrom<String> for Pack {
+    type Error = &'static str;
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        pack_id(&raw).map(Self).ok_or("invalid pack")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "usize")]
+struct Index(usize);
+
+impl TryFrom<usize> for Index {
+    type Error = &'static str;
+    fn try_from(n: usize) -> Result<Self, Self::Error> {
+        (n < MAX_PACK_OBJECTS)
+            .then_some(Self(n))
+            .ok_or("invalid index")
+    }
+}
+
+pub(super) fn routes(enabled: bool) -> axum::Router<Arc<App>> {
+    use crate::routes::{Literal, missing};
+    use axum::{
+        extract::State,
+        routing::{any, delete as remove, get, post},
+    };
+    type AppState = State<Arc<App>>;
+    if !enabled {
+        let disabled = any(async |State(app): AppState| {
+            app.finish(Err(status(StatusCode::SERVICE_UNAVAILABLE)))
+        });
+        return axum::Router::new()
+            .route("/v1/packs", disabled.clone())
+            .route("/v1/packs/", disabled.clone())
+            .route("/v1/packs/{*rest}", disabled);
+    }
+    let destroy = remove(async |State(app): AppState, Literal(Pack(id)), req| {
+        app.finish(delete(&app, req, &id).await)
+    });
+    axum::Router::new()
+        .route(
+            "/v1/packs",
+            post(async |State(app): AppState, req| app.finish(create(&app, req).await)),
+        )
+        .route("/v1/packs/{id}", destroy.clone())
+        .route("/v1/packs/{id}/", destroy)
+        .route(
+            "/v1/packs/{id}/complete",
+            post(async |State(app): AppState, Literal(Pack(id)), req| {
+                app.finish(complete(&app, req, &id).await)
+            }),
+        )
+        .route(
+            "/v1/packs/{id}/{index}",
+            get(
+                async |State(app): AppState, Literal((Pack(id), Index(n))), req| {
+                    app.finish(fetch(&app, req, &id, n).await)
+                },
+            )
+            .head(missing)
+            .put(
+                async |State(app): AppState, Literal((Pack(id), Index(n))), req| {
+                    app.finish(upload(&app, req, &id, n).await)
+                },
+            ),
+        )
+}
+
+async fn create(app: &Arc<App>, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
     let m = app
         .media
         .as_ref()
         .ok_or(status(StatusCode::SERVICE_UNAVAILABLE))?;
-    let path = req.uri().path().to_owned();
-    let method = req.method().clone();
-    let rest = path.strip_prefix("/v1/packs").unwrap_or_default();
-    if rest.is_empty() {
-        return if method == Method::POST {
-            create(app, m, req).await
-        } else {
-            Err(status(StatusCode::NOT_FOUND))
-        };
-    }
-    let rest = rest
-        .strip_prefix('/')
-        .ok_or(status(StatusCode::NOT_FOUND))?;
-    let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let pack = pack_id(id).ok_or(status(StatusCode::NOT_FOUND))?;
-    match (&method, tail) {
-        (&Method::DELETE, "") => delete(app, m, req, &pack).await,
-        (&Method::POST, "complete") => complete(app, req, &pack).await,
-        (&Method::PUT | &Method::GET, n) => {
-            let n = n
-                .parse::<usize>()
-                .ok()
-                .filter(|n| *n < MAX_PACK_OBJECTS)
-                .ok_or(status(StatusCode::NOT_FOUND))?;
-            if method == Method::PUT {
-                upload(app, req, &pack, n).await
-            } else {
-                fetch(app, m, req, &pack, n).await
-            }
-        }
-        _ => Err(status(StatusCode::NOT_FOUND)),
-    }
-}
-
-async fn create(
-    app: &Arc<App>,
-    m: &Media,
-    req: Request<Incoming>,
-) -> Result<Response<Body>, Refusal> {
     let (device, body) = app.authenticate_json(req).await?;
     let (sizes, total, token) =
         PackRequest::decode(&body).ok_or(status(StatusCode::BAD_REQUEST))?;
@@ -291,11 +321,14 @@ async fn complete(
 
 async fn fetch(
     app: &App,
-    m: &Media,
     req: Request<Incoming>,
     pack: &[u8; 16],
     n: usize,
 ) -> Result<Response<Body>, Refusal> {
+    let m = app
+        .media
+        .as_ref()
+        .ok_or(status(StatusCode::SERVICE_UNAVAILABLE))?;
     if let Some(r) = throttle(app, m, "d", peer(&req)?).await {
         return Ok(r);
     }
@@ -331,10 +364,13 @@ async fn fetch(
 
 async fn delete(
     app: &App,
-    m: &Media,
     req: Request<Incoming>,
     pack: &[u8; 16],
 ) -> Result<Response<Body>, Refusal> {
+    let m = app
+        .media
+        .as_ref()
+        .ok_or(status(StatusCode::SERVICE_UNAVAILABLE))?;
     if let Some(r) = throttle(app, m, "f", peer(&req)?).await {
         return Ok(r);
     }

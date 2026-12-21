@@ -20,7 +20,7 @@ use axum::body::Body as Incoming;
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty, Full, Limited};
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
-use hyper::{Method, Request, Response, StatusCode, Uri};
+use hyper::{Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 
@@ -294,9 +294,6 @@ pub(crate) async fn route(
     req: Request<Incoming>,
 ) -> Result<Response<Body>, Refusal> {
     let status = |s| Refusal::Status(s);
-    if req.method() != Method::GET || req.uri().path() != "/v1/places/search" {
-        return Err(status(StatusCode::NOT_FOUND));
-    }
     let media = app
         .media
         .as_ref()
@@ -305,7 +302,7 @@ pub(crate) async fn route(
         .places()
         .ok_or(status(StatusCode::SERVICE_UNAVAILABLE))?;
     let q = parse(req.uri().query().unwrap_or_default()).ok_or(status(StatusCode::BAD_REQUEST))?;
-    if let Some(r) = crate::media::throttle(app, media, "g", crate::media::peer(&req)?).await {
+    if let Some(r) = crate::media::throttle(app, media, "g", crate::routes::peer(&req)?).await {
         return Ok(r);
     }
     let found = places

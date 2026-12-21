@@ -486,6 +486,29 @@ async fn routing_keeps_public_signed_and_sealed_paths_distinct() {
     for (method, path, expected) in [
         ("GET", "/pack", 200),
         ("HEAD", "/pack", 404),
+        ("GET", "/pack/", 200),
+        ("GET", "/pack//", 404),
+        ("GET", "/.well-known/apple-app-site-association", 200),
+        ("GET", "/.well-known/other", 404),
+        ("GET", "/packs", 404),
+        ("GET", "/v1/packs", 404),
+        ("GET", "/", 404),
+        ("GET", "/v1/supervision/update", 405),
+        ("GET", "/.well-known/assetlinks.json", 200),
+        ("GET", "/.well-known/%61ssetlinks.json", 404),
+        ("POST", "/v1/attachments", 401),
+        ("POST", "/v1/attachments/", 404),
+        ("GET", "/v1/attachments/invalid/parts", 404),
+        ("GET", "/v1/attachments/%30%30/parts", 404),
+        ("PUT", "/v1/attachments/invalid/parts/65536", 404),
+        ("HEAD", "/v1/places/search", 404),
+        ("GET", "/v1/places/search/", 404),
+        ("GET", "/v1/maps/v1/0/0/%30", 404),
+        ("GET", "/v1/maps/v1/0/0/0/", 404),
+        ("POST", "/v1/packs", 401),
+        ("DELETE", "/v1/packs/bad", 404),
+        ("GET", "/v1/gifs/search", 503),
+        ("GET", "/v1/account/settings", 401),
         ("POST", "/pack/", 404),
         ("HEAD", "/v1/entitlements", 404),
         ("GET", "/v1/entitlements", 401),
@@ -502,6 +525,18 @@ async fn routing_keeps_public_signed_and_sealed_paths_distinct() {
         #[cfg(feature = "private-groups")]
         ("POST", "/v3/log", 413), // bounded_body rejects a zero Content-Length
         ("GET", "/v1/kt/head", 503),
+        ("HEAD", "/v1/kt/keys", 503),
+        ("GET", "/v1/family/invalid/slots/missing/extra", 503),
+        ("GET", "/v1/family//slots", 503),
+        ("GET", "/v1/family", 503),
+        ("POST", "/v1/support/tickets", 503),
+        ("GET", "/v1/vault/chunks/delete", 503),
+        ("POST", "/v1/devices/link-token", 503),
+        ("GET", "/v1/keys", 503),
+        ("HEAD", "/v1/account/settings", 401),
+        ("DELETE", "/v1/kt/lookup", 503),
+        ("POST", "/v1/calls/links/join", 503),
+        ("GET", "/v1/calls/links/join", 404),
         ("GET", "/v1/kt", 404),
     ] {
         let (status, body) = songbird_api::client::unsigned(s.addr, SERVER, method, path, None)
@@ -522,7 +557,17 @@ async fn routing_keeps_public_signed_and_sealed_paths_distinct() {
         assert_eq!(status, 400);
         assert!(body.is_empty());
     }
+    // A signature for one valid operation does not authorize another, even
+    // when both routes use the same signed-body extractor.
     let (_, _, client) = device(&s).await;
+    let wrong = hyper::Request::builder()
+        .method("DELETE")
+        .uri("/v1/push")
+        .header(
+            "authorization",
+            client.sign("DELETE", "/v1/account", None).0,
+        );
+    assert_eq!(client.raw(wrong, Bytes::new()).await.unwrap().0, 401);
     assert_eq!(
         client
             .send("GET", "/v1/entitlements", None)

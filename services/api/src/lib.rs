@@ -359,19 +359,7 @@ impl App {
         }
     }
 
-    async fn push_register(
-        self: &Arc<Self>,
-        req: Request<Incoming>,
-    ) -> Result<Response<Body>, Refusal> {
-        let (device, body) = self.authenticate_json(req).await?;
-        self.put_push(device, &body).await
-    }
-
-    async fn push_delete(
-        self: &Arc<Self>,
-        req: Request<Incoming>,
-    ) -> Result<Response<Body>, Refusal> {
-        let (device, _) = self.authenticate_json(req).await?;
+    async fn push_delete(&self, device: DeviceId) -> Result<Response<Body>, Refusal> {
         self.push_store
             .delete(&[push_index(&self.push_index_secret, &device)])
             .await
@@ -379,11 +367,7 @@ impl App {
         Ok(empty(StatusCode::NO_CONTENT))
     }
 
-    async fn entitlements(
-        self: &Arc<Self>,
-        req: Request<Incoming>,
-    ) -> Result<Response<Body>, Refusal> {
-        let (device, _) = self.authenticate_json(req).await?;
+    async fn entitlements(&self, device: DeviceId) -> Result<Response<Body>, Refusal> {
         let row = self
             .registry
             .device(&device)
@@ -424,14 +408,6 @@ impl App {
         ))
     }
 
-    async fn remove_account(
-        self: &Arc<Self>,
-        req: Request<Incoming>,
-    ) -> Result<Response<Body>, Refusal> {
-        let (device, _) = self.authenticate_json(req).await?;
-        self.delete_account(device).await
-    }
-
     async fn challenge(
         self: &Arc<Self>,
         req: Request<Incoming>,
@@ -469,11 +445,15 @@ impl App {
     }
 
     /// `/v1/profile…`, `/v1/certificate` and `/v1/messages/sealed` ([`profiles`]).
-    async fn profiles(self: &Arc<Self>, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn profiles(
+        self: &Arc<Self>,
+        op: routes::Profile,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Profile as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let p = self.profiles.as_ref().ok_or_else(unavailable)?;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
+
         // Who may change account-wide state: a listed (not pending) device of the account.
         let listed = |device: DeviceId| async move {
             let row = self
@@ -484,13 +464,9 @@ impl App {
                 .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
             Ok::<_, Refusal>((row.account, !row.pending, row.primary))
         };
-        let out = match (&method, path.as_str()) {
-            (&Method::PUT, "/v1/messages/sealed") => {
-                let peer = req
-                    .extensions()
-                    .get::<registration::Peer>()
-                    .map(|x| x.0)
-                    .ok_or_else(unavailable)?;
+        let out = match op {
+            Op::Sealed => {
+                let peer = routes::peer(&req)?;
                 let key = header_key(&req, "unidentified-access-key");
                 let max = self
                     .messages
@@ -507,18 +483,14 @@ impl App {
                 )
                 .await
             }
-            (&Method::PUT, "/v1/ephemeral/sealed") => {
-                let peer = req
-                    .extensions()
-                    .get::<registration::Peer>()
-                    .map(|x| x.0)
-                    .ok_or_else(unavailable)?;
+            Op::Ephemeral => {
+                let peer = routes::peer(&req)?;
                 let key = header_key(&req, "unidentified-access-key");
                 let body = bounded_body(req, songbird_proto::ephemeral::MAX_BODY).await?;
                 let to = (&*self.registry, &self.hot, self.messages.as_ref());
                 p.sealed_presence(to, peer, key, &body).await
             }
-            (&Method::GET, "/v1/certificate") => {
+            Op::Certificate => {
                 let (device, _) = self.authenticate_json(req).await?;
                 match listed(device).await? {
                     // A suspended account gets no sender certificate: its sealed sends
@@ -533,7 +505,7 @@ impl App {
                     (_, false, _) => return Ok(pending_refusal()),
                 }
             }
-            (&Method::PUT, "/v1/profile") => {
+            Op::Write => {
                 let (device, body) = self
                     .authenticate_body(req, songbird_proto::profile::MAX_PROFILE + 64)
                     .await?;
@@ -542,12 +514,12 @@ impl App {
                     (_, false, _) => return Ok(pending_refusal()),
                 }
             }
-            (&Method::POST, "/v1/profile/fetch") => {
+            Op::Fetch => {
                 let (device, body) = self.authenticate_json(req).await?;
                 let (a, _, _) = listed(device).await?;
                 p.fetch(&self.registry, &self.hot, &a, &body).await
             }
-            (&Method::PUT, "/v1/profile/avatar") => {
+            Op::UploadAvatar => {
                 let (device, body) = self
                     .authenticate_body(req, songbird_proto::profile::MAX_AVATAR)
                     .await?;
@@ -556,10 +528,15 @@ impl App {
                     (_, false, _) => return Ok(pending_refusal()),
                 }
             }
-            (&Method::GET, path) if path.starts_with("/v1/profile/avatar/") => {
+            Op::Avatar => {
+                let path = req.uri().path();
                 let mut id = [0u8; 32];
-                hex::decode_to_slice(path.trim_start_matches("/v1/profile/avatar/"), &mut id)
-                    .map_err(|_| Refusal::Status(StatusCode::NOT_FOUND))?;
+                hex::decode_to_slice(
+                    path.strip_prefix("/v1/profile/avatar/")
+                        .ok_or(Refusal::Status(StatusCode::NOT_FOUND))?,
+                    &mut id,
+                )
+                .map_err(|_| Refusal::Status(StatusCode::NOT_FOUND))?;
                 let (device, _) = self.authenticate_json(req).await?;
                 let (a, _, _) = listed(device).await?;
                 if let Err(o) = p.avatar_allowed(&self.registry, &self.hot, &a, &id).await {
@@ -567,46 +544,53 @@ impl App {
                 }
                 return self.serve_avatar(&id).await;
             }
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+            Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         Ok(profile_outcome(out))
     }
 
     /// `/v1/storage…` ([`storage`]): a listed (not pending) device of the account only.
-    async fn storage(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn storage(
+        &self,
+        op: routes::Storage,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Storage as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let st = self.storage.as_ref().ok_or_else(unavailable)?;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let object = |p: &str| {
+
+        let uri = req.uri().clone();
+        let object = || {
             let mut id = [0u8; 32];
-            hex::decode_to_slice(p.trim_start_matches("/v1/storage/object/"), &mut id)
-                .map(|()| id)
-                .map_err(|_| Refusal::Status(StatusCode::NOT_FOUND))
+            hex::decode_to_slice(
+                uri.path()
+                    .strip_prefix("/v1/storage/object/")
+                    .ok_or(Refusal::Status(StatusCode::NOT_FOUND))?,
+                &mut id,
+            )
+            .map(|()| id)
+            .map_err(|_| Refusal::Status(StatusCode::NOT_FOUND))
         };
-        let (device, body) = match (&method, path.as_str()) {
-            (&Method::PUT, "/v1/storage") => {
+        let (device, body) = match op {
+            Op::Write => {
                 self.authenticate_body(req, st.settings.max_write_body())
                     .await?
             }
-            (&Method::PUT, "/v1/storage/object") => {
+            Op::PutObject => {
                 self.authenticate_body(req, songbird_proto::storage::MAX_OBJECT)
                     .await?
             }
-            (&Method::POST, "/v1/storage/read") => {
+            Op::Read => {
                 self.authenticate_body(
                     req,
                     2 + songbird_proto::storage::MAX_READ * songbird_proto::storage::ID_LEN,
                 )
                 .await?
             }
-            (&Method::GET, "/v1/storage" | "/v1/storage/ids") => {
+            Op::Head | Op::Ids | Op::GetObject | Op::DeleteObject => {
                 self.authenticate_json(req).await?
             }
-            (&Method::GET | &Method::DELETE, p) if p.starts_with("/v1/storage/object/") => {
-                self.authenticate_json(req).await?
-            }
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+            Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         let row = self
             .registry
@@ -618,30 +602,28 @@ impl App {
             return Ok(pending_refusal());
         }
         let a = row.account;
-        let out = match (&method, path.as_str()) {
-            (&Method::GET, "/v1/storage") => st.head(&self.registry, &self.hot, &a).await,
-            (&Method::GET, "/v1/storage/ids") => st.ids(&self.registry, &self.hot, &a).await,
-            (&Method::POST, "/v1/storage/read") => {
-                st.read(&self.registry, &self.hot, &a, &body).await
-            }
-            (&Method::PUT, "/v1/storage") => st.write(&self.registry, &self.hot, &a, &body).await,
-            (&Method::PUT, "/v1/storage/object") => {
+        let out = match op {
+            Op::Head => st.head(&self.registry, &self.hot, &a).await,
+            Op::Ids => st.ids(&self.registry, &self.hot, &a).await,
+            Op::Read => st.read(&self.registry, &self.hot, &a, &body).await,
+            Op::Write => st.write(&self.registry, &self.hot, &a, &body).await,
+            Op::PutObject => {
                 st.put_object(&self.registry, &self.hot, &self.s3, &a, body)
                     .await
             }
-            (&Method::GET, p) => {
-                let id = object(p)?;
+            Op::GetObject => {
+                let id = object()?;
                 if let Err(o) = st.object_allowed(&self.registry, &self.hot, &a, &id).await {
                     return Ok(profile_outcome(o));
                 }
                 return self.serve_object(&storage::object_name(&id)).await;
             }
-            (&Method::DELETE, p) => {
-                let id = object(p)?;
+            Op::DeleteObject => {
+                let id = object()?;
                 st.delete_object(&self.registry, &self.hot, &self.s3, &a, &id)
                     .await
             }
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+            Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         Ok(profile_outcome(out))
     }
@@ -652,20 +634,19 @@ impl App {
         clippy::too_many_lines,
         reason = "the vault's dispatch table: one arm per endpoint"
     )]
-    async fn vault(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn vault(
+        &self,
+        op: routes::Vault,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::{Vault as Op, VaultRead};
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let v = self.vault.as_ref().ok_or_else(unavailable)?;
-        let peer = req
-            .extensions()
-            .get::<registration::Peer>()
-            .ok_or_else(unavailable)?
-            .0;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let query = req.uri().query().map(str::to_owned);
+        let peer = routes::peer(&req)?;
+        let uri = req.uri().clone();
         let today = songbird_entitlements::today();
         // Tokens for the account's primary: signed, and naming no vault.
-        if method == Method::POST && path == "/v1/vault/tokens" {
+        if matches!(op, Op::Tokens) {
             let (device, body) = self.authenticate_json(req).await?;
             let row = self
                 .registry
@@ -694,15 +675,15 @@ impl App {
                 .map(|()| o)
                 .map_err(profile_outcome)
         };
-        match (&method, path.as_str()) {
-            (&Method::POST, "/v1/vault") => {
+        let read = match op {
+            Op::Create => {
                 let body = bounded_body(req, 4_096).await?;
                 return Ok(profile_outcome(
                     v.create(&self.registry, &self.hot, peer, &creds, keys, &body, today)
                         .await,
                 ));
             }
-            (&Method::POST, "/v1/vault/day") => {
+            Op::Day => {
                 let body = bounded_body(req, 4_096).await?;
                 let o = match open().await {
                     Ok(o) => o,
@@ -712,7 +693,7 @@ impl App {
                     v.pass(&self.registry, &o, keys, &body, today).await,
                 ));
             }
-            (&Method::DELETE, "/v1/vault") => {
+            Op::Delete => {
                 let o = match open().await {
                     Ok(o) => writable(o).await,
                     Err(r) => return Ok(r),
@@ -722,7 +703,7 @@ impl App {
                     Err(r) => r,
                 });
             }
-            (&Method::POST, "/v1/vault/chunks/delete") => {
+            Op::DeleteChunks => {
                 let body = bounded_body(req, 2 + songbird_proto::vault::MAX_NAMES * 32).await?;
                 let o = match open().await {
                     Ok(o) => writable(o).await,
@@ -733,7 +714,7 @@ impl App {
                     Err(r) => r,
                 });
             }
-            (&Method::PUT, "/v1/vault/manifest") => {
+            Op::PutManifest => {
                 let expected = req
                     .headers()
                     .get(songbird_proto::vault::EXPECTED_HEADER)
@@ -756,8 +737,9 @@ impl App {
                     Err(r) => r,
                 });
             }
-            (&Method::PUT, p) if p.starts_with("/v1/vault/chunks/") => {
-                let name = vault::chunk_name(p).ok_or(Refusal::Status(StatusCode::NOT_FOUND))?;
+            Op::PutChunk => {
+                let name =
+                    vault::chunk_name(uri.path()).ok_or(Refusal::Status(StatusCode::NOT_FOUND))?;
                 let max = usize::try_from(songbird_proto::vault::max_chunk_object())
                     .unwrap_or(usize::MAX);
                 let body = bounded_body(req, max).await?;
@@ -773,10 +755,9 @@ impl App {
                     Err(r) => r,
                 });
             }
-            (&Method::GET, "/v1/vault" | "/v1/vault/manifest" | "/v1/vault/chunks") => {}
-            (&Method::GET, p) if p.starts_with("/v1/vault/chunks/") => {}
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
-        }
+            Op::Read(read) => read,
+            Op::Tokens | Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+        };
         let o = match open().await {
             Ok(o) => o,
             Err(r) => return Ok(r),
@@ -784,20 +765,21 @@ impl App {
         if let Err(out) = v.read_budget(&self.hot, &o.vk).await {
             return Ok(profile_outcome(out));
         }
-        match path.as_str() {
-            "/v1/vault" => Ok(profile_outcome(
+        match read {
+            VaultRead::Stats => Ok(profile_outcome(
                 v.stats(&o, v.quota(&self.plans, o.row.level)),
             )),
-            "/v1/vault/manifest" => match v.manifest_name(&o) {
+            VaultRead::Manifest => match v.manifest_name(&o) {
                 Some(name) => self.serve_from(&v.s3, &name).await,
                 None => Ok(empty(StatusCode::NO_CONTENT)),
             },
-            "/v1/vault/chunks" => Ok(profile_outcome(match vault::after(query.as_deref()) {
+            VaultRead::List => Ok(profile_outcome(match vault::after(uri.query()) {
                 Ok(after) => v.list(&self.registry, &o, after).await,
                 Err(out) => out,
             })),
-            p => {
-                let name = vault::chunk_name(p).ok_or(Refusal::Status(StatusCode::NOT_FOUND))?;
+            VaultRead::Chunk => {
+                let name =
+                    vault::chunk_name(uri.path()).ok_or(Refusal::Status(StatusCode::NOT_FOUND))?;
                 match v.chunk_recorded(&self.registry, &o, &name).await {
                     Ok(object) => self.serve_from(&v.s3, &object).await,
                     Err(out) => Ok(profile_outcome(out)),
@@ -808,19 +790,19 @@ impl App {
 
     /// `/v1/family…`: the family mailbox. No account; the IP range only
     /// for its budget.
-    async fn family(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn family(
+        &self,
+        op: routes::Family,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
         let r = self
             .plans
             .redeemer
             .clone()
             .ok_or(Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?;
-        let peer = req
-            .extensions()
-            .get::<registration::Peer>()
-            .ok_or(Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?
-            .0;
+        let peer = routes::peer(&req)?;
         let method = req.method().clone();
-        let path = req.uri().path().to_owned();
+        let uri = req.uri().clone();
         let headers = req.headers();
         let header = |n: &str| {
             headers
@@ -837,7 +819,7 @@ impl App {
         } else {
             Vec::new()
         };
-        let Some(fr) = plans::FamilyRequest::route(&method, &path, token, bearer, body) else {
+        let Some(fr) = plans::FamilyRequest::decode(op, uri.path(), token, bearer, body) else {
             return Err(Refusal::Status(StatusCode::NOT_FOUND));
         };
         let range = registration::range_of(peer, 24, 48);
@@ -854,16 +836,15 @@ impl App {
     }
 
     /// `/v1/support/…` ([`support`]): signed or not; a ticket is read with its bearer.
-    async fn support(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn support(
+        &self,
+        op: routes::Support,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Support as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let s = self.support.as_ref().ok_or_else(unavailable)?;
-        let peer = req
-            .extensions()
-            .get::<registration::Peer>()
-            .ok_or_else(unavailable)?
-            .0;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
+        let peer = routes::peer(&req)?;
         let bearer = req
             .headers()
             .get(support::BEARER_HEADER)
@@ -872,9 +853,9 @@ impl App {
                 let mut b = [0u8; 32];
                 hex::decode_to_slice(v, &mut b).ok().map(|()| b)
             });
-        let sr = match (&method, path.as_str()) {
-            (&Method::GET, "/v1/support/key") => support::Request::Key,
-            (&Method::POST, "/v1/support/tickets") => {
+        let sr = match op {
+            Op::Key => support::Request::Key,
+            Op::Open => {
                 if req.headers().contains_key(auth::AUTHORIZATION) {
                     // Signed: the account is attached (an appeal, priority on Plus).
                     let (device, body) = self.authenticate_body(req, support::MAX_BODY).await?;
@@ -895,10 +876,10 @@ impl App {
                     )
                 }
             }
-            (m, p) => match (m, support::Request::ticket_path(p)) {
-                (&Method::GET, Some((id, false))) => support::Request::Read(id, bearer),
-                (&Method::DELETE, Some((id, false))) => support::Request::Close(id, bearer),
-                (&Method::POST, Some((id, true))) => support::Request::Post(
+            op => match (op, support::Request::ticket_path(req.uri().path())) {
+                (Op::Read, Some((id, false))) => support::Request::Read(id, bearer),
+                (Op::Close, Some((id, false))) => support::Request::Close(id, bearer),
+                (Op::Post, Some((id, true))) => support::Request::Post(
                     id,
                     bearer,
                     bounded_body(req, support::MAX_BODY).await?.to_vec(),
@@ -1001,17 +982,21 @@ impl App {
 
     /// Signed directory reads and the limited unsigned subset. A supplied
     /// signature always takes the signed path, even if it is invalid.
-    async fn kt(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn kt(
+        &self,
+        op: routes::Directory,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Directory as Op;
         use songbird_proto::compact::Read;
 
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let t = self.kt.as_ref().ok_or_else(unavailable)?;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let compact = match path.as_str() {
-            "/v1/kt/lookup" => compact::wants(req.headers(), Read::Lookup),
-            "/v1/kt/roots" => compact::wants(req.headers(), Read::Roots),
-            "/v1/kt/audit" => compact::wants(req.headers(), Read::Audit),
+
+        let compact = match op {
+            Op::Lookup => compact::wants(req.headers(), Read::Lookup),
+            Op::Roots => compact::wants(req.headers(), Read::Roots),
+            Op::Audit => compact::wants(req.headers(), Read::Audit),
             _ => false,
         };
         let out = if req.headers().contains_key("authorization") {
@@ -1023,41 +1008,34 @@ impl App {
                 .map_err(|_| unavailable())?
                 .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?
                 .account;
-            match (&method, path.as_str()) {
-                (&Method::GET, "/v1/kt/keys") => t.keys().await,
-                (&Method::GET, "/v1/kt/head") => t.head().await,
-                (&Method::POST, "/v1/kt/lookup") => {
-                    t.lookup(&self.registry, &self.hot, &account, &body).await
-                }
-                (&Method::POST, "/v1/kt/history") => {
-                    t.history(&self.registry, &self.hot, &account, &body).await
-                }
-                (&Method::POST, "/v1/kt/audit") => t.audit(&self.hot, &account, &body).await,
-                (&Method::POST, "/v1/kt/roots") => t.roots(&self.hot, &account, &body).await,
-                _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+            match op {
+                Op::Keys => t.keys().await,
+                Op::Head => t.head().await,
+                Op::Lookup => t.lookup(&self.registry, &self.hot, &account, &body).await,
+                Op::History => t.history(&self.registry, &self.hot, &account, &body).await,
+                Op::Audit => t.audit(&self.hot, &account, &body).await,
+                Op::Roots => t.roots(&self.hot, &account, &body).await,
+                Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
             }
         } else {
             let denied = Refusal::Status(StatusCode::UNAUTHORIZED);
-            let peer = req
-                .extensions()
-                .get::<registration::Peer>()
-                .ok_or_else(unavailable)?
-                .0;
+            let peer = routes::peer(&req)?;
             let range = registration::range_of(peer, 24, 48);
-            let body = if method == Method::GET && hyper::body::Body::is_end_stream(req.body()) {
-                Bytes::new()
-            } else {
-                bounded_body(req, 1024).await?
-            };
+            let body =
+                if req.method() == Method::GET && hyper::body::Body::is_end_stream(req.body()) {
+                    Bytes::new()
+                } else {
+                    bounded_body(req, 1024).await?
+                };
             match t.range_budget(&self.hot, &range).await {
                 Err(outcome) => outcome,
-                Ok(()) => match (&method, path.as_str()) {
-                    (&Method::GET, "/v1/kt/keys") if body.is_empty() => t.keys().await,
-                    (&Method::POST, "/v1/kt/lookup") if kt::device_list_only(&body) => {
+                Ok(()) => match op {
+                    Op::Keys if body.is_empty() => t.keys().await,
+                    Op::Lookup if kt::device_list_only(&body) => {
                         t.lookup_after_budget(&self.registry, &body).await
                     }
-                    (&Method::POST, "/v1/kt/roots") => t.roots_after_budget(&body).await,
-                    (&Method::POST, "/v1/kt/audit") => t.audit_after_budget(&body).await,
+                    Op::Roots => t.roots_after_budget(&body).await,
+                    Op::Audit => t.audit_after_budget(&body).await,
                     _ => return Err(denied),
                 },
             }
@@ -1138,14 +1116,17 @@ impl App {
         Ok(v)
     }
 
-    /// `POST /v1/reports` ([`reports`]).
     /// `POST /v1/groups`, `/v1/groups/commit`, `/v1/groups/state` (`groups.rs`).
     #[cfg(feature = "legacy-groups")]
-    async fn groups(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn groups(
+        &self,
+        op: routes::GroupAction,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::GroupAction as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let m = self.messages.as_ref().ok_or_else(unavailable)?;
         let g = m.groups.as_ref().ok_or_else(unavailable)?;
-        let path = req.uri().path().to_owned();
         // proof that the committer is a contact of every added account that
         // takes group adds from contacts only.
         let proofs = groups::AddProofs {
@@ -1166,17 +1147,17 @@ impl App {
         if row.pending {
             return Ok(device_outcome(devices::Outcome::Forbidden("pending")));
         }
-        let budget = match path.as_str() {
+        let budget = match op {
             // Reads rebuild the tree: their own budget.
-            "/v1/groups/state"
-            | "/v1/groups/access"
-            | "/v1/groups/log"
-            | "/v1/groups/avatar/fetch"
-            | "/v1/communities/state"
-            | "/v1/groups/ds" => Some((g.read_record(&device), g.reads_per_sec, g.read_burst)),
+            Op::State
+            | Op::Access
+            | Op::Log
+            | Op::FetchAvatar
+            | Op::CommunityState
+            | Op::DistributionKey => Some((g.read_record(&device), g.reads_per_sec, g.read_burst)),
             // Anything a link opens has its own, smaller budget per account, shared by
             // its devices: links are not guessable, but a leaked one should not be tried at speed.
-            "/v1/groups/links/open" | "/v1/groups/join" | "/v1/groups/requests" => {
+            Op::Open | Op::Join | Op::Request => {
                 Some((g.link_record(&row.account), g.links_per_sec, g.link_burst))
             }
             // Validating a commit costs CPU: a per-device budget, shared by creations,
@@ -1194,42 +1175,42 @@ impl App {
         }
         let r = &self.registry;
         // A commit may remove devices from a live call (§8.6): `version | group | …`.
-        let committed = (path == "/v1/groups/commit")
+        let committed = matches!(op, Op::Commit)
             .then(|| body.get(1..17).and_then(|g| <[u8; 16]>::try_from(g).ok()))
             .flatten();
-        let outcome = match path.as_str() {
-            "/v1/groups" => g.create(r, m, device, body).await,
-            "/v1/groups/commit" => g.commit(r, m, device, body, proofs).await,
-            "/v1/groups/propose" => g.propose(r, m, device, body).await,
-            "/v1/groups/meta" => g.meta(r, device, body).await,
-            "/v1/groups/log" => g.log(r, m, device, body).await,
-            "/v1/groups/avatar" => g.put_avatar(r, &self.s3, device, body).await,
-            "/v1/groups/avatar/fetch" => match g.avatar_allowed(r, m, device, &body).await {
+        let outcome = match op {
+            Op::Create => g.create(r, m, device, body).await,
+            Op::Commit => g.commit(r, m, device, body, proofs).await,
+            Op::Propose => g.propose(r, m, device, body).await,
+            Op::Meta => g.meta(r, device, body).await,
+            Op::Log => g.log(r, m, device, body).await,
+            Op::PutAvatar => g.put_avatar(r, &self.s3, device, body).await,
+            Op::FetchAvatar => match g.avatar_allowed(r, m, device, &body).await {
                 Ok(name) => return self.serve_object(&name).await,
                 Err(o) => o,
             },
-            "/v1/groups/links"
+            Op::Link
                 if self.standing_of_device(&device).await
                     != songbird_entitlements::Standing::Good =>
             {
                 devices::Outcome::Forbidden("standing")
             }
-            "/v1/groups/links" => g.create_link(r, device, body).await,
-            "/v1/groups/links/revoke" => g.revoke_link(r, device, body).await,
-            "/v1/groups/links/open" => g.open(r, body).await,
-            "/v1/groups/join" => g.join(r, m, device, body, proofs).await,
-            "/v1/groups/requests" => g.request(r, m, device, body).await,
-            "/v1/groups/requests/list" => g.requests(r, device, body).await,
-            "/v1/groups/requests/decline" => g.decline(r, device, body).await,
-            "/v1/groups/ds" => g.ds_key(&body),
-            "/v1/groups/access" => g.access(r, m, device, body).await,
-            "/v1/communities" => g.create_community(r, device, body).await,
-            "/v1/communities/groups/add" => g.add_community_group(r, device, body).await,
-            "/v1/communities/groups/remove" => g.remove_community_group(r, device, body).await,
-            "/v1/communities/meta" => g.community_meta(r, device, body).await,
-            "/v1/communities/state" => g.community_state(r, m, device, body).await,
-            "/v1/communities/delete" => g.delete_community(r, device, body).await,
-            _ => g.state(&self.registry, m, device, body).await,
+            Op::Link => g.create_link(r, device, body).await,
+            Op::Revoke => g.revoke_link(r, device, body).await,
+            Op::Open => g.open(r, body).await,
+            Op::Join => g.join(r, m, device, body, proofs).await,
+            Op::Request => g.request(r, m, device, body).await,
+            Op::List => g.requests(r, device, body).await,
+            Op::Decline => g.decline(r, device, body).await,
+            Op::DistributionKey => g.ds_key(&body),
+            Op::Access => g.access(r, m, device, body).await,
+            Op::CreateCommunity => g.create_community(r, device, body).await,
+            Op::AddGroup => g.add_community_group(r, device, body).await,
+            Op::RemoveGroup => g.remove_community_group(r, device, body).await,
+            Op::CommunityMeta => g.community_meta(r, device, body).await,
+            Op::CommunityState => g.community_state(r, m, device, body).await,
+            Op::DeleteCommunity => g.delete_community(r, device, body).await,
+            Op::State => g.state(&self.registry, m, device, body).await,
         };
         if let (Some(group), Some(c), devices::Outcome::Json(_)) =
             (committed, self.calls.as_ref(), &outcome)
@@ -1240,10 +1221,15 @@ impl App {
     }
 
     /// `POST /v1/calls`, `/v1/calls/group`, `/v1/calls/join` ([`calls`]).
-    async fn calls(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn calls(
+        &self,
+        op: routes::Call,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Call as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let c = self.calls.as_ref().ok_or_else(unavailable)?;
-        let path = req.uri().path().to_owned();
+
         let (device, body) = self.authenticate_json(req).await?;
         let row = self
             .registry
@@ -1256,10 +1242,7 @@ impl App {
         }
         // A suspended account starts no call and makes no link; it may still answer.
         if self.plans.live.standing(&row.account) == songbird_entitlements::Standing::Suspended
-            && matches!(
-                path.as_str(),
-                "/v1/calls" | "/v1/calls/group" | "/v1/calls/links"
-            )
+            && matches!(op, Op::Start | Op::Group | Op::CreateLink)
         {
             return Ok(device_outcome(devices::Outcome::Forbidden("suspended")));
         }
@@ -1268,24 +1251,25 @@ impl App {
             account: row.account,
         };
         let (hot, r) = (&self.hot, &self.registry);
-        let outcome = match (path.as_str(), self.messages.as_ref()) {
-            ("/v1/calls/join", _) => c.join(hot, r, caller, &body).await,
-            ("/v1/calls/links", _) => c.create_link(hot, r, caller, &body).await,
-            ("/v1/calls/links/join", _) => c.join_link(hot, r, caller, &body).await,
-            ("/v1/calls/links/lobby", _) => c.admin_link(hot, r, caller, "lobby", &body).await,
-            ("/v1/calls/links/admit", _) => c.admin_link(hot, r, caller, "admit", &body).await,
-            ("/v1/calls/links/revoke", _) => c.admin_link(hot, r, caller, "revoke", &body).await,
+        let outcome = match (op, self.messages.as_ref()) {
+            (Op::Join, _) => c.join(hot, r, caller, &body).await,
+            (Op::CreateLink, _) => c.create_link(hot, r, caller, &body).await,
+            (Op::JoinLink, _) => c.join_link(hot, r, caller, &body).await,
+            (Op::Lobby, _) => c.admin_link(hot, r, caller, "lobby", &body).await,
+            (Op::Admit, _) => c.admin_link(hot, r, caller, "admit", &body).await,
+            (Op::Revoke, _) => c.admin_link(hot, r, caller, "revoke", &body).await,
             (_, None) => return Err(unavailable()),
-            ("/v1/calls", Some(m)) => c.one_to_one(&self.hot, &self.queue, m, caller, &body).await,
-            ("/v1/calls/group", Some(m)) => {
+            (Op::Start, Some(m)) => c.one_to_one(&self.hot, &self.queue, m, caller, &body).await,
+            (Op::Group, Some(m)) => {
                 c.group(&self.hot, &self.queue, m, &self.registry, caller, &body)
                     .await
             }
-            _ => devices::Outcome::NotFound,
+            (Op::Unknown, Some(_)) => devices::Outcome::NotFound,
         };
         Ok(device_outcome(outcome))
     }
 
+    /// `POST /v1/reports` ([`reports`]).
     async fn report(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let r = self.reports.as_ref().ok_or_else(unavailable)?;
@@ -1307,11 +1291,15 @@ impl App {
     }
 
     /// `/v1/blocks` and `/v1/account/requests` ([`requests`]).
-    async fn requests(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn requests(
+        &self,
+        op: routes::ContactRequest,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::ContactRequest as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let r = self.requests.as_ref().ok_or_else(unavailable)?;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
+
         let (device, body) = self.authenticate_json(req).await?;
         let row = self
             .registry
@@ -1319,27 +1307,27 @@ impl App {
             .await
             .map_err(|_| unavailable())?
             .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
-        let out = match (&method, path.as_str()) {
-            (&Method::PUT, "/v1/blocks") => r.block(&self.registry, &self.hot, &row, &body).await,
-            (&Method::DELETE, "/v1/blocks") => r.unblock(&self.registry, &row, &body).await,
-            (&Method::GET, "/v1/account/requests") => {
-                requests::Requests::policy(&self.registry, &row).await
-            }
-            (&Method::PUT, "/v1/account/requests") => {
-                requests::Requests::set_policy(&self.registry, &row, &body).await
-            }
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+        let out = match op {
+            Op::Block => r.block(&self.registry, &self.hot, &row, &body).await,
+            Op::Unblock => r.unblock(&self.registry, &row, &body).await,
+            Op::Policy => requests::Requests::policy(&self.registry, &row).await,
+            Op::SetPolicy => requests::Requests::set_policy(&self.registry, &row, &body).await,
+            Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         Ok(device_outcome(out))
     }
 
     /// `/v1/account/…`: second factors ([`devices`]), the export and the inactivity period
     ///; the primary's to change.
-    async fn factors(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn factors(
+        &self,
+        op: routes::Factor,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Factor as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let d = self.devices.as_ref().ok_or_else(unavailable)?;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
+
         let (device, body) = self.authenticate_json(req).await?;
         let row = self
             .registry
@@ -1349,30 +1337,30 @@ impl App {
             .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
         let primary = row.primary.then_some(row.account);
         let not_primary = || devices::Outcome::Forbidden("primary");
-        let out = match (&method, path.as_str()) {
-            (&Method::PUT, "/v1/account/pin") => match primary {
+        let out = match op {
+            Op::SetPin => match primary {
                 Some(a) => d.set_pin(&self.registry, &a, &body).await,
                 None => not_primary(),
             },
-            (&Method::DELETE, "/v1/account/pin") => match primary {
+            Op::ClearPin => match primary {
                 Some(a) => d.clear_pin(&self.registry, &a).await,
                 None => not_primary(),
             },
-            (&Method::POST, "/v1/account/passkeys/challenge") => match primary {
+            Op::Challenge => match primary {
                 Some(a) => d.passkey_challenge(&self.hot, &a).await,
                 None => not_primary(),
             },
-            (&Method::PUT, "/v1/account/passkeys") => match primary {
+            Op::AddPasskey => match primary {
                 Some(a) => d.add_passkey(&self.registry, &self.hot, &a, &body).await,
                 None => not_primary(),
             },
-            (&Method::DELETE, "/v1/account/passkeys") => match primary {
+            Op::DeletePasskey => match primary {
                 Some(a) => d.delete_passkey(&self.registry, &a, &body).await,
                 None => not_primary(),
             },
-            (&Method::GET, "/v1/account/factors") => d.factors(&self.registry, &row.account).await,
+            Op::List => d.factors(&self.registry, &row.account).await,
             // the primary hands the account over to its replacement.
-            (&Method::POST, "/v1/account/handover") => match primary {
+            Op::Handover => match primary {
                 Some(a) => {
                     d.handover_token(&self.registry, &self.hot, &a, &device)
                         .await
@@ -1380,14 +1368,14 @@ impl App {
                 None => not_primary(),
             },
             // GDPR: the export and the inactivity period, the primary's.
-            (&Method::GET, "/v1/account/export") => match primary {
+            Op::Export => match primary {
                 Some(a) => match self.export(&a).await {
                     Ok(v) => devices::Outcome::Json(v),
                     Err(_) => devices::Outcome::Unavailable,
                 },
                 None => not_primary(),
             },
-            (&Method::PUT, "/v1/account/inactivity") => match primary {
+            Op::Inactivity => match primary {
                 Some(a) => {
                     let months = serde_json::from_slice::<serde_json::Value>(&body)
                         .ok()
@@ -1404,16 +1392,20 @@ impl App {
                 }
                 None => not_primary(),
             },
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+            Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         Ok(device_outcome(out))
     }
 
     /// Server-enforced settings ([`account`]).
-    async fn account_settings(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn account_settings(
+        &self,
+        op: routes::Setting,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Setting as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
+
         let (device, body) = self.authenticate_json(req).await?;
         let row = self
             .registry
@@ -1421,21 +1413,13 @@ impl App {
             .await
             .map_err(|_| unavailable())?
             .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
-        let out = match (&method, path.as_str()) {
-            (&Method::GET, "/v1/account/settings") => account::get(&self.registry, &row).await,
-            (&Method::PUT, "/v1/account/discoverable") => {
-                account::set_discoverable(&self.registry, &row, &body).await
-            }
-            (&Method::PUT, "/v1/account/groups") => {
-                account::set_groups(&self.registry, &row, &body).await
-            }
-            (&Method::PUT, "/v1/supervision") => {
-                account::put_supervision(&self.registry, &row, &body).await
-            }
-            (&Method::GET, "/v1/supervision") => {
-                account::get_supervision(&self.registry, &row).await
-            }
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+        let out = match op {
+            Op::Read => account::get(&self.registry, &row).await,
+            Op::Discoverability => account::set_discoverable(&self.registry, &row, &body).await,
+            Op::Groups => account::set_groups(&self.registry, &row, &body).await,
+            Op::SetSupervision => account::put_supervision(&self.registry, &row, &body).await,
+            Op::Supervision => account::get_supervision(&self.registry, &row).await,
+            Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         Ok(device_outcome(out))
     }
@@ -1443,15 +1427,8 @@ impl App {
     /// `PUT /v1/supervision/update`, unsigned, throttled per IP range ([`account`]).
     async fn supervision_update(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
-        if req.method() != Method::PUT {
-            return Err(Refusal::Status(StatusCode::METHOD_NOT_ALLOWED));
-        }
         let p = self.profiles.as_ref().ok_or_else(unavailable)?;
-        let peer = req
-            .extensions()
-            .get::<registration::Peer>()
-            .map(|p| p.0)
-            .ok_or_else(unavailable)?;
+        let peer = routes::peer(&req)?;
         if let Err(o) = p.policy_budget(&self.hot, peer).await {
             return Ok(profile_outcome(o));
         }
@@ -1461,39 +1438,50 @@ impl App {
         ))
     }
 
-    /// `/v1/provisioning…` and `/v1/devices…` ([`devices`]).
-    /// Account recovery: unsigned, the new device has no account yet.
+    /// Recovery is unsigned. The replacement device has no account yet.
     async fn recovery(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
-        let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
-        let d = self.devices.as_ref().ok_or_else(unavailable)?;
-        let peer = req
-            .extensions()
-            .get::<registration::Peer>()
-            .map(|p| p.0)
-            .ok_or_else(unavailable)?;
-        let out = if req.uri().path() == "/v1/account/recover/token" {
-            let body = bounded_body(req, 128).await?;
-            d.recover_token(&self.registry, &self.hot, peer, &body)
-                .await
-        } else {
-            let body = bounded_body(req, songbird_proto::devices::MAX_RECOVER_LEN).await?;
+        let d = self
+            .devices
+            .as_ref()
+            .ok_or(Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?;
+        let peer = routes::peer(&req)?;
+        let body = bounded_body(req, songbird_proto::devices::MAX_RECOVER_LEN).await?;
+        Ok(device_outcome(
             d.recover(&self.registry, &self.hot, &self.server_name, peer, body)
-                .await
-        };
-        Ok(device_outcome(out))
+                .await,
+        ))
     }
 
-    async fn devices(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn recovery_token(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+        let d = self
+            .devices
+            .as_ref()
+            .ok_or(Refusal::Status(StatusCode::SERVICE_UNAVAILABLE))?;
+        let peer = routes::peer(&req)?;
+        let body = bounded_body(req, 128).await?;
+        Ok(device_outcome(
+            d.recover_token(&self.registry, &self.hot, peer, &body)
+                .await,
+        ))
+    }
+
+    /// `/v1/provisioning…` and `/v1/devices…` ([`devices`]).
+    async fn devices(
+        &self,
+        op: routes::Device,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Device as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let d = self.devices.as_ref().ok_or_else(unavailable)?;
-        let peer = req
-            .extensions()
-            .get::<registration::Peer>()
-            .map(|p| p.0)
-            .ok_or_else(unavailable)?;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let channel = path.strip_prefix("/v1/provisioning/").map(str::to_owned);
+        let peer = routes::peer(&req)?;
+
+        let uri = req.uri().clone();
+        let channel = || {
+            uri.path()
+                .strip_prefix("/v1/provisioning/")
+                .ok_or(Refusal::Status(StatusCode::NOT_FOUND))
+        };
         let account_of = |device: DeviceId| async move {
             self.registry
                 .device(&device)
@@ -1502,23 +1490,24 @@ impl App {
                 .map(|r| r.account)
                 .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))
         };
-        let out = match (&method, path.as_str(), channel) {
-            (&Method::POST, "/v1/provisioning", None) => d.open_channel(&self.hot, peer).await,
-            (&Method::GET, _, Some(c)) => d.take_message(&self.hot, peer, &c).await,
-            (&Method::PUT, _, Some(c)) => {
+        let out = match op {
+            Op::Open => d.open_channel(&self.hot, peer).await,
+            Op::Take => d.take_message(&self.hot, peer, channel()?).await,
+            Op::Send => {
+                let c = channel()?;
                 let (device, body) = self
                     .authenticate_body(req, songbird_proto::devices::MAX_PROVISIONING_LEN)
                     .await?;
                 let account = account_of(device).await?;
-                d.put_message(&self.hot, &account, &c, &body).await
+                d.put_message(&self.hot, &account, c, &body).await
             }
-            (&Method::POST, "/v1/devices/link-token", None) => {
+            Op::LinkToken => {
                 let (device, _) = self.authenticate_json(req).await?;
                 let account = account_of(device).await?;
                 d.link_token(&self.registry, &self.hot, &self.plans, &account, &device)
                     .await
             }
-            (&Method::POST, "/v1/devices/link", None) => {
+            Op::Link => {
                 let body = bounded_body(req, songbird_proto::devices::MAX_LINK_LEN).await?;
                 d.link(
                     &self.registry,
@@ -1531,7 +1520,7 @@ impl App {
                 )
                 .await
             }
-            (&Method::GET, "/v1/devices", None) => {
+            Op::List => {
                 let compact = compact::wants(req.headers(), songbird_proto::compact::Read::Devices);
                 let (device, _) = self.authenticate_json(req).await?;
                 let account = account_of(device).await?;
@@ -1541,7 +1530,7 @@ impl App {
                     .ok_or_else(unavailable)?;
                 return Ok(compact::devices(v, compact));
             }
-            (&Method::PUT, "/v1/devices/list", None) => {
+            Op::Publish => {
                 let (device, body) = self
                     .authenticate_body(req, songbird_proto::devices::MAX_LIST_LEN)
                     .await?;
@@ -1555,41 +1544,41 @@ impl App {
                 )
                 .await
             }
-            (&Method::POST, "/v1/devices/list/fetch", None) => {
+            Op::Fetch => {
                 let (device, body) = self.authenticate_json(req).await?;
                 let account = account_of(device).await?;
                 d.fetch_list(&self.registry, &self.hot, &account, &body)
                     .await
             }
-            (&Method::POST, "/v1/devices/identity", None) => {
+            Op::Identity => {
                 let (device, body) = self.authenticate_json(req).await?;
                 let account = account_of(device).await?;
                 d.fetch_identity(&self.registry, &self.hot, &account, &body)
                     .await
             }
-            (&Method::DELETE, "/v1/devices/self", None) => {
+            Op::Remove => {
                 let (device, _) = self.authenticate_json(req).await?;
                 d.remove_self(&self.registry, &self.queue, self.messages.as_ref(), &device)
                     .await
             }
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+            Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         Ok(device_outcome(out))
     }
 
     /// `/v1/keys…` ([`keys`]): signed like every device request.
-    async fn keys(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn keys(
+        &self,
+        op: routes::Key,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Key as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let k = self.keys.as_ref().ok_or_else(unavailable)?;
-        let peer = req
-            .extensions()
-            .get::<registration::Peer>()
-            .map(|p| p.0)
-            .ok_or_else(unavailable)?;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let out = match (&method, path.as_str()) {
-            (&Method::PUT, "/v1/keys") => {
+        let peer = routes::peer(&req)?;
+
+        let out = match op {
+            Op::Upload => {
                 // Large and signed over its digest: authenticated from the headers before the
                 // body is read.
                 let (device, body) = self
@@ -1597,21 +1586,21 @@ impl App {
                     .await?;
                 k.upload(&self.registry, &device, body).await
             }
-            (&Method::GET, "/v1/keys") => {
+            Op::Count => {
                 let (device, _) = self.authenticate_json(req).await?;
                 k.counts(&self.registry, &device).await
             }
-            (&Method::PUT, "/v1/keypackages") => {
+            Op::UploadPackages => {
                 let (device, body) = self
                     .authenticate_body(req, songbird_proto::keys::MAX_KEY_PACKAGE_UPLOAD_LEN)
                     .await?;
                 k.upload_key_packages(&self.registry, &device, body).await
             }
-            (&Method::GET, "/v1/keypackages") => {
+            Op::CountPackages => {
                 let (device, _) = self.authenticate_json(req).await?;
                 k.key_package_counts(&self.registry, &device).await
             }
-            (&Method::POST, "/v1/keypackages/fetch") => {
+            Op::FetchPackages => {
                 let (device, body) = self.authenticate_json(req).await?;
                 let account = self
                     .registry
@@ -1630,7 +1619,7 @@ impl App {
                 )
                 .await
             }
-            (&Method::POST, "/v1/keys/fetch") => {
+            Op::Fetch => {
                 let (device, body) = self.authenticate_json(req).await?;
                 let account = self
                     .registry
@@ -1649,23 +1638,25 @@ impl App {
                 )
                 .await
             }
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+            Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         Ok(key_outcome(out))
     }
 
     /// `/v1/username…` ([`usernames`]): signed like every device request.
-    async fn usernames(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn usernames(
+        &self,
+        op: routes::Username,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
+        use routes::Username as Op;
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let u = self.usernames.as_ref().ok_or_else(unavailable)?;
-        let peer = req
-            .extensions()
-            .get::<registration::Peer>()
-            .map(|p| p.0)
-            .ok_or_else(unavailable)?;
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let handle = path
+        let peer = routes::peer(&req)?;
+
+        let handle = req
+            .uri()
+            .path()
             .strip_prefix("/v1/username/link/")
             .map(|h| {
                 let mut out = [0u8; 16];
@@ -1674,6 +1665,7 @@ impl App {
                     .map_err(|_| Refusal::Status(StatusCode::NOT_FOUND))
             })
             .transpose()?;
+        let changes = !(req.method() == Method::GET || req.uri().path() == "/v1/username/lookup");
         let (device, body) = self.authenticate_json(req).await?;
         let row = self
             .registry
@@ -1683,7 +1675,6 @@ impl App {
             .ok_or(Refusal::Status(StatusCode::UNAUTHORIZED))?;
         // A pending device (linked, not yet vouched for by a signed list) changes nothing
         // account-wide; it may look up and read links.
-        let changes = !(method == Method::GET || path == "/v1/username/lookup");
         if row.pending && changes {
             return Ok(pending_refusal());
         }
@@ -1693,33 +1684,43 @@ impl App {
             Ok(()) => Ok(empty(StatusCode::NO_CONTENT)),
             Err(_) => Err(Refusal::Status(StatusCode::SERVICE_UNAVAILABLE)),
         };
-        let out = match (&method, path.as_str(), handle) {
-            (&Method::PUT, "/v1/username", None) => u.claim(r, hot, &account, &body).await,
-            (&Method::DELETE, "/v1/username", None) => {
+        let out = match op {
+            Op::Claim => u.claim(r, hot, &account, &body).await,
+            Op::Delete => {
                 return done(r.delete_username(&account).await);
             }
-            (&Method::POST, "/v1/username/lookup", None) => {
-                u.lookup(r, hot, &account, peer, &body).await
-            }
-            (&Method::PUT, "/v1/username/key", None) => u.set_key(r, &account, &body).await,
-            (&Method::DELETE, "/v1/username/key", None) => {
+            Op::Lookup => u.lookup(r, hot, &account, peer, &body).await,
+            Op::SetKey => u.set_key(r, &account, &body).await,
+            Op::ClearKey => {
                 return done(r.set_username_key(&account, None).await);
             }
-            (&Method::PUT, "/v1/username/link", None) => u.put_link(r, &account, &body).await,
-            (&Method::DELETE, "/v1/username/link", None) => {
+            Op::PutLink => u.put_link(r, &account, &body).await,
+            Op::DeleteLink => {
                 return done(r.delete_username_link(&account).await);
             }
-            (&Method::GET, _, Some(h)) => u.get_link(r, hot, &account, peer, &h).await,
-            _ => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
+            Op::GetLink => {
+                u.get_link(
+                    r,
+                    hot,
+                    &account,
+                    peer,
+                    &handle.ok_or(Refusal::Status(StatusCode::NOT_FOUND))?,
+                )
+                .await
+            }
+            Op::Unknown => return Err(Refusal::Status(StatusCode::NOT_FOUND)),
         };
         Ok(username_outcome(out))
     }
 
     /// `/v1/invites`: signed like every device request.
-    async fn invites(&self, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
+    async fn invites(
+        &self,
+        op: routes::Invite,
+        req: Request<Incoming>,
+    ) -> Result<Response<Body>, Refusal> {
         let unavailable = || Refusal::Status(StatusCode::SERVICE_UNAVAILABLE);
         let r = self.registration.as_ref().ok_or_else(unavailable)?;
-        let method = req.method().clone();
         let (device, body) = self.authenticate_json(req).await?;
         let parsed: registration::InviteBody = if body.is_empty() {
             registration::InviteBody::default()
@@ -1737,19 +1738,21 @@ impl App {
             return Ok(pending_refusal());
         }
         let account = row.account;
-        match method {
-            Method::POST => match r.create_invite(&self.registry, &account, &parsed).await {
-                Ok(Some((code, ttl))) => Ok(json(
-                    StatusCode::CREATED,
-                    &serde_json::json!({ "code": code, "expires_in_secs": ttl }),
-                )),
-                Ok(None) => Ok(json(
-                    StatusCode::FORBIDDEN,
-                    &serde_json::json!({ "error": "allowance" }),
-                )),
-                Err(_) => Err(unavailable()),
-            },
-            Method::GET => {
+        match op {
+            routes::Invite::Create => {
+                match r.create_invite(&self.registry, &account, &parsed).await {
+                    Ok(Some((code, ttl))) => Ok(json(
+                        StatusCode::CREATED,
+                        &serde_json::json!({ "code": code, "expires_in_secs": ttl }),
+                    )),
+                    Ok(None) => Ok(json(
+                        StatusCode::FORBIDDEN,
+                        &serde_json::json!({ "error": "allowance" }),
+                    )),
+                    Err(_) => Err(unavailable()),
+                }
+            }
+            routes::Invite::Allowance => {
                 let left = self
                     .registry
                     .invite_allowance(&account)
@@ -1763,7 +1766,7 @@ impl App {
                     }),
                 ))
             }
-            _ => {
+            routes::Invite::Revoke => {
                 let code = parsed
                     .code
                     .as_deref()
@@ -2026,8 +2029,7 @@ impl App {
     }
 
     async fn put_push(&self, device: DeviceId, body: &[u8]) -> Result<Response<Body>, Refusal> {
-        let reg = serde_json::from_slice::<PushBody>(body)
-            .ok()
+        let reg = songbird_service::http::json_object::<PushBody>(body)
             .and_then(PushBody::registration)
             .ok_or(Refusal::Status(StatusCode::BAD_REQUEST))?;
         let index = push_index(&self.push_index_secret, &device);

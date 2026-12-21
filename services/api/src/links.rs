@@ -52,14 +52,20 @@ const PACK_PAGE: &str = r#"<!DOCTYPE html>
 </html>
 "#;
 
-/// Answers `path` if it's one of the bare domain's pages.
-pub(crate) fn route(path: &str) -> Option<Response<Body>> {
-    match path {
-        "/.well-known/apple-app-site-association" => Some(json(&apple())),
-        "/.well-known/assetlinks.json" => Some(json(&android())),
-        "/pack" | "/pack/" => Some(page()),
-        _ => None,
-    }
+pub(super) fn routes<S: Clone + Send + Sync + 'static>() -> axum::Router<S> {
+    use crate::routes::missing;
+    use axum::routing::get;
+    axum::Router::new()
+        .route(
+            "/.well-known/apple-app-site-association",
+            get(async || json(&apple())).head(missing),
+        )
+        .route(
+            "/.well-known/assetlinks.json",
+            get(async || json(&android())).head(missing),
+        )
+        .route("/pack", get(async || page()).head(missing))
+        .route("/pack/", get(async || page()).head(missing))
 }
 
 /// Apple's association: pack links open the iOS app.
@@ -146,17 +152,24 @@ mod tests {
         assert_eq!(cert.split(':').count(), 32);
     }
 
-    #[test]
-    fn only_these_paths_are_answered() {
-        for p in [
-            "/.well-known/apple-app-site-association",
-            "/.well-known/assetlinks.json",
-            "/pack",
+    #[tokio::test]
+    async fn only_these_paths_are_answered() {
+        use tower_service::Service as _;
+        let mut router = routes::<()>();
+        for (path, status) in [
+            ("/.well-known/apple-app-site-association", 200),
+            ("/.well-known/assetlinks.json", 200),
+            ("/pack", 200),
+            ("/pack/", 200),
+            ("/", 404),
+            ("/packs", 404),
+            ("/.well-known/other", 404),
+            ("/v1/packs", 404),
         ] {
-            assert!(route(p).is_some(), "{p}");
-        }
-        for p in ["/", "/packs", "/.well-known/other", "/v1/packs"] {
-            assert!(route(p).is_none(), "{p}");
+            let req = hyper::Request::get(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            assert_eq!(router.call(req).await.unwrap().status(), status, "{path}");
         }
     }
 }

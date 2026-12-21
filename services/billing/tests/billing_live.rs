@@ -1199,6 +1199,8 @@ async fn billing_http_contract() {
         ("HEAD", "google"),
         ("POST", "unknown"),
         ("POST", "apple/"),
+        ("POST", "%61pple"),
+        ("POST", "mollie//checkout"),
     ] {
         let response = r
             .client

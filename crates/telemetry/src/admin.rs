@@ -4,17 +4,15 @@
 //! timeout, small header buffer, few headers, a cap on concurrent connections, no request bodies
 //! read. Nothing about the caller is logged.
 
+use axum::response::{IntoResponse, Response};
 use axum::{Router, extract::State, routing::get};
+use hyper_util::service::TowerToHyperService;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tower_service::Service as _;
 
-use bytes::Bytes;
-use http_body_util::Full;
-use hyper::header::{CONTENT_TYPE, HeaderValue};
-use hyper::{Response, StatusCode};
+use axum::http::{StatusCode, header::CONTENT_TYPE};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -56,24 +54,13 @@ pub async fn serve(
     shutdown: impl Future<Output = ()>,
 ) {
     let routes = Router::new()
-        .route("/healthz", get(async || text(StatusCode::OK, "ok\n")))
-        .route(
-            "/readyz",
-            get(move || {
-                let health = health.clone();
-                async move {
-                    if health.is_ready() {
-                        text(StatusCode::OK, "ready\n")
-                    } else {
-                        text(StatusCode::SERVICE_UNAVAILABLE, "not ready\n")
-                    }
-                }
-            }),
-        )
+        .route("/healthz", get(async || "ok\n"))
+        .route("/readyz", get(ready))
         .route("/metrics", get(scrape))
-        .fallback(get(async || text(StatusCode::NOT_FOUND, "not found\n")).fallback(disallowed))
+        .fallback(get(async || (StatusCode::NOT_FOUND, "not found\n")).fallback(disallowed))
         .method_not_allowed_fallback(disallowed)
-        .with_state(metrics);
+        .with_state(Admin { health, metrics });
+    let service = TowerToHyperService::new(routes);
     let permits = Arc::new(Semaphore::new(MAX_ADMIN_CONNECTIONS));
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -101,39 +88,37 @@ pub async fn serve(
         let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
             continue;
         };
-        let (routes, builder) = (routes.clone(), Arc::clone(&builder));
+        let (svc, builder) = (service.clone(), Arc::clone(&builder));
         tokio::spawn(async move {
-            let svc = hyper::service::service_fn(move |req| routes.clone().call(req));
             let _ = builder.serve_connection(TokioIo::new(stream), svc).await;
             drop(permit);
         });
     }
 }
 
-async fn disallowed() -> Response<Full<Bytes>> {
-    text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed\n")
+#[derive(Clone)]
+struct Admin {
+    health: Arc<Health>,
+    metrics: Arc<Metrics>,
 }
 
-async fn scrape(State(metrics): State<Arc<Metrics>>) -> Response<Full<Bytes>> {
-    match metrics.encode() {
-        Ok(body) => {
-            let mut r = Response::new(Full::new(Bytes::from(body)));
-            r.headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static(OPENMETRICS));
-            r
-        }
-        Err(_) => text(StatusCode::INTERNAL_SERVER_ERROR, "encode failed\n"),
+async fn ready(State(admin): State<Admin>) -> (StatusCode, &'static str) {
+    if admin.health.is_ready() {
+        (StatusCode::OK, "ready\n")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "not ready\n")
     }
 }
 
-fn text(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
-    let mut r = Response::new(Full::new(Bytes::from_static(body.as_bytes())));
-    *r.status_mut() = status;
-    r.headers_mut().insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    r
+async fn disallowed() -> (StatusCode, &'static str) {
+    (StatusCode::METHOD_NOT_ALLOWED, "method not allowed\n")
+}
+
+async fn scrape(State(admin): State<Admin>) -> Response {
+    match admin.metrics.encode() {
+        Ok(body) => ([(CONTENT_TYPE, OPENMETRICS)], body).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "encode failed\n").into_response(),
+    }
 }
 
 #[cfg(test)]
@@ -180,6 +165,18 @@ mod tests {
         assert!(r.starts_with("HTTP/1.1 405"), "{r}");
         let r = get(addr, "GET /nope HTTP/1.1\r\nHost: x\r\n\r\n").await;
         assert!(r.starts_with("HTTP/1.1 404"), "{r}");
+
+        let r = get(addr, "HEAD /healthz HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        assert!(
+            r.starts_with("HTTP/1.1 200") && r.ends_with("\r\n\r\n"),
+            "{r}"
+        );
+        let r = get(
+            addr,
+            "POST /unknown HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await;
+        assert!(r.starts_with("HTTP/1.1 405"), "{r}");
 
         // Oversized headers are rejected, not buffered.
         let huge = format!(

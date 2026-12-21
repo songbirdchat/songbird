@@ -367,30 +367,29 @@ pub enum FamilyRequest {
 }
 
 impl FamilyRequest {
-    /// Decodes a path and method; `None` for anything else (404).
-    #[must_use]
-    pub fn route(
-        method: &hyper::Method,
+    // Decode raw credentials only after the POST/PUT body budget has been enforced.
+    pub(crate) fn decode(
+        op: crate::routes::Family,
         path: &str,
         token: Option<String>,
         bearer: Option<String>,
         body: Vec<u8>,
     ) -> Option<Self> {
-        let rest = path.strip_prefix("/v1/family")?;
-        if rest.is_empty() {
-            return (method == hyper::Method::POST).then_some(Self::Create(body));
+        use crate::routes::Family as Op;
+        if matches!(op, Op::Create) {
+            return Some(Self::Create(body));
         }
-        let rest = rest.strip_prefix('/')?;
+        let rest = path.strip_prefix("/v1/family/")?;
         let (fam, tail) = rest.split_once('/').unwrap_or((rest, ""));
         let fam = hex16(fam)?;
-        if tail.is_empty() {
-            return (method == hyper::Method::DELETE).then_some(Self::Delete(fam, token));
+        if matches!(op, Op::Delete) {
+            return Some(Self::Delete(fam, token));
         }
         let slot = hex16(tail.strip_prefix("slots/")?)?;
-        match *method {
-            hyper::Method::PUT => Some(Self::Put(fam, slot, token, body)),
-            hyper::Method::GET => Some(Self::Get(fam, slot, bearer)),
-            hyper::Method::DELETE => Some(Self::Remove(fam, slot, token, bearer)),
+        match op {
+            Op::Put => Some(Self::Put(fam, slot, token, body)),
+            Op::Get => Some(Self::Get(fam, slot, bearer)),
+            Op::Remove => Some(Self::Remove(fam, slot, token, bearer)),
             _ => None,
         }
     }

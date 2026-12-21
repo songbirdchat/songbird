@@ -15,6 +15,7 @@
 //! S3 `UploadPart`; nothing is buffered. Each part keeps the grant alive for its idle time, never
 //! past [`songbird_accounts::GRANT_MAX_AGE`]. Object IDs never reach a log line.
 
+use crate::routes::peer;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ use bytes::Bytes;
 use futures_core::Stream;
 use http_body_util::BodyExt as _;
 use hyper::header::{CONTENT_LENGTH, HeaderValue};
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Request, Response, StatusCode};
 use serde::Deserialize;
 use songbird_accounts::{Grant, PendingUpload};
 use songbird_jobs::ObjectKey;
@@ -539,41 +540,79 @@ impl MediaMetrics {
     }
 }
 
-/// `/v1/attachments…`.
-pub(crate) async fn route(
-    app: &Arc<App>,
-    req: Request<Incoming>,
-) -> Result<Response<Body>, Refusal> {
-    let path = req.uri().path().to_owned();
-    let method = req.method().clone();
-    let rest = path.strip_prefix("/v1/attachments").unwrap_or_default();
-    if rest.is_empty() {
-        return if method == Method::POST {
-            grant(app, req).await
-        } else {
-            Err(status(StatusCode::NOT_FOUND))
-        };
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct Attachment(ObjectKey);
+
+impl TryFrom<String> for Attachment {
+    type Error = &'static str;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        ObjectKey::parse_hex(&raw)
+            .map(Self)
+            .ok_or("invalid attachment")
     }
-    let rest = rest
-        .strip_prefix('/')
-        .ok_or(status(StatusCode::NOT_FOUND))?;
-    let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let object = ObjectKey::parse_hex(id).ok_or(status(StatusCode::NOT_FOUND))?;
-    match (&method, tail) {
-        (&Method::PUT, "") => upload(app, req, object).await,
-        (&Method::GET, "") => redirect(app, peer(&req)?, object).await,
-        (&Method::POST, "fetched") => fetched(app, peer(&req)?, object).await,
-        (&Method::GET, "parts") => list(app, req, object).await,
-        (&Method::POST, "complete") => complete(app, req, object).await,
-        (&Method::PUT, t) => {
-            let n = t
-                .strip_prefix("parts/")
-                .and_then(|n| n.parse::<u16>().ok())
-                .ok_or(status(StatusCode::NOT_FOUND))?;
-            put_part(app, req, object, n).await
-        }
-        _ => Err(status(StatusCode::NOT_FOUND)),
-    }
+}
+
+pub(super) fn routes() -> axum::Router<Arc<App>> {
+    use crate::registration::Peer;
+    use crate::routes::{Literal, missing};
+    use axum::{
+        extract::State,
+        routing::{get, post, put},
+    };
+    type AppState = State<Arc<App>>;
+    let object = get(
+        async |State(app): AppState, Literal(Attachment(key)), Peer(ip)| {
+            app.finish(redirect(&app, ip, key).await)
+        },
+    )
+    .head(missing)
+    .put(
+        async |State(app): AppState, Literal(Attachment(key)), req| {
+            app.finish(upload(&app, req, key).await)
+        },
+    );
+    axum::Router::new()
+        .route(
+            "/v1/attachments",
+            post(async |State(app): AppState, req| app.finish(grant(&app, req).await)),
+        )
+        .route("/v1/attachments/{id}", object.clone())
+        .route("/v1/attachments/{id}/", object)
+        .route(
+            "/v1/attachments/{id}/fetched",
+            post(
+                async |State(app): AppState, Literal(Attachment(key)), Peer(ip)| {
+                    app.finish(fetched(&app, ip, key).await)
+                },
+            ),
+        )
+        .route(
+            "/v1/attachments/{id}/parts",
+            get(
+                async |State(app): AppState, Literal(Attachment(key)), req| {
+                    app.finish(list(&app, req, key).await)
+                },
+            )
+            .head(missing),
+        )
+        .route(
+            "/v1/attachments/{id}/parts/{n}",
+            put(
+                async |State(app): AppState, Literal((Attachment(key), n)), req| {
+                    app.finish(put_part(&app, req, key, n).await)
+                },
+            ),
+        )
+        .route(
+            "/v1/attachments/{id}/complete",
+            post(
+                async |State(app): AppState, Literal(Attachment(key)), req| {
+                    app.finish(complete(&app, req, key).await)
+                },
+            ),
+        )
 }
 
 async fn grant(app: &Arc<App>, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
@@ -877,13 +916,6 @@ pub(crate) fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-pub(crate) fn peer(req: &Request<Incoming>) -> Result<std::net::IpAddr, Refusal> {
-    req.extensions()
-        .get::<crate::registration::Peer>()
-        .map(|p| p.0)
-        .ok_or(status(StatusCode::SERVICE_UNAVAILABLE))
-}
-
 /// The media settings, or 503 where `[api.media]` is not configured.
 fn media(app: &App) -> Result<&Media, Refusal> {
     app.media
@@ -999,9 +1031,6 @@ impl Stream for Frames {
 /// `GET /v1/media/<id>?e=…&z=…&s=…`: the signed URL. Checks only its MAC and expiry (no
 /// database access), then serves the object or one byte range of it from the store.
 pub(crate) async fn serve(app: &App, req: Request<Incoming>) -> Result<Response<Body>, Refusal> {
-    if req.method() != Method::GET {
-        return Err(status(StatusCode::NOT_FOUND));
-    }
     let m = media(app)?;
     if let Some(r) = throttle(app, m, "v", peer(&req)?).await {
         return Ok(r);

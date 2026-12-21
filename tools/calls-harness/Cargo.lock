@@ -4094,7 +4094,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "tower-service",
  "tracing",
  "zeroize",
 ]
@@ -4165,11 +4164,17 @@ dependencies = [
 name = "songbird-service"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "hyper",
+ "hyper-util",
  "serde",
+ "serde_json",
  "songbird-telemetry",
  "songbird-types",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
+ "tower-service",
  "tracing",
 ]
 
@@ -4178,15 +4183,12 @@ name = "songbird-telemetry"
 version = "0.1.0"
 dependencies = [
  "axum",
- "bytes",
- "http-body-util",
  "hyper",
  "hyper-util",
  "prometheus-client",
  "songbird-types",
  "thiserror 2.0.21",
  "tokio",
- "tower-service",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

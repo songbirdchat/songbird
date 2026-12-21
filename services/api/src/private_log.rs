@@ -94,11 +94,7 @@ impl App {
         }
         let m = self.messages.as_ref().ok_or_else(unavailable)?;
         let groups = m.groups.as_ref().ok_or_else(unavailable)?;
-        let peer = req
-            .extensions()
-            .get::<registration::Peer>()
-            .ok_or_else(unavailable)?
-            .0;
+        let peer = crate::routes::peer(&req)?;
         let range = registration::range_of(peer, 24, 48);
         let bucket = budget(&m.rate_key, b"range", &range);
         let pause = self

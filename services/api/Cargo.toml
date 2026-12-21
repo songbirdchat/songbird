@@ -22,8 +22,7 @@ private-groups = ["songbird-accounts/private-groups"]
 
 [dependencies]
 axum.workspace = true
-tower-service.workspace = true
-songbird-service.workspace = true
+songbird-service = { workspace = true, features = ["http"] }
 songbird-types.workspace = true
 songbird-accounts.workspace = true
 songbird-entitlements.workspace = true
@@ -69,6 +68,7 @@ flate2.workspace = true
 
 
 [dev-dependencies]
+tower-service.workspace = true
 songbird-surreal.workspace = true
 # The client side of the record store, run against the real server.
 songbird-sync.workspace = true

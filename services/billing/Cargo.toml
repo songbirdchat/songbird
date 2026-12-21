@@ -1,6 +1,6 @@
 [package]
 name = "songbird-billing"
-description = "Songbird billing: App Store, Google Play and Mollie verified server-side, subscriptions in a database of their own under keyed hashes, anonymous plan tokens issued under per-month caps. Never sees an account."
+description = "Purchase verification and subscription token issuance"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,8 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum.workspace = true
-tower-service.workspace = true
-songbird-service.workspace = true
+songbird-service = { workspace = true, features = ["http"] }
 songbird-types.workspace = true
 songbird-accounts.workspace = true
 songbird-surreal.workspace = true

@@ -16,8 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum.workspace = true
-tower-service.workspace = true
-songbird-service.workspace = true
+songbird-service = { workspace = true, features = ["http"] }
 songbird-types.workspace = true
 songbird-valkey.workspace = true
 aws-lc-rs.workspace = true

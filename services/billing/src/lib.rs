@@ -24,22 +24,17 @@ pub mod jose;
 pub mod mollie;
 pub mod store;
 
-use axum::{
-    Extension, Router,
-    extract::{Request, State as AppState},
-    routing::post,
-};
+mod routes;
+
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tower_service::Service as _;
 
 use aws_lc_rs::digest;
 use bytes::Bytes;
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::Full;
 use hyper::{Response, StatusCode};
-use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use songbird_tokens::token::{self, IssueRequest, Keys, Kind};
@@ -331,71 +326,6 @@ fn secret32(hex_str: &str) -> Option<[u8; 32]> {
     hex::decode_to_slice(hex_str, &mut b).ok().map(|()| b)
 }
 
-// Keep the socket peer out of headers. Apply the same body budget before
-// provider-specific JSON, signatures or form decoding.
-fn router(billing: Arc<Billing>) -> Router {
-    macro_rules! endpoint {
-        ($app:ident, $body:ident, $peer:ident, $headers:ident => $call:expr) => {
-            post(
-                |AppState($app): AppState<Arc<Billing>>,
-                 Extension($peer): Extension<IpAddr>,
-                 req: Request| async move {
-                    let ($headers, body) = req.into_parts();
-                    let Ok(body) = Limited::new(body, MAX_BODY).collect().await else {
-                        return empty(StatusCode::PAYLOAD_TOO_LARGE);
-                    };
-                    let $body = body.to_bytes();
-                    $call
-                },
-            )
-        };
-    }
-    async fn missing() -> Response<Body> {
-        empty(StatusCode::NOT_FOUND)
-    }
-    Router::new()
-        .route(
-            "/v1/billing/tokens",
-            endpoint!(app, b, ip, _parts => app.tokens(&b, ip).await),
-        )
-        .route(
-            "/v1/billing/apple",
-            endpoint!(app, b, _ip, _parts => app.apple_notification(&b).await),
-        )
-        .route(
-            "/v1/billing/google",
-            endpoint!(app, b, _ip, parts => {
-                let bearer = parts.headers.get(hyper::header::AUTHORIZATION)
-                    .and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-                app.google_notification(bearer, &b).await
-            }),
-        )
-        .route(
-            "/v1/billing/mollie/checkout",
-            endpoint!(app, b, ip, _parts => app.checkout(&b, ip).await),
-        )
-        .route(
-            "/v1/billing/mollie/webhook",
-            endpoint!(app, b, _ip, _parts => app.mollie_webhook(&b).await),
-        )
-        .route(
-            "/v1/billing/mollie/state",
-            endpoint!(app, b, ip, _parts => app.mollie_state(&b, ip, false).await),
-        )
-        .route(
-            "/v1/billing/mollie/cancel",
-            endpoint!(app, b, ip, _parts => app.mollie_state(&b, ip, true).await),
-        )
-        .route(
-            "/v1/billing/mollie/resume",
-            endpoint!(app, b, ip, _parts => app.mollie_resume(&b, ip).await),
-        )
-        // Keep the POST body limit ahead of a 404, including on unknown paths.
-        .fallback(endpoint!(_app, _body, _ip, _parts => missing().await).fallback(missing))
-        .method_not_allowed_fallback(missing)
-        .with_state(billing)
-}
-
 impl Billing {
     /// The subscription a proof names, refreshed from its provider where one can be asked. The
     /// error is the answer to send.
@@ -481,7 +411,7 @@ impl Billing {
         if !self.budget.take(peer) {
             return error(StatusCode::TOO_MANY_REQUESTS, "budget");
         }
-        let Ok(b) = serde_json::from_slice::<TokensBody>(body) else {
+        let Some(b) = songbird_service::http::json_object::<TokensBody>(body) else {
             return error(StatusCode::BAD_REQUEST, "body");
         };
         let Ok(info) = b.request.info() else {
@@ -633,7 +563,7 @@ impl Billing {
         if !self.budget.take(peer) {
             return error(StatusCode::TOO_MANY_REQUESTS, "budget");
         }
-        let Ok(b) = serde_json::from_slice::<CheckoutBody>(body) else {
+        let Some(b) = songbird_service::http::json_object::<CheckoutBody>(body) else {
             return error(StatusCode::BAD_REQUEST, "body");
         };
         let (Some(plan), Some(secret)) = (store::plan(&b.plan), secret32(&b.subscriber)) else {
@@ -793,8 +723,7 @@ impl Billing {
         if !self.budget.take(peer) {
             return error(StatusCode::TOO_MANY_REQUESTS, "budget");
         }
-        let Some(secret) = serde_json::from_slice::<SubscriberBody>(body)
-            .ok()
+        let Some(secret) = songbird_service::http::json_object::<SubscriberBody>(body)
             .and_then(|b| secret32(&b.subscriber))
         else {
             return error(StatusCode::BAD_REQUEST, "body");
@@ -850,8 +779,7 @@ impl Billing {
         if !self.budget.take(peer) {
             return error(StatusCode::TOO_MANY_REQUESTS, "budget");
         }
-        let Some(secret) = serde_json::from_slice::<SubscriberBody>(body)
-            .ok()
+        let Some(secret) = songbird_service::http::json_object::<SubscriberBody>(body)
             .and_then(|b| secret32(&b.subscriber))
         else {
             return error(StatusCode::BAD_REQUEST, "body");
@@ -914,49 +842,24 @@ pub async fn serve(
     tls: Option<tokio_rustls::TlsAcceptor>,
     billing: Arc<Billing>,
     max_connections: usize,
-    mut stop: tokio::sync::watch::Receiver<bool>,
+    stop: tokio::sync::watch::Receiver<bool>,
 ) {
-    let routes = router(billing);
-    let permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
-    let mut builder = hyper::server::conn::http1::Builder::new();
-    builder
-        .timer(TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(10))
-        .max_buf_size(32 * 1024);
-    let builder = Arc::new(builder);
-    loop {
-        let accepted = tokio::select! {
-            a = listener.accept() => a,
-            _ = stop.changed() => return,
-        };
-        let Ok((tcp, peer)) = accepted else {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
-        };
-        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-            continue;
-        };
-        let (routes, builder, tls) = (routes.clone(), Arc::clone(&builder), tls.clone());
-        tokio::spawn(async move {
-            let _permit = permit;
-            let svc = hyper::service::service_fn(move |mut req: hyper::Request<_>| {
-                req.extensions_mut().insert(peer.ip());
-                routes.clone().call(req)
-            });
-            match tls {
-                Some(t) => {
-                    if let Ok(Ok(s)) =
-                        tokio::time::timeout(Duration::from_secs(10), t.accept(tcp)).await
-                    {
-                        let _ = builder.serve_connection(TokioIo::new(s), svc).await;
-                    }
-                }
-                None => {
-                    let _ = builder.serve_connection(TokioIo::new(tcp), svc).await;
-                }
-            }
-        });
-    }
+    songbird_service::http::serve(
+        listener,
+        tls,
+        routes::router(billing),
+        songbird_service::http::Limits {
+            connections: max_connections,
+            buffer_bytes: 32 * 1024,
+            headers: 100,
+            timeout: Duration::from_secs(10),
+        },
+        |extensions, ip| {
+            extensions.insert(ip);
+        },
+        stop,
+    )
+    .await;
 }
 
 /// How long a request to a provider may take.

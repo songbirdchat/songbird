@@ -22,7 +22,7 @@ use http_body_util::{BodyExt as _, Full};
 use hyper::header::{
     ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, VARY,
 };
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Request, Response, StatusCode};
 
 use crate::pmtiles::{self, Compression, Entry, Found, Header};
 use crate::{App, Body, Refusal};
@@ -236,9 +236,6 @@ pub(crate) async fn route(
     req: Request<Incoming>,
 ) -> Result<Response<Body>, Refusal> {
     let status = |s| Refusal::Status(s);
-    if req.method() != Method::GET {
-        return Err(status(StatusCode::NOT_FOUND));
-    }
     let Some((z, x, y)) = req
         .uri()
         .path()
@@ -251,7 +248,7 @@ pub(crate) async fn route(
         .media
         .as_ref()
         .ok_or(status(StatusCode::SERVICE_UNAVAILABLE))?;
-    if let Some(r) = crate::media::throttle(app, media, "t", crate::media::peer(&req)?).await {
+    if let Some(r) = crate::media::throttle(app, media, "t", crate::routes::peer(&req)?).await {
         return Ok(r);
     }
     let (bytes, compression) = match media.maps().tile(&app.s3, z, x, y).await {

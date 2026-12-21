@@ -707,12 +707,44 @@ fn unavailable() -> Response<Body> {
     r
 }
 
+#[derive(Clone, Copy)]
+enum Operation {
+    Media,
+    Search,
+    Trending,
+    Unknown,
+}
+
+pub(super) fn routes() -> axum::Router<std::sync::Arc<crate::App>> {
+    use Operation as Op;
+    use axum::{
+        extract::{Request, State},
+        routing::{any, get, post},
+    };
+    let handle = |op| {
+        move |State(app): State<std::sync::Arc<crate::App>>, req: Request| async move {
+            app.finish(route(op, &app, req).await)
+        }
+    };
+    let media = get(handle(Op::Media)).head(handle(Op::Unknown));
+    axum::Router::new()
+        .route("/v1/gifs/media/", media.clone())
+        .route("/v1/gifs/media/{*token}", media)
+        .route("/v1/gifs/search", post(handle(Op::Search)))
+        .route("/v1/gifs/trending", post(handle(Op::Trending)))
+        .route("/v1/gifs/", any(handle(Op::Unknown)))
+        .route("/v1/gifs/{*rest}", any(handle(Op::Unknown)))
+        .method_not_allowed_fallback(handle(Op::Unknown))
+}
+
 /// `/v1/gifs…`.
-pub(crate) async fn route(
+async fn route(
+    op: Operation,
     app: &std::sync::Arc<crate::App>,
     req: Request<axum::body::Body>,
 ) -> Result<Response<Body>, crate::Refusal> {
-    use crate::media::{Media, account_of, now_secs, peer, throttle};
+    use crate::media::{Media, account_of, now_secs, throttle};
+    use crate::routes::peer;
     let media = app
         .media
         .as_ref()
@@ -720,11 +752,12 @@ pub(crate) async fn route(
     let proxy = media
         .gifs()
         .ok_or(status(StatusCode::SERVICE_UNAVAILABLE))?;
-    let path = req.uri().path().to_owned();
-    if let Some(token) = path.strip_prefix("/v1/gifs/media/") {
-        if req.method() != hyper::Method::GET {
-            return Err(status(StatusCode::NOT_FOUND));
-        }
+    if let Operation::Media = op {
+        let token = req
+            .uri()
+            .path()
+            .strip_prefix("/v1/gifs/media/")
+            .ok_or(status(StatusCode::NOT_FOUND))?;
         if let Some(r) = throttle(app, media, "g", peer(&req)?).await {
             return Ok(r);
         }
@@ -737,9 +770,9 @@ pub(crate) async fn route(
             Err(GifError::Unavailable) => Ok(unavailable()),
         };
     }
-    let search = match (req.method(), path.as_str()) {
-        (&hyper::Method::POST, "/v1/gifs/search") => true,
-        (&hyper::Method::POST, "/v1/gifs/trending") => false,
+    let search = match op {
+        Operation::Search => true,
+        Operation::Trending => false,
         _ => return Err(status(StatusCode::NOT_FOUND)),
     };
     let (device, body) = app.authenticate_json(req).await?;

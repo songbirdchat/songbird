@@ -8,6 +8,9 @@
 //! Services start on a current-thread Tokio runtime. Delivery uses `crates/runtime` for its workers.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "http")]
+pub mod http;
+
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::ExitCode;

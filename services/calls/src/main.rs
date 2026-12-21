@@ -7,18 +7,15 @@
 
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{FromRequest, Request, State},
     routing::post,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tower_service::Service as _;
 
+use axum::http::{StatusCode, header::AUTHORIZATION};
 use bytes::Bytes;
-use http_body_util::{BodyExt as _, Empty, Limited};
-use hyper::{Response, StatusCode};
-use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use songbird_calls::webhook::{Answer, MAX_BODY, WebhookMetrics, Webhooks};
 use songbird_calls::{CallSettings, Calls};
@@ -123,69 +120,72 @@ impl Service for CallsService {
     }
 }
 
-fn status(s: StatusCode) -> Response<Empty<Bytes>> {
-    let mut r = Response::new(Empty::new());
-    *r.status_mut() = s;
-    r
+// Reject unauthenticated traffic before reading a body. LiveKit verifies
+// a digest of the original bytes, so never reserialize the JSON here.
+struct Webhook {
+    auth: String,
+    body: Bytes,
 }
 
-async fn webhook(State(hooks): State<Arc<Webhooks>>, req: Request) -> Response<Empty<Bytes>> {
-    let auth = req
-        .headers()
-        .get(hyper::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v).to_owned());
-    let Some(auth) = auth else {
-        hooks.metrics.refused.inc();
-        return status(StatusCode::UNAUTHORIZED);
-    };
-    let Ok(body) = Limited::new(req.into_body(), MAX_BODY).collect().await else {
-        hooks.metrics.refused.inc();
-        return status(StatusCode::PAYLOAD_TOO_LARGE);
-    };
-    status(match hooks.handle(&auth, &body.to_bytes()).await {
+impl FromRequest<Arc<Webhooks>> for Webhook {
+    type Rejection = StatusCode;
+
+    async fn from_request(req: Request, hooks: &Arc<Webhooks>) -> Result<Self, StatusCode> {
+        let refuse = |code| {
+            hooks.metrics.refused.inc();
+            code
+        };
+        let (parts, body) = req.into_parts();
+        let value = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED))?;
+        let auth = value.strip_prefix("Bearer ").unwrap_or(value).to_owned();
+        let body = axum::body::to_bytes(body, MAX_BODY)
+            .await
+            .map_err(|_| refuse(StatusCode::PAYLOAD_TOO_LARGE))?;
+        Ok(Self { auth, body })
+    }
+}
+
+async fn webhook(State(hooks): State<Arc<Webhooks>>, event: Webhook) -> StatusCode {
+    match hooks.handle(&event.auth, &event.body).await {
         Answer::Ok => StatusCode::OK,
         Answer::Malformed => StatusCode::BAD_REQUEST,
         Answer::Refused => StatusCode::UNAUTHORIZED,
         Answer::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-    })
+    }
 }
 
-/// Serves webhooks until `stop`.
+// This loopback listener only serves the local LiveKit instance. Bound the
+// number of partial requests that can occupy sockets simultaneously.
+const MAX_WEBHOOK_CONNECTIONS: usize = 128;
+
 async fn serve(
     listener: tokio::net::TcpListener,
     hooks: Arc<Webhooks>,
-    mut stop: tokio::sync::watch::Receiver<bool>,
+    stop: tokio::sync::watch::Receiver<bool>,
 ) {
-    async fn missing() -> Response<Empty<Bytes>> {
-        status(StatusCode::NOT_FOUND)
-    }
     let routes = Router::new()
         .route("/livekit", post(webhook))
-        .fallback(missing)
-        .method_not_allowed_fallback(missing)
+        .fallback(async || StatusCode::NOT_FOUND)
+        .method_not_allowed_fallback(async || StatusCode::NOT_FOUND)
         .with_state(hooks);
-    let mut builder = hyper::server::conn::http1::Builder::new();
-    builder
-        .timer(TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(5))
-        .max_buf_size(16 * 1024);
-    let builder = Arc::new(builder);
-    loop {
-        let accepted = tokio::select! {
-            a = listener.accept() => a,
-            _ = stop.changed() => return,
-        };
-        let Ok((tcp, _)) = accepted else {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
-        };
-        let (routes, builder) = (routes.clone(), Arc::clone(&builder));
-        tokio::spawn(async move {
-            let svc = hyper::service::service_fn(move |req| routes.clone().call(req));
-            let _ = builder.serve_connection(TokioIo::new(tcp), svc).await;
-        });
-    }
+    songbird_service::http::serve(
+        listener,
+        None,
+        routes,
+        songbird_service::http::Limits {
+            connections: MAX_WEBHOOK_CONNECTIONS,
+            buffer_bytes: 16 * 1024,
+            headers: 100,
+            timeout: Duration::from_secs(5),
+        },
+        |_, _| {},
+        stop,
+    )
+    .await;
 }
 
 fn main() -> std::process::ExitCode {
@@ -243,6 +243,10 @@ mod http_tests {
     #[tokio::test]
     async fn webhook_http_contract() {
         let Ok(url) = std::env::var("SONGBIRD_TEST_VALKEY") else {
+            assert!(
+                std::env::var_os("SONGBIRD_REQUIRE_VALKEY").is_none(),
+                "webhook test needs SONGBIRD_TEST_VALKEY"
+            );
             return;
         };
         let hot = songbird_valkey::ValkeyConn::connect(redis::Client::open(url).unwrap())
@@ -269,6 +273,9 @@ mod http_tests {
         let task = tokio::spawn(serve(listener, hooks, rx));
         for (request, auth, size, status) in [
             ("GET /livekit", "", 0, 404),
+            ("HEAD /livekit", "", 0, 404),
+            ("POST /%6civekit", "", 0, 404),
+            ("POST /livekit", "", MAX_BODY + 1, 401),
             ("POST /livekit/", "", 0, 404),
             ("POST /livekit", "", 0, 401),
             (
