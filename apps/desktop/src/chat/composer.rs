@@ -198,6 +198,7 @@ impl Conversation {
             }
         } else {
             let reply = self.reply.take().map(|m| name(&m));
+            self.text_submitted_ms = crate::design::time::now_ms();
             let emoticons = self.with_emoticons(&written);
             self.write("", window, cx);
             self.unread = None;
@@ -636,6 +637,7 @@ impl Conversation {
                 ))
                 .into_any_element()
         };
+        let field_bounds = self.field_bounds.clone();
         let field = capsule(l)
             .h_auto()
             .min_h(px(l.m.capsule_h))
@@ -655,6 +657,11 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .text_size(px(dt::font::BODY_DESKTOP))
+                    .on_children_prepainted(move |children, _, _| {
+                        if let Some(bounds) = children.first() {
+                            field_bounds.set(*bounds);
+                        }
+                    })
                     .child(
                         Textarea::new(&self.composer)
                             .appearance(false)

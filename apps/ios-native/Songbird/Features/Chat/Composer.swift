@@ -46,6 +46,7 @@ struct Composer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var model: AppModel { AppModel.shared }
+    @State private var departing: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -109,6 +110,7 @@ struct Composer: View {
                         cursor: $cursor,
                         focused: $focused,
                         placeholder: "Message",
+                        departing: departing,
                         returnSends: model.settings?.enterSends == true,
                         ink: UIColor(sb.fg),
                         muted: UIColor(sb.mutedFg),
@@ -116,6 +118,9 @@ struct Composer: View {
                         submit: send,
                         pasteImages: pasteHandler
                     )
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        state.composerFrame = $0
+                    }
                     Button { choosingSticker = true } label: {
                         Glyph(.sticker, size: 22).foregroundStyle(sb.mutedFg).frame(width: 44, height: 44)
                     }
@@ -153,7 +158,14 @@ struct Composer: View {
             if let e = state.editing { pictures = []; text = e.copyText; focused = true }
         }
         .onChange(of: state.replyTo?.id) { _, id in if id != nil { focused = true } }
+        .task(id: departing) {
+            guard departing != nil else { return }
+            try? await Task.sleep(for: .milliseconds(550))
+            if !Task.isCancelled { departing = nil }
+        }
+        .onChange(of: model.conversation.messages.last?.id) { _, _ in departing = nil }
         .onChange(of: text) { _, new in
+            if !new.isEmpty { departing = nil }
             changed(new)
             // UIKit can report the caret before the text it follows, so both look again.
             lookUpEmoticons()
@@ -329,6 +341,10 @@ struct Composer: View {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let pics = pictures
+        if !reduceMotion && Playful.on && state.editing == nil {
+            state.textSubmittedMs = Times.nowMs
+            if pics.isEmpty { departing = String(body.prefix(150)) }
+        }
         text = ""
         pictures = []
         preview = nil
@@ -552,6 +568,7 @@ struct ComposerField: UIViewRepresentable {
     @Binding var cursor: Int?
     @Binding var focused: Bool
     let placeholder: String
+    let departing: String?
     let returnSends: Bool
     let ink: UIColor
     let muted: UIColor
@@ -591,6 +608,7 @@ struct ComposerField: UIViewRepresentable {
         v.addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: v.frameLayoutGuide.leadingAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: v.frameLayoutGuide.trailingAnchor),
             label.topAnchor.constraint(equalTo: v.frameLayoutGuide.topAnchor, constant: Self.inset),
         ])
         context.coordinator.placeholder = label
@@ -623,7 +641,8 @@ struct ComposerField: UIViewRepresentable {
         }
         v.textColor = ink
         v.tintColor = tint
-        c.placeholder?.textColor = muted
+        c.placeholder?.text = departing ?? placeholder
+        c.placeholder?.textColor = departing == nil ? muted : ink
         v.returnKeyType = returnSends ? .send : .default
         if v.text != text {
             c.updating = true
@@ -1289,30 +1308,64 @@ struct PollComposer: View {
     @State private var options = ["", ""]
     @State private var multiple = false
 
+    @State private var quiz = false
+    @State private var answer: Int?
+
+    private var trimmed: [String] { options.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } }
+
     var body: some View {
+        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fields = trimmed
+        let rows = fields.indices.filter { !fields[$0].isEmpty }
+        let opts = rows.map { fields[$0] }
+        let key = quiz ? answer.flatMap { rows.firstIndex(of: $0) }.map { UInt32($0) } : nil
+        let duplicate = Set(opts.map { $0.lowercased() }).count != opts.count
+        let long = q.unicodeScalars.count > 255 || q.utf8.count > 512 || opts.contains { $0.utf8.count > 256 }
         Form {
-            Section("Question") { TextField("Ask something", text: $question, axis: .vertical) }
-            Section("Options") {
-                ForEach(options.indices, id: \.self) { i in
-                    TextField("Option \(i + 1)", text: $options[i])
-                }
-                .onDelete { options.remove(atOffsets: $0); if options.count < 2 { options.append("") } }
-                if options.count < 12 { Button("Add an option") { options.append("") } }
+            Section {
+                Toggle("Quiz", isOn: $quiz)
+                if !quiz { Toggle("Allow multiple answers", isOn: $multiple) }
             }
-            Section { Toggle("Allow more than one answer", isOn: $multiple) }
+            Section("Question") { TextField("Ask something", text: $question, axis: .vertical) }
+            Section {
+                ForEach(options.indices, id: \.self) { i in
+                    HStack {
+                        if quiz {
+                            Button { answer = i } label: {
+                                Image(systemName: answer == i ? "checkmark.circle.fill" : "circle")
+                                    .font(.title2).frame(width: 38, height: 44)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Mark option \(i + 1) correct")
+                            .accessibilityAddTraits(answer == i ? .isSelected : [])
+                        }
+                        TextField("Option \(i + 1)", text: $options[i], axis: .vertical)
+                    }
+                }
+                .onDelete { removed in
+                    if let i = answer { answer = removed.contains(i) ? nil : i - removed.count(in: 0..<i) }
+                    options.remove(atOffsets: removed)
+                    while options.count < 2 { options.append("") }
+                }
+                if options.count < 12 { Button("Add an option") { options.append("") } }
+            } header: {
+                Text(quiz ? "Mark the correct answer" : "Options")
+            } footer: {
+                if duplicate { Text("Use different answers.") }
+                else if long { Text("Shorten the question or an answer.") }
+                else if quiz { Text("The answer is shown after voting or when the quiz closes.") }
+            }
         }
-        .navigationTitle("Poll")
+        .navigationTitle(quiz ? "New quiz" : "New poll")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Send") {
-                    let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let opts = options.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                     let id = chatId
-                    let multiple = multiple
+                    let many = !quiz && multiple
                     done()
-                    Task { await AppModel.shared.run { _ = try await $0.sendPoll(chat: id, question: q, options: opts, multiple: multiple) } }
+                    Task { await AppModel.shared.run { _ = try await $0.sendPoll(chat: id, question: q, options: opts, multiple: many, correctOption: key) } }
                 }
-                .disabled(question.trimmingCharacters(in: .whitespaces).isEmpty || options.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count < 2)
+                .disabled(q.isEmpty || duplicate || long || opts.count < 2 || (quiz && key == nil))
             }
         }
     }

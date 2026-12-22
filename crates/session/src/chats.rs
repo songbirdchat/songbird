@@ -2,8 +2,8 @@
 //! that follows the user across devices (PROTOCOL §10.2) and what stays on this device.
 //!
 //! - Synced, last writer wins, one record per chat: `c/<account or group, hex>/state` holding
-//!   `a=;p=;m=;u=;f=;t=;l=` (archived, pinned, muted until, marked unread, favourite, theme,
-//!   lists), byte for byte the NSH app's (`backend/chat_state.rs`), so both apps share it.
+//!   `a=;p=;m=;u=;f=;t=;b=;l=` (archived, pinned, muted until, marked unread, favourite, theme,
+//!   bubble colour and lists).
 //! - This device's own: locks (a lock is about who holds the device) and drafts.
 //! - Rebuilt after anything that may change it, coalesced ([`crate::views`]).
 
@@ -61,6 +61,8 @@ pub struct ChatState {
     pub favourite: bool,
     /// The conversation theme ([`CHAT_THEMES`]).
     pub theme: u8,
+    /// Independent outgoing bubble swatch. Zero inherits the conversation theme.
+    pub bubble: u8,
     /// The custom lists it is in.
     pub lists: Vec<String>,
     /// The chat scene: an installed Scene pack drawn behind the messages;
@@ -85,13 +87,14 @@ impl ChatState {
         let mut lists = self.lists.clone();
         lists.sort();
         format!(
-            "a={};p={};m={};u={};f={};t={};l={}",
+            "a={};p={};m={};u={};f={};t={};b={};l={}",
             u8::from(self.archived),
             u8::from(self.pinned),
             self.muted_until,
             u8::from(self.marked_unread),
             u8::from(self.favourite),
             self.theme,
+            self.bubble,
             lists
                 .iter()
                 .map(|l| l.replace([';', ','], " "))
@@ -138,6 +141,13 @@ impl ChatState {
                 "m" => {
                     if let Ok(until) = val.parse::<u64>() {
                         self.muted_until = until;
+                    }
+                }
+                "b" => {
+                    if let Ok(index) = val.parse::<u8>()
+                        && index <= 40
+                    {
+                        self.bubble = index;
                     }
                 }
                 "t" => {
@@ -541,6 +551,24 @@ impl Core {
         }
         self.edit_state(chat, |st| {
             st.theme = theme;
+            st.bubble = 0;
+            Ok(())
+        })
+    }
+
+    /// Change the outgoing bubble without replacing a photo, scene or wallpaper.
+    ///
+    /// # Errors
+    /// Invalid swatches and non-default choices without Plus are refused.
+    pub fn set_chat_bubble(&self, chat: [u8; 16], index: u8) -> Result<(), CoreError> {
+        if index > 40 {
+            return Err(CoreError::Invalid("unknown bubble colour"));
+        }
+        if !crate::plans::theme_allowed(&self.shared().views.plan.get(), index) {
+            return Err(CoreError::Refused("Chat themes come with Plus.".into()));
+        }
+        self.edit_state(chat, |st| {
+            st.bubble = index;
             Ok(())
         })
     }
@@ -954,6 +982,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bubble_selection_survives_sync_and_ignores_out_of_range_swatches() {
+        let state = ChatState {
+            theme: 6,
+            bubble: 40,
+            ..ChatState::default()
+        };
+        let mut read = ChatState::default();
+        read.apply(&state.encode());
+        read.apply("b=41;t=7");
+        assert_eq!((read.theme, read.bubble), (6, 40));
+        read.apply("b=0");
+        assert_eq!(read.bubble, 0);
+    }
+
+    #[test]
     fn state_round_trips_and_ignores_what_it_does_not_know() {
         let s = ChatState {
             archived: true,
@@ -966,7 +1009,7 @@ mod tests {
             ..ChatState::default()
         };
         let v = s.encode();
-        assert_eq!(v, "a=1;p=0;m=1234;u=1;f=1;t=4;l=Family,Work");
+        assert_eq!(v, "a=1;p=0;m=1234;u=1;f=1;t=4;b=0;l=Family,Work");
         let with_scene = ChatState {
             scene: Some([0xab; 16]),
             ..s.clone()

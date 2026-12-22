@@ -174,7 +174,7 @@ impl std::fmt::Debug for StagedJoin {
     }
 }
 
-/// Stage at most one Add per sync. Approval is an explicit selection of
+/// Stage at most one account per sync, with its verified companion packages. Approval is an explicit selection of
 /// one ciphertext, never blanket consent to a batch. Discard a losing trial.
 #[allow(
     clippy::too_many_arguments,
@@ -188,6 +188,7 @@ pub fn stage_next(
     batch: &[&[u8]],
     now: u64,
     approved: Option<[u8; 32]>,
+    companions: &[KeyPackage],
     resolve: impl Fn(&[u8; 16], &[u8]) -> Option<AccountId>,
 ) -> Result<Option<StagedJoin>> {
     use songbird_proto::private_group::{Class, VERSION};
@@ -217,11 +218,27 @@ pub fn stage_next(
         let leaf = kp.leaf_node();
         let device = device(leaf.credential())?;
         let account = resolve(&device, leaf.signature_key().as_slice()).ok_or(Error::Verify)?;
+        let mut packages = vec![kp];
+        let mut seen: std::collections::BTreeSet<_> =
+            view.leaves.values().map(|(d, _)| *d).collect();
+        seen.insert(device);
+        for other in companions {
+            let leaf = other.leaf_node();
+            let d = super::device(leaf.credential())?;
+            if !seen.insert(d)
+                || seen.len() > songbird_groups::roles::MAX_ENTRIES
+                || resolve(&d, leaf.signature_key().as_slice()) != Some(account)
+            {
+                return Err(Error::Verify);
+            }
+            view.check_link_add(&link.handle, &d, &account)?;
+            packages.push(other.clone());
+        }
         let mut aad = vec![VERSION, Class::Add.code()];
         aad.extend(link.handle);
         group.set_aad(aad);
         let (commit, w, _) = group
-            .add_members(provider, signer, &[kp])
+            .add_members(provider, signer, &packages)
             .map_err(|_| Error::Verify)?;
         return Ok(Some(StagedJoin {
             account,

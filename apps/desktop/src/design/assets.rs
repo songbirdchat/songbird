@@ -10,56 +10,26 @@ use super::icon::Icon;
 
 /// The spinner's arc.
 pub const SPINNER: &str = "parts/spinner.svg";
-/// A message on its way: a clock.
-pub const TICK_SENDING: &str = "parts/tick-sending.svg";
-/// Sent: one tick.
-pub const TICK_SENT: &str = "parts/tick-sent.svg";
-/// Delivered: two ticks.
-pub const TICK_DELIVERED: &str = "parts/tick-delivered.svg";
-/// Read: the disc the two ticks sit in.
-pub const TICK_READ_DISC: &str = "parts/tick-read-disc.svg";
-/// Read: the two ticks on the disc.
-pub const TICK_READ_MARKS: &str = "parts/tick-read-marks.svg";
-/// Played: the smaller disc and the sound waves beside it.
-pub const TICK_PLAYED_DISC: &str = "parts/tick-played-disc.svg";
-/// Played: the two ticks on the disc.
-pub const TICK_PLAYED_MARKS: &str = "parts/tick-played-marks.svg";
-/// Not sent: a warning triangle.
-pub const TICK_FAILED: &str = "parts/tick-failed.svg";
+/// Outgoing message marks use the phone's 12-point rings.
+pub const RING: &str = "parts/receipt-ring.svg";
+/// Two overlapping outlines separated by a transparent gap.
+pub const DELIVERED: &str = "parts/receipt-delivered.svg";
+/// The filled pair, for read and played.
+pub const READ: &str = "parts/receipt-read.svg";
+/// The check on the front circle.
+pub const CHECK: &str = "parts/receipt-check.svg";
 
-const PARTS: [(&str, &[u8]); 9] = [
+const PARTS: [(&str, &[u8]); 5] = [
     (SPINNER, include_bytes!("../../assets/parts/spinner.svg")),
+    (RING, include_bytes!("../../assets/parts/receipt-ring.svg")),
     (
-        TICK_SENDING,
-        include_bytes!("../../assets/parts/tick-sending.svg"),
+        DELIVERED,
+        include_bytes!("../../assets/parts/receipt-delivered.svg"),
     ),
+    (READ, include_bytes!("../../assets/parts/receipt-read.svg")),
     (
-        TICK_SENT,
-        include_bytes!("../../assets/parts/tick-sent.svg"),
-    ),
-    (
-        TICK_DELIVERED,
-        include_bytes!("../../assets/parts/tick-delivered.svg"),
-    ),
-    (
-        TICK_READ_DISC,
-        include_bytes!("../../assets/parts/tick-read-disc.svg"),
-    ),
-    (
-        TICK_READ_MARKS,
-        include_bytes!("../../assets/parts/tick-read-marks.svg"),
-    ),
-    (
-        TICK_PLAYED_DISC,
-        include_bytes!("../../assets/parts/tick-played-disc.svg"),
-    ),
-    (
-        TICK_PLAYED_MARKS,
-        include_bytes!("../../assets/parts/tick-played-marks.svg"),
-    ),
-    (
-        TICK_FAILED,
-        include_bytes!("../../assets/parts/tick-failed.svg"),
+        CHECK,
+        include_bytes!("../../assets/parts/receipt-check.svg"),
     ),
 ];
 

@@ -147,6 +147,7 @@ pub enum MessageBody {
         mine: Vec<u32>,
         /// More than one choice allowed.
         multiple: bool,
+        correct_option: Option<u32>,
         /// Its author closed it: the votes are final.
         closed: bool,
     },
@@ -252,6 +253,8 @@ pub struct PollOption {
     pub text: String,
     /// Votes for it.
     pub votes: u32,
+    /// The first three voters in stable account order.
+    pub voters: Vec<[u8; 16]>,
 }
 
 /// The message a message replies to.
@@ -458,10 +461,15 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
             options: p
                 .options
                 .into_iter()
-                .map(|text| PollOption { text, votes: 0 })
+                .map(|text| PollOption {
+                    text,
+                    votes: 0,
+                    voters: Vec::new(),
+                })
                 .collect(),
             mine: Vec::new(),
             multiple: p.multiple_choice,
+            correct_option: p.correct_option,
             closed: false,
         };
     }
@@ -594,6 +602,11 @@ pub fn preview(body: &MessageBody) -> String {
             format!("Voice message ({}:{:02})", secs / 60, secs % 60)
         }
         MessageBody::File { name, .. } => name.clone(),
+        MessageBody::Poll {
+            question,
+            correct_option: Some(_),
+            ..
+        } => format!("Quiz: {question}"),
         MessageBody::Poll { question, .. } => format!("Poll: {question}"),
         MessageBody::Event { title, .. } => format!("Event: {title}"),
         MessageBody::Contact { name, .. } => format!("Contact: {name}"),
@@ -798,12 +811,13 @@ pub(crate) fn items(
             ..
         } = &mut body
         {
-            let (counts, chosen, final_) = m.poll_tally(&row.author, &row.id)?;
-            for (o, c) in options.iter_mut().zip(counts) {
-                o.votes = c;
+            let result = m.poll_results(&row.author, &row.id)?;
+            for ((o, count), voters) in options.iter_mut().zip(result.counts).zip(result.faces) {
+                o.votes = count;
+                o.voters = voters;
             }
-            *mine = chosen;
-            *closed = final_;
+            *mine = result.mine;
+            *closed = result.closed;
         }
         tally_rsvps(m, &row, me, &mut body)?;
         live_now(m, &row, &mut body)?;
@@ -1161,12 +1175,37 @@ impl Core {
         }
         if let Some((author, id)) = reply_to {
             let s = self.session()?;
-            let quoted = s
+            let source = s
                 .actor
                 .with(move |m| m.store.message(&author, &id))
                 .await??
-                .map(|r| preview_of(&r))
-                .unwrap_or_default();
+                .ok_or(CoreError::Invalid(
+                    "the original message is no longer available",
+                ))?;
+            if source.chat != chat {
+                // A private reply can quote only the recipient's own group message.
+                // Recheck the latest state if a chat was locked while composing.
+                let chats = self.chats().get();
+                let allowed = |c: &crate::ChatItem| !c.locked && !c.request && !c.blocked;
+                if chat != author
+                    || !chats.iter().any(|c| {
+                        c.id == source.chat
+                            && c.kind == crate::ChatKind::Group
+                            && allowed(c)
+                            && c.timer_secs == 0
+                    })
+                    || chats
+                        .iter()
+                        .any(|c| c.id == chat && (!allowed(c) || c.kind != crate::ChatKind::Direct))
+                    || matches!(
+                        body_of(&source, false),
+                        MessageBody::ViewOnce { .. } | MessageBody::Deleted
+                    )
+                {
+                    return Err(CoreError::Invalid("this message can't be quoted privately"));
+                }
+            }
+            let quoted = preview_of(&source);
             message.quote = Some(schema::Quote {
                 target: Some(schema::MessageRef {
                     author: author.to_vec(),
@@ -1410,19 +1449,32 @@ impl Core {
         question: String,
         options: Vec<String>,
         multiple: bool,
+        correct_option: Option<u32>,
     ) -> Result<[u8; 16], CoreError> {
         let question = question.trim().to_owned();
+        // Never shift a quiz key by silently dropping a blank choice.
+        if let Some(index) = correct_option
+            && (multiple
+                || options.iter().any(|o| o.trim().is_empty())
+                || !usize::try_from(index).is_ok_and(|i| i < options.len()))
+        {
+            return Err(CoreError::Invalid("choose one correct answer"));
+        }
         let options: Vec<String> = options
             .into_iter()
             .map(|o| o.trim().to_owned())
             .filter(|o| !o.is_empty())
             .collect();
-        if question.is_empty() || question.chars().count() > MAX_QUESTION_CHARS {
+        if question.is_empty()
+            || question.chars().count() > MAX_QUESTION_CHARS
+            || question.len() > 512
+        {
             return Err(CoreError::Invalid(
                 "a poll needs a question of up to 255 characters",
             ));
         }
-        if options.len() < 2 || options.len() > MAX_OPTIONS {
+        if options.len() < 2 || options.len() > MAX_OPTIONS || options.iter().any(|o| o.len() > 256)
+        {
             return Err(CoreError::Invalid("a poll has 2 to 12 options"));
         }
         let mut seen = HashSet::new();
@@ -1434,7 +1486,8 @@ impl Core {
             .actor
             .run(move |m| {
                 Box::pin(async move {
-                    Box::pin(m.send_poll(&chat, &question, &options, multiple)).await
+                    Box::pin(m.send_poll(&chat, &question, &options, multiple, correct_option))
+                        .await
                 })
             })
             .await??;

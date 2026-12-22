@@ -158,7 +158,15 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       # Strict dependency verification (gradle/verification-metadata.xml) is on.
       - name: the app
-        run: gradle -p apps/android-native assembleDebug
+        shell: bash
+        run: |
+          # A transient plugin lookup failure can be cached on a runner.
+          # Retry resolution once. Compilation and verification failures still fail.
+          log="$RUNNER_TEMP/songbird-gradle.log"
+          if ! gradle -p apps/android-native assembleDebug 2>&1 | tee "$log"; then
+            grep -Fq "could not resolve plugin artifact 'org.jetbrains.kotlin:compose-compiler-gradle-plugin:" "$log" || exit 1
+            gradle -p apps/android-native assembleDebug --refresh-dependencies
+          fi
 
   desktop:
     name: desktop (GPUI) on Linux

@@ -20,8 +20,8 @@ enum ChatFilter: Hashable {
         switch self {
         case .all: true
         case .favourites: c.favourite
-        case .groups: c.kind == .group
-        case .channels: c.kind == .channel || c.kind == .announcement
+        case .groups: c.kind == .group || c.kind == .announcement
+        case .channels: c.kind == .channel
         case .list(let name): c.lists.contains(name)
         }
     }

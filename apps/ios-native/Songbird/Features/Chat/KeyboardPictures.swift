@@ -124,7 +124,7 @@ struct PictureText: View {
     let ink: Color
     @State private var images: [UInt32: UIImage] = [:]
 
-    private var size: CGFloat { Tokens.FontSize.bodyMobile }
+    @ScaledMetric(relativeTo: .body) private var size = Tokens.FontSize.bodyMobile
 
     var body: some View {
         composed
@@ -145,7 +145,7 @@ struct PictureText: View {
         for p in pictures {
             let start = Int(p.start), end = Int(p.start + p.len)
             guard start >= at, end <= ns.length else { continue }
-            if start > at { out = out + Text(RichText.attributed(ns.substring(with: NSRange(location: at, length: start - at)), big: false)) }
+            if start > at { out = out + Text(RichText.attributed(ns.substring(with: NSRange(location: at, length: start - at)), size: size)) }
             if let image = images[p.file] {
                 out = out + Text(Image(uiImage: image)).baselineOffset(-size * 0.2)
             } else {
@@ -153,7 +153,7 @@ struct PictureText: View {
             }
             at = end
         }
-        if at < ns.length { out = out + Text(RichText.attributed(ns.substring(from: at), big: false)) }
+        if at < ns.length { out = out + Text(RichText.attributed(ns.substring(from: at), size: size)) }
         return out
     }
 

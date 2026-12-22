@@ -470,7 +470,7 @@ async fn run() {
                         ("poll", Some(c)) => {
                             let mut parts = rest.split('|').map(str::to_owned);
                             let question = parts.next().unwrap_or_default();
-                            core.send_poll(c, question, parts.collect(), false).await
+                            core.send_poll(c, question, parts.collect(), false, None).await
                                 .map(|_| "sent a poll".to_owned()).map_err(|e| e.to_string())
                         }
                         ("nudge", Some(c)) => core.nudge(c).await

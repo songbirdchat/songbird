@@ -368,7 +368,8 @@ pub fn sample(
         let model = model(cx);
         let model = model.read(cx);
         let theme = model.chat(chat).map_or(0, |c| c.state.theme);
-        Ink::of(theme, &model.settings, l)
+        let bubble = model.chat(chat).map_or(0, |c| c.state.bubble);
+        Ink::of(theme, bubble, &model.settings, l)
     };
     let reduced = !model(cx).read(cx).settings.animations;
     let bubble = |words: &'static str, mine: bool| {

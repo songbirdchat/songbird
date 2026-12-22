@@ -41,7 +41,8 @@ impl<N: Net> Messenger<N> {
         };
         let roles = self.group_roles(&group)?;
         if roles.role(&AccountId::from_bytes(actor)) < Role::Admin
-            || (side == PARENT && (roles.policy.is_channel() || roles.policy.send < Role::Admin))
+            || roles.policy.is_channel()
+            || (side == PARENT) != roles.policy.is_space()
         {
             return Ok(Received::Nothing);
         }
@@ -68,6 +69,7 @@ impl<N: Net> Messenger<N> {
             || !self.has_private_group(parent)?
             || !self.has_private_group(child)?
             || !self.group_kind(&parent)?.1
+            || !matches!(self.group_kind(&child)?, (false, false, _))
         {
             return Err(Error::Verify);
         }

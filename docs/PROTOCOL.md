@@ -1615,6 +1615,13 @@ build generation and fresh groups. There is no downgrade negotiation.
   Apply a title, description or photo only at the winning entry. Invalid
   inner framing in an authenticated native post yields no application event.
   Failed log or MLS verification still stops advancement.
+- The roles policy flag 0x04 identifies a Space's announcement group.
+  It is immutable, mutually exclusive with the channel flag and requires
+  admin-only posting. Changing posting rights never changes a group's kind.
+  A Space may start with only the owner at epoch zero. A first Add after
+  owner-only creation uses PG1J at epoch one for a Space or channel only.
+  Verify the initial owner policy, empty exclusions and complete Welcome
+  roster at that epoch. Ordinary groups still require an initial invitee.
 - Community associations require a matching admin edit from the same
   account in each log. The encrypted settings values use
   `pg1-community-parent-` and `pg1-community-child-` followed by lowercase

@@ -46,10 +46,17 @@ CGImageDestinationAddImage(dest, out, nil)
 exit(CGImageDestinationFinalize(dest) ? 0 : 1)
 SWIFT
 xcrun swiftc -O "$tmp/opaque.swift" -o "$tmp/opaque" 2>/dev/null
-for name in songbird night paper lavender; do
+for name in songbird night paper lavender aurora ember glacier bloom lagoon iris honey mint sky blush graphite; do
   qlmanage -t -s 1024 -o "$tmp" "$dir/$name.svg" > /dev/null 2>&1
   "$tmp/opaque" "$tmp/$name.svg.png" "$dir/$name-1024.png" 1024
   "$tmp/opaque" "$tmp/$name.svg.png" "$dir/$name-512.png" 512 mac
+  dest="$(echo "$name" | awk '{ print toupper(substr($0,1,1)) substr($0,2) }')"
+  assets="$dir/../../apps/ios-native/Songbird/Assets.xcassets"
+  icon="$dest"
+  if [[ "$name" == songbird ]]; then icon=AppIcon; fi
+  cp "$dir/$name-1024.png" "$assets/$icon.appiconset/"
+  "$tmp/opaque" "$tmp/$name.svg.png" "$assets/IconPreview$dest.imageset/$name-192.png" 192
+  cp "$dir/$name-1024.png" "$dir/$name-512.png" "$dir/$name.svg" "$dir/../../apps/desktop/assets/icon/"
 done
 cp "$dir/songbird-1024.png" "$dir/icon.png"
 qlmanage -t -s 1024 -o "$tmp" "$dir/songbird.svg" > /dev/null 2>&1

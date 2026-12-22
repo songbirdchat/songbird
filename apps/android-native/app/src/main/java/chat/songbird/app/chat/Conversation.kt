@@ -122,7 +122,7 @@ fun ConversationScreen(chatId: ByteArray) {
     val group = chat?.isGroup ?: false
     // A wallpaper's wash (on the default theme) or a scene changes what's behind the messages.
     val themed = (chat?.theme ?: 0u).toInt() != 0
-    val ink = BubbleInk.of(chat?.theme ?: 0u, t).copy(
+    val ink = BubbleInk.of(chat?.theme ?: 0u, t, chat?.bubble ?: 0u).copy(
         plain = chat?.scene == null && ((AppModel.settings?.chatWallpaper ?: 0u).toInt() == 0 || themed),
     )
     val conv = AppModel.conversation
@@ -130,6 +130,7 @@ fun ConversationScreen(chatId: ByteArray) {
     val all = state.messages(live)
 
     var deleting by remember { mutableStateOf<List<MessageEntry>>(emptyList()) }
+    var privateReply by remember { mutableStateOf<MessageEntry?>(null) }
     var forwarding by remember { mutableStateOf<List<MessageEntry>>(emptyList()) }
     var info by remember { mutableStateOf<MessageEntry?>(null) }
     var reacting by remember { mutableStateOf<MessageEntry?>(null) }
@@ -176,6 +177,9 @@ fun ConversationScreen(chatId: ByteArray) {
         val m = messages.firstOrNull() ?: return
         when (action) {
             MessageAction.Reply -> { state.replyTo = m; state.editing = null }
+            MessageAction.ReplyPrivately -> if (m.canReplyPrivately()) privateReply = m
+            MessageAction.SenderProfile -> Nav.push(Route.Person(Id.of(m.author)))
+            MessageAction.SaveMedia -> if (messages.size == 1) scope.launch { saveMessage(context, m) }
             MessageAction.Copy -> copyText(m.copyWords)
             MessageAction.Forward -> forwarding = messages
             MessageAction.Star -> {
@@ -213,9 +217,7 @@ fun ConversationScreen(chatId: ByteArray) {
         }
     }
 
-    fun delete(everyone: Boolean) {
-        val gone = deleting
-        deleting = emptyList()
+    fun delete(gone: List<MessageEntry>, everyone: Boolean) {
         state.selecting = false
         state.selected = emptySet()
         scope.launch {
@@ -282,7 +284,7 @@ fun ConversationScreen(chatId: ByteArray) {
         LocalConvOpenLink provides ::open,
         LocalMessageActions provides ::act,
     ) {
-        Box(Modifier.fillMaxSize().graphicsLayer { translationX = 10.dp.toPx() * sin(shake.value * PI.toFloat() * 6) }) {
+        Box(Modifier.fillMaxSize().then(state.sendMotion.host()).graphicsLayer { translationX = 10.dp.toPx() * sin(shake.value * PI.toFloat() * 6) }) {
             ChatWallpaper(ink, Modifier.fillMaxSize(), themed = themed, scene = chat?.scene, sceneObject = chat?.sceneObject ?: 0u, frame = chat?.sceneFrame)
             Column(Modifier.fillMaxSize().imePadding()) {
                 Header(chatId, chat, state, verified, callable, ::call, onSearch = { state.searching = true }, onNudge = {
@@ -315,17 +317,48 @@ fun ConversationScreen(chatId: ByteArray) {
             }
         }
 
-        if (deleting.isNotEmpty()) {
-            val everyone = deleting.all { it.mine && !it.isDeletedBody && convAgeMs(it.sentMs) < 2uL * 86_400_000uL } ||
-                (group && state.details?.mayModerate == true && deleting.size == 1)
+        // The dialog dismisses before invoking its choice. Capture the selection it describes.
+        val pendingDelete = deleting
+        if (pendingDelete.isNotEmpty()) {
+            val everyone = pendingDelete.all { it.mine && !it.isDeletedBody && convAgeMs(it.sentMs) < 2uL * 86_400_000uL } ||
+                (group && state.details?.mayModerate == true && pendingDelete.size == 1)
             ConvChoiceDialog(
-                if (deleting.size == 1) "Delete message?" else "Delete ${deleting.size} messages?",
+                if (pendingDelete.size == 1) "Delete message?" else "Delete ${pendingDelete.size} messages?",
                 null,
                 listOfNotNull(
-                    if (everyone) ConvChoice("Delete for everyone") { delete(true) } else null,
-                    ConvChoice("Delete for me") { delete(false) },
+                    if (everyone) ConvChoice("Delete for everyone") { delete(pendingDelete, true) } else null,
+                    ConvChoice("Delete for me") { delete(pendingDelete, false) },
                 ),
             ) { deleting = emptyList() }
+        }
+        privateReply?.let { m ->
+            var words by remember(m) { mutableStateOf("") }
+            var sending by remember(m) { mutableStateOf(false) }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { if (!sending) privateReply = null },
+                title = { Text("Reply privately to ${AppModel.name(m.author)}") },
+                text = {
+                    Column {
+                        Text(m.copyWords.ifEmpty { "Group message" }, maxLines = 3)
+                        androidx.compose.material3.OutlinedTextField(words, { words = it }, enabled = !sending,
+                            label = { Text("Private reply") }, maxLines = 5)
+                    }
+                },
+                dismissButton = { androidx.compose.material3.TextButton(onClick = { privateReply = null }, enabled = !sending) { Text("Cancel") } },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(enabled = !sending && words.isNotBlank() && m.canReplyPrivately(), onClick = {
+                        if (!sending && m.canReplyPrivately()) {
+                            sending = true
+                            val text = words.trim()
+                            scope.launch {
+                                val sent = AppModel.ask { it.sendText(m.author, text, m.author, m.id) }
+                                sending = false
+                                if (sent != null) { privateReply = null; Nav.push(Route.Chat(Id.of(m.author))) }
+                            }
+                        }
+                    }) { Text("Send") }
+                },
+            )
         }
         if (forwarding.isNotEmpty()) {
             ForwardPicker(forwarding) { forwarding = emptyList(); state.selecting = false; state.selected = emptySet() }

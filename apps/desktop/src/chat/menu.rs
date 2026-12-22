@@ -7,9 +7,11 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role,
-    SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, KeyDownEvent,
+    MouseButton, Pixels, Point, Role, SharedString, Window, anchored, deferred, div, point,
+    prelude::*, px,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{ChatKind, Core, CoreError, MessageBody, MessageItem, StickerOrigin};
@@ -35,6 +37,9 @@ const MENU_W: f32 = 240.;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Reply,
+    PrivateReply,
+    Sender,
+    SaveMedia,
     Copy,
     Forward,
     Star,
@@ -49,6 +54,95 @@ enum Action {
     Unfavorite,
     ViewPack,
     AddToPack,
+}
+
+fn can_export(m: &MessageItem, cx: &App) -> bool {
+    !m.removed
+        && !matches!(m.body, MessageBody::Deleted | MessageBody::ViewOnce { .. })
+        && crate::core::model::model(cx)
+            .read(cx)
+            .chat(m.chat)
+            .is_some_and(|c| !c.locked && !c.blocked && !c.request && c.timer_secs == 0)
+}
+
+fn can_reply_privately(m: &MessageItem, cx: &App) -> bool {
+    let model = crate::core::model::model(cx);
+    let app = model.read(cx);
+    !m.mine
+        && can_export(m, cx)
+        && app.chat(m.chat).is_some_and(|c| c.kind == ChatKind::Group)
+        && app
+            .chat(m.author)
+            .is_none_or(|p| p.kind == ChatKind::Direct && !p.blocked && !p.request && !p.locked)
+}
+
+struct PrivateReply {
+    source: MessageItem,
+    input: Entity<InputState>,
+}
+
+impl Render for PrivateReply {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::design::{button, field, look, overlay};
+        let l = look(window, cx);
+        let preview = copy_text(&self.source);
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                text(
+                    if preview.is_empty() {
+                        "Group message".to_owned()
+                    } else {
+                        preview
+                    },
+                    dt::font::SMALL,
+                    18.,
+                    l.p.muted_foreground,
+                )
+                .truncate(),
+            )
+            .child(field(&self.input, "Private reply", l))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        button("private-cancel", "Cancel")
+                            .on_click(|_, window, cx| overlay::close_sheet(window, cx)),
+                    )
+                    .child(
+                        button("private-send", "Send privately")
+                            .primary()
+                            .disabled(
+                                self.input.read(cx).value().trim().is_empty()
+                                    || !can_reply_privately(&self.source, cx),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let words = this.input.read(cx).value().trim().to_owned();
+                                if words.is_empty() || !can_reply_privately(&this.source, cx) {
+                                    return;
+                                }
+                                let (peer, id) = name(&this.source);
+                                overlay::close_sheet(window, cx);
+                                crate::core::model::send(
+                                    cx,
+                                    move |core| async move {
+                                        core.send_text(peer, words, Some((peer, id))).await
+                                    },
+                                    move |answer, cx| match answer {
+                                        Ok(_) => crate::shell::nav::open_chat(peer, cx),
+                                        Err(e) => {
+                                            toast::show(crate::chats::sentence(&e.to_string()), cx)
+                                        }
+                                    },
+                                );
+                            })),
+                    ),
+            )
+    }
 }
 
 /// The words a copy of `message` takes: its text, or a photo's or video's caption, or a
@@ -201,6 +295,29 @@ impl Conversation {
             if writes {
                 rows.push((Action::Reply, Icon::Reply, "Reply".to_owned(), false));
             }
+            if can_reply_privately(m, cx) {
+                rows.push((
+                    Action::PrivateReply,
+                    Icon::Reply,
+                    "Reply privately…".to_owned(),
+                    false,
+                ));
+                rows.push((Action::Sender, Icon::User, "View sender".to_owned(), false));
+            }
+            if can_export(m, cx)
+                && m.album.is_none()
+                && matches!(
+                    m.body,
+                    MessageBody::Image { .. } | MessageBody::Video { .. }
+                )
+            {
+                rows.push((
+                    Action::SaveMedia,
+                    Icon::Download,
+                    "Save as…".to_owned(),
+                    false,
+                ));
+            }
             if !copy_text(m).is_empty() {
                 rows.push((Action::Copy, Icon::Copy, "Copy".to_owned(), false));
             }
@@ -289,6 +406,37 @@ impl Conversation {
         let all = crate::rich::members(&m, &self.items);
         match action {
             Action::Reply => self.start_reply(target, window, cx),
+            Action::PrivateReply => {
+                if !can_reply_privately(&m, cx) {
+                    return;
+                }
+                let title = format!("Reply privately to {}", self.author_name(author, cx));
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder("Private reply"));
+                let sheet = cx.new(|cx| {
+                    cx.subscribe_in(
+                        &input,
+                        window,
+                        |_: &mut PrivateReply, _, event: &InputEvent, _, cx| {
+                            if let InputEvent::Change = event {
+                                cx.notify();
+                            }
+                        },
+                    )
+                    .detach();
+                    PrivateReply { source: m, input }
+                });
+                crate::design::overlay::sheet(title, sheet.into(), window, cx);
+            }
+            Action::Sender => {
+                if can_reply_privately(&m, cx) {
+                    crate::info::open(author, window, cx);
+                }
+            }
+            Action::SaveMedia => {
+                if can_export(&m, cx) {
+                    crate::rich::save_as(&m, 0, window, cx);
+                }
+            }
             Action::Copy => self.copy(&all, cx),
             Action::Forward => self.ask_forward(all, window, cx),
             Action::Star => self.star(&all, cx),
@@ -758,6 +906,8 @@ impl Conversation {
             .id("message-actions")
             .role(Role::Menu)
             .aria_label("Message actions")
+            .max_h(px(380.))
+            .overflow_y_scroll()
             .w(px(MENU_W))
             .p_1()
             .flex()

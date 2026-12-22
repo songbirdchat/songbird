@@ -64,9 +64,10 @@ import chat.songbird.design.initials
 import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.ensureActive
 
 /** Groups a space's block lists before "View all". */
-private const val BLOCK_GROUPS = 4
+private const val BLOCK_GROUPS = 3
 
 /**
  * The Spaces tab: spaces as blocks with their groups (a community around its
@@ -77,16 +78,18 @@ fun SpacesTab() {
     val t = sb
     var spaces by remember { mutableStateOf<Map<Id, List<ByteArray>>>(emptyMap()) }
     var creating by remember { mutableStateOf<GroupKind?>(null) }
-    val announcements = AppModel.chats.filter { it.kind == ChatKind.ANNOUNCEMENT }
+    val visible = AppModel.chats.filter { !it.locked && !it.archived && !it.request && !it.blocked }
+    val announcements = visible.filter { it.kind == ChatKind.ANNOUNCEMENT }
     val communities = announcements.filter { spaces.containsKey(Id.of(it.id)) }
-    val channels = AppModel.chats.filter { it.kind == ChatKind.CHANNEL }
+    val channels = visible.filter { it.kind == ChatKind.CHANNEL }
 
-    LaunchedEffect(announcements.joinToString(",") { Id.of(it.id).hex }) {
+    LaunchedEffect(AppModel.chatDetailsRevision, visible.filter { it.kind == ChatKind.ANNOUNCEMENT || it.kind == ChatKind.GROUP }.map { Id.of(it.id) }.toSet()) {
         val core = AppModel.core ?: return@LaunchedEffect
         val found = mutableMapOf<Id, List<ByteArray>>()
         for (a in announcements) {
             runCatching { core.communityGroups(a.id) }.getOrNull()?.let { found[Id.of(a.id)] = it }
         }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         spaces = found
     }
 
@@ -147,15 +150,25 @@ fun SpacesTab() {
 @Composable
 private fun SpaceBlock(c: ChatEntry, groups: List<ByteArray>, modifier: Modifier) {
     val mine = groups.mapNotNull { AppModel.chat(it) }
+        .filter { !it.locked && !it.archived && !it.blocked && !it.request }
+        .sortedByDescending { it.lastMs }
     val open = { Nav.push(Route.Community(Id.of(c.id))) }
     SBGroup(inset = 68.dp, modifier = modifier) {
         item {
             SpaceRow(
                 c.displayTitle,
-                if (groups.size == 1) "1 group" else "${groups.size} groups",
+                if (mine.size == 1) "1 group" else "${mine.size} groups",
                 onClick = open,
                 leading = { SpaceMark(c.displayTitle, c.id) },
                 trailing = { RowChevron() },
+            )
+        }
+        item {
+            SpaceRow(
+                "Announcements", c.preview.ifEmpty { "Only admins post" },
+                onClick = { Nav.push(Route.Chat(Id.of(c.id))) },
+                leading = { SquareTile(Icon.Megaphone) },
+                trailing = { if (c.unread > 0u) CountBadge(c.unread.toInt(), muted = c.muted) },
             )
         }
         mine.take(BLOCK_GROUPS).forEach { g -> item { SpaceGroupRow(g) } }
@@ -176,7 +189,7 @@ internal fun SpaceGroupRow(chat: ChatEntry) {
 }
 
 /**
- * One row of the Spaces tab (NSH's list_row): a 40dp lane, a one-line title and a one-line
+ * One row of the Spaces tab: a 40dp lane, a one-line title and a one-line
  * subtitle, so every row keeps one height (72 on phones).
  */
 @Composable
@@ -220,7 +233,7 @@ internal fun SquareTile(icon: Icon) {
 }
 
 /**
- * A space's mark (NSH's community_mark): its colour in a rounded square with the small Spaces
+ * A space's mark: its colour in a rounded square with the small Spaces
  * badge the chat list puts on groups, ringed in the surface it sits on.
  */
 @Composable

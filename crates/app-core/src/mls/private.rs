@@ -391,15 +391,8 @@ impl Roster<'_> {
         Ok(expected)
     }
 
-    fn check_link_add(
-        &self,
-        h: &[u8; 16],
-        d: &[u8; 16],
-        owner: &AccountId,
-        count: usize,
-    ) -> Result<()> {
-        if count != 1
-            || !self.roles.links.contains_key(h)
+    fn check_link_add(&self, h: &[u8; 16], d: &[u8; 16], owner: &AccountId) -> Result<()> {
+        if !self.roles.links.contains_key(h)
             || self
                 .exclusions
                 .denies(self.group.group_id().as_slice(), h, d, owner)
@@ -474,6 +467,7 @@ impl Roster<'_> {
         {
             return Err(Error::Verify);
         }
+        let mut admitted = None;
         let mut change = Change::default();
         let mut devices = BTreeSet::new();
         let mut remaining = self.leaves.clone();
@@ -503,7 +497,8 @@ impl Roster<'_> {
                     let owner =
                         resolve(&d, leaf.signature_key().as_slice()).ok_or(Error::Verify)?;
                     if let Some(h) = handles.first() {
-                        self.check_link_add(h, &d, &owner, staged.add_proposals().count())?;
+                        bind_link_account(&mut admitted, owner)?;
+                        self.check_link_add(h, &d, &owner)?;
                     }
                     change.gained.insert(owner);
                     change.after.insert(owner);
@@ -532,6 +527,15 @@ impl Roster<'_> {
         }
         authorize(account, &self.roles, &next, &change).map_err(|_| Error::Verify)
     }
+}
+
+// A link use admits exactly one account. Check every leaf independently,
+// including on clients that did not prepare the invitation.
+fn bind_link_account(admitted: &mut Option<AccountId>, owner: AccountId) -> Result<()> {
+    if *admitted.get_or_insert(owner) != owner {
+        return Err(Error::Verify);
+    }
+    Ok(())
 }
 
 /// New groups use only client member proposals. No external delivery-service sender.

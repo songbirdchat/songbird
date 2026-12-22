@@ -5,11 +5,11 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use super::ink::Ink;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Context, Div, Role,
     SharedString, Window, div, prelude::*, px, svg,
 };
-use songbird_design_tokens as dt;
 use songbird_session::{Seen, Status};
 
 use crate::design::time::{clock, day_of, when_label};
@@ -86,33 +86,71 @@ pub(super) fn column(gutter: f32) -> (Div, Div) {
     )
 }
 
-/// The receipt circle of a message of this account's (NSH's): a faint ring while
-/// sending, a ring with a check sent, two rings delivered, a filled disc read or played.
-pub(super) fn receipt_mark(status: Status, quiet: dt::Rgba, l: Look) -> AnyElement {
-    let mark = |path: &'static str, color: dt::Rgba| {
-        svg()
-            .path(path)
-            .size(px(14.))
-            .flex_none()
-            .text_color(c(color))
+struct Receipt {
+    width: u8,
+    check: bool,
+    filled: bool,
+    path: &'static str,
+}
+
+impl Receipt {
+    fn for_status(status: Status) -> Option<Self> {
+        let (width, path) = match status {
+            Status::Failed => return None,
+            Status::Sending | Status::Sent => (12, assets::RING),
+            Status::Delivered => (19, assets::DELIVERED),
+            Status::Read | Status::Played => (19, assets::READ),
+        };
+        Some(Self {
+            width,
+            path,
+            check: status != Status::Sending,
+            filled: matches!(status, Status::Read | Status::Played),
+        })
+    }
+}
+
+/// The row speaks the status. Keep the cut between the circles transparent
+/// over photos and tint the check separately, as on mobile.
+pub(super) fn receipt_mark(status: Status, ink: Ink, l: Look) -> Option<AnyElement> {
+    let mark = Receipt::for_status(status)?;
+    let ring = if mark.filled {
+        ink.out
+    } else {
+        ink.unread_mark(l)
     };
-    let filled = |disc: &'static str, marks: &'static str| {
+    let check = if mark.filled {
+        ink.on_out
+    } else {
+        l.p.muted_foreground
+    };
+    Some(
         div()
             .relative()
-            .size(px(14.))
             .flex_none()
-            .child(mark(disc, l.p.primary).absolute())
-            .child(mark(marks, l.p.primary_foreground).absolute())
-            .into_any_element()
-    };
-    match status {
-        Status::Failed => mark(assets::TICK_FAILED, l.p.destructive).into_any_element(),
-        Status::Sending => mark(assets::TICK_SENDING, quiet).into_any_element(),
-        Status::Sent => mark(assets::TICK_SENT, quiet).into_any_element(),
-        Status::Delivered => mark(assets::TICK_DELIVERED, quiet).into_any_element(),
-        Status::Read => filled(assets::TICK_READ_DISC, assets::TICK_READ_MARKS),
-        Status::Played => filled(assets::TICK_PLAYED_DISC, assets::TICK_PLAYED_MARKS),
-    }
+            .w(px(f32::from(mark.width)))
+            .h(px(12.))
+            .when(!mark.check, |el| el.opacity(0.5))
+            .child(
+                svg()
+                    .path(mark.path)
+                    .size_full()
+                    .absolute()
+                    .text_color(c(ring)),
+            )
+            .when(mark.check, |el| {
+                el.child(
+                    svg()
+                        .path(assets::CHECK)
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .size(px(12.))
+                        .text_color(c(check)),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
 /// `content`, shaken once for each nudge that arrives (420 ms, side to side); still when
@@ -256,6 +294,26 @@ impl Render for Choices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_receipt_states_and_spoken_names() {
+        for (status, width, check, filled, name) in [
+            (Status::Sending, 12, false, false, "Sending…"),
+            (Status::Sent, 12, true, false, "Sent"),
+            (Status::Delivered, 19, true, false, "Delivered"),
+            (Status::Read, 19, true, true, "Read"),
+            (Status::Played, 19, true, true, "Played"),
+        ] {
+            let mark = Receipt::for_status(status).unwrap();
+            assert_eq!(
+                (mark.width, mark.check, mark.filled),
+                (width, check, filled)
+            );
+            assert_eq!(status_words(status), name);
+        }
+        assert!(Receipt::for_status(Status::Failed).is_none());
+        assert_eq!(status_words(Status::Failed), "Not sent");
+    }
 
     #[test]
     fn every_timer_is_said_as_it_is() {

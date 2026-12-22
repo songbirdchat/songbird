@@ -651,7 +651,7 @@ impl Conversation {
         spoken
     }
 
-    /// The words under this account's latest message: its status, or in a group how many
+    /// The spoken words for this account's latest message: its status, or in a group how many
     /// have read it.
     fn status_line(&self, m: &MessageItem, cx: &Context<Self>) -> String {
         if self.is_group(cx)
@@ -894,7 +894,8 @@ impl Conversation {
         for who in m.reactions.iter().flat_map(|r| r.by.iter()) {
             self.learn_name(*who, cx);
         }
-        let chips = (!m.reactions.is_empty() && !deleted).then(|| self.chips(m, &hex, ink, l, cx));
+        let chips =
+            (!m.reactions.is_empty() && !deleted).then(|| self.chips(m, &hex, ink, l, window, cx));
         let status = (line.receipt && !deleted).then(|| self.status(m, &hex, ink, l, cx));
         let sender = (group && !mine && !channel && line.first).then(|| {
             let hue = ink.sender(crate::design::avatar::hue(&m.author, l), l);
@@ -921,6 +922,18 @@ impl Conversation {
             )
             .children(chips)
             .children(status);
+
+        let stack = if let Some(motion) = self.send_motion.as_ref().filter(|f| {
+            f.key == target
+                && !cx.reduce_motion()
+                && self.model.read(cx).settings.animations
+                && !deleted
+                && !selecting
+        }) {
+            motion.draw(stack, window)
+        } else {
+            stack.into_any_element()
+        };
 
         let face = (group && !mine && !channel).then(|| {
             if line.last {
@@ -997,7 +1010,15 @@ impl Conversation {
 
     /// The reaction chips on a bubble's lower edge: pressing one adds or takes back this
     /// account's reaction.
-    fn chips(&self, m: &MessageItem, hex: &str, ink: Ink, l: Look, cx: &mut Context<Self>) -> Div {
+    fn chips(
+        &self,
+        m: &MessageItem,
+        hex: &str,
+        ink: Ink,
+        l: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let target = name(m);
         let me = self.model.read(cx).me();
         div()
@@ -1029,6 +1050,29 @@ impl Conversation {
                     .collect();
                 let who = super::reactions::who_reacted(&names);
                 let kind = super::reactions::Kind::of(reaction);
+                let face = match reaction.by.as_slice() {
+                    [id] if self
+                        .chat_item(cx)
+                        .is_some_and(|c| c.kind == ChatKind::Group) =>
+                    {
+                        Some(avatar(*id, &self.author_name(*id, cx), 16., l, cx))
+                    }
+                    _ => None,
+                };
+                let mut lift = 0.;
+                if let Some((id, which, start)) = &self.reaction_motion
+                    && *id == target
+                    && which == &kind
+                    && !cx.reduce_motion()
+                    && self.model.read(cx).settings.animations
+                {
+                    let progress = start.elapsed().as_secs_f32() / 0.38;
+                    if progress < 1. {
+                        window.request_animation_frame();
+                        lift =
+                            8. * (progress * std::f32::consts::TAU).sin() * (1. - progress).powi(2);
+                    }
+                }
                 // An emoticon draws its picture; its shortcode until it comes.
                 let picture = reaction
                     .picture
@@ -1055,6 +1099,7 @@ impl Conversation {
                     .aria_label(SharedString::from(label))
                     .cursor_pointer()
                     .relative()
+                    .bottom(px(lift))
                     .tooltip(move |_, cx| hint(who.clone(), cx))
                     .tooltip_show_delay(super::reactions::WHO_DELAY)
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -1078,6 +1123,7 @@ impl Conversation {
                             .child(SharedString::from(reaction.emoji.clone()))
                             .into_any_element()
                     }))
+                    .children(face)
                     .when(count > 1, |el| {
                         el.child(
                             text(
@@ -1096,45 +1142,40 @@ impl Conversation {
             }))
     }
 
-    /// The line under this account's latest message: the receipt circle and its words, or
+    /// The line under this account's latest message: the mobile receipt, or
     /// "Not sent" with Retry.
     fn status(&self, m: &MessageItem, hex: &str, ink: Ink, l: Look, cx: &mut Context<Self>) -> Div {
-        let failed = m.status == Status::Failed;
-        let words = self.status_line(m, cx);
-        let message = m.clone();
-        div()
+        let row = div()
             .flex()
             .items_center()
             .gap_1()
-            .pt(px(3.))
-            .pr(px(2.))
-            .child(receipt_mark(m.status, ink.unread_mark(l), l))
-            .child(text(
-                words,
-                11.,
-                14.,
-                if failed { l.p.destructive } else { ink.meta },
-            ))
-            .when(failed, |el| {
-                el.child(text("·", 11., 14., ink.meta)).child(
-                    div()
-                        .id(SharedString::from(format!("retry-{hex}")))
-                        .role(Role::Button)
-                        .aria_label("Retry")
-                        .focusable()
-                        .tab_stop(true)
-                        .focus_visible(move |s| s.shadow(ring(l)))
-                        .cursor_pointer()
-                        .rounded(px(l.r.small))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.retry(&message, cx);
-                        }))
-                        .child(
-                            text("Retry", 11., 14., l.p.primary).font_weight(FontWeight::SEMIBOLD),
-                        ),
-                )
-            })
+            .h(px(18.))
+            .pt(px(2.))
+            .pr(px(4.));
+        if let Some(mark) = receipt_mark(m.status, ink, l) {
+            return row.child(mark);
+        }
+        let message = m.clone();
+        row.child(text(status_words(m.status), 11., 14., l.p.destructive))
+            .child(text("·", 11., 14., l.p.destructive))
+            .child(
+                div()
+                    .id(SharedString::from(format!("retry-{hex}")))
+                    .role(Role::Button)
+                    .aria_label("Retry")
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.shadow(ring(l)))
+                    .cursor_pointer()
+                    .rounded(px(l.r.small))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.retry(&message, cx);
+                    }))
+                    .child(
+                        text("Retry", 11., 14., l.p.destructive).font_weight(FontWeight::SEMIBOLD),
+                    ),
+            )
     }
 
     /// Sends a message that wasn't sent once more: its words again (the copy that failed is
@@ -1230,14 +1271,18 @@ fn notice_line(id: (&'static str, usize), glyph: Icon, words: String, ink: Ink) 
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(icon(glyph, 13., ink.meta))
+            .rounded(px(14.))
+            .px(px(10.))
+            .py(px(5.))
+            .bg(c(ink.inc))
+            .child(icon(glyph, 13., ink.on_inc))
             .child(
                 div()
                     .id(id)
                     .spoken(words.clone())
                     .text_size(px(dt::font::CAPTION))
                     .line_height(px(16.))
-                    .text_color(c(ink.meta))
+                    .text_color(c(ink.on_inc))
                     .child(words),
             ),
     )
@@ -1358,4 +1403,82 @@ fn call_words(call: &CallRecord) -> (String, String) {
         CallDirection::Incoming | CallDirection::Outgoing => crate::calls::length(call.secs),
     };
     (title, detail)
+}
+
+// One clock for the active send. GPUI can rebuild the row on each receipt, so the
+// clock belongs to the conversation and the final row keeps its normal list height.
+type BubbleBounds = gpui_kit::Bounds<gpui_kit::Pixels>;
+
+pub(super) struct SendMotion {
+    key: Name,
+    start: std::time::Instant,
+    field: BubbleBounds,
+    destination: std::rc::Rc<std::cell::Cell<Option<BubbleBounds>>>,
+    text: bool,
+}
+
+impl SendMotion {
+    pub(super) fn new(m: &MessageItem, field: BubbleBounds) -> Self {
+        Self {
+            key: name(m),
+            start: std::time::Instant::now(),
+            field,
+            destination: Default::default(),
+            text: matches!(m.body, MessageBody::Text { .. }),
+        }
+    }
+
+    fn draw(&self, stack: Div, window: &mut Window) -> AnyElement {
+        let duration = if self.text { 0.32 } else { 0.36 };
+        let t = self.start.elapsed().as_secs_f32() / duration;
+        if t >= 1. || self.field.size.width <= px(0.) {
+            return stack.into_any_element();
+        }
+        window.request_animation_frame();
+        let Some(end) = self.destination.get() else {
+            let destination = self.destination.clone();
+            return stack
+                .on_children_prepainted(move |children, _, _| {
+                    destination.set(children.first().copied());
+                })
+                .opacity(0.)
+                .into_any_element();
+        };
+        let (x, y, opacity) = send_pose(t);
+        let dx = if self.text {
+            self.field.left() - end.left() - px(12.)
+        } else {
+            self.field.right() - end.right() + px(36.)
+        };
+        // The list clips below the composer. Let large cards clear its edge quickly.
+        let dy = (self.field.center().y - end.center().y).clamp(px(0.), px(88.));
+        stack
+            .relative()
+            .left(dx * x)
+            .top(dy * y)
+            .opacity(opacity)
+            .into_any_element()
+    }
+}
+
+fn send_pose(progress: f32) -> (f32, f32, f32) {
+    let t = progress.clamp(0., 1.);
+    let remaining = (1. - t).powi(3);
+    (remaining, remaining * (1. - t), (t * 5.).min(1.))
+}
+
+#[cfg(test)]
+mod send_motion_tests {
+    use super::send_pose;
+    #[test]
+    fn handoff_settles_without_overshoot() {
+        let mut previous = send_pose(0.);
+        assert_eq!(previous, (1., 1., 0.));
+        for step in 1_u16..=100 {
+            let pose = send_pose(f32::from(step) / 100.);
+            assert!(pose.0 <= previous.0 && pose.1 <= previous.1 && pose.2 >= previous.2);
+            previous = pose;
+        }
+        assert_eq!(send_pose(1.1), (0., 0., 1.));
+    }
 }

@@ -832,6 +832,40 @@ mod tests {
         .unwrap()
     }
 
+    // Opt-in smoke test against the real provider, using a local Valkey budget.
+    // The key stays in the server process. Never print provider responses or URIs.
+    #[tokio::test]
+    #[ignore = "requires SONGBIRD_GIPHY_KEY file and SONGBIRD_GIF_TEST_VALKEY"]
+    async fn live_giphy_round_trip() {
+        let path = std::env::var_os("SONGBIRD_GIPHY_KEY").unwrap();
+        let key = std::fs::read_to_string(path).unwrap();
+        let hot = ValkeyConn::connect(
+            redis::Client::open(std::env::var("SONGBIRD_GIF_TEST_VALKEY").unwrap()).unwrap(),
+        )
+        .await
+        .unwrap();
+        let settings = GifSettings::default();
+        let provider = Giphy::new(key.trim().to_owned(), settings.rating.clone());
+        let proxy = Gifs::new(settings, Box::new(provider), &[1; 32]).unwrap();
+        for search in [None, Some(("happy penguin", "en"))] {
+            let bytes = proxy.page(&hot, search, 0, 1000).await.unwrap();
+            let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let first = &page["gifs"][0];
+            for field in ["still", "gif"] {
+                let token = first[field]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("/v1/gifs/media/")
+                    .unwrap();
+                let (data, mime) = proxy.media(&hot, token, 1001).await.unwrap();
+                assert!(mime.starts_with("image/") && !data.is_empty());
+                if field == "gif" {
+                    assert!(data.starts_with(b"GIF8"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn requests_carry_only_what_the_provider_needs() {
         let g = Giphy::new("k&y".into(), "pg-13".into());

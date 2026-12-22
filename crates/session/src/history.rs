@@ -391,6 +391,61 @@ mod tests {
         .encode_to_vec()
     }
 
+    fn dessert_poll() -> Content {
+        let mut poll = Content::decode(content(4, "", 0).as_slice()).unwrap();
+        if let Some(Body::Data(data)) = &mut poll.body {
+            data.kind = Some(data_message::Kind::Message(Message {
+                poll: Some(songbird_content::schema::PollCreate {
+                    question: "Dessert".into(),
+                    options: vec!["Cake".into(), "Fruit".into()],
+                    multiple_choice: false,
+                    correct_option: None,
+                }),
+                ..Message::default()
+            }));
+        }
+        poll
+    }
+
+    #[test]
+    fn old_poll_history_cannot_replace_live_votes_or_close_an_unrelated_message() {
+        use songbird_backup_format::schema::{self, record::Body as Rec};
+        let (chat, me, voter, id) = ([5; 16], [6; 16], [7; 16], [4; 16]);
+        let mut desk = Store::memory(&[9; 32]).unwrap();
+        desk.restore_chat(&chat, false).unwrap();
+        let body = dessert_poll().encode_to_vec();
+        desk.restore_message(&chat, &me, &body, 4, Status::Read)
+            .unwrap();
+        desk.put_vote(&me, &id, &voter, 8, &[0]).unwrap();
+        let archive = |options: Vec<u32>, counter, closed, content| {
+            Rec::Message(schema::Message {
+                chat_id: chat.to_vec(),
+                sender: me.to_vec(),
+                message_id: id.to_vec(),
+                content,
+                poll: Some(schema::PollState {
+                    votes: vec![schema::PollVote {
+                        voter: voter.to_vec(),
+                        counter,
+                        options,
+                    }],
+                    closed,
+                    heads: vec![],
+                }),
+                ..Default::default()
+            })
+        };
+        let records = [
+            archive(vec![1], 7, false, body.clone()),
+            archive(vec![0, 1], 9, true, body.clone()),
+            archive(vec![2], 10, true, body),
+            archive(vec![1], 11, true, content(4, "different", 0)),
+        ];
+        import_into(&mut desk, &records, &std::collections::HashMap::new()).unwrap();
+        assert_eq!(desk.votes(&me, &id).unwrap(), vec![(voter, 8, vec![0])]);
+        assert_eq!(desk.poll_heads(&me, &id).unwrap(), None);
+    }
+
     /// The phone's chats go into one archive that only its one-time key opens; the new device
     /// merges them, keeping what it has, with the chat accepted and the photo along.
     #[tokio::test]
@@ -410,6 +465,12 @@ mod tests {
                 .restore_message(&chat, &me, &content(2, "hey", 0), 2, Status::Read)
                 .unwrap();
             phone.put_file(&me, &[2; 16], 0, b"photo").unwrap();
+            let poll = dessert_poll();
+            phone
+                .restore_message(&chat, &me, &poll.encode_to_vec(), 4, Status::Read)
+                .unwrap();
+            phone.put_vote(&me, &[4; 16], &peer, 7, &[1]).unwrap();
+            phone.close_poll(&me, &[4; 16], &[(peer, 7)]).unwrap();
             // A disappearing message never leaves the phone this way.
             phone
                 .restore_message(&chat, &peer, &content(3, "gone soon", 60), 3, Status::Read)
@@ -421,7 +482,7 @@ mod tests {
             core: Some((phone_path, Zeroizing::new(store_key))),
             chats: std::collections::HashMap::new(),
             media: true,
-            total: 2,
+            total: 3,
         };
         let bytes = archive(dir.path(), Arc::new(key.derive().unwrap()), snap)
             .await
@@ -450,7 +511,12 @@ mod tests {
             .unwrap();
         assert!(!desk.is_accepted(&chat).unwrap());
         let restored = open(dir.path(), &bytes, *key.secret()).await.unwrap();
-        assert_eq!(merge(&mut desk, &restored).unwrap().0, 1);
+        assert_eq!(merge(&mut desk, &restored).unwrap().0, 2);
+        assert_eq!(desk.votes(&me, &[4; 16]).unwrap(), vec![(peer, 7, vec![1])]);
+        assert_eq!(
+            desk.poll_heads(&me, &[4; 16]).unwrap(),
+            Some(vec![(peer, 7)])
+        );
         assert_eq!(desk.message(&peer, &[1; 16]).unwrap().unwrap().text, "hi");
         assert!(desk.message(&peer, &[3; 16]).unwrap().is_none());
         assert_eq!(

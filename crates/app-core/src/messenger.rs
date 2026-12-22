@@ -490,6 +490,19 @@ pub enum FileAt {
     Fetch(schema::AttachmentPointer),
 }
 
+/// A single snapshot for both counts and the inline voter portraits.
+#[derive(Debug, Default)]
+pub struct PollResults {
+    /// Number of choices cast per option.
+    pub counts: Vec<u32>,
+    /// Up to three accounts per option in stable account order, not a time ranking.
+    pub faces: Vec<Vec<[u8; 16]>>,
+    /// This account's choices.
+    pub mine: Vec<u32>,
+    /// The author finalized the poll.
+    pub closed: bool,
+}
+
 /// The client core: identity, keys, sessions and the store, over a network.
 #[derive(Debug)]
 pub struct Messenger<N> {
@@ -2466,10 +2479,10 @@ impl<N: Net> Messenger<N> {
                     self.store.set_sent_as(&self.local.account, id, how)?;
                     self.store.advance(&self.local.account, id, Status::Sent)?;
                     self.store.outbox_done(&idem)?;
-                    if self.net.delay_transcripts() {
+                    if self.net.delay_transcripts() && !is_poll_event(content) {
                         self.schedule_transcript(to, id, content, &franking);
                     } else {
-                        self.sync_sent(to, content, &franking).await;
+                        self.mirror_accepted(to, content, &franking).await;
                     }
                     return Ok(());
                 }
@@ -2637,6 +2650,15 @@ impl<N: Net> Messenger<N> {
         Ok(())
     }
 
+    async fn mirror_accepted(&mut self, to: &[u8; 16], content: &Content, franking: &[u8; 32]) {
+        // Poll events have no row for the deferred worker. Flush a poll
+        // created in this same burst before its events.
+        if self.net.delay_transcripts() && Box::pin(self.flush_transcripts()).await.is_err() {
+            log::warn!("could not flush prior linked-device messages");
+        }
+        self.sync_sent(to, content, franking).await;
+    }
+
     fn schedule_transcript(
         &mut self,
         to: &[u8; 16],
@@ -2644,8 +2666,8 @@ impl<N: Net> Messenger<N> {
         content: &Content,
         franking: &[u8; 32],
     ) {
-        // The SentTranscript receiver only accepts messages. Edits, reactions and
-        // deletes have no message row and would just reveal the timing of an event.
+        // This reference queue only accepts messages. Poll events travel
+        // directly, and other events are not mirrored here.
         if !matches!(
             &content.body,
             Some(Body::Data(DataMessage {
@@ -3153,7 +3175,7 @@ impl<N: Net> Messenger<N> {
                 }))
             }
             Some(data_message::Kind::PollVote(_) | data_message::Kind::PollClose(_)) => {
-                self.apply_poll(account, data)
+                self.apply_poll(chat, account, data)
             }
             Some(data_message::Kind::Rsvp(r)) => self.apply_rsvp(chat, account, r),
             Some(data_message::Kind::Message(_)) | None => Ok(None),
@@ -3235,7 +3257,12 @@ impl<N: Net> Messenger<N> {
     }
 
     /// A vote or a poll's closing (see [`Self::apply_event`]).
-    fn apply_poll(&self, account: &[u8; 16], data: &DataMessage) -> Result<Option<Received>> {
+    fn apply_poll(
+        &self,
+        chat: &[u8; 16],
+        account: &[u8; 16],
+        data: &DataMessage,
+    ) -> Result<Option<Received>> {
         let target = |t: Option<&schema::MessageRef>| {
             t.and_then(|t| {
                 Some((
@@ -3250,7 +3277,7 @@ impl<N: Net> Messenger<N> {
                 let Some((author, id)) = target(v.poll.as_ref()) else {
                     return nothing;
                 };
-                let Some(poll) = self.poll_of(&author, &id)? else {
+                let Some(poll) = self.poll_in_chat(chat, &author, &id)? else {
                     return nothing;
                 };
                 // A vote counts only for a poll still open, with options it has, at most one
@@ -3275,7 +3302,7 @@ impl<N: Net> Messenger<N> {
                     return nothing;
                 };
                 // Only the poll's author closes it.
-                if author != *account || self.poll_of(&author, &id)?.is_none() {
+                if author != *account || self.poll_in_chat(chat, &author, &id)?.is_none() {
                     return nothing;
                 }
                 let heads: Vec<([u8; 16], u64)> = c
@@ -3379,20 +3406,17 @@ impl<N: Net> Messenger<N> {
         self.store.rsvps(author, id)
     }
 
-    fn poll_of(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Option<schema::PollCreate>> {
-        let Some(row) = self.store.message(author, id)? else {
-            return Ok(None);
-        };
-        let Ok(content) = Content::decode(row.content.as_slice()) else {
-            return Ok(None);
-        };
-        Ok(match content.body {
-            Some(Body::Data(DataMessage {
-                kind: Some(data_message::Kind::Message(m)),
-                ..
-            })) => m.poll,
-            _ => None,
-        })
+    fn poll_in_chat(
+        &self,
+        chat: &[u8; 16],
+        author: &[u8; 16],
+        id: &[u8; 16],
+    ) -> Result<Option<schema::PollCreate>> {
+        Ok(self
+            .store
+            .message(author, id)?
+            .filter(|row| row.chat == *chat)
+            .and_then(|row| poll_in(&row.content)))
     }
 
     /// A poll's tally: votes per option, the options this account chose, whether it is closed.
@@ -3402,26 +3426,53 @@ impl<N: Net> Messenger<N> {
         author: &[u8; 16],
         id: &[u8; 16],
     ) -> Result<(Vec<u32>, Vec<u32>, bool)> {
-        let n = self.poll_of(author, id)?.map_or(0, |p| p.options.len());
+        let result = self.poll_results(author, id)?;
+        Ok((result.counts, result.mine, result.closed))
+    }
+
+    /// Count a voter's entire ballot or none of it. Counts and avatars always use the
+    /// same close heads, including when a linked device replaces or retracts a vote.
+    pub fn poll_results(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<PollResults> {
+        let Some(poll) = self
+            .store
+            .message(author, id)?
+            .and_then(|row| poll_in(&row.content))
+        else {
+            return Ok(PollResults::default());
+        };
+        let n = poll.options.len();
         let heads = self.store.poll_heads(author, id)?;
-        let mut counts = vec![0u32; n];
-        let mut mine = Vec::new();
+        let mut result = PollResults {
+            counts: vec![0; n],
+            faces: vec![Vec::new(); n],
+            closed: heads.is_some(),
+            mine: Vec::new(),
+        };
         for (voter, counter, options) in self.store.votes(author, id)? {
-            if let Some(h) = &heads
-                && !h.iter().any(|(v, c)| *v == voter && *c == counter)
+            if heads
+                .as_ref()
+                .is_some_and(|h| !h.contains(&(voter, counter)))
+                || (!poll.multiple_choice && options.len() > 1)
+                || options
+                    .iter()
+                    .any(|o| !usize::try_from(*o).is_ok_and(|i| i < n))
             {
                 continue;
             }
-            for o in &options {
-                if let Some(c) = usize::try_from(*o).ok().and_then(|o| counts.get_mut(o)) {
-                    *c += 1;
+            for i in options.iter().filter_map(|o| usize::try_from(*o).ok()) {
+                if let Some((count, faces)) = result.counts.get_mut(i).zip(result.faces.get_mut(i))
+                {
+                    *count += 1;
+                    if faces.len() < 3 {
+                        faces.push(voter);
+                    }
                 }
             }
             if voter == self.local.account {
-                mine = options;
+                result.mine = options;
             }
         }
-        Ok((counts, mine, heads.is_some()))
+        Ok(result)
     }
 
     /// Sends a visible message to a chat (1:1 or group).
@@ -3501,12 +3552,14 @@ impl<N: Net> Messenger<N> {
         question: &str,
         options: &[String],
         multiple: bool,
+        correct_option: Option<u32>,
     ) -> Result<[u8; 16]> {
         let message = schema::Message {
             poll: Some(schema::PollCreate {
                 question: question.to_owned(),
                 options: options.to_vec(),
                 multiple_choice: multiple,
+                correct_option,
             }),
             ..Default::default()
         };
@@ -3521,7 +3574,12 @@ impl<N: Net> Messenger<N> {
             })),
         })
         .map_err(|_| Error::Malformed)?;
-        self.send_message(chat, message, &format!("Poll: {question}"))
+        let label = if correct_option.is_some() {
+            "Quiz"
+        } else {
+            "Poll"
+        };
+        self.send_message(chat, message, &format!("{label}: {question}"))
             .await
     }
 
@@ -4101,11 +4159,6 @@ impl<N: Net> Messenger<N> {
                 let Some(Body::Data(data)) = &c.body else {
                     return Ok(Received::Nothing);
                 };
-                // Only messages become rows; events about them are applied by the sender's own
-                // copy already (reactions, edits and deletes are stored before they are sent).
-                if !matches!(data.kind, Some(data_message::Kind::Message(_))) {
-                    return Ok(Received::Nothing);
-                }
                 let Some(chat) = t
                     .chat
                     .as_ref()
@@ -4113,6 +4166,22 @@ impl<N: Net> Messenger<N> {
                 else {
                     return Ok(Received::Nothing);
                 };
+                if is_poll_event(&c) {
+                    if dec.device == self.local.device
+                        || !data.group_id.is_empty()
+                        || t.chat.as_ref().is_none_or(|r| !r.group_id.is_empty())
+                        || self.is_group(&chat)
+                        || songbird_content::validate::content(&c).is_err()
+                    {
+                        return Ok(Received::Nothing);
+                    }
+                    return Ok(self
+                        .apply_poll(&chat, &account, data)?
+                        .unwrap_or(Received::Nothing));
+                }
+                if !matches!(data.kind, Some(data_message::Kind::Message(_))) {
+                    return Ok(Received::Nothing);
+                }
                 // Another of this account's devices wrote to them: accepted here too.
                 if chat != self.local.account {
                     self.store.set_accepted(&chat)?;
@@ -4463,7 +4532,19 @@ pub(crate) fn data_row(
                     .as_ref()
                     .map(|s| format!("{} Sticker", s.emoji).trim_start().to_owned())
             })
-            .or_else(|| m.poll.as_ref().map(|p| format!("Poll: {}", p.question)))
+            .or_else(|| {
+                m.poll.as_ref().map(|p| {
+                    format!(
+                        "{}: {}",
+                        if p.correct_option.is_some() {
+                            "Quiz"
+                        } else {
+                            "Poll"
+                        },
+                        p.question
+                    )
+                })
+            })
             .unwrap_or_default(),
         _ => String::new(),
     };
@@ -4717,10 +4798,16 @@ impl<N: Net> Messenger<N> {
             }
             Ok(())
         };
+        // A newly linked device may not yet have cached its own account's
+        // signed list. Only that account can be fetched without a key review.
         let group = if msg.plaintext.starts_with(b"PG1U") {
             crate::mls::private::admin::receive_control(&self.store, &msg, persist)?;
             None
         } else {
+            let me = self.local.account;
+            if self.store.devices(&me)?.is_empty() {
+                self.devices_of(&me, true).await?;
+            }
             match self.admit_private(&msg, persist) {
                 Ok(group) => Some(group),
                 Err(Error::KeysPending) => {
@@ -4743,4 +4830,14 @@ impl<N: Net> Messenger<N> {
             title: self.group_title(&group)?,
         })
     }
+}
+
+fn is_poll_event(content: &Content) -> bool {
+    matches!(
+        &content.body,
+        Some(Body::Data(DataMessage {
+            kind: Some(data_message::Kind::PollVote(_) | data_message::Kind::PollClose(_)),
+            ..
+        }))
+    )
 }

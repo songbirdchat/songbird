@@ -96,7 +96,7 @@ fun CommunityScreen(communityId: ByteArray) {
     var groups by remember(key) { mutableStateOf<List<ByteArray>>(emptyList()) }
     var details by remember(key) { mutableStateOf<GroupDetails?>(null) }
     var reload by remember { mutableIntStateOf(0) }
-    LaunchedEffect(key, reload) {
+    LaunchedEffect(key, reload, AppModel.chatDetailsRevision) {
         val core = AppModel.core ?: return@LaunchedEffect
         groups = runCatching { core.communityGroups(communityId) }.getOrNull().orEmpty()
         details = runCatching { core.groupInfo(communityId) }.getOrNull()
@@ -172,7 +172,7 @@ private fun CommunityRoot(communityId: ByteArray, groups: List<ByteArray>, detai
                 Footnote("No other groups yet.")
             } else {
                 SBGroup(inset = 68.dp) {
-                    groups.forEach { g ->
+                    groups.filter { id -> AppModel.chat(id)?.let { !it.locked && !it.blocked && !it.request } == true }.forEach { g ->
                         item {
                             val chat = AppModel.chat(g)
                             if (chat != null) {
@@ -248,7 +248,7 @@ private fun AddGroupSheet(communityId: ByteArray, inSpace: List<ByteArray>, crea
             runCatching { core.communityGroups(a.id) }.getOrNull()?.forEach { taken += Id.of(it) }
         }
         val found = mutableListOf<ChatEntry>()
-        for (g in AppModel.chats.filter { it.kind == ChatKind.GROUP && Id.of(it.id) !in taken }) {
+        for (g in AppModel.chats.filter { it.kind == ChatKind.GROUP && !it.locked && !it.request && !it.blocked && Id.of(it.id) !in taken }) {
             val d = runCatching { core.groupInfo(g.id) }.getOrNull()
             if (d != null && d.myRole.isAdmin) found += g
         }

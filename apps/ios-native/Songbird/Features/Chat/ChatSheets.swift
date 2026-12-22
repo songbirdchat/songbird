@@ -395,7 +395,7 @@ struct ChatPeek: View {
 
     var body: some View {
         let chat = AppModel.shared.chat(chatId)
-        let ink = BubbleInk.of(theme: chat?.theme ?? 0, sb: sb)
+        let ink = BubbleInk.of(theme: chat?.theme ?? 0, sb: sb, bubble: chat?.bubble ?? 0)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Avatar(name: chat?.displayTitle ?? "", id: chatId, size: 34, photo: chat?.isGroup == true ? nil : AppModel.shared.photo(of: chatId), group: chat?.isGroup ?? false)
@@ -500,7 +500,7 @@ enum StarredBook {
         case .video: return "Video"
         case .voice: return "Voice message"
         case .file(let name, _, _): return name.isEmpty ? "File" : name
-        case .poll(let question, _, _, _, _): return "Poll: \(question)"
+        case .poll(let question, _, _, _, let key, _): return (key == nil ? "Poll: " : "Quiz: ") + question
         case .event(let title, _, _, _, _, _, _, _, _): return "Event: \(title)"
         case .contact(let name, _, _): return "Contact: \(name)"
         case .location(let label, _, _, _, let liveSeconds, _, _, _, _): return liveSeconds > 0 ? "Live location" : (label.isEmpty ? "Location" : label)

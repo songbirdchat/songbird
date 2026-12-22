@@ -36,6 +36,7 @@ pub(super) fn save(store: &Store, g: Id, dir: &Directory, title: &str) -> Result
 }
 
 pub(crate) const ANNOUNCEMENT: Policy = Policy {
+    flags: songbird_groups::roles::FLAG_SPACE,
     send: songbird_groups::roles::Role::Admin,
     edit_info: songbird_groups::roles::Role::Admin,
     ..Policy::GROUP
@@ -181,7 +182,9 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
     }
     let (epoch, rev, seq) = if later {
         let v = (r.u64()?, r.u64()?, r.u64()?);
-        if v.0 < 2 || v.1 < v.0 || v.2 < v.1 || i64::try_from(v.2).is_err() {
+        // An owner-only Space or channel starts at zero. Check the
+        // authenticated kind and initial roster after opening its first Add.
+        if v.0 == 0 || v.1 < v.0 || v.2 < v.1 || i64::try_from(v.2).is_err() {
             return Err(Error::Verify);
         }
         v
@@ -257,7 +260,7 @@ pub(crate) fn accept_with(
     };
     if w.secrets().is_empty()
         || w.secrets().len() >= dir.len()
-        || (!later && w.secrets().len() + 1 != dir.len())
+        || (epoch == 1 && w.secrets().len() + 1 != dir.len())
     {
         return Err(Error::Verify);
     }
@@ -287,8 +290,13 @@ pub(crate) fn accept_with(
     view.issuer(local)?;
     if view.leaves.len() != dir.len()
         || view.roles.role(&owner) < view.roles.policy.add
-        || (!later
-            && (!initial_roles(&view.roles, owner) || view.exclusions != Exclusions::default()))
+        || (later
+            && epoch == 1
+            && !(view.roles.policy.is_space() || view.roles.policy.is_channel()))
+        || (epoch == 1
+            && (view.exclusions != Exclusions::default()
+                || !(initial_roles(&view.roles, owner)
+                    || (later && view.roles == Roles::new(owner, Policy::CHANNEL)))))
     {
         return Err(Error::Verify);
     }

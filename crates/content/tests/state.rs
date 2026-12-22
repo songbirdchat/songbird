@@ -47,6 +47,7 @@ fn a_closed_poll_counts_exactly_the_votes_its_author_saw() {
             question: "Lunch?".into(),
             options: vec!["Pizza".into(), "Sushi".into()],
             multiple_choice: false,
+            correct_option: None,
         },
     );
     vote(&mut p, 4, 1, &[1]);

@@ -9,13 +9,15 @@ struct SpacesTab: View {
     @Environment(\.sb) private var sb
 
     /// Groups a space's block lists before "View all".
-    static let blockGroups = 4
+    static let blockGroups = 3
+    @State private var revision = 0
 
     var body: some View {
         let model = AppModel.shared
-        let announcements = model.chats.filter { $0.kind == .announcement }
+        let visible = model.chats.filter { !$0.locked && !$0.archived && !$0.request && !$0.blocked }
+        let announcements = visible.filter { $0.kind == .announcement }
         let communities = announcements.filter { spaces[$0.id] != nil }
-        let channels = model.chats.filter { $0.kind == .channel }
+        let channels = visible.filter { $0.kind == .channel }
         SBPage {
             if communities.isEmpty {
                 // NSH's intro, on a card: the space's rounded-square tile, the pitch, one button.
@@ -71,12 +73,15 @@ struct SpacesTab: View {
                 Button { creating = .community } label: { Glyph(.plus, size: 22).accessibilityLabel("New space") }
             }
         }
-        .task(id: announcements.map(\.id)) {
+        .onReceive(NotificationCenter.default.publisher(for: AppModel.chatDetailsChanged)) { _ in revision &+= 1 }
+        .onChange(of: Set(visible.filter { $0.kind == .announcement || $0.kind == .group }.map(\.id))) { _, _ in revision &+= 1 }
+        .task(id: revision) {
             guard let core = model.core else { return }
             var found: [Data: [Data]] = [:]
             for a in announcements {
                 if let groups = try? await core.communityGroups(community: a.id) { found[a.id] = groups }
             }
+            guard !Task.isCancelled else { return }
             spaces = found
         }
         .sheet(item: Binding(get: { creating.map { KindBox(kind: $0) } }, set: { creating = $0?.kind })) { box in
@@ -91,10 +96,17 @@ struct SpacesTab: View {
     private func block(_ c: ChatEntry, groups: [Data]) -> some View {
         let model = AppModel.shared
         let mine = groups.compactMap { model.chat($0) }
+            .filter { !$0.locked && !$0.archived && !$0.request && !$0.blocked }
+            .sorted { $0.lastMs > $1.lastMs }
         return SBGroup(inset: 68) {
-            SpaceRow(title: c.displayTitle, subtitle: groups.count == 1 ? "1 group" : "\(groups.count) groups", action: { Nav.shared.push(.community(c.id)) }) {
+            SpaceRow(title: c.displayTitle, subtitle: mine.count == 1 ? "1 group" : "\(mine.count) groups", action: { Nav.shared.push(.community(c.id)) }) {
                 SpaceMark(name: c.displayTitle, id: c.id)
             } trailing: { RowChevron() }
+            SpaceRow(title: "Announcements", subtitle: c.preview.isEmpty ? "Only admins post" : c.preview, action: { Nav.shared.push(.chat(c.id)) }) {
+                SquareTile(icon: .megaphone)
+            } trailing: {
+                if c.unread > 0 { CountBadge(count: Int(c.unread), muted: c.muted) }
+            }
             ForEach(mine.prefix(Self.blockGroups), id: \.id) { g in
                 SpaceGroupRow(chat: g)
             }
@@ -286,7 +298,7 @@ struct CommunityScreen: View {
             } else {
                 SBGroup(inset: 76) {
                     ForEach(groups, id: \.self) { g in
-                        if let chat = model.chat(g) {
+                        if let chat = model.chat(g), !chat.locked && !chat.request && !chat.blocked {
                             SpaceGroupRow(chat: chat)
                         } else {
                             SBRow(title: "A group you're not in", subtitle: "Ask one of its admins to add you") {
@@ -436,7 +448,7 @@ private struct AddGroupSheet: View {
             for g in (try? await core.communityGroups(community: a.id)) ?? [] { taken.insert(g) }
         }
         var found: [ChatEntry] = []
-        for g in model.chats where g.kind == .group && !taken.contains(g.id) {
+        for g in model.chats where g.kind == .group && !g.locked && !g.request && !g.blocked && !taken.contains(g.id) {
             if let d = try? await core.groupInfo(group: g.id), d.myRole.isAdmin { found.append(g) }
         }
         candidates = found

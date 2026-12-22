@@ -6,6 +6,8 @@ import SwiftUI
 @MainActor
 @Observable
 final class ConversationState {
+    @ObservationIgnored var composerFrame = CGRect.zero
+    @ObservationIgnored var textSubmittedMs: UInt64 = 0
     let chatId: Data
     var replyTo: MessageEntry?
     var editing: MessageEntry?
@@ -106,6 +108,7 @@ struct ConversationScreen: View {
     let chatId: Data
     @State private var state: ConversationState
     @State private var deleting: [MessageEntry] = []
+    @State private var privateReply: MessageEntry?
     @State private var forwarding: [MessageEntry] = []
     @State private var info: MessageEntry?
     @State private var shaking = false
@@ -136,7 +139,7 @@ struct ConversationScreen: View {
     /// The chat's bubble colours, and whether its canvas is plain: a wallpaper's wash (with
     /// the default theme) or a scene covers it.
     private var ink: BubbleInk {
-        var ink = BubbleInk.of(theme: chat?.theme ?? 0, sb: sb)
+        var ink = BubbleInk.of(theme: chat?.theme ?? 0, sb: sb, bubble: chat?.bubble ?? 0)
         let theme = Int(chat?.theme ?? 0)
         let wallpaper = Int(model.settings?.chatWallpaper ?? 0)
         ink.plain = (wallpaper == 0 || theme != 0) && chat?.scene == nil
@@ -236,6 +239,9 @@ struct ConversationScreen: View {
                 Button("Delete for everyone", role: .destructive) { delete(everyone: true) }
             }
             Button("Delete for me", role: .destructive) { delete(everyone: false) }
+        }
+        .sheet(isPresented: Binding(get: { privateReply != nil }, set: { if !$0 { privateReply = nil } })) {
+            if let message = privateReply { PrivateReply(message: message) }
         }
         .sheet(isPresented: Binding(get: { !forwarding.isEmpty }, set: { if !$0 { forwarding = [] } })) {
             ForwardPicker(messages: forwarding) { forwarding = []; state.selecting = false; state.selected = [] }
@@ -534,6 +540,12 @@ struct ConversationScreen: View {
         guard let m = messages.first else { return }
         switch action {
         case .reply: state.replyTo = m; state.editing = nil
+        case .privateReply: if m.canReplyPrivately { privateReply = m }
+        case .senderProfile: Nav.shared.push(.person(m.author))
+        case .saveMedia:
+            if messages.count == 1, m.isVisual, !m.removed {
+                MediaViewer.save(ViewerItem(ref: FileRef(m), video: m.isVideo, m: m))
+            }
         case .copy: copyText(m.copyText)
         case .forward: forwarding = messages
         case .star:
@@ -621,7 +633,7 @@ extension MessageEntry {
         case .image(let caption, _, _, _, _, _): caption
         case .video(let caption, _): caption
         case .file(let name, _, _): name
-        case .poll(let question, let options, _, _, _): ([question] + options.map { "• \($0.text)" }).joined(separator: "\n")
+        case .poll(let question, let options, _, _, _, _): ([question] + options.map { "• \($0.text)" }).joined(separator: "\n")
         case .event(let title, _, _, _, let place, _, _, _, _): [title, place].filter { !$0.isEmpty }.joined(separator: " · ")
         case .contact(let name, _, let username): username.isEmpty ? name : "\(name) (@\(username))"
         case .location(let label, let address, let lat, let lon, _, _, _, _, _): [label, address, "\(lat), \(lon)"].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -644,7 +656,7 @@ extension MessageEntry {
 
 /// What a message's menu does.
 enum MessageAction {
-    case reply, copy, forward, star, pin(UInt32), edit, info, select, delete
+    case reply, privateReply, senderProfile, saveMedia, copy, forward, star, pin(UInt32), edit, info, select, delete
     case react(String)
     /// An installed emoticon as the reaction.
     case reactEmoticon(EmoticonPick)
@@ -675,6 +687,7 @@ struct MessageList: View {
     /// A message held: lifted with its reaction bar and actions (MessageFocusView).
     var onHold: ((MessageFocus) -> Void)?
     @State private var atBottom = true
+    @State private var openedMs = Times.nowMs
     @State private var unseen = 0
     /// Set once the list stands at its end after opening: older pages load only from then.
     @State private var settled = false
@@ -718,7 +731,7 @@ struct MessageList: View {
                         ForEach(shownCalls.filter { isBetween($0.atMs, before: item.m, in: items) }.reversed(), id: \.id) { call in
                             CallRecord(call: call, ink: ink, onCallBack: onCallBack)
                         }
-                        row(item, latestMine: latestMine)
+                        row(item, latestMine: latestMine, isLast: item.id == items.last?.id)
                             .id(item.id)
                     }
                     // Lines newer than the last message (a nudge, a timer, a member change).
@@ -798,7 +811,23 @@ struct MessageList: View {
         return at > prev && at <= m.sentMs
     }
 
-    @ViewBuilder private func row(_ item: MessageItem, latestMine: Data?) -> some View {
+    private func origin(for item: MessageItem) -> CGRect? {
+        let m = item.m
+        guard settled, atBottom, m.mine, !m.edited, m.body != .deleted,
+              m.sentMs >= openedMs, Times.nowMs &- m.sentMs < 2_000,
+              !state.composerFrame.isEmpty else { return nil }
+        // Linked devices share our author. Only local text comes from this composer.
+        if m.isText {
+            guard m.sentMs &- state.textSubmittedMs < 2_000 else { return nil }
+        } else if group {
+            guard m.status == .sending || m.status == .sent else { return nil }
+        } else {
+            guard m.status == .sending || m.storedMs == m.sentMs else { return nil }
+        }
+        return state.composerFrame
+    }
+
+    @ViewBuilder private func row(_ item: MessageItem, latestMine: Data?, isLast: Bool) -> some View {
         let picked = state.selected.contains(item.id)
         // An album is held, picked and acted on as one.
         let members = item.album.isEmpty ? [item.m] : [item.m] + item.album.filter { $0.id != item.m.id }
@@ -810,7 +839,7 @@ struct MessageList: View {
                     .padding(.leading, 12)
                     .accessibilityLabel(picked ? "Selected" : "Not selected")
             }
-            MessageBubble(item: item, group: group, ink: ink, latestMine: item.id == latestMine || item.album.contains { $0.id == latestMine }, onReply: { onAction(.reply, [$0]) }, onJump: { id in Task { await state.reveal(id) } })
+            MessageBubble(item: item, group: group, ink: ink, latestMine: item.id == latestMine || item.album.contains { $0.id == latestMine }, onReply: { onAction(.reply, [$0]) }, onJump: { id in Task { await state.reveal(id) } }, sendOrigin: isLast ? origin(for: item) : nil)
                 .contentShape(Rectangle())
                 .holdToFocus(enabled: !state.selecting && item.m.body != .deleted) { frame in
                     onHold?(MessageFocus(item: item, members: members, frame: frame, latestMine: item.id == latestMine || item.album.contains { $0.id == latestMine }))
@@ -933,6 +962,12 @@ struct MessageMenu: View {
     // Reacting is the bar above the held message (ReactionBar), not a row here.
     var body: some View {
         Button { onAction(.reply) } label: { Label("Reply", image: Icon.reply.rawValue) }
+        if group && m.canReplyPrivately {
+            Button { onAction(.privateReply) } label: { Label("Reply privately", systemImage: "person.crop.circle.badge.plus") }
+        }
+        if !album && m.isVisual && !m.removed && MediaViewer.saveBlocked(m) == nil {
+            Button { onAction(.saveMedia) } label: { Label("Save to Photos", image: Icon.download.rawValue) }
+        }
         if !m.copyText.isEmpty {
             Button { onAction(.copy) } label: { Label("Copy", image: Icon.copy.rawValue) }
         }
@@ -943,22 +978,27 @@ struct MessageMenu: View {
         if m.sticker != nil, !album {
             StickerMenuItems(m: m, perform: perform)
         }
-        if m.pinned {
-            Button { onAction(.pin(0)) } label: { Label("Unpin", image: Icon.pin.rawValue) }
-        } else {
-            Menu {
-                Button("24 hours") { onAction(.pin(86400)) }
-                Button("7 days") { onAction(.pin(7 * 86400)) }
-                Button("30 days") { onAction(.pin(30 * 86400)) }
-            } label: { Label("Pin", image: Icon.pin.rawValue) }
-        }
         if m.mine && m.isText && !album && Times.nowMs - m.sentMs < 15 * 60_000 {
             Button { onAction(.edit) } label: { Label("Edit", image: Icon.edit.rawValue) }
         }
         if m.mine && !album {
             Button { onAction(.info) } label: { Label("Message info", image: Icon.info.rawValue) }
         }
-        Button { onAction(.select) } label: { Label("Select", image: Icon.check.rawValue) }
+        Menu {
+            if group && !m.mine {
+                Button { onAction(.senderProfile) } label: { Label("View sender", systemImage: "person.crop.circle") }
+            }
+            if m.pinned {
+                Button { onAction(.pin(0)) } label: { Label("Unpin", image: Icon.pin.rawValue) }
+            } else {
+                Menu {
+                    Button("24 hours") { onAction(.pin(86400)) }
+                    Button("7 days") { onAction(.pin(7 * 86400)) }
+                    Button("30 days") { onAction(.pin(30 * 86400)) }
+                } label: { Label("Pin", image: Icon.pin.rawValue) }
+            }
+            Button { onAction(.select) } label: { Label("Select", image: Icon.check.rawValue) }
+        } label: { Label("More", systemImage: "ellipsis.circle") }
         Divider()
         Button(role: .destructive) { onAction(.delete) } label: { Label("Delete", image: Icon.trash.rawValue) }
     }
@@ -1164,8 +1204,11 @@ struct SecurityNotice: View {
         .sbFont(.caption)
         .foregroundStyle(sb.mutedFg)
         .multilineTextAlignment(.center)
-        .padding(.horizontal, 24)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(sb.card.opacity(0.96), in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 3)
     }
 
     /// A timer change in words (`by` nil: this account).
@@ -1581,5 +1624,54 @@ struct ChatSearchSteps: View {
         .padding(.horizontal, 16)
         .frame(height: 52)
         .background(.bar)
+    }
+}
+
+
+private extension MessageEntry {
+    @MainActor var canReplyPrivately: Bool {
+        let model = AppModel.shared
+        guard !mine, let source = model.chat(chat), source.kind == .group, !source.locked,
+              !source.request, !source.blocked, source.timerSecs == 0 else { return false }
+        if case .viewOnce = body { return false }
+        if case .deleted = body { return false }
+        if let peer = model.chat(author) { return peer.kind == .direct && !peer.blocked && !peer.request && !peer.locked }
+        return true
+    }
+}
+
+private struct PrivateReply: View {
+    let message: MessageEntry
+    @Environment(\.dismiss) private var dismiss
+    @State private var words = ""
+    @State private var sending = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Only to " + AppModel.shared.name(of: message.author)) {
+                    Text(message.copyText.isEmpty ? "Group message" : message.copyText).lineLimit(3).foregroundStyle(.secondary)
+                    TextField("Private reply", text: $words, axis: .vertical).focused($focused)
+                }
+            }
+            .navigationTitle("Reply privately").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(sending) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Send") {
+                        guard !sending, message.canReplyPrivately else { return }
+                        sending = true
+                        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task {
+                            let peer = message.author
+                            let sent = await AppModel.shared.ask { try await $0.sendText(chat: peer, text: text, replyAuthor: peer, replyId: message.id) }
+                            sending = false
+                            if sent != nil { dismiss(); Nav.shared.push(.chat(peer)) }
+                        }
+                    }.disabled(sending || words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !message.canReplyPrivately)
+                }
+            }
+        }.onAppear { focused = true }.interactiveDismissDisabled(sending)
     }
 }

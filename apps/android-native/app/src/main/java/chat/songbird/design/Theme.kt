@@ -86,8 +86,8 @@ class SBTheme(val p: Palette, val r: Radii, val dark: Boolean, val highContrast:
 
     /** A chat theme's colours in this appearance; 0 is the default (the palette's own). */
     fun chatTheme(index: Int): ChatColours? {
-        if (index <= 0 || index > Tokens.chatThemes.size) return null
-        val t = Tokens.chatThemes[index - 1]
+        if (index <= 0 || index >= Tokens.chatThemes.size) return null
+        val t = Tokens.chatThemes[index]
         return if (dark) ChatColours(t.canvasDark, t.bubbleDark, t.onBubbleDark, t.softDark)
         else ChatColours(t.canvasLight, t.bubbleLight, t.onBubbleLight, t.softLight)
     }
@@ -128,7 +128,7 @@ val sb: SBTheme
  * High contrast also turns on with the system's own high-contrast text.
  */
 @Composable
-fun SongbirdTheme(choice: ThemeChoice?, content: @Composable () -> Unit) {
+fun SongbirdTheme(choice: ThemeChoice?, tint: Int = 0, content: @Composable () -> Unit) {
     val systemDark = isSystemInDarkTheme()
     val context = LocalContext.current
     val dark = when (choice) {
@@ -143,7 +143,14 @@ fun SongbirdTheme(choice: ThemeChoice?, content: @Composable () -> Unit) {
         runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
     }
     val hc = choice == ThemeChoice.HIGH_CONTRAST || systemHc
-    val theme = remember(dark, hc) { SBTheme.make(dark, hc) }
+    val theme = remember(dark, hc, tint) {
+        val base = SBTheme.make(dark, hc)
+        val choice = Tokens.tints.getOrNull(tint - 1)
+        if (hc || choice == null) base else SBTheme(base.p.copy(
+            primary = if (dark) choice.night else choice.day,
+            primaryForeground = if (dark) Color.Black else Color.White,
+        ), base.r, dark, hc)
+    }
     CompositionLocalProvider(LocalSB provides theme, LocalReduceMotion provides reduce) {
         MaterialTheme(
             colorScheme = material(theme),

@@ -202,6 +202,7 @@ fn vectors() -> Vec<(&'static str, Content)> {
                     question: "Lunch?".into(),
                     options: vec!["Pizza".into(), "Sushi".into(), "Salad".into()],
                     multiple_choice: true,
+                    correct_option: None,
                 }),
                 ..Message::default()
             })),

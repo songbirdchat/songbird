@@ -125,8 +125,8 @@ import java.text.Normalizer
 fun ChatFilter.admits(c: ChatEntry): Boolean = when (this) {
     ChatFilter.All -> true
     ChatFilter.Favourites -> c.favourite
-    ChatFilter.Groups -> c.kind == ChatKind.GROUP
-    ChatFilter.Channels -> c.kind == ChatKind.CHANNEL || c.kind == ChatKind.ANNOUNCEMENT
+    ChatFilter.Groups -> c.kind == ChatKind.GROUP || c.kind == ChatKind.ANNOUNCEMENT
+    ChatFilter.Channels -> c.kind == ChatKind.CHANNEL
     is ChatFilter.List -> c.lists.contains(name)
 }
 

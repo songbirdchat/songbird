@@ -566,7 +566,7 @@ struct GroupPermissionsPage: View {
             SBGroup(inset: 16) {
                 ToggleRow("Edit group info", subtitle: "Change the group's name, photo, description and disappearing messages.", isOn: allowed(\.adminsEdit))
                 ToggleRow("Add members", subtitle: "Add people and share the invite link. When off, only admins can.", isOn: allowed(\.adminsAdd))
-                ToggleRow("Send messages", subtitle: "When off, only admins can send. Members can still read and react.", isOn: allowed(\.adminsSend))
+                ToggleRow("Send messages", subtitle: "When off, only admins can post.", isOn: allowed(\.adminsSend)).disabled(AppModel.shared.chat(groupId)?.kind != .group)
                 ToggleRow("Pin messages", subtitle: Self.fixed, isOn: .constant(false)).disabled(true)
                 ToggleRow("Start calls", subtitle: "Start a voice or video call with the whole group.", isOn: allowed(\.adminsCall))
             }
@@ -575,11 +575,6 @@ struct GroupPermissionsPage: View {
             SBGroup(inset: 16) {
                 ToggleRow("Approve new members", subtitle: "An admin approves anyone who joins with the invite link.", isOn: rule(\.approval))
                 ToggleRow("Admins can delete others' messages", subtitle: Self.fixed, isOn: .constant(true)).disabled(true)
-            }
-            .disabled(!admin)
-            SectionTitle("Announcement group")
-            SBGroup(inset: 16) {
-                ToggleRow("Only admins can send", subtitle: "Turns the group into announcements. Members read and react; admins post.", isOn: rule(\.adminsSend))
             }
             .disabled(!admin)
             SectionTitle("Roles")

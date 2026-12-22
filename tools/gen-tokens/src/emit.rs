@@ -124,6 +124,31 @@ fn header(comment: &str, sha: &str) -> String {
 
 // ------------------------------------------------------------------- Rust
 
+// Display name, primary on light, primary on dark, deeper bubble. IDs are synced, append only.
+// Primary foreground is white on light surfaces and near black on dark surfaces.
+const TINTS: [(&str, &str, &str, &str); 20] = [
+    ("Fern", "247047", "72D79B", "153F2B"),
+    ("Stone", "545B66", "C4CAD3", "30343D"),
+    ("Ocean", "205CAC", "79B4FF", "17375F"),
+    ("Orchid", "85399C", "DE9BF3", "472152"),
+    ("Rose", "AF3165", "FF93BD", "601C39"),
+    ("Iris", "5442B0", "B4A6FF", "30246B"),
+    ("Lagoon", "176689", "78CCF3", "153A50"),
+    ("Lilac", "714AB3", "C59DFF", "40245D"),
+    ("Meadow", "4F691A", "B3D974", "2A4017"),
+    ("Mint", "097057", "6CDFBD", "144336"),
+    ("Teal", "0A6D71", "65D6D1", "143B40"),
+    ("Sage", "54694D", "ABCCA2", "2A3A29"),
+    ("Honey", "80610A", "FFE568", "4F3E0B"),
+    ("Sand", "775C40", "E6C398", "46331F"),
+    ("Clay", "904C2D", "F2AB85", "542E20"),
+    ("Berry", "A4324A", "FC93A7", "5E1D2D"),
+    ("Amber", "90520C", "FFCB74", "573508"),
+    ("Coral", "AA432C", "FFAC93", "63281E"),
+    ("Ruby", "B42639", "FF9099", "681622"),
+    ("Tangerine", "B33F0A", "FF9A69", "6B260C"),
+];
+
 /// The Rust constants for the desktop (`crates/design-tokens/src/generated.rs`).
 #[must_use]
 pub fn rust(s: &Source, sha: &str) -> String {
@@ -323,6 +348,14 @@ pub fn rust(s: &Source, sha: &str) -> String {
         );
     }
     o.push_str("];\n\n");
+    o.push_str("/// App accents and paired bubble colours in synced order.\npub const TINTS: [(&str, Rgba, Rgba, Rgba); 20] = [\n");
+    for (name, day, night, deep) in TINTS {
+        let _ = writeln!(
+            o,
+            "    (\"{name}\", Rgba(0x{day}FF), Rgba(0x{night}FF), Rgba(0x{deep}FF)),"
+        );
+    }
+    o.push_str("];\n\n");
     let _ = writeln!(
         o,
         "/// The tint's opacity over the chat background.\npub const WALLPAPER_OPACITY: f32 = {};",
@@ -501,6 +534,16 @@ pub fn swift(s: &Source, sha: &str) -> String {
         );
     }
     o.push_str("    ]\n\n");
+    o.push_str(
+        "    static let tints: [(name: String, day: SBColor, night: SBColor, deep: SBColor)] = [\n",
+    );
+    for (name, day, night, deep) in TINTS {
+        let _ = writeln!(
+            o,
+            "        (\"{name}\", SBColor(0x{day}FF), SBColor(0x{night}FF), SBColor(0x{deep}FF)),"
+        );
+    }
+    o.push_str("    ]\n\n");
     let _ = writeln!(
         o,
         "    static let wallpaperOpacity: Double = {}\n}}",
@@ -650,6 +693,14 @@ pub fn kotlin(s: &Source, sha: &str) -> String {
             i.to_string()
         };
         let _ = writeln!(o, "        Wallpaper(\"{name}\", {avatar}),");
+    }
+    o.push_str("    )\n\n");
+    o.push_str("    data class Tint(val name: String, val day: Color, val night: Color, val deep: Color)\n    val tints = listOf(\n");
+    for (name, day, night, deep) in TINTS {
+        let _ = writeln!(
+            o,
+            "        Tint(\"{name}\", Color(0xFF{day}), Color(0xFF{night}), Color(0xFF{deep})),"
+        );
     }
     o.push_str("    )\n\n");
     let _ = writeln!(

@@ -9,7 +9,7 @@ use gpui_kit::{
     Subscription, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{ChatItem, CoreError, Known, MAX_LIST_CHARS};
+use songbird_session::{ChatItem, CoreError, GroupKeyReview, Known, MAX_LIST_CHARS};
 
 use super::list::{change_settings, show};
 use super::model::{self, Filter};
@@ -180,12 +180,24 @@ const REASONS: [(u8, &str); 5] = [
 /// How many of a request's last messages a report sends.
 const REPORTED: u32 = 10;
 
-/// The message requests: people not in the contacts who wrote first.
+/// A key lookup cannot release a held message.
+#[derive(Clone, Copy)]
+enum Decision {
+    CheckKeys,
+    Send,
+    Stop,
+}
+
+/// Message requests and local group reviews.
 struct Requests {
     model: Entity<AppModel>,
     /// The usernames of the people asking, as far as this device knows them.
     usernames: HashMap<[u8; 16], String>,
     asked: HashSet<[u8; 16]>,
+    groups: Vec<GroupKeyReview>,
+    fetching: bool,
+    deciding: bool,
+    failed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -201,9 +213,14 @@ pub fn requests(_window: &mut Window, cx: &mut App) {
             model,
             usernames: HashMap::new(),
             asked: HashSet::new(),
+            groups: Vec::new(),
+            fetching: false,
+            deciding: false,
+            failed: false,
             _subscriptions: subscriptions,
         };
         page.learn(cx);
+        page.reload(cx);
         page
     });
     nav::set_tab(nav::Tab::Chats, cx);
@@ -211,6 +228,159 @@ pub fn requests(_window: &mut Window, cx: &mut App) {
 }
 
 impl Requests {
+    /// Local inspection only. The directory is contacted exclusively on consent.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.fetching || self.deciding {
+            return;
+        }
+        self.fetching = true;
+        self.failed = false;
+        cx.notify();
+        run(
+            cx,
+            |core| async move { core.group_key_reviews().await },
+            |this, result, cx| {
+                this.fetching = false;
+                match result {
+                    Ok(groups) => this.groups = groups,
+                    Err(_) => {
+                        this.groups.clear();
+                        this.failed = true;
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn decide(&mut self, token: String, decision: Decision, cx: &mut Context<Self>) {
+        if self.deciding || self.fetching {
+            return;
+        }
+        self.deciding = true;
+        cx.notify();
+        run(
+            cx,
+            move |core| async move {
+                match decision {
+                    Decision::Send => core.decide_group_send(token, true).await,
+                    Decision::Stop => core.decide_group_send(token, false).await,
+                    Decision::CheckKeys => core.request_group_keys(token).await,
+                }
+            },
+            move |this, result, cx| {
+                this.deciding = false;
+                match result {
+                    Ok(()) => toast::show(
+                        match decision {
+                            Decision::Send => "Message queued.",
+                            Decision::Stop => "Retry stopped.",
+                            Decision::CheckKeys => "Device keys checked.",
+                        },
+                        cx,
+                    ),
+                    Err(e) => toast::show(sentence(&e.to_string()), cx),
+                }
+                this.reload(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    fn review(
+        &self,
+        index: usize,
+        review: &GroupKeyReview,
+        l: Look,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let heading = if review.outgoing {
+            "Review queued message"
+        } else if review.applicant {
+            "Link applicant"
+        } else if review.invitation {
+            "Group invitation"
+        } else {
+            "Group membership update"
+        };
+        let mut plate = card(l)
+            .id(("review", index))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(said(heading, dt::font::SMALL, 18., l.p.muted_foreground))
+            .child(
+                said(
+                    review.title.clone(),
+                    dt::font::BODY_DESKTOP,
+                    20.,
+                    l.p.foreground,
+                )
+                .line_clamp(2),
+            );
+        let busy = self.deciding || self.fetching;
+        // The core binds each decision to exactly the displayed set of devices.
+        let token = review.token.clone();
+        if review.outgoing {
+            let preview = if review.preview.is_empty() {
+                "Message without a text preview"
+            } else {
+                &review.preview
+            };
+            plate = plate.child(small(preview.to_owned(), l))
+                .child(small("The group gained a member or device. Send this message to the accounts and devices below?", l));
+            for recipient in &review.recipients {
+                plate = plate.child(small(recipient.clone(), l));
+            }
+            let stop = token.clone();
+            plate = plate.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        button(("send-group", index), "Send to these devices")
+                            .small()
+                            .primary()
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.decide(token.clone(), Decision::Send, cx)
+                            })),
+                    )
+                    .child(
+                        button(("stop-group", index), "Stop retrying")
+                            .small()
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.decide(stop.clone(), Decision::Stop, cx)
+                            })),
+                    ),
+            );
+        } else {
+            if review.applicant {
+                plate = plate.child(small("Looking up this applicant’s keys tells Songbird which account you checked. Delivery requires contact access. Any required admin approval is separate.", l));
+            } else {
+                plate = plate.child(small(format!("From {}", review.sender), l))
+                    .child(small("Requesting keys tells Songbird which accounts you looked up and may reveal who shares a group. If verification succeeds, the invitation or update applies automatically.", l));
+            }
+            for account in &review.accounts {
+                plate = plate.child(small(nav::hex(account), l));
+            }
+            plate = plate.child(
+                div().flex().child(
+                    button(("lookup-group", index), "Request these keys")
+                        .small()
+                        .primary()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.decide(token.clone(), Decision::CheckKeys, cx)
+                        })),
+                ),
+            );
+        }
+        div().px_4().pb_3().child(plate).into_any_element()
+    }
+
     /// Asks the core for the username of each person asking, once.
     fn learn(&mut self, cx: &mut Context<Self>) {
         let new: Vec<[u8; 16]> = self
@@ -392,15 +562,28 @@ impl Render for Requests {
             .cloned()
             .collect();
         let mut body = div().flex().flex_col();
-        if chats.is_empty() {
+        if self.failed {
+            body = body.child(
+                div().px_4().pb_3().child(
+                    button("retry-requests", "Retry loading group requests")
+                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                ),
+            );
+        } else if self.fetching && self.groups.is_empty() {
+            body = body.child(footnote("Checking group requests…", l));
+        }
+        for (index, group) in self.groups.iter().enumerate() {
+            body = body.child(self.review(index, group, l, cx));
+        }
+        if chats.is_empty() && self.groups.is_empty() && !self.fetching && !self.failed {
             body = body.child(empty(
                 Icon::Inbox,
-                "No message requests",
-                "When someone who isn't in your contacts writes to you, their first message waits here until you decide.",
+                "No requests",
+                "Message requests and group updates that need your approval appear here.",
                 None,
                 l,
             ));
-        } else {
+        } else if !chats.is_empty() {
             body = body.child(div().px_4().pt_2().pb_3().child(banner(
                 Tone::Info,
                 Icon::Shield,
@@ -411,7 +594,11 @@ impl Render for Requests {
                 body = body.child(self.request(chat, l, cx));
             }
         }
-        page("requests", "Message requests", Vec::new(), body, window, cx)
+        let refresh = icon_btn("requests-refresh", Icon::Refresh, "Refresh group requests")
+            .disabled(self.fetching || self.deciding)
+            .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+            .into_any_element();
+        page("requests", "Requests", vec![refresh], body, window, cx)
     }
 }
 

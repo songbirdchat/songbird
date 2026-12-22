@@ -208,6 +208,7 @@ async fn member_link_join_offline_admin_and_approval() {
                     &batch,
                     now(),
                     None,
+                    &[],
                     resolve(&dir)
                 )
                 .unwrap()
@@ -222,6 +223,7 @@ async fn member_link_join_offline_admin_and_approval() {
             &batch,
             now(),
             approved,
+            &[],
             resolve(&dir),
         )
         .unwrap()

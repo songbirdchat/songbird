@@ -63,6 +63,18 @@ async fn the_phone_links_a_desktop_that_never_registers() {
         Err(CoreError::Invalid(_))
     ));
 
+    // Leaving the QR screen while a long poll is open must release the
+    // registration lock immediately. A fresh code can then link normally.
+    let _old_code = desk.core.link_code().await.unwrap();
+    let (cancelled, ()) = tokio::join!(
+        timeout(Duration::from_secs(5), desk.core.accept_link()),
+        async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            desk.core.cancel_link().await;
+        }
+    );
+    assert!(matches!(cancelled, Ok(Err(CoreError::Invalid(_)))));
+
     // The desktop shows its code; the phone reads it; both finish.
     let code = desk.core.link_code().await.unwrap();
     assert!(code.starts_with("SONGBIRD:LINK:"));

@@ -67,7 +67,7 @@ impl<N: Net> Messenger<N> {
     ) -> Result<()> {
         if title.trim().is_empty()
             || title.chars().count() > 100
-            || members.is_empty() != policy.is_channel()
+            || (!policy.is_space() && members.is_empty() != policy.is_channel())
             || members.len() > 256
             || members.contains(&self.local.account)
             || members.iter().collect::<BTreeSet<_>>().len() != members.len()

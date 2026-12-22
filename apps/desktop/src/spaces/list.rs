@@ -36,7 +36,7 @@ pub fn changed(cx: &mut App) {
 }
 
 /// Groups a space's block lists before "View all".
-const BLOCK_GROUPS: usize = 4;
+const BLOCK_GROUPS: usize = 3;
 
 /// The page key of a space's home.
 #[must_use]
@@ -205,7 +205,12 @@ pub fn list_row(
 /// A group's or a channel's row: its last line and unread count; opens the chat.
 pub fn chat_line(chat: &ChatItem, at: At, l: Look, cx: &mut App) -> AnyElement {
     let id = chat.id;
-    let title = shown_title(chat);
+    let announcement = chat.kind == ChatKind::Announcement;
+    let title = if announcement {
+        "Announcements".to_owned()
+    } else {
+        shown_title(chat)
+    };
     let line = if chat.preview.is_empty() {
         "No messages yet".to_owned()
     } else {
@@ -221,7 +226,11 @@ pub fn chat_line(chat: &ChatItem, at: At, l: Look, cx: &mut App) -> AnyElement {
     let trailing = (chat.unread > 0).then(|| count(chat.unread, chat.muted, l));
     list_row(
         ("space-chat", key(&id)),
-        avatar(id, &title, 40., l, cx).into_any_element(),
+        if announcement {
+            square_tile(Icon::Megaphone, l)
+        } else {
+            avatar(id, &title, 40., l, cx).into_any_element()
+        },
         title,
         Some(line),
         trailing,
@@ -250,6 +259,10 @@ pub fn list_box(
         .into_any_element()
 }
 
+fn visible(chat: &ChatItem) -> bool {
+    !chat.locked && !chat.blocked && !chat.request && !chat.state.archived
+}
+
 /// The Spaces destination's content.
 struct List {
     model: Entity<AppModel>,
@@ -258,6 +271,7 @@ struct List {
     spaces: HashMap<[u8; 16], Vec<[u8; 16]>>,
     /// The announcement groups `spaces` was read for.
     read_for: Vec<[u8; 16]>,
+    revision: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -288,6 +302,7 @@ pub fn build(_window: &mut Window, cx: &mut App) -> AnyView {
             nav,
             spaces: HashMap::new(),
             read_for: Vec::new(),
+            revision: 0,
             _subscriptions: subscriptions,
         };
         list.reread(true, cx);
@@ -319,17 +334,22 @@ impl List {
             .read(cx)
             .chats
             .iter()
-            .filter(|c| c.kind == ChatKind::Announcement)
+            .filter(|c| visible(c) && c.kind == ChatKind::Announcement)
             .map(|c| c.id)
             .collect();
         if !always && announcements == self.read_for {
             return;
         }
         self.read_for.clone_from(&announcements);
+        self.revision = self.revision.wrapping_add(1);
+        let revision = self.revision;
         run(
             cx,
             move |core| read_spaces(core, announcements),
-            |this: &mut List, found, cx| {
+            move |this: &mut List, found, cx| {
+                if revision != this.revision {
+                    return;
+                }
                 this.spaces = found;
                 cx.notify();
             },
@@ -348,21 +368,22 @@ impl List {
         let id = space.id;
         let title = shown_title(space);
         let groups = self.spaces.get(&id).cloned().unwrap_or_default();
-        let mine: Vec<ChatItem> = {
+        let mut mine: Vec<ChatItem> = {
             let app = self.model.read(cx);
             groups
                 .iter()
-                .filter_map(|g| app.chat(*g).cloned())
+                .filter_map(|g| app.chat(*g).filter(|c| visible(c)).cloned())
                 .collect()
         };
+        mine.sort_by_key(|c| std::cmp::Reverse(c.last_ms));
         let shown: Vec<&ChatItem> = mine.iter().take(BLOCK_GROUPS).collect();
-        let more = groups.len() > shown.len();
-        let count = shown.len() + 1 + usize::from(more);
+        let more = mine.len() > shown.len();
+        let count = shown.len() + 2 + usize::from(more);
         let here = open.is_some_and(|k| k.as_ref() == home_key(&id));
-        let summary = if groups.is_empty() {
+        let summary = if mine.is_empty() {
             "No groups yet".to_owned()
         } else {
-            counted(groups.len(), "group", "groups")
+            counted(mine.len(), "group", "groups")
         };
         let mut rows = vec![list_row(
             ("space", key(&id)),
@@ -379,11 +400,21 @@ impl List {
             l,
             move |_, window, cx| super::open(id, window, cx),
         )];
+        rows.push(chat_line(
+            space,
+            At {
+                index: 1,
+                count,
+                chosen: chat == Some(id) && open.is_none(),
+            },
+            l,
+            cx,
+        ));
         for (i, group) in shown.iter().enumerate() {
             rows.push(chat_line(
                 group,
                 At {
-                    index: i + 1,
+                    index: i + 2,
                     count,
                     chosen: chat == Some(group.id) && open.is_none(),
                 },
@@ -447,12 +478,16 @@ impl Render for List {
             (
                 app.chats
                     .iter()
-                    .filter(|c| c.kind == ChatKind::Announcement && self.spaces.contains_key(&c.id))
+                    .filter(|c| {
+                        visible(c)
+                            && c.kind == ChatKind::Announcement
+                            && self.spaces.contains_key(&c.id)
+                    })
                     .cloned()
                     .collect(),
                 app.chats
                     .iter()
-                    .filter(|c| c.kind == ChatKind::Channel)
+                    .filter(|c| visible(c) && c.kind == ChatKind::Channel)
                     .cloned()
                     .collect(),
             )

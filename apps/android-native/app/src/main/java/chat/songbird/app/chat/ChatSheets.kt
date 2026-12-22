@@ -290,7 +290,7 @@ fun ForwardPicker(messages: List<MessageEntry>, done: () -> Unit) {
 @Composable
 fun MessageInfoSheet(m: MessageEntry, group: Boolean, onDismiss: () -> Unit) {
     val t = sb
-    val ink = BubbleInk.of(AppModel.chat(m.chat)?.theme ?: 0u, t)
+    val ink = BubbleInk.of(AppModel.chat(m.chat)?.theme ?: 0u, t, AppModel.chat(m.chat)?.bubble ?: 0u)
     var receipts by remember { mutableStateOf<List<Receipt>>(emptyList()) }
     var members by remember { mutableStateOf<List<GroupMember>>(emptyList()) }
     var groupReceipts by remember { mutableStateOf(true) }
@@ -461,7 +461,7 @@ private fun InfoPeople(list: List<Pair<ByteArray, String>>) {
 fun ChatPeek(chatId: ByteArray, modifier: Modifier = Modifier) {
     val t = sb
     val chat = AppModel.chat(chatId)
-    val ink = BubbleInk.of(chat?.theme ?: 0u, t)
+    val ink = BubbleInk.of(chat?.theme ?: 0u, t, chat?.bubble ?: 0u)
     var messages by remember { mutableStateOf<List<MessageEntry>?>(null) }
     LaunchedEffect(Unit) { messages = runCatching { AppModel.core?.messages(chatId, null, 30u) }.getOrNull() ?: emptyList() }
     val items = remember(messages) { convItems(messages ?: emptyList()).asReversed() }

@@ -152,6 +152,19 @@ message Message {
   repeated bytes media = 7;  // media references, in the content's attachment order
   MessageStatus status = 8;
   bool starred = 9;
+  PollState poll = 10; // only on a retained poll
+}
+
+message PollState {
+  repeated PollVote votes = 1;
+  bool closed = 2; // distinguishes no votes at closure from an open poll
+  repeated PollVote heads = 3; // voter and counter only
+}
+
+message PollVote {
+  bytes voter = 1;
+  uint64 counter = 2;
+  repeated uint32 options = 3;
 }
 
 enum MessageStatus {

@@ -260,8 +260,8 @@ impl<N: Net> Messenger<N> {
             .map(|(_, k)| k))
     }
 
-    pub(super) fn stage_applicant(
-        &self,
+    pub(super) async fn stage_applicant(
+        &mut self,
         state: &mut Advance,
         dir: &mut Directory,
         o: &Offer,
@@ -275,10 +275,27 @@ impl<N: Net> Messenger<N> {
         {
             return Err(Error::Verify);
         }
-        let ik = self
-            .applicant_key(account, a.device)?
-            .ok_or(Error::KeysPending)?;
-        dir.add(&account, &ik, &kp)?;
+        // Preserve the exact signed package chosen in the request. Fetch only
+        // after consent and use the fresh signed device list for every binding.
+        let listed = self.devices_of(&account, true).await?;
+        let identity = |d: &Id| {
+            listed
+                .iter()
+                .find(|(id, _)| id == d)
+                .map(|(_, key)| key)
+                .ok_or(Error::Verify)
+        };
+        dir.add(&account, identity(&a.device)?, &kp)?;
+        let mut companions = Vec::new();
+        if listed.len() > 1 {
+            for other in self.key_packages_of(&account).await? {
+                let d = super::device(other.leaf_node().credential())?;
+                if d != a.device {
+                    dir.add(&account, identity(&d)?, &other)?;
+                    companions.push(other);
+                }
+            }
+        }
         let staged = joins::stage_next(
             &mut state.group,
             &state.provider,
@@ -287,6 +304,7 @@ impl<N: Net> Messenger<N> {
             &[&a.wire],
             now(),
             o.approval.then_some(a.digest),
+            &companions,
             |d, k| dir.resolve(d, k),
         )?
         .ok_or(Error::Verify)?;

@@ -19,6 +19,7 @@ import chat.songbird.app.KeystoreVault
 import chat.songbird.app.calls.CallCenter
 import chat.songbird.app.calls.CallVideo
 import chat.songbird.app.location.LiveLocation
+import chat.songbird.app.media.GroupPhotos
 import chat.songbird.app.you.Shield
 import chat.songbird.core.AccountInfo
 import chat.songbird.core.AppSettings
@@ -396,6 +397,7 @@ object AppModel {
                 LiveLocation.changed()
             }
             is CoreEvent.ChatChanged, CoreEvent.Lagged -> {
+                GroupPhotos.invalidate((event as? CoreEvent.ChatChanged)?.chat)
                 chatDetailsRevision++
                 LiveLocation.changed()
             }

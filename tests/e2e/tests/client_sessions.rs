@@ -2287,6 +2287,135 @@ async fn invite_links_and_join_requests() {
     assert_eq!(alice.core.join_requests(&gid2).await.unwrap().len(), 0);
 }
 
+/// Approval is for the verified account, including its already-linked devices.
+/// The laptop does not process anything until the phone has begun chatting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn link_admission_includes_the_applicants_verified_laptop() {
+    let Some((app, mut alice, mut bob, mut carol, _stop)) = stack3().await else {
+        return;
+    };
+    exchange_profiles(&mut alice, &mut bob).await;
+    let (mut laptop, _) = link_device(&app, &mut bob, &[]).await;
+    share_access(&carol, &mut alice).await;
+    share_access(&alice, &mut laptop).await;
+    for approval in [true, false] {
+        let gid = alice
+            .core
+            .create_group("Trip", &[carol.account])
+            .await
+            .unwrap();
+        receive_invite(&mut carol, gid).await;
+        let url = alice.core.create_link(&gid, approval).await.unwrap();
+        bob.core.open_link(&url).await.unwrap();
+        if approval {
+            assert_eq!(alice.core.join_requests(&gid).await.unwrap().len(), 1);
+            assert_eq!(alice.core.group_devices(&gid).unwrap().len(), 2);
+            alice
+                .core
+                .approve_request(&gid, &bob.account)
+                .await
+                .unwrap();
+        } else {
+            alice.core.refresh_private_group(gid).await.unwrap();
+        }
+        receive_invite(&mut bob, gid).await;
+        let post = bob
+            .core
+            .send_group_text(&gid, "Joined on phone")
+            .await
+            .unwrap();
+        assert_eq!(next_message(&mut alice).await.id, post);
+        assert_eq!(alice.core.group_devices(&gid).unwrap().len(), 4);
+        receive_invite(&mut laptop, gid).await;
+        assert_eq!(next_message(&mut laptop).await.id, post);
+        carol.core.devices_of(&bob.account, true).await.unwrap();
+        assert_eq!(next_message(&mut carol).await.id, post);
+        let reply = laptop
+            .core
+            .send_group_text(&gid, "Caught up")
+            .await
+            .unwrap();
+        assert_eq!(next_message(&mut alice).await.id, reply);
+        assert_eq!(next_message(&mut bob).await.id, reply);
+        assert_eq!(next_message(&mut carol).await.id, reply);
+    }
+}
+
+async fn wait_for_poll(p: &mut Person, author: [u8; 16], id: [u8; 16]) {
+    for _ in 0..12 {
+        if pump(p).await == (Received::PollChanged { author, id }) {
+            return;
+        }
+    }
+    panic!("missing poll update");
+}
+
+/// Reproduce a vote on the linked Mac and a closure on the phone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linked_poll_votes_and_close_reach_all_devices() {
+    let Some((app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    exchange_profiles(&mut alice, &mut bob).await;
+    let (mut laptop, _) = link_device(&app, &mut alice, &[]).await;
+    share_access(&bob, &mut laptop).await;
+    alice.core.devices_of(&alice.account, true).await.unwrap();
+    laptop.core.devices_of(&alice.account, true).await.unwrap();
+    for p in [&alice, &laptop] {
+        p.core
+            .net()
+            .deferred
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let me = alice.account;
+    let id = alice
+        .core
+        .send_poll(
+            &bob.account,
+            "Dessert",
+            &["Cake".into(), "Fruit".into()],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(alice.core.vote(&[9; 16], &me, &id, &[0]).await.is_err());
+    assert!(alice.core.close_poll(&[9; 16], &id).await.is_err());
+    alice.core.flush_transcripts().await.unwrap();
+    assert_eq!(next_message(&mut laptop).await.id, id);
+    assert_eq!(next_message(&mut bob).await.id, id);
+    bob.core.vote(&me, &me, &id, &[0]).await.unwrap();
+    wait_for_poll(&mut alice, me, id).await;
+    wait_for_poll(&mut laptop, me, id).await;
+    laptop
+        .core
+        .vote(&bob.account, &me, &id, &[1])
+        .await
+        .unwrap();
+    laptop.core.flush_transcripts().await.unwrap();
+    wait_for_poll(&mut bob, me, id).await;
+    wait_for_poll(&mut alice, me, id).await;
+    assert_eq!(
+        alice.core.poll_tally(&me, &id).unwrap(),
+        (vec![1, 1], vec![1], false)
+    );
+    alice.core.close_poll(&bob.account, &id).await.unwrap();
+    alice.core.flush_transcripts().await.unwrap();
+    wait_for_poll(&mut laptop, me, id).await;
+    wait_for_poll(&mut bob, me, id).await;
+    for p in [&alice, &laptop] {
+        assert_eq!(
+            p.core.poll_tally(&me, &id).unwrap(),
+            (vec![1, 1], vec![1], true)
+        );
+    }
+    assert_eq!(
+        bob.core.poll_tally(&me, &id).unwrap(),
+        (vec![1, 1], vec![0], true)
+    );
+    assert!(laptop.core.vote(&bob.account, &me, &id, &[]).await.is_err());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn channels_and_communities() {
     use songbird_groups::roles::Role;
@@ -2323,6 +2452,35 @@ async fn channels_and_communities() {
     // A subscriber's post is refused by the server (reason 14: the roles don't let it send).
     assert!(bob.core.send_group_text(&ch, "me too").await.is_err());
 
+    // A creator can set up a space before inviting anyone. Ordinary groups still
+    // require another account, and a later invite grants no admin posting power.
+    assert!(alice.core.create_group("Empty", &[]).await.is_err());
+    let solo = alice
+        .core
+        .create_community([0xc1; 16], "New space", &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        alice.core.group_kind(&solo).unwrap(),
+        (false, true, Role::Owner)
+    );
+    assert_eq!(
+        alice.core.community_groups(&solo).unwrap(),
+        Some(Vec::new())
+    );
+    alice.core.add_members(&solo, &[bob.account]).await.unwrap();
+    receive_invite(&mut bob, solo).await;
+    assert_eq!(
+        bob.core.group_kind(&solo).unwrap(),
+        (false, true, Role::Member)
+    );
+    assert!(
+        bob.core
+            .send_group_text(&solo, "not an admin")
+            .await
+            .is_err()
+    );
+
     // A community: its announcement group (only admins post) carries the community's ID.
     let cid = alice
         .core
@@ -2342,7 +2500,31 @@ async fn channels_and_communities() {
         .await
         .unwrap();
     receive_invite(&mut bob, garden).await;
+    assert!(alice.core.community_add_group(&cid, &ch).await.is_err());
+    assert!(alice.core.community_add_group(&cid, &solo).await.is_err());
+    assert!(bob.core.community_add_group(&cid, &garden).await.is_err());
+    alice
+        .core
+        .set_policy(&garden, |policy| policy.send = Role::Admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        alice.core.group_kind(&garden).unwrap(),
+        (false, false, Role::Owner)
+    );
+    // Deliver the policy commit's grant before reading subsequent group posts.
+    assert!(
+        matches!(pump_app(&mut bob).await, Received::GroupUpdated { group, .. } if group == garden)
+    );
+    assert_eq!(
+        bob.core.group_kind(&garden).unwrap(),
+        (false, false, Role::Member)
+    );
     alice.core.community_add_group(&cid, &garden).await.unwrap();
+    assert_eq!(
+        alice.core.community_groups(&cid).unwrap(),
+        Some(vec![garden])
+    );
     bob.core.refresh_private_group(cid).await.unwrap();
     bob.core.refresh_private_group(garden).await.unwrap();
     assert_eq!(bob.core.community_groups(&cid).unwrap(), Some(vec![garden]));
@@ -2665,7 +2847,7 @@ async fn timers_pins_polls_and_group_events() {
     let options = vec!["Tea".to_string(), "Coffee".to_string()];
     let poll = alice
         .core
-        .send_poll(&bob.account, "Drink?", &options, false)
+        .send_poll(&bob.account, "Drink?", &options, false, None)
         .await
         .unwrap();
     assert!(matches!(pump_app(&mut bob).await, Received::Message(_)));
@@ -2795,7 +2977,7 @@ async fn timers_pins_polls_and_group_events() {
     );
     let gpoll = alice
         .core
-        .send_poll(&gid, "When?", &["Mon".into(), "Tue".into()], true)
+        .send_poll(&gid, "When?", &["Mon".into(), "Tue".into()], true, None)
         .await
         .unwrap();
     let Received::Message(row) = pump_app(&mut bob).await else {

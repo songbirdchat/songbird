@@ -1087,7 +1087,7 @@ impl Store {
     /// A poll's votes: (voter, counter, options).
     pub fn votes(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<Vec<VoteRow>> {
         let mut st = db(self.db.prepare(
-            "SELECT voter, counter, options FROM poll_votes WHERE author = ?1 AND id = ?2",
+            "SELECT voter, counter, options FROM poll_votes WHERE author = ?1 AND id = ?2 ORDER BY voter",
         ))?;
         let rows = db(st.query_map(params![&author[..], &id[..]], |r| {
             Ok((

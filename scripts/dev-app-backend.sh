@@ -227,6 +227,23 @@ secret = { file = "$(secret tokens)" }
 $api_tls
 TOML
 
+# Opt in with the same key file as deploy/dev-vps. Only the API reads the key.
+if [ -n "${SONGBIRD_GIPHY_KEY:-}" ]; then
+  case "$SONGBIRD_GIPHY_KEY" in
+    /*) ;;
+    *) echo "SONGBIRD_GIPHY_KEY must be an absolute file path" >&2; exit 1 ;;
+  esac
+  [ -f "$SONGBIRD_GIPHY_KEY" ] && [ -r "$SONGBIRD_GIPHY_KEY" ] && [ -s "$SONGBIRD_GIPHY_KEY" ] || {
+    echo "SONGBIRD_GIPHY_KEY must name a readable, nonempty key file" >&2; exit 1
+  }
+  python3 - "$dir/api.toml" "$SONGBIRD_GIPHY_KEY" <<'PYGIF'
+import json, sys
+with open(sys.argv[1], "a", encoding="utf-8") as config:
+    print("[api.media.gifs]", file=config)
+    print("api_key = { file = " + json.dumps(sys.argv[2], ensure_ascii=False) + " }", file=config)
+PYGIF
+fi
+
 cat > "$dir/delivery.toml" <<TOML
 [common]
 environment = "dev"

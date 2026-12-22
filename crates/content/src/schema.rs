@@ -470,6 +470,8 @@ pub struct PollCreate {
     pub options: Vec<String>,
     #[prost(bool, tag = "3")]
     pub multiple_choice: bool,
+    #[prost(uint32, optional, tag = "4")]
+    pub correct_option: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]

@@ -142,7 +142,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         # Today's icon and its three alternates, byte for byte from design/icon.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Night Paper Lavender
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Night Paper Lavender Aurora Ember Glacier Bloom Lagoon Iris Honey Mint Sky Blush Graphite
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
         OTHER_LDFLAGS: $(CORE_LINK)
   # Screen sharing: ReplayKit's broadcast extension, the NSH app's, sending the

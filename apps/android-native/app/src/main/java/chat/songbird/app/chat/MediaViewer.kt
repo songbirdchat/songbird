@@ -1,5 +1,7 @@
 package chat.songbird.app.chat
 
+import chat.songbird.core.MessageBody
+import chat.songbird.core.ChatKind
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.Image
@@ -82,6 +84,9 @@ import kotlinx.coroutines.withContext
 /** What a message's menu does. */
 sealed interface MessageAction {
     data object Reply : MessageAction
+    data object ReplyPrivately : MessageAction
+    data object SenderProfile : MessageAction
+    data object SaveMedia : MessageAction
     data object Copy : MessageAction
     data object Forward : MessageAction
     data object Star : MessageAction
@@ -160,22 +165,7 @@ private fun ViewerHost(initial: List<ViewerItem>, start: Int, browse: Boolean, o
         pager.scrollToPage(at)
     }
 
-    fun saveBlocked(m: MessageEntry?): String? {
-        val chat = m?.let { AppModel.chat(it.chat) } ?: return null
-        if (chat.locked) return "Saving is off in locked chats, so their media stays inside Songbird."
-        if (chat.timerSecs > 0u) return "Saving is off while disappearing messages are on in this chat."
-        return null
-    }
-
-    fun save(item: ViewerItem) = scope.launch {
-        val bytes = MediaCache.bytes(item.ref)
-        if (bytes == null) {
-            toast(if (item.video) "Couldn't download the video. Try again." else "Couldn't download the photo. Try again.")
-            return@launch
-        }
-        val ok = withContext(Dispatchers.IO) { PhotoLibrary.add(context, bytes, item.video) }
-        toast(if (ok) "Saved to the gallery" else "Couldn't save to the gallery.")
-    }
+    fun save(item: ViewerItem) = scope.launch { saveItem(context, item) }
     fun star(m: MessageEntry) {
         val now = !m.starred
         AppModel.now { it.setStarred(m.chat, m.author, m.id, now) }
@@ -382,4 +372,35 @@ private fun ViewerVideo(ref: FileRef, active: Boolean) {
             )
         }
     }
+}
+
+internal fun saveBlocked(m: MessageEntry?): String? {
+        val chat = m?.let { AppModel.chat(it.chat) } ?: return null
+        if (chat.locked) return "Saving is off in locked chats, so their media stays inside Songbird."
+        if (chat.timerSecs > 0u) return "Saving is off while disappearing messages are on in this chat."
+        return null
+    }
+
+private suspend fun saveItem(context: android.content.Context, item: ViewerItem) {
+        saveBlocked(item.m)?.let { toast(it); return }
+        val bytes = MediaCache.bytes(item.ref)
+        if (bytes == null) {
+            toast(if (item.video) "Couldn't download the video. Try again." else "Couldn't download the photo. Try again.")
+            return
+        }
+        saveBlocked(item.m)?.let { toast(it); return }
+        val ok = withContext(Dispatchers.IO) { PhotoLibrary.add(context, bytes, item.video) }
+        toast(if (ok) "Saved to the gallery" else "Couldn't save to the gallery.")
+    }
+
+internal suspend fun saveMessage(context: android.content.Context, m: MessageEntry) {
+    if (m.isVisualMedia && !m.removed) saveItem(context, ViewerItem(FileRef.of(m), m.isVideoBody, m))
+}
+
+internal fun MessageEntry.canReplyPrivately(): Boolean {
+    val source = AppModel.chat(chat) ?: return false
+    if (mine || source.kind != ChatKind.GROUP || source.locked || source.request ||
+        source.blocked || source.timerSecs != 0u || body is MessageBody.ViewOnce || isDeletedBody) return false
+    val peer = AppModel.chat(author) ?: return true
+    return peer.kind == ChatKind.DIRECT && !peer.locked && !peer.request && !peer.blocked
 }

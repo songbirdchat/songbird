@@ -27,6 +27,8 @@ struct Poll {
     question: Entity<InputState>,
     options: Vec<Entity<InputState>>,
     multiple: bool,
+    quiz: bool,
+    answer: Option<usize>,
 }
 
 /// Opens "Poll" for `chat`.
@@ -41,6 +43,8 @@ pub fn poll(chat: [u8; 16], window: &mut Window, cx: &mut App) {
             question: question.clone(),
             options,
             multiple: false,
+            quiz: false,
+            answer: None,
         };
         for state in std::iter::once(&this.question).chain(this.options.iter()) {
             cx.subscribe_in(
@@ -56,7 +60,7 @@ pub fn poll(chat: [u8; 16], window: &mut Window, cx: &mut App) {
         }
         this
     });
-    overlay::sheet("Poll", view.into(), window, cx);
+    overlay::sheet("Poll or quiz", view.into(), window, cx);
     question.update(cx, |state, cx| state.focus(window, cx));
 }
 
@@ -72,9 +76,31 @@ impl Poll {
         (question, options)
     }
 
+    fn correct(&self, cx: &App) -> Option<u32> {
+        let answer = self.answer.filter(|_| self.quiz)?;
+        let position = self
+            .options
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| !field.read(cx).value().trim().is_empty())
+            .position(|(i, _)| i == answer)?;
+        u32::try_from(position).ok()
+    }
+
     fn ready(&self, cx: &App) -> bool {
         let (question, options) = self.parts(cx);
-        !question.is_empty() && question.chars().count() <= MAX_QUESTION_CHARS && options.len() >= 2
+        !question.is_empty()
+            && question.chars().count() <= MAX_QUESTION_CHARS
+            && question.len() <= 512
+            && options.len() >= 2
+            && (!self.quiz || self.correct(cx).is_some())
+            && options.iter().all(|o| o.len() <= 256)
+            && options
+                .iter()
+                .map(|o| o.to_lowercase())
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                == options.len()
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -82,10 +108,12 @@ impl Poll {
             return;
         }
         let (question, options) = self.parts(cx);
-        let (chat, multiple) = (self.chat, self.multiple);
+        let (chat, multiple) = (self.chat, !self.quiz && self.multiple);
+        let correct = self.correct(cx);
         overlay::close_sheet(window, cx);
         attempt(cx, "Couldn't send the poll", move |core| async move {
-            core.send_poll(chat, question, options, multiple).await
+            core.send_poll(chat, question, options, multiple, correct)
+                .await
         });
     }
 }
@@ -98,7 +126,38 @@ impl Render for Poll {
             .options
             .iter()
             .enumerate()
-            .map(|(i, o)| field(o, format!("Option {}", i + 1), l).into_any_element());
+            .map(|(i, o)| {
+                let control = field(o, format!("Option {}", i + 1), l);
+                if !self.quiz {
+                    return control.into_any_element();
+                }
+                let mark = button(
+                    ("correct", i),
+                    if self.answer == Some(i) {
+                        "✓ Correct"
+                    } else {
+                        "Mark correct"
+                    },
+                )
+                .small()
+                .spoken(format!("Mark option {} correct", i + 1))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.answer = Some(i);
+                    cx.notify();
+                }));
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().min_w_0().flex_1().child(control))
+                    .child(if self.answer == Some(i) {
+                        mark.primary()
+                    } else {
+                        mark.ghost()
+                    })
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
         div()
             .px_4()
             .flex()
@@ -135,19 +194,40 @@ impl Render for Poll {
             })
             .child(
                 group(
-                    [row("poll-multiple", "Allow multiple answers")
-                        .switch(self.multiple)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.multiple = !this.multiple;
-                            cx.notify();
-                        }))
-                        .into_any_element()],
+                    [
+                        row("poll-quiz", "Quiz")
+                            .switch(self.quiz)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.quiz = !this.quiz;
+                                this.multiple = false;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        row("poll-multiple", "Allow multiple answers")
+                            .switch(self.multiple)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.multiple = !this.multiple;
+                                this.quiz = false;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    ],
                     INSET_PLAIN,
                     l,
                 )
                 .mx_0(),
             )
-            .child(footnote("A poll needs a question and at least two options.", l).mx_0())
+            .child(
+                footnote(
+                    if self.quiz {
+                        "Mark one correct answer. It appears after voting or at close."
+                    } else {
+                        "Add a question and at least two different options."
+                    },
+                    l,
+                )
+                .mx_0(),
+            )
             .child(
                 div()
                     .flex()

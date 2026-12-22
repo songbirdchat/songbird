@@ -230,6 +230,7 @@ async fn the_services_work_end_to_end_with_no_ui() {
             "Lunch?".into(),
             vec!["Pizza".into(), "Sushi".into()],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -239,7 +240,9 @@ async fn the_services_work_end_to_end_with_no_ui() {
         loop {
             let m = ana.core.message(a.id, poll).await.unwrap().unwrap();
             if let MessageBody::Poll { options, .. } = &m.body
-                && options.get(1).is_some_and(|o| o.votes == 1)
+                && options
+                    .get(1)
+                    .is_some_and(|o| o.votes == 1 && o.voters == [b.id])
             {
                 return m;
             }
@@ -254,9 +257,44 @@ async fn the_services_work_end_to_end_with_no_ui() {
     ));
     assert!(matches!(
         ana.core
-            .send_poll(b.id, "?".into(), vec!["one".into()], false)
+            .send_poll(b.id, "?".into(), vec!["one".into()], false, None)
             .await,
         Err(CoreError::Invalid(_))
+    ));
+
+    for (multiple, answer) in [(true, 0), (false, 2)] {
+        assert!(matches!(
+            ana.core
+                .send_poll(
+                    b.id,
+                    "Quiz?".into(),
+                    vec!["A".into(), "B".into()],
+                    multiple,
+                    Some(answer)
+                )
+                .await,
+            Err(CoreError::Invalid(_))
+        ));
+    }
+    let quiz = ana
+        .core
+        .send_poll(
+            b.id,
+            "Quiz?".into(),
+            vec!["A".into(), "B".into()],
+            false,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    ben.receives(a.id).await;
+    assert!(matches!(
+        ben.core.message(a.id, quiz).await.unwrap().unwrap().body,
+        MessageBody::Poll {
+            correct_option: Some(0),
+            multiple: false,
+            ..
+        }
     ));
 
     // Stars follow the account (a record), the chat's state too.

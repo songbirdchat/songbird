@@ -71,7 +71,7 @@ impl Start {
         policy: Policy,
     ) -> Result<()> {
         if g == [0; 16]
-            || packages.is_empty() != policy.is_channel()
+            || (!policy.is_space() && packages.is_empty() != policy.is_channel())
             || packages.len() >= 1024
             || store.secret(&name(g))?.is_some()
             || store.secret(&Checkpoint::store_key(g))?.is_some()
@@ -95,7 +95,7 @@ impl Start {
         let keys = Capabilities::generate()?;
         let initial = access(&provider, &group)?;
         let (commit, welcome) = if packages.is_empty() {
-            // A channel starts with its owner alone. Its first subscriber
+            // A channel or Space can start with just its owner. Its first invitee
             // uses the ordinary authenticated Add path.
             (Vec::new(), Vec::new())
         } else {
@@ -174,7 +174,10 @@ impl Start {
         view.issuer(local)?;
         let keys = Capabilities::decode(&view.grant(local.device, cp.public)?, packet)?;
         if cp.epoch == 0 {
-            if !view.roles.policy.is_channel() || !commit.is_empty() || !welcome.is_empty() {
+            if (!view.roles.policy.is_channel() && !view.roles.policy.is_space())
+                || !commit.is_empty()
+                || !welcome.is_empty()
+            {
                 return Err(Error::Verify);
             }
             let request = || rpc::encode(rpc::HEAD, self.group, &[initial.as_slice()]);

@@ -704,32 +704,51 @@ fun PollComposer(chatId: ByteArray, done: () -> Unit, onBack: (() -> Unit)? = nu
     var question by remember { mutableStateOf("") }
     val options = remember { mutableStateListOf("", "") }
     var multiple by remember { mutableStateOf(false) }
-    val ready = question.isNotBlank() && options.count { it.isNotBlank() } >= 2
+    var quiz by remember { mutableStateOf(false) }
+    var answer by remember { mutableStateOf<Int?>(null) }
+    val rows = options.indices.filter { options[it].isNotBlank() }
+    val opts = rows.map { options[it].trim() }
+    val correct = if (quiz) answer?.let { rows.indexOf(it).takeIf { i -> i >= 0 }?.toUInt() } else null
+    val q = question.trim()
+    val warning = when {
+        opts.distinctBy { it.lowercase() }.size != opts.size -> "Use different answers."
+        q.codePointCount(0, q.length) > 255 || q.toByteArray().size > 512 || opts.any { it.toByteArray().size > 256 } -> "Shorten the question or an answer."
+        else -> null
+    }
+    val ready = q.isNotEmpty() && opts.size >= 2 && warning == null && (!quiz || correct != null)
     Column(Modifier.fillMaxWidth()) {
-        ComposerTopBar("Poll", onBack = onBack, insets = WindowInsets(0)) {
+        ComposerTopBar(if (quiz) "New quiz" else "New poll", onBack = onBack, insets = WindowInsets(0)) {
             ComposerBarAction("Send", enabled = ready) {
-                val q = question.trim()
-                val opts = options.map { it.trim() }.filter { it.isNotEmpty() }
-                val many = multiple
+                val many = multiple && !quiz
                 done()
-                AppModel.launch { it.sendPoll(chatId, q, opts, many) }
+                AppModel.launch { it.sendPoll(chatId, q, opts, many, correct) }
             }
         }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            SBGroup(inset = 16.dp) {
+                item { ToggleRow("Quiz", quiz, { quiz = it }) }
+                if (!quiz) item { ToggleRow("Allow multiple answers", multiple, { multiple = it }) }
+            }
             SectionTitle("Question")
             SBTextArea(question, { question = it }, "Ask something", Modifier.padding(horizontal = 16.dp), minLines = 1, maxLines = 4, limit = 300)
-            SectionTitle("Options")
+            SectionTitle(if (quiz) "Mark the correct answer" else "Options")
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 options.forEachIndexed { i, o ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (quiz) IconButton(Icon.Check, "Mark option ${i + 1} correct", { answer = i }, size = 20.dp,
+                            tint = if (answer == i) sb.primary else sb.mutedFg.copy(alpha = 0.4f))
                         SBField(o, { options[i] = it }, "Option ${i + 1}", Modifier.weight(1f), limit = 100, label = "Option ${i + 1}")
-                        if (options.size > 2) IconButton(Icon.Close, "Remove option ${i + 1}", { options.removeAt(i) }, size = 18.dp, tint = sb.mutedFg)
+                        if (options.size > 2) IconButton(Icon.Close, "Remove option ${i + 1}", {
+                            answer = answer?.let { if (it == i) null else if (it > i) it - 1 else it }
+                            options.removeAt(i)
+                        }, size = 18.dp, tint = sb.mutedFg)
                     }
                 }
                 if (options.size < 12) LinkButton("Add an option", { options.add("") }, style = SBText.Body)
             }
             Spacer(Modifier.size(16.dp))
-            SBGroup(inset = 16.dp) { item { ToggleRow("Allow more than one answer", multiple, { multiple = it }) } }
+            if (warning != null || quiz) Text(warning ?: "The answer is shown after voting or when the quiz closes.",
+                modifier = Modifier.padding(horizontal = 16.dp), style = sbStyle(SBText.Caption), color = sb.mutedFg)
         }
     }
 }

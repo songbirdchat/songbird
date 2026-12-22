@@ -49,6 +49,18 @@ pub(super) enum Kind {
     },
 }
 
+/// A locally added or changed reaction. Opening history and receiving a receipt are quiet.
+pub(super) fn added(previous: &[ReactionItem], next: &[ReactionItem]) -> Option<Kind> {
+    let own = next.iter().find(|r| r.mine)?;
+    if previous
+        .iter()
+        .any(|r| r.mine && r.emoji == own.emoji && r.picture == own.picture)
+    {
+        return None;
+    }
+    Some(Kind::of(own))
+}
+
 impl Kind {
     pub(super) fn of(r: &ReactionItem) -> Self {
         Self::One {
@@ -507,6 +519,21 @@ mod tests {
             by: by.iter().map(|b| [*b; 16]).collect(),
             mine,
         }
+    }
+
+    #[test]
+    fn only_a_new_own_reaction_pulses() {
+        let own = [reaction("👍", &[1], true)];
+        let both = [reaction("👍", &[1, 2], true)];
+        let peer = [reaction("👍", &[2], false)];
+        assert!(super::added(&[], &own).is_some());
+        assert!(super::added(&own, &both).is_none());
+        assert!(super::added(&peer, &both).is_some());
+        assert!(super::added(&both, &peer).is_none());
+        assert!(super::added(&own, &[]).is_none());
+        let mut picture = own.clone();
+        picture[0].picture = Some([3; 32]);
+        assert!(super::added(&own, &picture).is_some());
     }
 
     #[test]

@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -117,6 +118,7 @@ import chat.songbird.core.CallDirection
 import chat.songbird.core.CallEntry
 import chat.songbird.core.GroupChange
 import chat.songbird.core.MessageEntry
+import chat.songbird.core.MessageStatus
 import chat.songbird.core.PackKind
 import chat.songbird.core.SecurityLine
 import chat.songbird.core.SecurityLineKind
@@ -296,6 +298,23 @@ fun MessageList(
         settled = true
     }
 
+    // Only the new tail can take off. The initial page, history loads and status
+    // refreshes keep the same key. Sent transcripts have a separate receive time.
+    // An album uses its first message's key even as more photos arrive.
+    val tail = (rows.lastOrNull { it is ListRow.Message } as? ListRow.Message)?.item
+    val motionKey = remember(tail?.key) {
+        val m = tail?.m ?: return@remember null
+        val local = when {
+            m.isTextBody -> m.sentMs - state.sendMotion.textSubmittedMs < 2_000uL
+            group -> m.status == MessageStatus.SENDING || m.status == MessageStatus.SENT
+            else -> m.status == MessageStatus.SENDING || m.sentMs == m.storedMs
+        }
+        tail.key.takeIf {
+            settled && atBottom && m.mine && !m.isDeletedBody && !m.edited &&
+                local && convAgeMs(m.sentMs) < 2_000uL
+        }
+    }
+
     Box(modifier) {
         LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true) {
             items(reversed, key = { it.key }, contentType = { it::class }) { row ->
@@ -317,7 +336,8 @@ fun MessageList(
                     is ListRow.Security -> SecurityNotice(row.line, state.chatId, onSafety)
                     is ListRow.Change -> ChangeNotice(row.text)
                     is ListRow.Call -> CallRecord(row.call, ink, onCallBack)
-                    is ListRow.Message -> MessageRow(state, row, group, ink, onAction)
+                    is ListRow.Message -> MessageRow(state, row, group, ink, onAction,
+                        motionKey?.takeIf { it == row.key && convAgeMs(row.item.m.sentMs) < 2_000uL })
                     ListRow.Typing -> TypingBubble(ink, if (group) AppModel.typists(state.chatId) else emptyList(), if (group) AppModel.typingLine(state.chatId) else "Typing")
                     ListRow.Bottom -> Spacer(Modifier.fillMaxWidth().height(8.dp))
                 }
@@ -438,7 +458,7 @@ private fun Modifier.holdToOpen(enabled: Boolean, onHold: () -> Unit): Modifier 
 
 /** One message's row: the selection mark, the bubble with its menu and swipe to reply. */
 @Composable
-private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Boolean, ink: BubbleInk, onAction: (MessageAction, List<MessageEntry>) -> Unit) {
+private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Boolean, ink: BubbleInk, onAction: (MessageAction, List<MessageEntry>) -> Unit, motionKey: String?) {
     val t = sb
     val item = row.item
     val m = item.m
@@ -509,7 +529,7 @@ private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Bo
                 MessageBubble(
                     item, group, ink, row.latestMine,
                     onJump = { id -> scope.launch { state.reveal(id) } },
-                    bubbleModifier = Modifier.holdToOpen(canAct) {
+                    bubbleModifier = state.sendMotion.bubble(motionKey, m.isTextBody).holdToOpen(canAct) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         menu = true
                     },
@@ -538,6 +558,7 @@ private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Bo
 private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageAction) -> Unit) {
     val t = sb
     var pinFor by remember { mutableStateOf(false) }
+    var moreActions by remember { mutableStateOf(false) }
     if (pinFor) {
         MenuRow("Back", Icon.ArrowLeft) { pinFor = false }
         HorizontalDivider(color = t.border, thickness = 0.5.dp)
@@ -596,15 +617,27 @@ private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageActio
             HorizontalDivider(color = t.border, thickness = 0.5.dp)
         }
     }
-    MenuRow("Reply", Icon.Reply) { onAction(MessageAction.Reply) }
-    if (m.copyWords.isNotEmpty()) MenuRow("Copy", Icon.Copy) { onAction(MessageAction.Copy) }
-    if (m.forwardable) MenuRow("Forward", Icon.Forward) { onAction(MessageAction.Forward) }
-    MenuRow(if (m.starred) "Unstar" else "Star", Icon.Star) { onAction(MessageAction.Star) }
-    if (m.pinned) MenuRow("Unpin", Icon.Pin) { onAction(MessageAction.Pin(0u)) } else MenuRow("Pin…", Icon.Pin) { pinFor = true }
-    if (m.mine && m.isTextBody && !album && convAgeMs(m.sentMs) < 15uL * 60_000uL) MenuRow("Edit", Icon.Edit) { onAction(MessageAction.Edit) }
-    if (m.mine && !album) MenuRow("Message info", Icon.Info) { onAction(MessageAction.Info) }
-    MenuRow("Select", Icon.Check) { onAction(MessageAction.Select) }
-    HorizontalDivider(color = t.border, thickness = 0.5.dp)
+    if (moreActions) {
+        MenuRow("Back", Icon.ArrowLeft) { moreActions = false }
+        if (!m.mine && AppModel.chat(m.chat)?.kind == chat.songbird.core.ChatKind.GROUP) {
+            MenuRow("View sender", Icon.User) { onAction(MessageAction.SenderProfile) }
+        }
+        if (m.pinned) MenuRow("Unpin", Icon.Pin) { onAction(MessageAction.Pin(0u)) } else MenuRow("Pin…", Icon.Pin) { pinFor = true }
+        MenuRow("Select", Icon.Check) { onAction(MessageAction.Select) }
+    } else {
+        MenuRow("Reply", Icon.Reply) { onAction(MessageAction.Reply) }
+        if (m.canReplyPrivately()) MenuRow("Reply privately", Icon.User) { onAction(MessageAction.ReplyPrivately) }
+        if (!album && m.isVisualMedia && !m.removed && saveBlocked(m) == null) {
+            MenuRow("Save to gallery", Icon.Download) { onAction(MessageAction.SaveMedia) }
+        }
+        if (m.copyWords.isNotEmpty()) MenuRow("Copy", Icon.Copy) { onAction(MessageAction.Copy) }
+        if (m.forwardable) MenuRow("Forward", Icon.Forward) { onAction(MessageAction.Forward) }
+        MenuRow(if (m.starred) "Unstar" else "Star", Icon.Star) { onAction(MessageAction.Star) }
+        if (m.mine && m.isTextBody && !album && convAgeMs(m.sentMs) < 15uL * 60_000uL) MenuRow("Edit", Icon.Edit) { onAction(MessageAction.Edit) }
+        if (m.mine && !album) MenuRow("Message info", Icon.Info) { onAction(MessageAction.Info) }
+        HorizontalDivider(color = t.border, thickness = 0.5.dp)
+        MenuRow("More", Icon.MoreHorizontal) { moreActions = true }
+    }
     MenuRow("Delete", Icon.Trash, danger = true) { onAction(MessageAction.Delete) }
 }
 
@@ -666,10 +699,13 @@ internal fun timerWords(secs: UInt, by: String?): String {
 fun SecurityNotice(line: SecurityLine, chat: ByteArray, onVerify: (() -> Unit)?) {
     val t = sb
     val kind = line.kind
+    fun noticePlate() = Modifier.padding(vertical = 3.dp).clip(RoundedCornerShape(14.dp))
+        .background(t.card.copy(alpha = .96f)).padding(horizontal = 10.dp, vertical = 5.dp)
+
     @Composable
     fun Quiet(icon: Icon, text: String) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).semantics(mergeDescendants = true) {},
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp).wrapContentWidth().then(noticePlate()).semantics(mergeDescendants = true) {},
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -692,7 +728,7 @@ fun SecurityNotice(line: SecurityLine, chat: ByteArray, onVerify: (() -> Unit)?)
             }
             if (!kind.mine && !kind.removed && AppModel.chat(chat)?.sceneByThem == true) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).wrapContentWidth().then(noticePlate()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

@@ -537,6 +537,12 @@ fn poll_create(p: &PollCreate) -> R {
         (2..=MAX_POLL_OPTIONS).contains(&p.options.len())
             && p.options.iter().all(|o| !o.is_empty() && o.len() <= 256),
         "poll.options",
+    )?;
+    check(
+        p.correct_option.is_none_or(|index| {
+            !p.multiple_choice && usize::try_from(index).is_ok_and(|i| i < p.options.len())
+        }),
+        "poll.correct_option",
     )
 }
 
@@ -772,4 +778,25 @@ fn sent(t: &SentTranscript) -> R {
         .map_err(|_| Error::Invalid("sent.content"))?;
     check(matches!(inner.body, Some(Body::Data(_))), "sent.content")?;
     content(&inner)
+}
+
+#[cfg(test)]
+mod quiz_tests {
+    use super::{PollCreate, poll_create};
+
+    #[test]
+    fn quiz_has_one_in_range_answer() {
+        let mut p = PollCreate {
+            question: "Two plus two?".into(),
+            options: vec!["Three".into(), "Four".into()],
+            ..Default::default()
+        };
+        for answer in [None, Some(0), Some(1), Some(2), Some(u32::MAX)] {
+            p.correct_option = answer;
+            p.multiple_choice = false;
+            assert_eq!(poll_create(&p).is_ok(), answer.is_none_or(|i| i < 2));
+            p.multiple_choice = true;
+            assert_eq!(poll_create(&p).is_ok(), answer.is_none());
+        }
+    }
 }

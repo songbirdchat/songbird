@@ -179,6 +179,18 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
 
     val text = field.text.toString()
     val editing = state.editing
+    var departing by remember(Id.of(chatId)) { mutableStateOf<String?>(null) }
+    val animations = convPlayful()
+    // Keep the text visible while the local send is being committed. Never keep
+    // the field itself occupied or block the next keystroke.
+    LaunchedEffect(departing) {
+        if (departing != null) {
+            delay(550)
+            departing = null
+        }
+    }
+    LaunchedEffect(AppModel.conversation.messages.lastOrNull()?.let { Id.of(it.id) }) { departing = null }
+    LaunchedEffect(text.isNotEmpty()) { if (text.isNotEmpty()) departing = null }
     val reply = state.replyTo
     val sendable = text.isNotBlank() || editing != null
 
@@ -210,6 +222,10 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     fun send() {
         val body = text.trim()
         if (body.isEmpty()) return
+        if (animations && editing == null) {
+            state.sendMotion.textSubmittedMs = Times.nowMs
+            departing = body.take(150)
+        }
         field.clearText()
         preview = null
         stopTyping()
@@ -515,6 +531,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                     CapsuleButton(Icon.Plus, "Attach", enabled = editing == null) { attaching = true }
                     MessageField(
                         state = field,
+                        departing = departing,
                         returnSends = AppModel.settings?.enterSends == true,
                         focus = focus,
                         onFocus = { focused = it },
@@ -522,7 +539,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                         // While a message is being edited, as Attach is off then.
                         onImages = if (editing == null) ({ pastedImages(it) }) else null,
                         onKeyboardImages = if (editing == null) ({ uris, label -> keyboardImages(uris, label) }) else null,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).onGloballyPositioned { state.sendMotion.field = it.boundsInRoot() },
                     )
                     CapsuleButton(Icon.Smile, "Emoji") { choosingEmoji = true }
                     SendOrMic(sendable, editing != null, reduce, onSend = { send() }) {
@@ -640,6 +657,7 @@ private fun SendOrMic(sendable: Boolean, editing: Boolean, reduce: Boolean, onSe
 @Composable
 private fun MessageField(
     state: TextFieldState,
+    departing: String?,
     returnSends: Boolean,
     focus: FocusRequester,
     onFocus: (Boolean) -> Unit,
@@ -690,7 +708,7 @@ private fun MessageField(
         onKeyboardAction = if (returnSends) KeyboardActionHandler { onSend() } else null,
         decorator = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
-                if (state.text.isEmpty()) Text("Message", style = sbStyle(SBText.Body), color = t.mutedFg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+                if (state.text.isEmpty()) Text(departing ?: "Message", style = sbStyle(SBText.Body), color = if (departing == null) t.mutedFg else t.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
                 inner()
             }
         },

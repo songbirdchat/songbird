@@ -660,7 +660,7 @@ struct SceneEditor: View {
     }
 
     private var editor: some View {
-        let ink = BubbleInk.of(theme: chat.theme, sb: sb)
+        let ink = BubbleInk.of(theme: chat.theme, sb: sb, bubble: chat.bubble)
         return ZStack {
             GeometryReader { geo in
                 ZStack {

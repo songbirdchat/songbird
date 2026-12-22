@@ -45,7 +45,7 @@ import kotlinx.coroutines.withContext
 /**
  * Groups' photos, fetched once and kept while the app runs (the core caches them on disk, so a
  * later ask is local unless the group's photo changed); a failed ask is tried again after a
- * minute. Whoever changes a group's photo calls `refresh`.
+ * minute. Remote changes invalidate the cached result, including a missing photo.
  */
 object GroupPhotos {
     /** The longest side kept, in pixels: enough for a 64dp avatar at 3x. */
@@ -68,11 +68,16 @@ object GroupPhotos {
         return kept
     }
 
-    /** Asks for the group's photo again now (after it changed). */
-    fun refresh(group: ByteArray) {
-        val id = Id.of(group)
-        asked.remove(id)
-        fetch(id)
+    // A group change can arrive while a previous photo read is still in flight.
+    private val stale = HashSet<Id>()
+
+    /** Only refresh groups already displayed. A missed event can affect any cached group. */
+    fun invalidate(group: ByteArray?) {
+        val ids = if (group == null) asked.keys + fetching else listOf(Id.of(group))
+        for (id in ids) {
+            if (id in fetching) stale.add(id)
+            else if (asked.remove(id) != null) fetch(id)
+        }
     }
 
     /** Keeps a photo this device just set (null: taken away), without asking. */
@@ -89,6 +94,7 @@ object GroupPhotos {
         AppModel.scope.launch {
             try {
                 val bytes = core.groupPhoto(id.bytes)
+                if (id in stale) return@launch
                 asked[id] = System.currentTimeMillis() to true
                 val before = sources[id]
                 val same = (bytes == null && before == null && sources.containsKey(id)) || (bytes != null && before != null && bytes.contentEquals(before))
@@ -101,6 +107,7 @@ object GroupPhotos {
                 asked[id] = System.currentTimeMillis() to false
             } finally {
                 fetching.remove(id)
+                if (stale.remove(id)) fetch(id)
             }
         }
     }

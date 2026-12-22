@@ -39,7 +39,7 @@ pub struct Member {
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroupPolicy {
-    /// Only admins send (an announcement group).
+    /// Only admins send. This does not change the kind of chat.
     pub admins_send: bool,
     /// Only admins add people.
     pub admins_add: bool,
@@ -407,9 +407,11 @@ impl Core {
     /// [`CoreError`].
     pub async fn community_add_group(&self, cid: [u8; 16], gid: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
-        Ok(s.actor
+        s.actor
             .run(move |m| Box::pin(async move { m.community_add_group(&cid, &gid).await }))
-            .await??)
+            .await??;
+        self.shared().views.touch();
+        Ok(())
     }
 
     /// A community's groups (`None`: not a community this account can read).
@@ -802,7 +804,7 @@ impl PolicyFrom for crate::actor::Core {
         let role = |admins: bool| if admins { Role::Admin } else { Role::Member };
         self.set_policy(gid, |policy| {
             if !policy.is_channel() {
-                policy.send = role(p.admins_send);
+                policy.send = role(p.admins_send || policy.is_space());
                 policy.add = role(p.admins_add);
                 policy.edit_info = role(p.admins_edit);
                 policy.call = role(p.admins_call);

@@ -121,9 +121,14 @@ import kotlinx.coroutines.withContext
  */
 data class BubbleInk(val outFill: Color, val outText: Color, val inFill: Color, val inText: Color, val canvas: Color, val meta: Color, val plain: Boolean = true) {
     companion object {
-        fun of(theme: UByte, t: SBTheme): BubbleInk = t.chatTheme(theme.toInt())?.let {
-            BubbleInk(it.bubble, it.onBubble, t.p.bubbleIn, t.p.bubbleInForeground, it.canvas, t.p.bubbleMeta)
-        } ?: BubbleInk(t.p.bubbleOut, t.p.bubbleOutForeground, t.p.bubbleIn, t.p.bubbleInForeground, t.chatBg, t.p.bubbleMeta)
+        fun of(theme: UByte, t: SBTheme, bubble: UByte = 0u): BubbleInk {
+            val palette = if (t.highContrast) null else t.chatTheme(theme.toInt())
+            val swatch = if (t.highContrast || bubble.toInt() == 0) null else
+                chat.songbird.design.Tokens.tints.getOrNull((bubble.toInt() - 1) / 2)
+            val color = swatch?.let { if (bubble.toInt() % 2 == 0) it.deep else it.day }
+            return BubbleInk(color ?: palette?.bubble ?: t.p.bubbleOut, if (color == null) palette?.onBubble ?: t.p.bubbleOutForeground else Color.White,
+                t.p.bubbleIn, t.p.bubbleInForeground, palette?.canvas ?: t.chatBg, t.p.bubbleMeta)
+        }
     }
 }
 
@@ -273,6 +278,9 @@ fun MessageBubble(
 ) {
     val t = sb
     val m = item.m
+    // Keep insertion history on the bubble so even its first reaction can spring in.
+    val mounted = remember(m.author.contentHashCode(), m.id.contentHashCode()) { mutableStateOf(false) }
+    androidx.compose.runtime.SideEffect { mounted.value = true }
     // A sticker, or a message of one to three emoji alone: drawn with no bubble.
     val emojiCount = remember(m.body) { (m.body as? MessageBody.Text)?.takeIf { it.pictures.isEmpty() && it.packLink.isNullOrEmpty() && it.linkUrl.isNullOrEmpty() }?.let { bigEmojiCount(it.text) } ?: 0 }
     val bare = m.body is MessageBody.Sticker || emojiCount > 0
@@ -346,7 +354,7 @@ fun MessageBubble(
         if (m.reactions.isNotEmpty()) {
             // Half the chip over the bubble's bottom edge, from its text edge (NSH).
             ReactionChips(
-                m, ink,
+                m, ink, group, mounted.value,
                 Modifier
                     .overlapUp(12.dp)
                     .padding(start = if (m.mine) 0.dp else 10.dp + if (people) 36.dp else 0.dp, end = if (m.mine) 10.dp else 0.dp),
@@ -480,7 +488,7 @@ fun MessageContent(item: MessageItem, ink: Color) {
             if (room.isNotEmpty()) EndMarks(m, ink)
         }
         is MessageBody.Sticker -> Column(horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {
-            StickerBubble(m, b.emoji, b.art, Modifier.convPopIn(convAgeMs(m.storedMs) < 8_000uL), b.description)
+            StickerBubble(m, b.emoji, b.art, Modifier.convPopIn(!m.mine && convAgeMs(m.storedMs) < 8_000uL), b.description)
             if (room.isNotEmpty()) {
                 val t = sb
                 Marks(m, t.mutedFg, Modifier.padding(top = 4.dp).clip(CircleShape).background(t.card).padding(horizontal = 8.dp, vertical = 2.dp))
@@ -861,7 +869,7 @@ internal fun fileKind(mime: String, name: String): String {
  * stays on the message's long-press (as WhatsApp and Signal do).
  */
 @Composable
-fun ReactionChips(m: MessageEntry, ink: BubbleInk, modifier: Modifier = Modifier) {
+fun ReactionChips(m: MessageEntry, ink: BubbleInk, group: Boolean, mounted: Boolean, modifier: Modifier = Modifier) {
     val t = sb
     // In dark, a chip is lifted one step above both bubbles; yours is a lighter accent, so it
     // reads on your own bubble. Light keeps the card and the accent.
@@ -869,20 +877,23 @@ fun ReactionChips(m: MessageEntry, ink: BubbleInk, modifier: Modifier = Modifier
     val ownFill = if (t.dark) lerp(t.accent, t.primary, 0.25f) else t.accent
     // A thin ring of the canvas cuts the chip from the bubble: only where the canvas is what shows.
     val ring = if (ink.plain) Modifier.border(1.5.dp, ink.canvas, CircleShape) else Modifier
-    // The reactions there when the bubble first showed: any other is new, and pops in.
-    val seen = remember(m.id.contentHashCode()) { m.reactions.map { reactionKey(it) }.toSet() }
     var opened by remember { mutableStateOf<String?>(null) }
     var open by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { EmojiCatalogue.load() }
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    androidx.compose.foundation.layout.FlowRow(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, if (m.mine) Alignment.End else Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         for (r in m.reactions) {
             val count = r.by.size
+            val single = r.by.singleOrNull()?.takeIf { group }
             val tab = reactionKey(r)
             key(tab) {
                 Row(
                     Modifier
-                        .convPopIn(tab !in seen)
-                        .convBounce(count)
+                        .convPopIn(mounted)
+                        .convBounce(count to r.mine)
                         .height(24.dp)
                         .clip(CircleShape)
                         .background(if (r.mine) ownFill else fill)
@@ -890,14 +901,15 @@ fun ReactionChips(m: MessageEntry, ink: BubbleInk, modifier: Modifier = Modifier
                         .clickable(role = Role.Button, onClickLabel = "see who reacted") { opened = tab; open = true }
                         .padding(horizontal = 7.dp)
                         .clearAndSetSemantics {
-                            val many = if (count == 1) "1 reaction" else "$count reactions"
-                            contentDescription = "${reactionName(r)}, $many" + if (r.mine) ", including yours" else ""
+                            val many = if (single != null) (if (r.mine) "You" else AppModel.name(single)) else if (count == 1) "1 reaction" else "$count reactions"
+                            contentDescription = "${reactionName(r)}, $many" + if (r.mine && single == null) ", including yours" else ""
                             onClick(label = "see who reacted") { opened = tab; open = true; true }
                         },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     ReactionGlyph(r, 13f)
+                    if (single != null) PersonAvatar(single, 16.dp)
                     if (count > 1) Text("$count", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (r.mine) t.onAccent else t.mutedFg, style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
                 }
             }

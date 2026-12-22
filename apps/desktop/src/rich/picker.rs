@@ -29,6 +29,24 @@ use crate::design::{
 const SHEET_W: f32 = 480.;
 /// The height of what scrolls under the tabs.
 const BODY_H: f32 = tray::HEIGHT;
+const CATEGORIES: &[(&str, &str)] = &[
+    ("🔥  Trending", ""),
+    ("😂  Funny", "funny"),
+    ("❤️  Love", "love"),
+    ("👋  Hello", "hello"),
+    ("🥳  Celebrate", "celebrate"),
+    ("👏  Bravo", "applause"),
+    ("🤗  Hugs", "hug"),
+    ("🥹  Thanks", "thank you"),
+    ("😮  Wow", "surprised"),
+    ("😢  Sad", "sad"),
+    ("🙄  Seriously?", "eye roll"),
+    ("😤  Angry", "angry"),
+    ("🐾  Cute", "cute animals"),
+    ("🎂  Birthday", "happy birthday"),
+    ("🌙  Good night", "good night"),
+];
+
 /// A GIF tile's width: two to a row.
 const GIF_W: f32 = 214.;
 /// The pause after typing before a search.
@@ -58,6 +76,9 @@ struct Picker {
     /// Counts searches, so only the latest one's answer is shown.
     asked: u64,
     gifs: Gifs,
+    preview: Option<Gif>,
+    file: Option<Vec<u8>>,
+    failed_preview: bool,
     /// A next page is being fetched.
     more: bool,
     /// Still frames by path: `None` while one is fetched or when it couldn't be.
@@ -93,6 +114,9 @@ pub(super) fn open(
             query,
             asked: 0,
             gifs: Gifs::Loading,
+            preview: None,
+            file: None,
+            failed_preview: false,
             more: false,
             stills: HashMap::new(),
         };
@@ -123,6 +147,8 @@ fn tab_label(tab: Tab) -> SharedString {
 impl Picker {
     fn choose(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.preview = None;
+        self.file = None;
         match tab {
             Tab::Gifs => {
                 if matches!(self.gifs, Gifs::Loading) && self.asked == 0 {
@@ -138,6 +164,9 @@ impl Picker {
     /// The search changed: search again after a pause, so each key doesn't.
     fn typed(&mut self, cx: &mut Context<Self>) {
         self.asked += 1;
+        self.gifs = Gifs::Loading;
+        self.more = false;
+        cx.notify();
         let asked = self.asked;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
@@ -162,6 +191,7 @@ impl Picker {
             .take(MAX_GIF_QUERY)
             .collect();
         self.gifs = Gifs::Loading;
+        self.stills.clear();
         cx.notify();
         run(
             cx,
@@ -171,10 +201,14 @@ impl Picker {
                     return;
                 }
                 this.gifs = match page {
-                    Ok(page) => Gifs::Shown {
-                        gifs: page.gifs,
-                        next: page.next,
-                    },
+                    Ok(mut page) => {
+                        let mut seen = std::collections::HashSet::new();
+                        page.gifs.retain(|g| seen.insert(g.id.clone()));
+                        Gifs::Shown {
+                            gifs: page.gifs,
+                            next: page.next,
+                        }
+                    }
                     Err(e) => {
                         log::warn!("gifs: {e}");
                         Gifs::Failed
@@ -210,15 +244,17 @@ impl Picker {
             cx,
             move |core| async move { core.gifs(query, offset).await },
             move |this: &mut Self, page, cx| {
+                if this.asked != asked {
+                    return;
+                }
                 this.more = false;
-                if this.asked == asked
-                    && let Ok(page) = page
+                if let Ok(page) = page
                     && let Gifs::Shown { gifs, next } = &mut this.gifs
                 {
-                    let seen: std::collections::HashSet<String> =
+                    let mut seen: std::collections::HashSet<String> =
                         gifs.iter().map(|g| g.id.clone()).collect();
-                    gifs.extend(page.gifs.into_iter().filter(|g| !seen.contains(&g.id)));
-                    *next = page.next;
+                    gifs.extend(page.gifs.into_iter().filter(|g| seen.insert(g.id.clone())));
+                    *next = page.next.filter(|n| *n > offset && *n < 5000);
                 }
                 cx.notify();
             },
@@ -237,25 +273,55 @@ impl Picker {
             cx,
             move |core| async move { core.gif_file(asked).await },
             move |this: &mut Self, bytes, cx| {
-                this.stills.insert(key, bytes.ok().and_then(image_of));
+                if this.stills.contains_key(&key) {
+                    this.stills.insert(key, bytes.ok().and_then(image_of));
+                }
                 cx.notify();
             },
         );
         None
     }
 
-    fn gif(&self, gif: &Gif, window: &mut Window, cx: &mut Context<Self>) {
-        let chat = self.chat;
+    fn preview_gif(&mut self, gif: Gif, cx: &mut Context<Self>) {
+        self.failed_preview = false;
+        self.file = None;
+        self.preview = Some(gif.clone());
         let path = gif.gif.clone();
+        cx.notify();
+        run(
+            cx,
+            move |core| async move { core.gif_file(path).await },
+            move |this, result, cx| {
+                if this
+                    .preview
+                    .as_ref()
+                    .is_none_or(|current| current.gif != gif.gif)
+                {
+                    return;
+                }
+                if let Ok(bytes) = result
+                    && bytes.starts_with(b"GIF8")
+                {
+                    this.stills.insert(gif.gif, image_of(bytes.clone()));
+                    this.file = Some(bytes);
+                } else {
+                    this.failed_preview = true;
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn send_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bytes) = self.file.take() else {
+            return;
+        };
+        let chat = self.chat;
         overlay::close_sheet(window, cx);
         toast::show("Sending GIF…", cx);
         let core = core(cx);
         let work = Arc::clone(&core);
         let task = core.spawn(async move {
-            let bytes = work
-                .gif_file(path)
-                .await
-                .map_err(|_| "The GIF couldn't be fetched.")?;
             let file = super::files::photo(&bytes, "GIF.gif", true)
                 .ok_or("The GIF couldn't be fetched.")?;
             work.send_files(chat, vec![file], String::new())
@@ -276,6 +342,65 @@ impl Picker {
 
 impl Picker {
     fn gifs_tab(&mut self, l: Look, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        if let Some(gif) = self.preview.clone() {
+            let path = if reduced(cx) { &gif.still } else { &gif.gif };
+            let picture = self.stills.get(path).cloned().flatten();
+            return div()
+                .px_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .h(px(BODY_H - 66.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when_some(picture, |el, data| {
+                            el.child(
+                                img(ImageSource::Image(data))
+                                    .id("gif-preview")
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                        })
+                        .when(self.file.is_none() && !self.failed_preview, |el| {
+                            el.child(spinner(24., l, reduced(cx)))
+                        })
+                        .when(self.failed_preview, |el| {
+                            el.child(button("gif-retry", "Retry preview").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.preview_gif(gif.clone(), cx)
+                                }),
+                            ))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child(button("gif-back", "Back").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(gif) = this.preview.take() {
+                                    this.stills.remove(&gif.gif);
+                                }
+                                this.file = None;
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            button("gif-send", "Send GIF")
+                                .primary()
+                                .disabled(self.file.is_none())
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.send_preview(window, cx)
+                                    }),
+                                ),
+                        ),
+                )
+                .into_any_element();
+        }
         let results = match &self.gifs {
             Gifs::Loading => div()
                 .h(px(BODY_H - 120.))
@@ -320,7 +445,7 @@ impl Picker {
                     pressable(
                         SharedString::from(format!("gif-{}", gif.id)),
                         Role::Button,
-                        "GIF",
+                        "Preview GIF",
                         l,
                     )
                     .aria_position_in_set(i + 1)
@@ -330,7 +455,7 @@ impl Picker {
                     .rounded(px(l.r.small))
                     .overflow_hidden()
                     .bg(c(l.p.secondary))
-                    .on_click(cx.listener(move |this, _, window, cx| this.gif(&gif, window, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.preview_gif(gif.clone(), cx)))
                     .child(picture)
                     .into_any_element()
                 });
@@ -366,10 +491,51 @@ impl Picker {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().px_4().child(search_field(&self.query, "Search GIFs", l)))
-            .child(results)
+            .child(
+                div()
+                    .px_4()
+                    .child(search_field(&self.query, "Search GIFs", l)),
+            )
+            .child(
+                div()
+                    .id("gif-categories")
+                    .px_4()
+                    .flex()
+                    .overflow_x_scroll()
+                    .gap_1()
+                    .children(CATEGORIES.iter().enumerate().map(|(i, &(label, term))| {
+                        let chosen = self
+                            .query
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .eq_ignore_ascii_case(term);
+                        let chip =
+                            button(("gif-category", i), label)
+                                .small()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.query.update(cx, |s, cx| s.set_value(term, window, cx));
+                                    cx.notify();
+                                }));
+                        div().flex_none().child(if chosen {
+                            chip.primary()
+                        } else {
+                            chip.outline()
+                        })
+                    })),
+            )
+            .child(
+                div()
+                    .id((
+                        "gif-results",
+                        usize::try_from(self.asked).unwrap_or_default(),
+                    ))
+                    .h(px(BODY_H - 138.))
+                    .overflow_y_scroll()
+                    .child(results),
+            )
             .child(div().px_4().pb_2().child(super::stickers::privacy_note(
-                "Searches go through Songbird's privacy proxy: the GIF provider never sees who you are. A GIF you send is encrypted like any photo.",
+                "Powered by GIPHY  ·  Private search via Songbird",
                 l,
             )))
             .into_any_element()

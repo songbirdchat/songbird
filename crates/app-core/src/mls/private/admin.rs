@@ -617,7 +617,7 @@ impl<N: Net> Messenger<N> {
             }
             Change::Admit(a) => {
                 let o = offer.as_ref().ok_or(Error::Verify)?;
-                let join = self.stage_applicant(&mut state, &mut dir, o, a)?;
+                let join = self.stage_applicant(&mut state, &mut dir, o, a).await?;
                 welcome = Some(join.welcome);
                 applicant = Some(a);
                 join.commit

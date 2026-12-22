@@ -319,6 +319,8 @@ message PollCreate {
   string question = 1;          // at most 512 bytes
   repeated string options = 2;  // 2 to 12, each 1 to 256 bytes
   bool multiple_choice = 3;
+  // Casual quiz. Zero-based answer, readable by all recipients. Single choice only.
+  optional uint32 correct_option = 4;
 }
 
 // A vote replaces the voter's earlier ones: the highest `counter` wins. No options retracts.

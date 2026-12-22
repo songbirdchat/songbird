@@ -184,6 +184,9 @@ fun NewChatSheet(onDismiss: () -> Unit) {
     }
 }
 
+// A keyboard can capitalise the hostname. The fragment is case sensitive.
+private val songbirdHost = Regex("^(?:https://)?songbird[.]chat/", RegexOption.IGNORE_CASE)
+
 /** A pasted Songbird link (a call link, a group's or a person's), not a username. */
 internal fun isLink(text: String): Boolean {
     val t = text.lowercase()
@@ -204,7 +207,7 @@ private fun ColumnScope.NewChatRoot(onDismiss: () -> Unit, go: (NewChatPage) -> 
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
     var finding by remember { mutableStateOf(false) }
-    val raw = query.trim()
+    val raw = query.trim().replaceFirst(songbirdHost, "https://songbird.chat/")
     val typed = raw.trim('@')
     val link = isLink(raw)
 

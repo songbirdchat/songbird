@@ -64,13 +64,14 @@ impl Render for Themes {
         };
         let dark = l.mode == dt::Mode::Dark;
         let chat = self.chat;
+        let bubble = self.model.read(cx).chat(chat).map_or(0, |c| c.state.bubble);
         let tiles = dt::CHAT_THEMES.iter().enumerate().map(|(i, theme)| {
-            let (canvas, bubble) = if dark {
+            let (canvas, preset_bubble) = if dark {
                 (theme.canvas.1, theme.bubble.1)
             } else {
                 (theme.canvas.0, theme.bubble.0)
             };
-            let chosen = current == i;
+            let chosen = current == i && bubble == 0;
             let needs_plus = i != 0 && !plus;
             let spoken = if needs_plus {
                 format!("{}, comes with Plus", theme.name)
@@ -159,9 +160,15 @@ impl Render for Themes {
                                         .rounded_full()
                                         .bg(c(l.p.bubble_in)),
                                 )
-                                .child(div().flex().justify_end().child(
-                                    div().h(px(12.)).w(px(42.)).rounded_full().bg(c(bubble)),
-                                ))
+                                .child(
+                                    div().flex().justify_end().child(
+                                        div()
+                                            .h(px(12.))
+                                            .w(px(42.))
+                                            .rounded_full()
+                                            .bg(c(preset_bubble)),
+                                    ),
+                                )
                                 .children(mark),
                         ),
                 )
@@ -173,6 +180,42 @@ impl Render for Themes {
                     }),
                 )
         });
+        let swatches = dt::TINTS
+            .iter()
+            .flat_map(|&(name, day, _, deep)| {
+                [(name.to_owned(), day), (format!("Deep {name}"), deep)]
+            })
+            .enumerate()
+            .map(|(i, (name, fill))| {
+                let at = u8::try_from(i + 1).unwrap_or_default();
+                let chosen = bubble == at;
+                div()
+                    .id(("chat-bubble", i))
+                    .role(Role::RadioButton)
+                    .aria_label(SharedString::from(name))
+                    .aria_toggled(toggled(chosen))
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .size(px(42.))
+                    .rounded_full()
+                    .bg(c(fill))
+                    .border_2()
+                    .border_color(c(if chosen { l.p.foreground } else { l.p.card }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(chosen, |el| {
+                        el.child(icon(Icon::Check, 18., dt::Rgba(0xFFFF_FFFF)))
+                    })
+                    .on_click(move |_, window, cx| {
+                        if !plus {
+                            choose(chat, 0, true, window, cx);
+                        } else if let Err(e) = core(cx).set_chat_bubble(chat, at) {
+                            toast::show(e.to_string(), cx);
+                        }
+                    })
+            });
         div()
             .flex()
             .flex_col()
@@ -201,6 +244,28 @@ impl Render for Themes {
                     .gap_3()
                     .px_4()
                     .children(tiles),
+            )
+            .child(crate::design::section_title("Chat bubble", l))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_2()
+                    .px_4()
+                    .children(swatches),
+            )
+            .child(
+                div().px_4().child(
+                    crate::design::button("reset-bubble", "Reset bubble color")
+                        .ghost()
+                        .disabled(bubble == 0)
+                        .on_click(move |_, _, cx| {
+                            if let Err(e) = core(cx).set_chat_bubble(chat, 0) {
+                                toast::show(e.to_string(), cx);
+                            }
+                        }),
+                ),
             )
     }
 }

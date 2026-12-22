@@ -1805,5 +1805,29 @@ pub const WALLPAPERS: [Wallpaper; 9] = [
     },
 ];
 
+/// App accents and paired bubble colours in synced order.
+pub const TINTS: [(&str, Rgba, Rgba, Rgba); 20] = [
+    ("Fern", Rgba(0x247047FF), Rgba(0x72D79BFF), Rgba(0x153F2BFF)),
+    ("Stone", Rgba(0x545B66FF), Rgba(0xC4CAD3FF), Rgba(0x30343DFF)),
+    ("Ocean", Rgba(0x205CACFF), Rgba(0x79B4FFFF), Rgba(0x17375FFF)),
+    ("Orchid", Rgba(0x85399CFF), Rgba(0xDE9BF3FF), Rgba(0x472152FF)),
+    ("Rose", Rgba(0xAF3165FF), Rgba(0xFF93BDFF), Rgba(0x601C39FF)),
+    ("Iris", Rgba(0x5442B0FF), Rgba(0xB4A6FFFF), Rgba(0x30246BFF)),
+    ("Lagoon", Rgba(0x176689FF), Rgba(0x78CCF3FF), Rgba(0x153A50FF)),
+    ("Lilac", Rgba(0x714AB3FF), Rgba(0xC59DFFFF), Rgba(0x40245DFF)),
+    ("Meadow", Rgba(0x4F691AFF), Rgba(0xB3D974FF), Rgba(0x2A4017FF)),
+    ("Mint", Rgba(0x097057FF), Rgba(0x6CDFBDFF), Rgba(0x144336FF)),
+    ("Teal", Rgba(0x0A6D71FF), Rgba(0x65D6D1FF), Rgba(0x143B40FF)),
+    ("Sage", Rgba(0x54694DFF), Rgba(0xABCCA2FF), Rgba(0x2A3A29FF)),
+    ("Honey", Rgba(0x80610AFF), Rgba(0xFFE568FF), Rgba(0x4F3E0BFF)),
+    ("Sand", Rgba(0x775C40FF), Rgba(0xE6C398FF), Rgba(0x46331FFF)),
+    ("Clay", Rgba(0x904C2DFF), Rgba(0xF2AB85FF), Rgba(0x542E20FF)),
+    ("Berry", Rgba(0xA4324AFF), Rgba(0xFC93A7FF), Rgba(0x5E1D2DFF)),
+    ("Amber", Rgba(0x90520CFF), Rgba(0xFFCB74FF), Rgba(0x573508FF)),
+    ("Coral", Rgba(0xAA432CFF), Rgba(0xFFAC93FF), Rgba(0x63281EFF)),
+    ("Ruby", Rgba(0xB42639FF), Rgba(0xFF9099FF), Rgba(0x681622FF)),
+    ("Tangerine", Rgba(0xB33F0AFF), Rgba(0xFF9A69FF), Rgba(0x6B260CFF)),
+];
+
 /// The tint's opacity over the chat background.
 pub const WALLPAPER_OPACITY: f32 = 0.22;

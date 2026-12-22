@@ -81,6 +81,10 @@ pub(crate) enum Linking {
         channel: Vec<u8>,
         key: ProvisioningKey,
     },
+    /// Dropping this sender interrupts the old code's long poll.
+    Receiving {
+        _cancel: tokio::sync::oneshot::Sender<()>,
+    },
     /// The request is signed and its token unspent; the account's second factor is needed.
     Pending(Box<Pending>),
 }
@@ -362,12 +366,31 @@ impl Core {
         self.handle()
             .spawn(async move {
                 let _one = shared.registering.lock().await;
-                let Some(Linking::Waiting { channel, key }) = shared.linking.lock().await.take()
-                else {
-                    return Err(CoreError::Invalid("show a link code first"));
-                };
                 let api = shared.unsigned_api()?;
-                let plain = receive(&api, &channel, &key).await?;
+                let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
+                let (channel, key) = {
+                    let mut state = shared.linking.lock().await;
+                    let Some(Linking::Waiting { channel, key }) = state.take() else {
+                        return Err(CoreError::Invalid("show a link code first"));
+                    };
+                    *state = Some(Linking::Receiving { _cancel: cancel });
+                    (channel, key)
+                };
+                let plain = tokio::select! {
+                    biased;
+                    _ = &mut cancelled => return Err(CoreError::Invalid("link cancelled")),
+                    result = receive(&api, &channel, &key) => result,
+                };
+                // A new code may have replaced this one during the final read.
+                // Never clear a newer attempt or submit the abandoned one.
+                {
+                    let mut state = shared.linking.lock().await;
+                    if !matches!(*state, Some(Linking::Receiving { .. })) {
+                        return Err(CoreError::Invalid("link cancelled"));
+                    }
+                    *state = None;
+                }
+                let plain = plain?;
                 let p = Provision::decode(&plain)
                     .map_err(|_| refused("The message from your phone was damaged."))?;
                 let server = shared.endpoint().api_name.clone();

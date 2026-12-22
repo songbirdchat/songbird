@@ -15,8 +15,14 @@ struct BubbleInk {
     /// then can a ring in its colour pass for a gap.
     var plain = true
 
-    @MainActor static func of(theme: UInt8, sb: SBTheme) -> BubbleInk {
-        if let t = sb.chatTheme(Int(theme)) {
+    @MainActor static func of(theme: UInt8, sb: SBTheme, bubble: UInt8 = 0) -> BubbleInk {
+        if bubble > 0 && !sb.highContrast && Int(bubble) <= Tokens.tints.count * 2 {
+            let choice = Tokens.tints[(Int(bubble) - 1) / 2]
+            let color = bubble.isMultiple(of: 2) ? choice.deep : choice.day
+            return BubbleInk(outFill: color.color, outText: .white, inFill: sb.p.bubbleIn.color,
+                             inText: sb.p.bubbleInForeground.color, canvas: sb.chatTheme(Int(theme))?.canvas ?? sb.chatBg, meta: sb.p.bubbleMeta.color)
+        }
+        if !sb.highContrast, let t = sb.chatTheme(Int(theme)) {
             return BubbleInk(outFill: t.bubble, outText: t.onBubble, inFill: sb.p.bubbleIn.color, inText: sb.p.bubbleInForeground.color, canvas: t.canvas, meta: sb.p.bubbleMeta.color)
         }
         return BubbleInk(outFill: sb.p.bubbleOut.color, outText: sb.p.bubbleOutForeground.color, inFill: sb.p.bubbleIn.color, inText: sb.p.bubbleInForeground.color, canvas: sb.chatBg, meta: sb.p.bubbleMeta.color)
@@ -97,6 +103,8 @@ struct MessageBubble: View {
     let latestMine: Bool
     var onReply: (MessageEntry) -> Void
     var onJump: (Data) -> Void
+    var sendOrigin: CGRect? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceReactionMotion
     @Environment(\.sb) private var sb
     @Environment(\.colorScheme) private var scheme
 
@@ -168,6 +176,7 @@ struct MessageBubble: View {
                         RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(sb.border, lineWidth: 0.5)
                     }
                 }
+                .modifier(SendHandoff(source: sendOrigin, text: m.isText))
                 .frame(minWidth: 44, alignment: .leading)
                 .containerRelativeFrame(.horizontal, alignment: m.mine ? .trailing : .leading) { w, _ in w * 0.72 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -175,9 +184,10 @@ struct MessageBubble: View {
             }
             if !m.reactions.isEmpty {
                 // Half the chip over the bubble's bottom edge, from its text edge (NSH).
-                ReactionChips(m: m, canvas: ink.canvas, plain: ink.plain)
+                ReactionChips(m: m, group: group, canvas: ink.canvas, plain: ink.plain)
                     .padding(m.mine ? .trailing : .leading, 10 + (group && !m.mine ? 36 : 0))
-                    .padding(.top, -14)
+                    .padding(.top, -10)
+                    .transition(.scale(scale: 0.4, anchor: m.mine ? .topTrailing : .topLeading).combined(with: .opacity))
             }
             if m.mine && (latestMine || m.status == .failed) {
                 StatusLine(m: m, group: group, ink: ink)
@@ -185,6 +195,8 @@ struct MessageBubble: View {
         }
         .padding(.horizontal, 12)
         .padding(.top, item.first ? 10 : 2)
+        .animation(reduceReactionMotion || !Playful.on ? nil : .spring(response: 0.36, dampingFraction: 0.65),
+                   value: m.reactions.map(ReactionsSheet.key))
     }
 
     /// Drawn without a bubble: a sticker, and a photo, video or album with nothing beside it
@@ -307,8 +319,8 @@ struct MessageContent: View {
                 .padding(.vertical, 8)
         case .file(let name, let size, let mime):
             FileCard(ref: FileRef(m), name: name, size: size, ink: ink, mime: mime).padding(8)
-        case .poll(let question, let options, let mine, let multiple, let closed):
-            PollCard(m: m, question: question, options: options, mineVotes: mine, multiple: multiple, closed: closed, ink: ink)
+        case .poll(let question, let options, let mine, let multiple, let correctOption, let closed):
+            PollCard(m: m, question: question, options: options, mineVotes: mine, multiple: multiple, correctOption: correctOption, closed: closed, ink: ink)
                 .padding(12)
         case .event(let title, let description, let startMs, let endMs, let place, let going, let maybe, let declined, let mine):
             EventCard(m: m, title: title, description: description, startMs: startMs, endMs: endMs, place: place, going: going, maybe: maybe, declined: declined, answer: mine, ink: ink)
@@ -325,7 +337,7 @@ struct MessageContent: View {
             LocationRequestCard(m: m, openUntilMs: openUntilMs, replies: replies, ink: ink).padding(12)
         case .sticker(let emoji, _, let art, let description):
             StickerBubble(m: m, emoji: emoji, art: art, description: description)
-                .popIn(Times.nowMs &- m.storedMs < 8_000)
+                .popIn(!m.mine && Times.nowMs &- m.storedMs < 8_000)
         case .viewOnce(let photo, let opened):
             ViewOnceCard(m: m, photo: photo, opened: opened, ink: ink).padding(.horizontal, 12).padding(.vertical, 10)
         case .deleted:
@@ -379,27 +391,24 @@ struct RichText: View {
     let text: String
     let ink: Color
     let big: Bool
-    @Environment(\.sb) private var sb
+    @ScaledMetric(relativeTo: .body) private var bodySize = Tokens.FontSize.bodyMobile
 
     var body: some View {
-        Text(attributed)
-            .font(big ? .system(size: 44) : .system(size: Tokens.FontSize.bodyMobile))
+        Text(Self.attributed(text, size: big ? 44 : bodySize))
+            .font(.system(size: big ? 44 : bodySize))
             .lineSpacing(big ? 0 : 3)
             .foregroundStyle(ink)
             .tint(ink)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var attributed: AttributedString { Self.attributed(text, big: big) }
-
     /// `text` as a message shows it: emphasis, links and mentions.
-    static func attributed(_ text: String, big: Bool) -> AttributedString {
-        let size = Tokens.FontSize.bodyMobile
+    static func attributed(_ text: String, size: CGFloat) -> AttributedString {
         var a = AttributedString()
         for run in Self.emphasis(text) {
             var piece = AttributedString(run.text)
-            if run.bold { piece.font = .system(size: big ? 44 : size, weight: .bold) }
-            if run.italic { piece.font = .system(size: big ? 44 : size).italic() }
+            if run.bold { piece.font = .system(size: size, weight: .bold) }
+            if run.italic { piece.font = .system(size: size).italic() }
             a += piece
         }
         let shown = String(a.characters)
@@ -418,7 +427,7 @@ struct RichText: View {
                 end = a.index(afterCharacter: end)
             }
             if a.characters.distance(from: r.upperBound, to: end) >= 3 {
-                a[r.lowerBound ..< end].font = .system(size: Tokens.FontSize.bodyMobile, weight: .semibold)
+                a[r.lowerBound ..< end].font = .system(size: size, weight: .semibold)
             }
             search = end
             if search >= a.endIndex { break }
@@ -749,15 +758,18 @@ struct ExportPicker: UIViewControllerRepresentable {
 
 /// The reactions under a bubble: each emoji with how many, the user's own marked. A tap shows
 /// who reacted, on that reaction's tab; reacting is the message's long press (bar and +).
+private extension Reactions {
+    var chipID: String { ReactionsSheet.key(self) }
+}
+
 struct ReactionChips: View {
     let m: MessageEntry
+    let group: Bool
     /// The chat's background: each chip is ringed in it, a gap between chip and bubble edge.
     let canvas: Color
     /// Whether nothing covers the canvas. Over a wallpaper or scene a dark ring reads as a
     /// black outline, so in dark a hairline stands in; a light ring passes on a light wash.
     let plain: Bool
-    /// The reactions there when the bubble first showed: any other is new, and pops in.
-    @State private var seen: Set<String>?
     @Environment(\.messageActions) private var actions
     @Environment(\.sb) private var sb
     @Environment(\.colorScheme) private var scheme
@@ -766,34 +778,43 @@ struct ReactionChips: View {
         let others = Self.lifted(sb.p.bubbleIn.color, 0.06, scheme) ?? sb.card
         let yours = Self.lifted(sb.p.bubbleOut.color, 0.12, scheme) ?? sb.accent
         let ring: Color? = plain || scheme == .light ? canvas : nil
-        HStack(spacing: 4) {
-            ForEach(m.reactions, id: \.emoji) { r in
-                let n = r.by.count
-                Button {
-                    actions?(.whoReacted(ReactionsSheet.key(r)), [m])
-                } label: {
-                    HStack(spacing: 3) {
-                        ReactionGlyph(emoji: r.emoji, picture: r.picture)
-                        if n > 1 {
-                            Text("\(n)").font(.system(size: 11, weight: .medium)).monospacedDigit()
-                                .foregroundStyle(r.mine ? sb.onAccent : sb.mutedFg)
-                        }
-                    }
-                    .padding(.horizontal, 7)
-                    .frame(height: 24)
-                    .background(r.mine ? yours : others, in: Capsule())
-                    // A gap in the canvas's colour; else a hairline, as round a picture without
-                    // a bubble, so a chip in the bubble's own tint stays seen.
-                    .overlay { Capsule().strokeBorder(ring ?? sb.border, lineWidth: ring == nil ? 0.5 : 1.5) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(ReactionsSheet.name(r)), \(n) \(n == 1 ? "reaction" : "reactions")\(r.mine ? ", including yours" : "")")
-                .accessibilityHint("Double-tap to see who reacted.")
-                .popIn(seen.map { !$0.contains(r.emoji) } ?? false)
-                .bounce(on: n)
+        FlowLayout(spacing: 4, trailing: m.mine) {
+            ForEach(m.reactions, id: \.chipID) { r in
+                chip(r, fill: r.mine ? yours : others, ring: ring)
             }
         }
-        .onAppear { if seen == nil { seen = Set(m.reactions.map(\.emoji)) } }
+    }
+
+    private func chip(_ r: Reactions, fill: Color, ring: Color?) -> some View {
+        let model = AppModel.shared
+        let n = r.by.count
+        let label = group && n == 1 ? (r.by.first.map { model.name(of: $0) } ?? "") : ""
+        let pulse = 2 * n + (r.mine ? 1 : 0)
+        return Button {
+            actions?(.whoReacted(ReactionsSheet.key(r)), [m])
+        } label: {
+            HStack(spacing: 3) {
+                ReactionGlyph(emoji: r.emoji, picture: r.picture)
+                if group, n == 1, let who = r.by.first {
+                    Avatar(name: r.mine ? model.profile.name : model.name(of: who), id: who, size: 16, photo: model.photo(of: who))
+                } else if n > 1 {
+                    Text("\(n)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(r.mine ? sb.onAccent : sb.mutedFg)
+                }
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 24)
+            .background(fill, in: Capsule())
+            // A gap in the canvas's colour; else a hairline, as round a picture without
+            // a bubble, so a chip in the bubble's own tint stays seen.
+            .overlay { Capsule().strokeBorder(ring ?? sb.border, lineWidth: ring == nil ? 0.5 : 1.5) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(ReactionsSheet.name(r)), \(n) \(n == 1 ? "reaction" : "reactions")\(r.mine ? ", including yours" : "")")
+        .accessibilityHint("Double-tap to see who reacted.")
+        .accessibilityValue(label)
+        .transition(.scale(scale: 0.35).combined(with: .opacity))
+        .bounce(on: pulse)
     }
 
     /// In dark, a chip's fill a step lighter than the bubbles, so it reads as lifted rather than
@@ -975,5 +996,44 @@ enum Resend {
         default:
             await AppModel.shared.run { try await $0.resumeUploads() }
         }
+    }
+}
+
+/// Animate the bubble itself so its text, attachment and accessibility element stay together.
+/// Measure before applying the transform. Scrolling and receipt changes must not restart it.
+private struct SendHandoff: ViewModifier {
+    let source: CGRect?
+    let text: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var started = false
+    @State private var remaining: CGFloat = 1
+    @State private var delta = CGSize.zero
+
+    func body(content: Content) -> some View {
+        let moving = !reduce && Playful.on && (started || source != nil)
+        let phase = moving ? remaining : 0
+        content
+            .background {
+                if moving, !started, let source {
+                    Color.clear.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { target in
+                        guard !started, !target.isEmpty else { return }
+                        started = true
+                        let dx = text ? source.minX - 12 - target.minX : source.maxX + 40 - target.maxX
+                        delta = CGSize(width: dx, height: source.midY - target.midY)
+                    }
+                }
+            }
+            .task(id: started) {
+                guard started, remaining > 0 else { return }
+                // Commit the source frame before scheduling the destination transaction.
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return }
+                withAnimation(.timingCurve(0.28, 0.52, 0.24, 1, duration: text ? 0.32 : 0.36)) {
+                    remaining = 0
+                }
+            }
+            .scaleEffect(1 - (text ? 0.04 : 0.24) * phase, anchor: text ? .leading : .trailing)
+            .offset(x: delta.width * phase, y: delta.height * phase)
+            .opacity(moving && !started ? 0 : 1)
     }
 }

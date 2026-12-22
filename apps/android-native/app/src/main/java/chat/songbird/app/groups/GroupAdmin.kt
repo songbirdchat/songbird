@@ -100,7 +100,7 @@ internal fun GroupPermissionsPage(groupId: ByteArray, d: GroupDetails, reload: (
             SBGroup(inset = 16.dp) {
                 item { ToggleRow("Edit group info", !d.rules.adminsEdit, { on -> set { it.copy(adminsEdit = !on) } }, "Change the group's name, photo, description and disappearing messages.", enabled = admin) }
                 item { ToggleRow("Add members", !d.rules.adminsAdd, { on -> set { it.copy(adminsAdd = !on) } }, "Add people and share the invite link. When off, only admins can.", enabled = admin) }
-                item { ToggleRow("Send messages", !d.rules.adminsSend, { on -> set { it.copy(adminsSend = !on) } }, "When off, only admins can send. Members can still read and react.", enabled = admin) }
+                item { ToggleRow("Send messages", !d.rules.adminsSend, { on -> set { it.copy(adminsSend = !on) } }, "When off, only admins can post.", enabled = admin && AppModel.chat(groupId)?.kind == chat.songbird.core.ChatKind.GROUP) }
                 item { ToggleRow("Pin messages", false, {}, FIXED, enabled = false) }
                 item { ToggleRow("Start calls", !d.rules.adminsCall, { on -> set { it.copy(adminsCall = !on) } }, "Start a voice or video call with the whole group.", enabled = admin) }
             }
@@ -108,10 +108,6 @@ internal fun GroupPermissionsPage(groupId: ByteArray, d: GroupDetails, reload: (
             SBGroup(inset = 16.dp) {
                 item { ToggleRow("Approve new members", d.rules.approval, { on -> set { it.copy(approval = on) } }, "An admin approves anyone who joins with the invite link.", enabled = admin) }
                 item { ToggleRow("Admins can delete others' messages", true, {}, FIXED, enabled = false) }
-            }
-            SectionTitle("Announcement group")
-            SBGroup(inset = 16.dp) {
-                item { ToggleRow("Only admins can send", d.rules.adminsSend, { on -> set { it.copy(adminsSend = on) } }, "Turns the group into announcements. Members read and react; admins post.", enabled = admin) }
             }
             SectionTitle("Roles")
             SBGroup {

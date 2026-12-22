@@ -187,11 +187,9 @@ impl<N: Net> Messenger<N> {
     /// admins send — and this account's role).
     pub fn group_kind(&self, gid: &[u8; 16]) -> Result<(bool, bool, songbird_groups::roles::Role)> {
         let roles = self.group_roles(gid)?;
-        let channel = roles.policy.flags & songbird_groups::roles::FLAG_CHANNEL != 0;
-        let announcement = !channel && roles.policy.send >= songbird_groups::roles::Role::Admin;
         Ok((
-            channel,
-            announcement,
+            roles.policy.is_channel(),
+            roles.policy.is_space(),
             roles.role(&AccountId::from_bytes(self.local.account)),
         ))
     }

@@ -1,5 +1,7 @@
 package chat.songbird.app.chat
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -125,7 +127,7 @@ fun ChatSettingsGroup(chat: ChatEntry) {
         chat.mutedUntil == ULong.MAX_VALUE -> "Always"
         else -> "Until ${Times.sentAt(chat.mutedUntil)}"
     }
-    val themeName = if (chat.theme.toInt() == 0) "Default" else Tokens.chatThemes.getOrNull(chat.theme.toInt() - 1)?.name ?: "Default"
+    val themeName = if (chat.theme.toInt() == 0) "Default" else Tokens.chatThemes.getOrNull(chat.theme.toInt())?.name ?: "Default"
 
     SBGroup(modifier = Modifier.padding(top = 20.dp)) {
         item {
@@ -371,7 +373,7 @@ fun ChatScenePage(chatId: ByteArray, onBack: () -> Unit) {
             // The chat as it looks now, with two sample messages.
             Box(Modifier.fillMaxWidth().padding(top = 20.dp), contentAlignment = Alignment.Center) {
                 val shape = RoundedCornerShape(20.dp)
-                val ink = BubbleInk.of(chat?.theme ?: 0u, t)
+                val ink = BubbleInk.of(chat?.theme ?: 0u, t, chat?.bubble ?: 0u)
                 Box(
                     Modifier
                         .height(220.dp)
@@ -579,33 +581,39 @@ private fun AddPicturesTile(pack: String, enabled: Boolean, onClick: () -> Unit)
     }
 }
 
-/** A chat's theme (Plus): the default and seven others, applied live. */
+/** Presets and independent bubble colors, with the current chat in view. */
 @Composable
 fun ChatThemePage(chatId: ByteArray, onBack: () -> Unit) {
     val t = sb
-    val chosen = AppModel.chat(chatId)?.theme?.toInt() ?: 0
-    val swatches = buildList {
-        add(Swatch(0, "Default", t.chatBg, t.p.bubbleOut))
-        Tokens.chatThemes.forEachIndexed { i, theme ->
-            val c = t.chatTheme(i + 1)!!
-            add(Swatch(i + 1, theme.name, c.canvas, c.bubble))
-        }
-    }
+    val entry = AppModel.chat(chatId) ?: return
+    val chosen = entry.theme.toInt()
+    val nav = LocalInfoNav.current
+    val ink = BubbleInk.of(entry.theme, t, entry.bubble)
     InfoScaffold("Chat theme", onBack = onBack) {
         SBPage {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                swatches.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        pair.forEach { s ->
-                            SwatchTile(s, chosen == s.index, Modifier.weight(1f)) {
-                                AppModel.now { it.setChatTheme(chatId, s.index.toUByte()) }
-                            }
-                        }
-                        if (pair.size == 1) Box(Modifier.weight(1f))
+            Box(Modifier.padding(16.dp).fillMaxWidth().clip(t.cardShape).background(ink.canvas)) {
+                ChatWallpaper(ink, Modifier.matchParentSize(), themed = chosen != 0, scene = entry.scene, sceneObject = entry.sceneObject, frame = entry.sceneFrame)
+                SampleBubbles(ink, Modifier.padding(16.dp))
+            }
+            SBGroup(inset = 16.dp) {
+                item { SBRow("Wallpaper", icon = Icon.Image, onClick = { nav?.push(ChatInfoKeys.SCENE) }) }
+            }
+            chat.songbird.design.SectionTitle("Featured")
+            Row(Modifier.padding(horizontal = 16.dp).clip(t.cardShape).background(t.card)
+                .horizontalScroll(rememberScrollState()).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Tokens.chatThemes.forEachIndexed { i, theme ->
+                    val colors = t.chatTheme(i)
+                    val s = Swatch(i, if (i == 0) "Default" else theme.name, colors?.canvas ?: t.chatBg, colors?.bubble ?: t.p.bubbleOut)
+                    SwatchTile(s, chosen == i && entry.bubble.toInt() == 0, Modifier.width(96.dp)) {
+                        AppModel.now { it.setChatTheme(chatId, i.toUByte()) }
                     }
                 }
             }
-            Footnote("Only you see the theme you choose. Themes are part of Songbird Plus.")
+            chat.songbird.design.SectionTitle("Chat bubble")
+            chat.songbird.app.you.ColorSwatches(entry.bubble.toInt(), true) { index ->
+                AppModel.now { it.setChatBubble(chatId, index.toUByte()) }
+            }
+            Footnote("A preset resets your bubble color and keeps your wallpaper. Only you see these colors. Custom themes come with Plus.")
         }
     }
 }
@@ -624,16 +632,16 @@ private fun SwatchTile(s: Swatch, chosen: Boolean, modifier: Modifier, onClick: 
         Column(
             Modifier
                 .fillMaxWidth()
-                .height(92.dp)
+                .height(158.dp)
                 .clip(shape)
-                .background(s.canvas)
+                .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(s.canvas, s.bubble.copy(alpha = 0.25f))))
                 .border(if (chosen) 3.dp else 1.dp, if (chosen) t.primary else t.border, shape)
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         ) {
-            Box(Modifier.width(70.dp).height(18.dp).clip(RoundedCornerShape(10.dp)).background(t.p.bubbleIn))
+            Box(Modifier.width(46.dp).height(22.dp).clip(RoundedCornerShape(10.dp)).background(t.p.bubbleIn))
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                Box(Modifier.width(80.dp).height(18.dp).clip(RoundedCornerShape(10.dp)).background(s.bubble))
+                Box(Modifier.width(46.dp).height(22.dp).clip(RoundedCornerShape(10.dp)).background(s.bubble))
             }
         }
         Text(s.name, style = sbStyle(SBText.Small, if (chosen) FontWeight.SemiBold else FontWeight.Normal), color = t.fg)

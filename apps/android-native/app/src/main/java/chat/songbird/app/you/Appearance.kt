@@ -1,5 +1,6 @@
 package chat.songbird.app.you
 
+import androidx.compose.foundation.selection.selectable
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -88,6 +89,10 @@ fun AppearancePage() {
             }
         }
 
+        SectionTitle("App color")
+        ColorSwatches((AppModel.settings?.appTint ?: 0u).toInt(), false) { index ->
+            AppModel.change { it.copy(appTint = index.toUByte()) }
+        }
         AppIconPicker()
 
         SectionTitle("Display")
@@ -128,6 +133,17 @@ object AppIcons {
         Choice("Night", "chat.songbird.app.IconNight", R.mipmap.icon_night),
         Choice("Paper", "chat.songbird.app.IconPaper", R.mipmap.icon_paper),
         Choice("Lavender", "chat.songbird.app.IconLavender", R.mipmap.icon_lavender),
+        Choice("Aurora", "chat.songbird.app.IconAurora", R.mipmap.icon_aurora),
+        Choice("Ember", "chat.songbird.app.IconEmber", R.mipmap.icon_ember),
+        Choice("Glacier", "chat.songbird.app.IconGlacier", R.mipmap.icon_glacier),
+        Choice("Bloom", "chat.songbird.app.IconBloom", R.mipmap.icon_bloom),
+        Choice("Lagoon", "chat.songbird.app.IconLagoon", R.mipmap.icon_lagoon),
+        Choice("Iris", "chat.songbird.app.IconIris", R.mipmap.icon_iris),
+        Choice("Honey", "chat.songbird.app.IconHoney", R.mipmap.icon_honey),
+        Choice("Mint", "chat.songbird.app.IconMint", R.mipmap.icon_mint),
+        Choice("Sky", "chat.songbird.app.IconSky", R.mipmap.icon_sky),
+        Choice("Blush", "chat.songbird.app.IconBlush", R.mipmap.icon_blush),
+        Choice("Graphite", "chat.songbird.app.IconGraphite", R.mipmap.icon_graphite),
     )
 
     /** The enabled alias; one left at its manifest default counts as the manifest says (only Songbird on). */
@@ -221,10 +237,12 @@ private fun AppIconPicker() {
                 .semantics { contentDescription = "App icon" },
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(Modifier.fillMaxWidth()) {
-                AppIcons.all.forEachIndexed { i, icon ->
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-                        IconTile(icon, selected = current == i, locked = i > 0 && !plus) { choose(i) }
+            AppIcons.all.indices.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEach { i ->
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                            IconTile(AppIcons.all[i], selected = current == i, locked = i > 0 && !plus) { choose(i) }
+                        }
                     }
                 }
             }
@@ -277,5 +295,36 @@ private fun IconTile(icon: AppIcons.Choice, selected: Boolean, locked: Boolean, 
             }
         }
         Text(icon.name, style = sbStyle(SBText.Caption), color = if (selected) t.fg else t.mutedFg)
+    }
+}
+
+@Composable
+internal fun ColorSwatches(chosen: Int, bubbles: Boolean, choose: (Int) -> Unit) {
+    val t = sb
+    val colors = chat.songbird.design.Tokens.tints
+    val circle = androidx.compose.foundation.shape.CircleShape
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(t.cardShape).background(t.card).padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        (0 until colors.size * (if (bubbles) 2 else 1)).chunked(4).forEach { group ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                group.forEach { i ->
+                    val tint = colors[if (bubbles) i / 2 else i]
+                    val deep = bubbles && i % 2 != 0
+                    val fill = if (deep) tint.deep else if (!bubbles && t.dark) tint.night else tint.day
+                    val on = chosen == i + 1
+                    Box(Modifier.size(56.dp).clip(circle).border(2.dp, if (on) t.fg else androidx.compose.ui.graphics.Color.Transparent, circle)
+                        .selectable(selected = on, role = Role.RadioButton) { choose(i + 1) }
+                        .semantics { contentDescription = (if (deep) "Deep " else "") + tint.name }
+                        .padding(4.dp).background(fill, circle), contentAlignment = Alignment.Center) {
+                        if (on) Box(Modifier.size(20.dp).background(androidx.compose.ui.graphics.Color.White, circle), contentAlignment = Alignment.Center) {
+                            chat.songbird.design.Glyph(Icon.Check, 14.dp, androidx.compose.ui.graphics.Color.Black)
+                        }
+                    }
+                }
+            }
+        }
+        androidx.compose.material3.TextButton(onClick = { choose(0) }, enabled = chosen != 0) {
+            Text(if (chosen == 0) "Using default" else "Reset to default")
+        }
     }
 }

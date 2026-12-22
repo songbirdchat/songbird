@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -255,8 +256,11 @@ fun PollCard(m: MessageEntry, poll: MessageBody.Poll, ink: Color, modifier: Modi
     // The core's bindings hand votes over as UIntArray, still experimental in Kotlin.
     @OptIn(ExperimentalUnsignedTypes::class)
     val mine = poll.mine.toList()
-    var picked by remember(m.id.contentHashCode()) { mutableStateOf<Set<UInt>>(emptySet()) }
-    val total = maxOf(1u, poll.options.fold(0u) { a, o -> a + o.votes })
+    val total = poll.options.sumOf { it.votes.toLong() }
+    val quiz = poll.correctOption != null
+    val reveal = mine.isNotEmpty() || poll.closed
+    val close = if (quiz) "Close quiz" else "Close poll"
+    var confirm by remember { mutableStateOf(false) }
     val voted = mine.isNotEmpty()
     @OptIn(ExperimentalUnsignedTypes::class)
     fun vote(idx: UInt) {
@@ -266,55 +270,81 @@ fun PollCard(m: MessageEntry, poll: MessageBody.Poll, ink: Color, modifier: Modi
         } else {
             chosen = if (chosen == setOf(idx)) mutableSetOf() else mutableSetOf(idx)
         }
-        picked = chosen
         val list = chosen.sorted().toUIntArray()
         AppModel.launch { it.vote(m.chat, m.author, m.id, list) }
     }
-    Column(modifier.widthIn(min = 220.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val status = when {
+        poll.closed -> "Final results"
+        quiz && voted -> if (poll.correctOption in mine) "Correct!" else "Try again"
+        poll.multiple -> "Choose one or more"
+        else -> "Choose one"
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Glyph(Icon.Poll, 14.dp, ink.copy(alpha = 0.7f))
-            Text(if (poll.closed) "Poll closed" else if (poll.multiple) "Select one or more" else "Select one", style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.7f))
+            Glyph(if (quiz) Icon.HelpCircle else Icon.Poll, 16.dp, ink)
+            Text(if (quiz) "Quiz" else "Poll", style = sbStyle(SBText.Small, FontWeight.SemiBold), color = ink)
+            Text(status, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.82f))
         }
         Text(poll.question, style = sbStyle(SBText.Body, FontWeight.SemiBold), color = ink)
         poll.options.forEachIndexed { i, option ->
             val idx = i.toUInt()
-            val on = idx in mine || idx in picked
+            val on = idx in mine
+            val correct = reveal && idx == poll.correctOption
+            val wrong = quiz && on && !correct
+            val active = correct || (on && !quiz)
+            val share = option.votes.toFloat() / maxOf(1L, total).toFloat()
+            val progress by androidx.compose.animation.core.animateFloatAsState(
+                if (reveal) share else 0f, androidx.compose.animation.core.tween(if (convPlayful()) 260 else 0), label = "Vote share",
+            )
+            val shape = RoundedCornerShape(12.dp)
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                Modifier.fillMaxWidth().clip(shape).background(ink.copy(alpha = if (active) 0.13f else 0.055f))
+                    .then(if (active) Modifier.border(1.dp, ink.copy(alpha = 0.4f), shape) else Modifier)
                     .clickable(enabled = !poll.closed, role = if (poll.multiple) Role.Checkbox else Role.RadioButton) { vote(idx) }
                     .clearAndSetSemantics {
-                        contentDescription = "${option.text}, ${option.votes} votes${if (on) ", your vote" else ""}"
+                        contentDescription = option.text + (if (reveal) ", ${option.votes} votes" else "") +
+                            (if (on) ", your vote" else "") + (if (correct) ", correct answer" else if (wrong) ", incorrect" else "")
                         selected = on
                     }
-                    .padding(vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val shape = if (poll.multiple) RoundedCornerShape(4.dp) else CircleShape
+                    val indicator = if (poll.multiple) RoundedCornerShape(4.dp) else CircleShape
                     Box(
-                        Modifier.size(20.dp).clip(shape).background(if (on) t.primary else Color.Transparent)
-                            .border(1.5.dp, if (on) t.primary else ink.copy(alpha = 0.5f), shape),
+                        Modifier.size(19.dp).clip(indicator).background(if (on || correct) t.primary else Color.Transparent)
+                            .border(1.5.dp, if (on || correct) t.primary else ink.copy(alpha = 0.5f), indicator),
                         contentAlignment = Alignment.Center,
-                    ) { if (on) Glyph(Icon.Check, 12.dp, t.onPrimary) }
-                    Text(option.text, style = sbStyle(SBText.Small), color = ink, modifier = Modifier.weight(1f))
-                    if (voted || poll.closed) Text("${option.votes}", style = sbStyle(SBText.Caption, FontWeight.SemiBold), color = ink.copy(alpha = 0.8f))
+                    ) { if (on || correct) Glyph(if (wrong) Icon.Close else Icon.Check, 12.dp, t.onPrimary) }
+                    Text(option.text, style = sbStyle(SBText.Small, if (active) FontWeight.SemiBold else FontWeight.Normal), color = ink, modifier = Modifier.weight(1f))
+                    if (reveal) Text(if (poll.multiple) "${option.votes}" else "${(share * 100 + 0.5f).toInt()}%",
+                        style = sbStyle(SBText.Caption, FontWeight.SemiBold), color = ink)
                 }
-                if (voted || poll.closed) {
-                    Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(ink.copy(alpha = 0.1f))) {
-                        Box(Modifier.fillMaxWidth(option.votes.toFloat() / total.toFloat()).height(5.dp).clip(CircleShape).background(t.primary))
+                if (reveal) {
+                    if (option.voters.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(horizontalArrangement = Arrangement.spacedBy((-4).dp)) {
+                            option.voters.forEach { PersonAvatar(it, 18.dp) }
+                        }
+                        val extra = option.votes.toLong() - option.voters.size
+                        if (extra > 0) Text("+$extra", Modifier.padding(start = 6.dp), style = sbStyle(SBText.Caption), color = ink)
+                    }
+                    Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(ink.copy(alpha = 0.1f))) {
+                        Box(Modifier.fillMaxWidth(progress).height(4.dp).clip(CircleShape).background(ink.copy(alpha = if (active) 0.86f else 0.42f)))
                     }
                 }
             }
         }
-        if (m.mine && !poll.closed) {
-            Text(
-                "Close poll",
-                style = sbStyle(SBText.Small, FontWeight.SemiBold),
-                color = t.primary,
-                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button) { AppModel.launch { it.closePoll(m.chat, m.id) } }.padding(vertical = 4.dp),
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(when (total) { 0L -> "No votes yet"; 1L -> "1 vote"; else -> "$total votes" },
+                Modifier.weight(1f), style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.75f))
+            if (m.mine && !poll.closed) Text(close, style = sbStyle(SBText.Small, FontWeight.SemiBold), color = ink,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button) { confirm = true }.padding(vertical = 6.dp))
         }
     }
+    if (confirm && !poll.closed) ConvChoiceDialog("End voting?", "Results will be final.", listOf(
+        ConvChoice(close) { confirm = false; AppModel.launch { it.closePoll(m.chat, m.id) } },
+    )) { confirm = false }
 }
 
 // MARK: - Events

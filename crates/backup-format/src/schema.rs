@@ -306,6 +306,30 @@ pub struct Message {
     pub status: i32,
     #[prost(bool, tag = "9")]
     pub starred: bool,
+    #[prost(message, optional, tag = "10")]
+    pub poll: Option<PollState>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct PollState {
+    #[prost(message, repeated, tag = "1")]
+    pub votes: Vec<PollVote>,
+    #[prost(bool, tag = "2")]
+    pub closed: bool,
+    #[prost(message, repeated, tag = "3")]
+    pub heads: Vec<PollVote>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct PollVote {
+    #[prost(bytes = "vec", tag = "1")]
+    pub voter: Vec<u8>,
+    #[prost(uint64, tag = "2")]
+    pub counter: u64,
+    #[prost(uint32, repeated, tag = "3")]
+    pub options: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -349,5 +373,5 @@ pub struct Blob {
 
 redacted_debug!(
     Manifest, Stream, ChunkRef, Record, Account, Profile, Setting, Contact, Group, Chat, Message,
-    Media, Blob,
+    PollState, PollVote, Media, Blob,
 );

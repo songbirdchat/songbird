@@ -790,6 +790,7 @@ pub(crate) fn write_all(
             }
         }
         let rec = Rec::Message(schema::Message {
+            poll: snapshot_poll(&st, &k.row)?,
             chat_id: k.row.chat.to_vec(),
             message_id: k.row.id.to_vec(),
             sender: k.row.author.to_vec(),
@@ -811,6 +812,112 @@ pub(crate) fn write_all(
         return Err(e);
     }
     r.map_err(|_| store_error("messages"))
+}
+
+fn snapshot_poll(
+    st: &songbird_app_core::store::Store,
+    row: &songbird_app_core::store::MessageRow,
+) -> songbird_app_core::Result<Option<schema::PollState>> {
+    if songbird_app_core::messenger::poll_in(&row.content).is_none() {
+        return Ok(None);
+    }
+    let heads = st.poll_heads(&row.author, &row.id)?;
+    let mut votes = st.votes(&row.author, &row.id)?;
+    votes.sort_unstable_by_key(|v| v.0);
+    Ok(Some(schema::PollState {
+        votes: votes
+            .into_iter()
+            .map(|(voter, counter, options)| schema::PollVote {
+                voter: voter.to_vec(),
+                counter,
+                options,
+            })
+            .collect(),
+        closed: heads.is_some(),
+        heads: heads
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(voter, counter)| schema::PollVote {
+                voter: voter.to_vec(),
+                counter,
+                options: Vec::new(),
+            })
+            .collect(),
+    }))
+}
+
+// A history transfer can race the live stream. Merge by voter counter and
+// keep the first closure. Bind the snapshot to the exact retained message.
+fn merge_poll(
+    st: &songbird_app_core::store::Store,
+    row: &schema::Message,
+    chat: [u8; 16],
+    author: [u8; 16],
+    id: [u8; 16],
+) -> songbird_app_core::Result<()> {
+    use songbird_content::validate::{MAX_MEMBERS, MAX_POLL_OPTIONS};
+    let Some(state) = &row.poll else {
+        return Ok(());
+    };
+    if state.votes.len() > MAX_MEMBERS
+        || state.heads.len() > MAX_MEMBERS
+        || (!state.closed && !state.heads.is_empty())
+        || st
+            .message(&author, &id)?
+            .is_none_or(|m| m.chat != chat || m.content != row.content)
+    {
+        return Ok(());
+    }
+    let Some(poll) = songbird_app_core::messenger::poll_in(&row.content) else {
+        return Ok(());
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut parse = |v: &schema::PollVote| {
+        let voter = <[u8; 16]>::try_from(v.voter.as_slice()).ok()?;
+        (v.counter > 0 && i64::try_from(v.counter).is_ok() && seen.insert(voter))
+            .then_some((voter, v.counter))
+    };
+    let Some(heads) = state
+        .heads
+        .iter()
+        .map(&mut parse)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(());
+    };
+    seen.clear();
+    let mut ballots = Vec::new();
+    for v in &state.votes {
+        let Ok(voter) = <[u8; 16]>::try_from(v.voter.as_slice()) else {
+            return Ok(());
+        };
+        let mut options = std::collections::HashSet::new();
+        if v.counter == 0
+            || i64::try_from(v.counter).is_err()
+            || !seen.insert(voter)
+            || v.options.len() > MAX_POLL_OPTIONS
+            || (!poll.multiple_choice && v.options.len() > 1)
+            || !v.options.iter().all(|o| {
+                usize::try_from(*o).is_ok_and(|i| i < poll.options.len()) && options.insert(o)
+            })
+        {
+            return Ok(());
+        }
+        ballots.push((voter, v));
+    }
+    let existing = st.poll_heads(&author, &id)?;
+    for (voter, v) in ballots {
+        if existing
+            .as_ref()
+            .is_none_or(|h| h.contains(&(voter, v.counter)))
+        {
+            st.put_vote(&author, &id, &voter, v.counter, &v.options)?;
+        }
+    }
+    if state.closed {
+        st.close_poll(&author, &id, &heads)?;
+    }
+    Ok(())
 }
 
 /// A contact record for every account whose profile key this device holds, with what it last
@@ -989,7 +1096,8 @@ pub(crate) fn import_into(
             m.received_ms,
             status_of(m.status),
         ) {
-            Ok(_) | Err(songbird_app_core::Error::Malformed) => {}
+            Ok(_) => merge_poll(st, m, chat, author, id)?,
+            Err(songbird_app_core::Error::Malformed) => continue,
             Err(e) => return Err(e),
         }
         for (idx, r) in m.media.iter().enumerate() {

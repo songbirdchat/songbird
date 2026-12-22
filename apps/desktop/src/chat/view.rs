@@ -257,6 +257,10 @@ pub struct Conversation {
     pub(super) search: Option<Search>,
     /// The message flashing, with the turn it started on.
     pub(super) flashed: Option<(Name, u64)>,
+    pub(super) text_submitted_ms: u64,
+    pub(super) reaction_motion: Option<(Name, super::reactions::Kind, std::time::Instant)>,
+    pub(super) send_motion: Option<super::bubble::SendMotion>,
+    pub(super) field_bounds: std::rc::Rc<std::cell::Cell<gpui_kit::Bounds<Pixels>>>,
     /// A message to show once it is loaded.
     seeking: Option<Name>,
     /// Each message's focus, so the arrow keys walk the list.
@@ -424,6 +428,10 @@ impl Conversation {
             menu: None,
             search: None,
             flashed: None,
+            text_submitted_ms: 0,
+            reaction_motion: None,
+            send_motion: None,
+            field_bounds: Default::default(),
             seeking: None,
             message_focus: HashMap::new(),
             current: None,
@@ -464,7 +472,8 @@ impl Conversation {
     pub(super) fn ink(&self, l: Look, cx: &App) -> Ink {
         let model = self.model.read(cx);
         let theme = model.chat(self.chat).map_or(0, |c| c.state.theme);
-        Ink::of(theme, &model.settings, l)
+        let bubble = model.chat(self.chat).map_or(0, |c| c.state.bubble);
+        Ink::of(theme, bubble, &model.settings, l)
     }
 
     /// Everything from the chat's first message on is here.
@@ -601,6 +610,12 @@ impl Conversation {
                 match found {
                     Some(message) => {
                         if let Some(slot) = this.older.iter_mut().find(|m| name(m) == target) {
+                            if let Some(kind) =
+                                super::reactions::added(&slot.reactions, &message.reactions)
+                            {
+                                this.reaction_motion =
+                                    Some((target, kind, std::time::Instant::now()));
+                            }
                             *slot = message;
                         }
                     }
@@ -636,17 +651,57 @@ impl Conversation {
             self.older.extend(fell);
             self.older.retain(|m| !now.contains(&name(m)));
         }
-        let before: HashSet<Name> = self.latest.iter().map(name).collect();
+        let before: HashMap<Name, _> = self
+            .latest
+            .iter()
+            .map(|m| (name(m), &m.reactions))
+            .collect();
+        if !first_time
+            && !cx.reduce_motion()
+            && self.model.read(cx).settings.animations
+            && let Some(pulse) = latest.iter().rev().find_map(|m| {
+                let previous = before.get(&name(m))?;
+                let kind = super::reactions::added(previous, &m.reactions)?;
+                Some((name(m), kind, std::time::Instant::now()))
+            })
+        {
+            self.reaction_motion = Some(pulse);
+        }
         let fresh: Vec<&MessageItem> = if first_time {
             Vec::new()
         } else {
             latest
                 .iter()
-                .filter(|m| !before.contains(&name(m)))
+                .filter(|m| !before.contains_key(&name(m)))
                 .collect()
         };
         let incoming = fresh.iter().filter(|m| !m.mine).count();
         let mine = fresh.iter().any(|m| m.mine);
+        // An album's first message owns the visible row. Later photos populate
+        // its grid without starting the animation over.
+        if let Some(last) = latest
+            .iter()
+            .rev()
+            .find(|m| !crate::rich::hidden(m))
+            .filter(|m| !before.contains_key(&name(m)))
+        {
+            let local = if matches!(last.body, songbird_session::MessageBody::Text { .. }) {
+                last.sent_ms.wrapping_sub(self.text_submitted_ms) < 2_000
+            } else if self.is_group(cx) {
+                matches!(last.status, Status::Sending | Status::Sent)
+            } else {
+                last.status == Status::Sending || last.sent_ms == last.stored_ms
+            };
+            self.send_motion = (!first_time
+                && !cx.reduce_motion()
+                && self.list.is_following_tail()
+                && self.model.read(cx).settings.animations
+                && last.mine
+                && !last.edited
+                && local
+                && crate::design::time::now_ms().abs_diff(last.sent_ms) < 2_000)
+                .then(|| super::bubble::SendMotion::new(last, self.field_bounds.get()));
+        }
         for message in &fresh {
             self.typing.retain(|(who, _)| *who != message.author);
         }

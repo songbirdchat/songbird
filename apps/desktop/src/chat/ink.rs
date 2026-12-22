@@ -42,7 +42,7 @@ pub(super) struct Ink {
 
 impl Ink {
     /// The colours of a chat with `theme`, in this window's look.
-    pub(super) fn of(theme: u8, settings: &Settings, l: Look) -> Self {
+    pub(super) fn of(theme: u8, bubble: u8, settings: &Settings, l: Look) -> Self {
         let pick = |pair: (dt::Rgba, dt::Rgba)| match l.mode {
             dt::Mode::Light => pair.0,
             dt::Mode::Dark => pair.1,
@@ -57,6 +57,21 @@ impl Ink {
                 pick(theme.on_bubble),
             ),
             None => (l.p.chat_bg, l.p.bubble_out, l.p.bubble_out_foreground),
+        };
+        let (out, on_out) = if bubble != 0
+            && settings.theme != ThemeChoice::HighContrast
+            && let Some((_, day, _, deep)) = dt::TINTS.get(usize::from((bubble - 1) / 2))
+        {
+            (
+                if bubble.is_multiple_of(2) {
+                    *deep
+                } else {
+                    *day
+                },
+                dt::Rgba(0xFFFF_FFFF),
+            )
+        } else {
+            (out, on_out)
         };
         // A wallpaper tints the default theme only: a chat's own theme has its own canvas.
         let wallpaper = if own.is_none() && settings.theme != ThemeChoice::HighContrast {

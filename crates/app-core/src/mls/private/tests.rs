@@ -245,3 +245,14 @@ fn key_review_requires_verified_endpoints_and_bounds_each_batch() {
     *body.last_mut().unwrap() ^= 1;
     assert!(preview(&body).is_err());
 }
+
+#[test]
+fn link_admission_is_for_one_account_only() {
+    let a = AccountId::from_bytes([1; 16]);
+    let b = AccountId::from_bytes([2; 16]);
+    let mut admitted = None;
+    assert!(bind_link_account(&mut admitted, a).is_ok());
+    assert!(bind_link_account(&mut admitted, a).is_ok());
+    assert!(bind_link_account(&mut admitted, b).is_err());
+    assert_eq!(admitted, Some(a));
+}

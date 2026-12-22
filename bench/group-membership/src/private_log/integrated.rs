@@ -1022,6 +1022,16 @@ async fn fresh_group_recovers_create_and_add_then_exchanges_posts() {
     native
         .put_secret("mls_state", &b.mls.provider.snapshot().unwrap())
         .unwrap();
+    // This offline recipient already knows its own device. Only the
+    // unknown third account must wait for the user's key review.
+    native.pin_account(&b.local.account, &[13; 32]).unwrap();
+    native
+        .set_devices(
+            &b.local.account,
+            1,
+            &[(b.local.device, b.local.identity.public())],
+        )
+        .unwrap();
     native.pin_account(&a.local.account, &[11; 32]).unwrap();
     native
         .set_devices(
@@ -1486,10 +1496,22 @@ mod native {
                 &[(a.local.device, a.local.identity.public())],
             )
             .unwrap();
+        // An already linked recipient knows its own account key, but has
+        // not fetched the signed device list yet.
+        store
+            .pin_account(
+                &b.local.account,
+                &key.public_key().as_ref().try_into().unwrap(),
+            )
+            .unwrap();
         let mut bob = Messenger::open(store, net(), None).unwrap();
         let frame = [WELCOME.as_slice(), &sent.borrow()[0]].concat();
         assert!(
             matches!(bob.receive(&frame).await.unwrap(),Received::GroupUpdated{group,title} if group==G && title=="Private")
+        );
+        assert_eq!(
+            bob.store.devices(&b.local.account).unwrap(),
+            vec![(b.local.device, b.local.identity.public())]
         );
         assert_eq!(
             bob.group_accounts(&G).unwrap().unwrap(),

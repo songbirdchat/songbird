@@ -245,6 +245,7 @@ pub fn write_edited<S: ChunkSink>(
                     media,
                     status: MessageStatus::Read.into(),
                     starred: n % 97 == 0,
+                    poll: None,
                 }),
             )?;
         }

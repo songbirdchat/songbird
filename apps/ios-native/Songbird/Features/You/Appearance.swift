@@ -33,6 +33,10 @@ struct AppearancePage: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Theme")
 
+            SectionTitle("App color")
+            ColorSwatches(chosen: Int(model.settings?.appTint ?? 0), bubbles: false) { index in
+                model.change { $0.appTint = UInt8(index) }
+            }
             if UIApplication.shared.supportsAlternateIcons { AppIconPicker() }
 
             SectionTitle("Display")
@@ -48,7 +52,7 @@ struct AppearancePage: View {
     }
 }
 
-/// The app icon: four tiles, the main icon for everyone and the others with Plus. iOS changes
+/// The app icon: fifteen tiles, the main icon for everyone and the others with Plus. iOS changes
 /// the icon and confirms it with its own alert; the tile shows the new one once it has.
 struct AppIconPicker: View {
     @State private var model = AppModel.shared
@@ -61,6 +65,17 @@ struct AppIconPicker: View {
     /// icon each sets (`project.yml`).
     static let icons: [(name: String, alternate: String?)] = [
         ("Songbird", nil), ("Night", "Night"), ("Paper", "Paper"), ("Lavender", "Lavender"),
+        ("Aurora", "Aurora"),
+        ("Ember", "Ember"),
+        ("Glacier", "Glacier"),
+        ("Bloom", "Bloom"),
+        ("Lagoon", "Lagoon"),
+        ("Iris", "Iris"),
+        ("Honey", "Honey"),
+        ("Mint", "Mint"),
+        ("Sky", "Sky"),
+        ("Blush", "Blush"),
+        ("Graphite", "Graphite"),
     ]
 
     static func index(of alternate: String?) -> Int {
@@ -77,7 +92,7 @@ struct AppIconPicker: View {
                 if !plus { Tag(text: "Plus").padding(.bottom, 8) }
             }
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 0) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 16) {
                     ForEach(Self.icons.indices, id: \.self) { i in tile(i).frame(maxWidth: .infinity) }
                 }
                 if !plus {
@@ -105,7 +120,7 @@ struct AppIconPicker: View {
             VStack(spacing: 6) {
                 Image("IconPreview\(icon.name)")
                     .resizable()
-                    .frame(width: 56, height: 56)
+                    .frame(width: 68, height: 68)
                     .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(sb.border, lineWidth: 1))
                     .padding(3)
@@ -147,5 +162,41 @@ struct AppIconPicker: View {
             }
             changing = false
         }
+    }
+}
+
+
+struct ColorSwatches: View {
+    let chosen: Int
+    let bubbles: Bool
+    var choose: (Int) -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        VStack(spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 12) {
+                ForEach(0..<(Tokens.tints.count * (bubbles ? 2 : 1)), id: \.self) { i in
+                    let tint = Tokens.tints[bubbles ? i / 2 : i]
+                    let deep = bubbles && !i.isMultiple(of: 2)
+                    let selected = i + 1 == chosen
+                    let color = deep ? tint.deep : (!bubbles && sb.dark ? tint.night : tint.day)
+                    Button { choose(i + 1) } label: {
+                        Circle().fill(color.color).frame(width: 50, height: 50)
+                            .padding(4).overlay(Circle().strokeBorder(selected ? sb.fg : .clear, lineWidth: 2))
+                            .overlay {
+                                if selected {
+                                    Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
+                                        .foregroundStyle(.black, .white).font(.title3)
+                                }
+                            }
+                    }
+                    .buttonStyle(PressDim())
+                    .accessibilityLabel((deep ? "Deep " : "") + tint.name)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            Button(chosen == 0 ? "Using default" : "Reset to default") { choose(0) }.disabled(chosen == 0)
+        }
+        .padding(16).background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card)).padding(.horizontal, 16)
     }
 }

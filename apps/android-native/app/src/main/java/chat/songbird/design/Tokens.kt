@@ -1453,5 +1453,29 @@ object Tokens {
         Wallpaper("Lagoon", 8),
     )
 
+    data class Tint(val name: String, val day: Color, val night: Color, val deep: Color)
+    val tints = listOf(
+        Tint("Fern", Color(0xFF247047), Color(0xFF72D79B), Color(0xFF153F2B)),
+        Tint("Stone", Color(0xFF545B66), Color(0xFFC4CAD3), Color(0xFF30343D)),
+        Tint("Ocean", Color(0xFF205CAC), Color(0xFF79B4FF), Color(0xFF17375F)),
+        Tint("Orchid", Color(0xFF85399C), Color(0xFFDE9BF3), Color(0xFF472152)),
+        Tint("Rose", Color(0xFFAF3165), Color(0xFFFF93BD), Color(0xFF601C39)),
+        Tint("Iris", Color(0xFF5442B0), Color(0xFFB4A6FF), Color(0xFF30246B)),
+        Tint("Lagoon", Color(0xFF176689), Color(0xFF78CCF3), Color(0xFF153A50)),
+        Tint("Lilac", Color(0xFF714AB3), Color(0xFFC59DFF), Color(0xFF40245D)),
+        Tint("Meadow", Color(0xFF4F691A), Color(0xFFB3D974), Color(0xFF2A4017)),
+        Tint("Mint", Color(0xFF097057), Color(0xFF6CDFBD), Color(0xFF144336)),
+        Tint("Teal", Color(0xFF0A6D71), Color(0xFF65D6D1), Color(0xFF143B40)),
+        Tint("Sage", Color(0xFF54694D), Color(0xFFABCCA2), Color(0xFF2A3A29)),
+        Tint("Honey", Color(0xFF80610A), Color(0xFFFFE568), Color(0xFF4F3E0B)),
+        Tint("Sand", Color(0xFF775C40), Color(0xFFE6C398), Color(0xFF46331F)),
+        Tint("Clay", Color(0xFF904C2D), Color(0xFFF2AB85), Color(0xFF542E20)),
+        Tint("Berry", Color(0xFFA4324A), Color(0xFFFC93A7), Color(0xFF5E1D2D)),
+        Tint("Amber", Color(0xFF90520C), Color(0xFFFFCB74), Color(0xFF573508)),
+        Tint("Coral", Color(0xFFAA432C), Color(0xFFFFAC93), Color(0xFF63281E)),
+        Tint("Ruby", Color(0xFFB42639), Color(0xFFFF9099), Color(0xFF681622)),
+        Tint("Tangerine", Color(0xFFB33F0A), Color(0xFFFF9A69), Color(0xFF6B260C)),
+    )
+
     const val WALLPAPER_OPACITY: Float = 0.22f
 }

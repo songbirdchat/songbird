@@ -342,7 +342,7 @@ struct ChatSettingsGroup: View {
             }
             .buttonStyle(.plain)
             NavigationLink { ChatThemePage(chat: chat) } label: {
-                SBRow("Chat theme", icon: .palette, end: .value(chat.theme == 0 ? "Default" : Tokens.chatThemes[Int(chat.theme) - 1].name))
+                SBRow("Chat theme", icon: .palette, end: .value(chat.theme == 0 ? "Default" : Tokens.chatThemes.indices.contains(Int(chat.theme)) ? Tokens.chatThemes[Int(chat.theme)].name : "Default"))
             }
             .buttonStyle(.plain)
             NavigationLink { ChatScenePage(chat: chat) } label: {
@@ -378,48 +378,66 @@ struct ChatSettingsGroup: View {
     }
 }
 
-/// A chat's theme (Plus): the default and seven others.
+/// Preview the actual chat, including a photo or motion scene, alongside the preset gallery.
 struct ChatThemePage: View {
     let chat: ChatEntry
     @Environment(\.sb) private var sb
 
     var body: some View {
+        let current = AppModel.shared.chat(chat.id) ?? chat
+        let ink = BubbleInk.of(theme: current.theme, sb: sb, bubble: current.bubble)
         SBPage {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12) {
-                swatch(0, "Default", sb.chatBg, sb.p.bubbleOut.color)
-                ForEach(Array(Tokens.chatThemes.enumerated()), id: \.offset) { i, t in
-                    let c = sb.chatTheme(i + 1)!
-                    swatch(UInt8(i + 1), t.name, c.canvas, c.bubble)
-                }
-            }
-            .padding(16)
-            Footnote("Only you see the theme you choose. Themes are part of Songbird Plus.")
-        }
-        .navigationTitle("Chat theme")
+            SceneSampleBubbles(ink: ink)
+                .padding(16).frame(maxWidth: .infinity, minHeight: 140)
+                .background { ChatWallpaper(ink: ink, themed: current.theme != 0, scene: SceneRef(chat: current)) }
+                .clipShape(RoundedRectangle(cornerRadius: 22)).padding(16)
+            HStack(spacing: 12) {
+                NavigationLink {
+                    SBPage {
+                        ColorSwatches(chosen: Int(AppModel.shared.chat(chat.id)?.bubble ?? 0), bubbles: true) { index in
+                            AppModel.shared.now { try $0.setChatBubble(chat: chat.id, index: UInt8(index)) }
+                        }.padding(.top, 16)
+                    }.navigationTitle("Chat bubble")
+                } label: { shortcut("Chat bubble", "bubble.right.fill", ink.outFill) }
+                NavigationLink { ChatScenePage(chat: current) } label: { shortcut("Wallpaper", "photo.on.rectangle", sb.primary) }
+            }.padding(.horizontal, 16)
+            SectionTitle("Featured")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(Tokens.chatThemes.indices, id: \.self) { i in
+                        let theme = sb.chatTheme(i)
+                        let selected = Int(current.theme) == i && current.bubble == 0
+                        Button {
+                            AppModel.shared.now { try $0.setChatTheme(chat: chat.id, theme: UInt8(i)) }
+                        } label: {
+                            VStack(spacing: 6) {
+                                VStack(spacing: 9) {
+                                    Capsule().fill(sb.p.bubbleIn.color).frame(width: 46, height: 22).frame(maxWidth: .infinity, alignment: .leading)
+                                    Capsule().fill(theme?.bubble ?? sb.p.bubbleOut.color).frame(width: 46, height: 22).frame(maxWidth: .infinity, alignment: .trailing)
+                                }
+                                .padding(10).frame(width: 96, height: 158)
+                                .background(LinearGradient(colors: [theme?.canvas ?? sb.chatBg, (theme?.bubble ?? sb.primary).opacity(0.25)], startPoint: .top, endPoint: .bottomTrailing))
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? sb.fg : sb.border, lineWidth: selected ? 2 : 1) }
+                                .overlay(alignment: .bottom) {
+                                    if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(sb.fg, sb.card).padding(10) }
+                                }
+                                Text(i == 0 ? "Default" : Tokens.chatThemes[i].name).sbFont(.caption).foregroundStyle(sb.fg)
+                            }
+                        }.buttonStyle(PressDim()).accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }.padding(16)
+            }.background(sb.card, in: RoundedRectangle(cornerRadius: 24)).padding(.horizontal, 16)
+            Footnote("A preset resets your bubble color and keeps your wallpaper. Only you see these colors. Custom themes come with Plus.")
+        }.navigationTitle("Chat theme")
     }
 
-    private func swatch(_ index: UInt8, _ name: String, _ canvas: Color, _ bubble: Color) -> some View {
-        let chosen = chat.theme == index
-        return Button {
-            AppModel.shared.now { try $0.setChatTheme(chat: chat.id, theme: index) }
-        } label: {
-            VStack(spacing: 8) {
-                ZStack {
-                    canvas
-                    VStack(alignment: .trailing, spacing: 6) {
-                        RoundedRectangle(cornerRadius: 10).fill(sb.p.bubbleIn.color).frame(width: 70, height: 18).frame(maxWidth: .infinity, alignment: .leading)
-                        RoundedRectangle(cornerRadius: 10).fill(bubble).frame(width: 80, height: 18)
-                    }
-                    .padding(12)
-                }
-                .frame(height: 92)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(chosen ? sb.primary : sb.border, lineWidth: chosen ? 3 : 1))
-                Text(name).sbFont(.small, chosen ? .semibold : .regular).foregroundStyle(sb.fg)
-            }
-        }
-        .buttonStyle(PressDim())
-        .accessibilityAddTraits(chosen ? .isSelected : [])
+    private func shortcut(_ label: String, _ symbol: String, _ tint: Color) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol).font(.title2).foregroundStyle(tint)
+                .frame(width: 72, height: 50).background(sb.card, in: Capsule())
+            Text(label).sbFont(.small).foregroundStyle(sb.fg)
+        }.frame(maxWidth: .infinity)
     }
 }
 

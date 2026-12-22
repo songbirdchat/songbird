@@ -174,57 +174,102 @@ struct PollCard: View {
     let options: [PollChoice]
     let mineVotes: [UInt32]
     let multiple: Bool
+    let correctOption: UInt32?
     let closed: Bool
     let ink: Color
-    @State private var picked: Set<UInt32> = []
     @Environment(\.sb) private var sb
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var confirmClose = false
+
+    private var quiz: Bool { correctOption != nil }
+    private var reveal: Bool { closed || !mineVotes.isEmpty }
+    private var status: String {
+        if closed { return "Final results" }
+        if let key = correctOption, reveal { return mineVotes.contains(key) ? "Correct!" : "Try again" }
+        return multiple ? "Choose one or more" : "Choose one"
+    }
 
     var body: some View {
-        let total = max(1, options.reduce(0) { $0 + $1.votes })
-        let voted = !mineVotes.isEmpty
+        let total = options.reduce(UInt64(0)) { $0 + UInt64($1.votes) }
+        let title = quiz ? "Quiz" : "Poll"
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Glyph(.poll, size: 14)
-                Text(closed ? "Poll closed" : (multiple ? "Select one or more" : "Select one")).sbFont(.caption)
-            }
-            .foregroundStyle(ink.opacity(0.7))
-            Text(question).sbFont(.body, .semibold).foregroundStyle(ink)
+                Image(systemName: quiz ? "questionmark.circle.fill" : "chart.bar.fill")
+                Text(title).sbFont(.small, .semibold)
+                Spacer(minLength: 4)
+                Text(status).sbFont(.caption).multilineTextAlignment(.trailing)
+            }.foregroundStyle(ink.opacity(0.82))
+            Text(question).sbFont(.body, .semibold).foregroundStyle(ink).fixedSize(horizontal: false, vertical: true)
             ForEach(Array(options.enumerated()), id: \.offset) { i, option in
-                let idx = UInt32(i)
-                let mine = mineVotes.contains(idx) || picked.contains(idx)
-                Button { vote(idx) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Image(systemName: mine ? (multiple ? "checkmark.square.fill" : "checkmark.circle.fill") : (multiple ? "square" : "circle"))
-                                .foregroundStyle(mine ? sb.primary : ink.opacity(0.5))
-                            Text(option.text).sbFont(.small).foregroundStyle(ink)
-                            Spacer()
-                            if voted || closed { Text("\(option.votes)").sbFont(.caption, .semibold).foregroundStyle(ink.opacity(0.8)) }
-                        }
-                        if voted || closed {
-                            GeometryReader { g in
-                                Capsule().fill(ink.opacity(0.1))
-                                    .overlay(alignment: .leading) {
-                                        Capsule().fill(sb.primary).frame(width: g.size.width * CGFloat(option.votes) / CGFloat(total))
-                                    }
+                choice(option, UInt32(i), total)
+            }
+            HStack {
+                Text(total == 0 ? "No votes yet" : "\(total) \(total == 1 ? "vote" : "votes")")
+                    .sbFont(.caption).foregroundStyle(ink.opacity(0.75))
+                Spacer(minLength: 4)
+                if m.mine && !closed {
+                    Button(quiz ? "Close quiz" : "Close poll") { confirmClose = true }
+                        .sbFont(.small, .semibold).foregroundStyle(ink)
+                        .confirmationDialog("End voting?", isPresented: $confirmClose, titleVisibility: .visible) {
+                            Button(quiz ? "Close quiz" : "Close poll", role: .destructive) {
+                                Task { await AppModel.shared.run { [m] in try await $0.closePoll(chat: m.chat, id: m.id) } }
                             }
-                            .frame(height: 5)
+                        } message: { Text("Results will be final.") }
+                }
+            }
+        }
+        .animation(reduced || !Playful.on ? nil : .easeInOut(duration: 0.26), value: options.map(\.votes))
+    }
+
+    private func choice(_ option: PollChoice, _ idx: UInt32, _ total: UInt64) -> some View {
+        let mine = mineVotes.contains(idx)
+        let correct = reveal && correctOption == idx
+        let wrong = quiz && mine && !correct
+        let mark = wrong ? "xmark.circle.fill" : (mine || correct ? (multiple ? "checkmark.square.fill" : "checkmark.circle.fill") : (multiple ? "square" : "circle"))
+        let share = Double(option.votes) / Double(max(1, total))
+        return Button { vote(idx) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: mark).foregroundStyle(ink.opacity(mine || correct ? 1 : 0.5))
+                    Text(option.text).sbFont(.small, mine || correct ? .semibold : .regular)
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if reveal {
+                        Text(multiple ? "\(option.votes)" : "\(Int((share * 100).rounded()))%")
+                            .sbFont(.caption, .semibold).monospacedDigit().fixedSize()
+                    }
+                }
+                if reveal && !option.voters.isEmpty {
+                    HStack(spacing: 6) {
+                        HStack(spacing: -4) {
+                            ForEach(option.voters, id: \.self) { who in
+                                let model = AppModel.shared
+                                Avatar(name: model.name(of: who), id: who, size: 18, photo: model.photo(of: who))
+                            }
+                        }
+                        if Int(option.votes) > option.voters.count {
+                            Text("+\(Int(option.votes) - option.voters.count)").sbFont(.caption)
                         }
                     }
                 }
-                .buttonStyle(.plain)
-                .disabled(closed)
-                .accessibilityLabel("\(option.text), \(option.votes) votes\(mine ? ", your vote" : "")")
-            }
-            if m.mine && !closed {
-                Button("Close poll") {
-                    Task { await AppModel.shared.run { [m] in try await $0.closePoll(chat: m.chat, id: m.id) } }
+                if reveal {
+                    GeometryReader { g in
+                        Capsule().fill(ink.opacity(0.1))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(ink.opacity(mine || correct ? 0.86 : 0.42)).frame(width: g.size.width * share)
+                            }
+                    }.frame(height: 4)
                 }
-                .sbFont(.small, .semibold)
-                .foregroundStyle(sb.primary)
             }
+            .foregroundStyle(ink)
+            .padding(.horizontal, 10).padding(.vertical, 9).frame(minHeight: 44)
+            .background(ink.opacity(correct || (mine && !quiz) ? 0.13 : 0.055), in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).stroke(ink.opacity(correct || (mine && !quiz) ? 0.4 : 0), lineWidth: 1) }
+            .contentShape(Rectangle())
         }
-        .frame(minWidth: 220)
+        .buttonStyle(.plain)
+        .disabled(closed)
+        .accessibilityLabel(option.text + (reveal ? ", \(option.votes) votes" : "") + (mine ? ", your vote" : "") + (correct ? ", correct answer" : (wrong ? ", incorrect" : "")))
     }
 
     private func vote(_ idx: UInt32) {
@@ -234,7 +279,6 @@ struct PollCard: View {
         } else {
             chosen = chosen == [idx] ? [] : [idx]
         }
-        picked = chosen
         let list = chosen.sorted()
         Task { await AppModel.shared.run { [m] in try await $0.vote(chat: m.chat, author: m.author, id: m.id, options: list) } }
     }
@@ -558,7 +602,7 @@ struct MediaViewer: View {
                     Task { shareURL = await MediaCache.shared.temporaryFile(item.ref, name: item.video ? "video.mp4" : "photo.jpg") }
                 } label: { Glyph(.share, size: 22).foregroundStyle(.white).frame(width: 44, height: 44) }
                     .accessibilityLabel("Share")
-                    .disabled(saveBlocked(item.m) != nil)
+                    .disabled(Self.saveBlocked(item.m) != nil)
             }
         }
         .padding(.horizontal, 8)
@@ -567,7 +611,7 @@ struct MediaViewer: View {
     }
 
     private func actionBar(_ item: ViewerItem, _ m: MessageEntry) -> some View {
-        let blocked = saveBlocked(m)
+        let blocked = Self.saveBlocked(m)
         return VStack(spacing: 10) {
             if !m.copyText.isEmpty {
                 Text(m.copyText).sbFont(.small).foregroundStyle(.white).lineLimit(4)
@@ -582,7 +626,7 @@ struct MediaViewer: View {
                 }
                 barAction(.forward, "Forward") { forwarding = m }
                 barAction(.star, m.starred ? "Unstar" : "Star") { star(m) }
-                barAction(.download, "Save") { save(item) }
+                barAction(.download, "Save") { Self.save(item) }
                     .disabled(blocked != nil)
                     .opacity(blocked != nil ? 0.4 : 1)
                 if !item.video {
@@ -614,13 +658,6 @@ struct MediaViewer: View {
     }
 
     /// Why this chat's media can't leave Songbird, if it can't (the NSH app's words).
-    private func saveBlocked(_ m: MessageEntry?) -> String? {
-        guard let m, let chat = AppModel.shared.chat(m.chat) else { return nil }
-        if chat.locked { return "Saving is off in locked chats, so their media stays inside Songbird." }
-        if chat.timerSecs > 0 { return "Saving is off while disappearing messages are on in this chat." }
-        return nil
-    }
-
     /// The chat's photos and videos, oldest first, so a swipe goes on past the one opened.
     private func loadChat() async {
         guard browse, let m = current?.m, let core = AppModel.shared.core else { return }
@@ -654,35 +691,6 @@ struct MediaViewer: View {
         AppModel.shared.now { try $0.setStarred(chat: m.chat, author: m.author, id: m.id, starred: !m.starred) }
         if let i = items.firstIndex(where: { $0.ref.id == m.id }) { items[i].m?.starred.toggle() }
         toast(m.starred ? "Unstarred" : "Starred")
-    }
-
-    private func save(_ item: ViewerItem) {
-        Task {
-            guard await PhotoLibrary.allowAdding() else {
-                toast("Songbird isn't allowed to add to Photos.", action: "Settings") {
-                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                }
-                return
-            }
-            guard let data = await MediaCache.shared.bytes(item.ref) else { toast(item.video ? "Couldn't download the video. Try again." : "Couldn't download the photo. Try again."); return }
-            do {
-                if item.video {
-                    let quickTime = Data(data.dropFirst(8).prefix(4)) == Data("qt  ".utf8)
-                    guard let url = await MediaCache.shared.temporaryFile(item.ref, name: quickTime ? "video.mov" : "video.mp4") else { throw CocoaError(.fileWriteUnknown) }
-                    defer { try? FileManager.default.removeItem(at: url) }
-                    try await PHPhotoLibrary.shared().performChanges {
-                        PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: nil)
-                    }
-                } else {
-                    try await PHPhotoLibrary.shared().performChanges {
-                        PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
-                    }
-                }
-                toast("Saved to Photos")
-            } catch {
-                toast("Couldn't save to Photos.")
-            }
-        }
     }
 
     private func delete(_ item: ViewerItem) {
@@ -751,4 +759,44 @@ struct ActivitySheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+@MainActor extension MediaViewer {
+    static func saveBlocked(_ m: MessageEntry?) -> String? {
+        guard let m, let chat = AppModel.shared.chat(m.chat) else { return nil }
+        if chat.locked { return "Saving is off in locked chats, so their media stays inside Songbird." }
+        if chat.timerSecs > 0 { return "Saving is off while disappearing messages are on in this chat." }
+        return nil
+    }
+
+    static func save(_ item: ViewerItem) {
+        Task {
+            if let reason = saveBlocked(item.m) { toast(reason); return }
+            guard await PhotoLibrary.allowAdding() else {
+                toast("Songbird isn't allowed to add to Photos.", action: "Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+                return
+            }
+            guard let data = await MediaCache.shared.bytes(item.ref) else { toast(item.video ? "Couldn't download the video. Try again." : "Couldn't download the photo. Try again."); return }
+            if let reason = saveBlocked(item.m) { toast(reason); return }
+            do {
+                if item.video {
+                    let quickTime = Data(data.dropFirst(8).prefix(4)) == Data("qt  ".utf8)
+                    guard let url = await MediaCache.shared.temporaryFile(item.ref, name: quickTime ? "video.mov" : "video.mp4") else { throw CocoaError(.fileWriteUnknown) }
+                    defer { try? FileManager.default.removeItem(at: url) }
+                    try await PHPhotoLibrary.shared().performChanges {
+                        PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: nil)
+                    }
+                } else {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+                    }
+                }
+                toast("Saved to Photos")
+            } catch {
+                toast("Couldn't save to Photos.")
+            }
+        }
+    }
 }

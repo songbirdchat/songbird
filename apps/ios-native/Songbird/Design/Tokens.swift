@@ -1451,7 +1451,7 @@ enum Tokens {
     static let bubbleWash: Double = 0.14
 
     /// The wallpapers, in the picker's order, named for the hue each one shows.
-    static let wallpapers: [Wallpaper] = [
+ static let wallpapers: [Wallpaper] = [
         Wallpaper(name: "Default", avatar: nil),
         Wallpaper(name: "Sky", avatar: 1),
         Wallpaper(name: "Iris", avatar: 2),
@@ -1461,6 +1461,29 @@ enum Tokens {
         Wallpaper(name: "Indigo", avatar: 6),
         Wallpaper(name: "Heather", avatar: 7),
         Wallpaper(name: "Lagoon", avatar: 8)
+    ]
+
+    static let tints: [(name: String, day: SBColor, night: SBColor, deep: SBColor)] = [
+        ("Fern", SBColor(0x247047FF), SBColor(0x72D79BFF), SBColor(0x153F2BFF)),
+        ("Stone", SBColor(0x545B66FF), SBColor(0xC4CAD3FF), SBColor(0x30343DFF)),
+        ("Ocean", SBColor(0x205CACFF), SBColor(0x79B4FFFF), SBColor(0x17375FFF)),
+        ("Orchid", SBColor(0x85399CFF), SBColor(0xDE9BF3FF), SBColor(0x472152FF)),
+        ("Rose", SBColor(0xAF3165FF), SBColor(0xFF93BDFF), SBColor(0x601C39FF)),
+        ("Iris", SBColor(0x5442B0FF), SBColor(0xB4A6FFFF), SBColor(0x30246BFF)),
+        ("Lagoon", SBColor(0x176689FF), SBColor(0x78CCF3FF), SBColor(0x153A50FF)),
+        ("Lilac", SBColor(0x714AB3FF), SBColor(0xC59DFFFF), SBColor(0x40245DFF)),
+        ("Meadow", SBColor(0x4F691AFF), SBColor(0xB3D974FF), SBColor(0x2A4017FF)),
+        ("Mint", SBColor(0x097057FF), SBColor(0x6CDFBDFF), SBColor(0x144336FF)),
+        ("Teal", SBColor(0x0A6D71FF), SBColor(0x65D6D1FF), SBColor(0x143B40FF)),
+        ("Sage", SBColor(0x54694DFF), SBColor(0xABCCA2FF), SBColor(0x2A3A29FF)),
+        ("Honey", SBColor(0x80610AFF), SBColor(0xFFE568FF), SBColor(0x4F3E0BFF)),
+        ("Sand", SBColor(0x775C40FF), SBColor(0xE6C398FF), SBColor(0x46331FFF)),
+        ("Clay", SBColor(0x904C2DFF), SBColor(0xF2AB85FF), SBColor(0x542E20FF)),
+        ("Berry", SBColor(0xA4324AFF), SBColor(0xFC93A7FF), SBColor(0x5E1D2DFF)),
+        ("Amber", SBColor(0x90520CFF), SBColor(0xFFCB74FF), SBColor(0x573508FF)),
+        ("Coral", SBColor(0xAA432CFF), SBColor(0xFFAC93FF), SBColor(0x63281EFF)),
+        ("Ruby", SBColor(0xB42639FF), SBColor(0xFF9099FF), SBColor(0x681622FF)),
+        ("Tangerine", SBColor(0xB33F0AFF), SBColor(0xFF9A69FF), SBColor(0x6B260CFF)),
     ]
 
     static let wallpaperOpacity: Double = 0.22

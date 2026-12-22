@@ -17,6 +17,7 @@ import chat.songbird.core.SearchResult
  * its sheets and the composer.
  */
 class ConversationState(val chatId: ByteArray) {
+    internal val sendMotion = SendMotion()
     var replyTo by mutableStateOf<MessageEntry?>(null)
     var editing by mutableStateOf<MessageEntry?>(null)
     var selecting by mutableStateOf(false)

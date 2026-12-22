@@ -35,7 +35,7 @@ class CallActivity : ComponentActivity() {
         if (AppModel.settings?.blockScreenshots == true) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (!take(intent)) return
         setContent {
-            SongbirdTheme(AppModel.settings?.theme) {
+            SongbirdTheme(AppModel.settings?.theme, (AppModel.settings?.appTint ?: 0u).toInt()) {
                 LaunchedEffect(AppModel.settings?.blockScreenshots) {
                     if (AppModel.settings?.blockScreenshots == true) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)

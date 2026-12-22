@@ -22,7 +22,7 @@ use crate::design::{
 use crate::shell::page::page as frame;
 
 /// The icons, in the setting's order; the first is the main one.
-const ICONS: [(&str, &[u8]); 4] = [
+const ICONS: [(&str, &[u8]); 15] = [
     (
         "Songbird",
         include_bytes!("../../assets/icon/songbird-512.png"),
@@ -32,6 +32,23 @@ const ICONS: [(&str, &[u8]); 4] = [
     (
         "Lavender",
         include_bytes!("../../assets/icon/lavender-512.png"),
+    ),
+    ("Aurora", include_bytes!("../../assets/icon/aurora-512.png")),
+    ("Ember", include_bytes!("../../assets/icon/ember-512.png")),
+    (
+        "Glacier",
+        include_bytes!("../../assets/icon/glacier-512.png"),
+    ),
+    ("Bloom", include_bytes!("../../assets/icon/bloom-512.png")),
+    ("Lagoon", include_bytes!("../../assets/icon/lagoon-512.png")),
+    ("Iris", include_bytes!("../../assets/icon/iris-512.png")),
+    ("Honey", include_bytes!("../../assets/icon/honey-512.png")),
+    ("Mint", include_bytes!("../../assets/icon/mint-512.png")),
+    ("Sky", include_bytes!("../../assets/icon/sky-512.png")),
+    ("Blush", include_bytes!("../../assets/icon/blush-512.png")),
+    (
+        "Graphite",
+        include_bytes!("../../assets/icon/graphite-512.png"),
     ),
 ];
 
@@ -93,7 +110,7 @@ fn wanted(cx: &App) -> u8 {
     let model = model(cx);
     let model = model.read(cx);
     if model.plan.level == PlanLevel::Plus {
-        model.settings.app_icon.min(3)
+        model.settings.app_icon.min(14)
     } else {
         0
     }
@@ -198,8 +215,51 @@ impl Render for Appearance {
             l,
         ));
 
+        let swatches = dt::TINTS
+            .iter()
+            .enumerate()
+            .map(|(i, &(name, day, night, _))| {
+                let at = u8::try_from(i + 1).unwrap_or_default();
+                let chosen = s.app_tint == at;
+                let dark = l.mode == dt::Mode::Dark;
+                div()
+                    .id(("app-tint", i))
+                    .role(Role::RadioButton)
+                    .aria_label(name)
+                    .aria_toggled(crate::design::toggled(chosen))
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .rounded_full()
+                    .size(px(44.))
+                    .border_2()
+                    .border_color(c(if chosen { l.p.foreground } else { l.p.card }))
+                    .bg(c(if dark { night } else { day }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(chosen, |el| {
+                        el.child(icon(Icon::Check, 18., l.p.primary_foreground))
+                    })
+                    .on_click(move |_, _, cx| change(cx, move |s| s.app_tint = at))
+            });
+        body = body
+            .child(section_title("App color", l))
+            .child(
+                div()
+                    .px_4()
+                    .child(card(l).p_3().flex().flex_wrap().gap_3().children(swatches)),
+            )
+            .child(
+                div().px_4().child(
+                    crate::design::button("reset-tint", "Reset app color")
+                        .ghost()
+                        .disabled(s.app_tint == 0)
+                        .on_click(|_, _, cx| change(cx, |s| s.app_tint = 0)),
+                ),
+            );
         if songbird_device::icon::supported() {
-            let current = if plus { s.app_icon.min(3) } else { 0 };
+            let current = if plus { s.app_icon.min(14) } else { 0 };
             let count = ICONS.len();
             let tiles = ICONS.iter().enumerate().map(|(i, (name, _))| {
                 let at = u8::try_from(i).unwrap_or(0);

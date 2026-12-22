@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun RootView() {
-    SongbirdTheme(AppModel.settings?.theme) {
+    SongbirdTheme(AppModel.settings?.theme, (AppModel.settings?.appTint ?: 0u).toInt()) {
         LaunchedEffect(AppModel.settings?.blockScreenshots, AppModel.settings?.hideInSwitcher, AppModel.onboarded) {
             Shield.applySecure()
         }

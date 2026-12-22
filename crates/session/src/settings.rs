@@ -172,6 +172,8 @@ pub struct Settings {
     pub theme: ThemeChoice,
     /// The app icon (0 is the main one).
     pub app_icon: u8,
+    /// Accent swatch. Zero follows the platform palette.
+    pub app_tint: u8,
     /// The chat wallpaper (0: default; 1–8 the avatar hues).
     pub chat_wallpaper: u8,
     /// Animations.
@@ -257,6 +259,7 @@ impl Default for Settings {
             message_tone: MESSAGE_TONES[0].to_owned(),
             theme: ThemeChoice::System,
             app_icon: 0,
+            app_tint: 0,
             chat_wallpaper: 0,
             animations: true,
             default_reactions: ["👍", "❤️", "😂", "😮", "😢", "🙏"]
@@ -496,6 +499,10 @@ pub(crate) const SYNCED: &[(&str, Get, Set)] = &[
         v
     )),
     field!("s/theme", theme, theme, p_theme),
+    field!("s/app_tint", app_tint, |v: u8| v.to_string(), |v: &str| v
+        .parse::<u8>()
+        .ok()
+        .filter(|n| *n <= 20)),
     field!("s/app_icon", app_icon, |v: u8| v.to_string(), |v: &str| v
         .parse()
         .ok()),
@@ -604,8 +611,8 @@ impl Settings {
         if self.chat_wallpaper > 8 {
             return Err("there are nine wallpapers");
         }
-        if self.app_icon > 3 {
-            return Err("there are four app icons");
+        if self.app_tint > 20 || self.app_icon >= 15 {
+            return Err("unknown app colour or icon");
         }
         if !matches!(self.inactivity_months, 6 | 12 | 24) {
             return Err("the account is deleted after 6, 12 or 24 months away");
@@ -659,7 +666,8 @@ mod tests {
             ringtone: RINGTONES[2].into(),
             lists: vec!["Close friends".into()],
             app_lock_after: LockAfter::Hour,
-            app_icon: 3,
+            app_icon: 14,
+            app_tint: 20,
             ..Settings::default()
         };
         s.broadcasts = vec![Broadcast {

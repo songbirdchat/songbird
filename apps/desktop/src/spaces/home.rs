@@ -160,6 +160,10 @@ impl Home {
             self.known
                 .groups
                 .iter()
+                .filter(|g| {
+                    app.chat(**g)
+                        .is_some_and(|c| !c.locked && !c.blocked && !c.request)
+                })
                 .map(|g| (*g, app.chat(*g).cloned()))
                 .collect()
         };
@@ -427,7 +431,7 @@ fn add_group(
             .collect();
         let groups: Vec<ChatItem> = chats
             .into_iter()
-            .filter(|c| c.kind == ChatKind::Group)
+            .filter(|c| c.kind == ChatKind::Group && !c.locked && !c.blocked && !c.request)
             .collect();
         run(
             cx,

@@ -159,7 +159,7 @@ pub struct Look {
 
 /// The theme the person chose, kept where every window can read it.
 #[derive(Debug, Clone, Copy, Default)]
-struct Choice(ThemeChoice);
+struct Choice((ThemeChoice, u8));
 
 impl Global for Choice {}
 
@@ -171,11 +171,43 @@ fn system_mode(window: &Window) -> dt::Mode {
     }
 }
 
+/// Keep the same static palette lifetime as the generated base colors.
+fn tinted(mode: dt::Mode, tint: u8, high_contrast: bool) -> &'static dt::Palette {
+    let base = dt::palette(skin(), mode, high_contrast);
+    if high_contrast || tint == 0 {
+        return base;
+    }
+    static PALETTES: std::sync::LazyLock<[(dt::Palette, dt::Palette); 20]> =
+        std::sync::LazyLock::new(|| {
+            dt::TINTS.map(|(_, day, night, _)| {
+                (
+                    dt::Palette {
+                        primary: day,
+                        primary_foreground: dt::Rgba(0xFFFF_FFFF),
+                        ..*dt::palette(skin(), dt::Mode::Light, false)
+                    },
+                    dt::Palette {
+                        primary: night,
+                        primary_foreground: dt::Rgba(0x0000_00FF),
+                        ..*dt::palette(skin(), dt::Mode::Dark, false)
+                    },
+                )
+            })
+        });
+    PALETTES.get(usize::from(tint - 1)).map_or(base, |pair| {
+        if mode == dt::Mode::Dark {
+            &pair.1
+        } else {
+            &pair.0
+        }
+    })
+}
+
 /// The look of `window`: the person's theme choice over the system's appearance, with high
 /// contrast applied last.
 #[must_use]
 pub fn look(window: &Window, cx: &App) -> Look {
-    let choice = cx.try_global::<Choice>().map(|c| c.0).unwrap_or_default();
+    let (choice, tint) = cx.try_global::<Choice>().map(|c| c.0).unwrap_or_default();
     let mode = match choice {
         ThemeChoice::Light => dt::Mode::Light,
         ThemeChoice::Dark => dt::Mode::Dark,
@@ -183,7 +215,7 @@ pub fn look(window: &Window, cx: &App) -> Look {
     };
     let skin = skin();
     Look {
-        p: dt::palette(skin, mode, choice == ThemeChoice::HighContrast),
+        p: tinted(mode, tint, choice == ThemeChoice::HighContrast),
         r: dt::radii(skin),
         m: metrics(skin),
         mode,
@@ -194,7 +226,7 @@ pub fn look(window: &Window, cx: &App) -> Look {
 /// Takes the person's theme choice and gives the component library the same colours, so its
 /// text fields, scrollbars and tooltips are drawn in Songbird's palette. Call when the choice
 /// or the system's appearance changes, never while drawing.
-pub fn apply(choice: ThemeChoice, window: &Window, cx: &mut App) {
+pub fn apply(choice: (ThemeChoice, u8), window: &Window, cx: &mut App) {
     cx.set_global(Choice(choice));
     let l = look(window, cx);
     let p = l.p;

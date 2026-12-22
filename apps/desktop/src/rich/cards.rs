@@ -1,4 +1,4 @@
-//! The cards a message can be (..37): a poll to vote in, an event to answer, a shared
+//! The cards a message can be: a poll to vote in, an event to answer, a shared
 //! contact, and a place on its map.
 
 use gpui_kit::{AnyElement, App, FontWeight, Role, SharedString, div, prelude::*, px};
@@ -13,7 +13,7 @@ use crate::design::time::full;
 use crate::design::{Icon, Look, avatar, c, icon, text, toast};
 use crate::shell::nav::{self, hex};
 
-/// A card's width (NSH: 280-wide cards).
+/// A card's width (280-wide cards).
 const CARD_W: f32 = 256.;
 
 /// The card `message` is.
@@ -30,9 +30,20 @@ pub fn card(
             options,
             mine,
             multiple,
+            correct_option,
             closed,
         } => poll(
-            chat, message, question, options, mine, *multiple, *closed, ink, l,
+            chat,
+            message,
+            question,
+            options,
+            mine,
+            *multiple,
+            *correct_option,
+            *closed,
+            ink,
+            l,
+            cx,
         ),
         MessageBody::Event {
             title,
@@ -149,10 +160,15 @@ fn poll(
     options: &[songbird_session::PollOption],
     mine: &[u32],
     multiple: bool,
+    correct_option: Option<u32>,
     closed: bool,
     ink: dt::Rgba,
     l: Look,
+    cx: &mut App,
 ) -> AnyElement {
+    let quiz = correct_option.is_some();
+    let title = if quiz { "Quiz" } else { "Poll" };
+    let end = if quiz { "Close quiz" } else { "Close poll" };
     let total: u32 = options.iter().map(|o| o.votes).sum();
     let voted = !mine.is_empty();
     let shows_votes = voted || closed;
@@ -160,6 +176,14 @@ fn poll(
     let (author, id) = (message.author, message.id);
     let kind = if closed {
         "Final results"
+    } else if let Some(answer) = correct_option
+        && voted
+    {
+        if mine.contains(&answer) {
+            "Correct!"
+        } else {
+            "Try again"
+        }
     } else if multiple {
         "Select one or more"
     } else {
@@ -186,7 +210,15 @@ fn poll(
         } else {
             0.
         };
-        let mark = if chosen {
+        let correct = shows_votes && correct_option == Some(idx);
+        let wrong = quiz && chosen && !correct;
+        if correct {
+            spoken.push_str(", correct answer");
+        }
+        if wrong {
+            spoken.push_str(", incorrect");
+        }
+        let mark = if chosen || correct {
             div()
                 .size(px(18.))
                 .flex_none()
@@ -195,7 +227,11 @@ fn poll(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(Icon::Check, 12., l.p.primary_foreground))
+                .child(icon(
+                    if wrong { Icon::Close } else { Icon::Check },
+                    12.,
+                    l.p.primary_foreground,
+                ))
         } else {
             div()
                 .size(px(18.))
@@ -217,7 +253,11 @@ fn poll(
             .when(shows_votes, |el| {
                 el.child(
                     text(
-                        option.votes.to_string(),
+                        if multiple {
+                            option.votes.to_string()
+                        } else {
+                            format!("{:.0}%", share * 100.)
+                        },
                         dt::font::CAPTION,
                         16.,
                         ink.opacity(0.8),
@@ -225,6 +265,35 @@ fn poll(
                     .font_weight(FontWeight::SEMIBOLD),
                 )
             });
+        let portraits = (shows_votes && !option.voters.is_empty()).then(|| {
+            let faces = option
+                .voters
+                .iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    let name = {
+                        let m = model(cx).read(cx);
+                        if m.me() == Some(*id) {
+                            m.profile.name.clone()
+                        } else {
+                            m.chat(*id)
+                                .map_or_else(|| "?".into(), |chat| chat.title.clone())
+                        }
+                    };
+                    avatar(*id, &name, 18., l, cx).ml(px(if i == 0 { 0. } else { -4. }))
+                })
+                .collect::<Vec<_>>();
+            let extra = option
+                .votes
+                .saturating_sub(u32::try_from(faces.len()).unwrap_or_default());
+            div()
+                .flex()
+                .items_center()
+                .children(faces)
+                .when(extra > 0, |el| {
+                    el.child(text(format!("+{extra}"), 11., 16., ink).ml_1())
+                })
+        });
         let bar = shows_votes.then(|| {
             div()
                 .h(px(5.))
@@ -254,10 +323,16 @@ fn poll(
             .flex()
             .flex_col()
             .gap_1()
-            .py_1()
-            .px_1()
-            .rounded(px(8.))
+            .py_2()
+            .px_2()
+            .rounded(px(12.))
+            .bg(c(ink.opacity(if correct || (chosen && !quiz) {
+                0.13
+            } else {
+                0.055
+            })))
             .child(line)
+            .children(portraits)
             .children(bar);
         if !closed {
             row = row
@@ -281,14 +356,18 @@ fn poll(
         n => format!("{n} votes"),
     };
     let close = (message.mine && !closed).then(|| {
-        pressable(format!("poll-close-{hexed}"), Role::Button, "Close poll", l)
+        pressable(format!("poll-close-{hexed}"), Role::Button, end, l)
             .px_1()
             .rounded(px(6.))
             .on_click(move |_, window, cx| {
                 crate::design::overlay::ask_first(
-                    "Close this poll?",
+                    if quiz {
+                        "Close this quiz?"
+                    } else {
+                        "Close this poll?"
+                    },
                     "No one can vote after this, and the results become final.",
-                    "Close poll",
+                    end,
                     window,
                     cx,
                     move |_, cx| {
@@ -298,23 +377,24 @@ fn poll(
                     },
                 );
             })
-            .child(
-                text("Close poll", dt::font::SMALL, 18., l.p.primary)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+            .child(text(end, dt::font::SMALL, 18., l.p.primary).font_weight(FontWeight::SEMIBOLD))
     });
     div()
         .w(px(CARD_W))
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(kicker(Icon::Poll, kind, ink))
+        .child(kicker(
+            if quiz { Icon::HelpCircle } else { Icon::Poll },
+            &format!("{title}  ·  {kind}"),
+            ink,
+        ))
         .child(
             div()
                 .id(SharedString::from(format!("poll-question-{hexed}")))
                 .role(Role::Heading)
                 .aria_level(3)
-                .aria_label(SharedString::from(format!("Poll: {question}. {kind}")))
+                .aria_label(SharedString::from(format!("{title}: {question}. {kind}")))
                 .child(
                     text(question.to_owned(), dt::font::BODY_DESKTOP, 20., ink)
                         .font_weight(FontWeight::SEMIBOLD),

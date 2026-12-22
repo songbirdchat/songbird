@@ -93,7 +93,9 @@ pub struct Policy {
 pub const FLAG_CHANNEL: u8 = 0x01;
 /// Joining requires an admin's approval, even with a link.
 pub const FLAG_APPROVAL: u8 = 0x02;
-const KNOWN_FLAGS: u8 = FLAG_CHANNEL | FLAG_APPROVAL;
+/// The announcement group at the root of a Space. Independent of posting permissions.
+pub const FLAG_SPACE: u8 = 0x04;
+const KNOWN_FLAGS: u8 = FLAG_CHANNEL | FLAG_APPROVAL | FLAG_SPACE;
 
 impl Policy {
     /// A group: everyone may send, add, edit the info and call; admins manage links.
@@ -123,6 +125,12 @@ impl Policy {
         self.flags & FLAG_CHANNEL != 0
     }
 
+    /// Only a Space's announcement group can own a group directory.
+    #[must_use]
+    pub const fn is_space(&self) -> bool {
+        self.flags & FLAG_SPACE != 0
+    }
+
     /// The bytes the registry keeps for the send path and `api` (the policy part of the
     /// extension).
     #[must_use]
@@ -142,7 +150,10 @@ impl Policy {
     #[must_use]
     pub fn from_bytes(bytes: &[u8; 7]) -> Option<Self> {
         let [send, add, edit_info, links, call, default_role, flags] = *bytes;
-        if flags & !KNOWN_FLAGS != 0 {
+        if flags & !KNOWN_FLAGS != 0
+            || (flags & FLAG_SPACE != 0
+                && (flags & FLAG_CHANNEL != 0 || Role::from_u8(send)? < Role::Admin))
+        {
             return None;
         }
         Some(Self {
@@ -385,7 +396,11 @@ pub fn authorize(
             return Err(Denied::Role);
         }
     }
-    if new.policy != old.policy && r < Role::Admin {
+    if old.policy.is_space() != new.policy.is_space()
+        || old.policy.is_channel() != new.policy.is_channel()
+        || (new.policy.is_space() && new.policy.send < Role::Admin)
+        || (new.policy != old.policy && r < Role::Admin)
+    {
         return Err(Denied::Role);
     }
     // Invite links' proof keys are the `links` role's, as the links themselves are.
@@ -598,6 +613,31 @@ mod tests {
         // Leaving: anyone removes their own devices.
         assert_eq!(check(&r, 5, 5), Ok(()));
         assert_eq!(check(&r, 3, 3), Ok(()), "a moderator leaves");
+    }
+
+    #[test]
+    fn space_identity_is_immutable_and_requires_admin_posting() {
+        let mut group = roles();
+        group.policy.send = Role::Admin;
+        assert!(!group.policy.is_space());
+        let mut space = group.clone();
+        space.policy.flags |= FLAG_SPACE;
+        assert_eq!(
+            Policy::from_bytes(&space.policy.to_bytes()),
+            Some(space.policy)
+        );
+        for (old, new) in [(&group, &space), (&space, &group)] {
+            assert_eq!(authorize(&acc(1), old, new, &change()), Err(Denied::Role));
+        }
+        let mut invalid = space.clone();
+        invalid.policy.send = Role::Member;
+        assert!(Policy::from_bytes(&invalid.policy.to_bytes()).is_none());
+        assert_eq!(
+            authorize(&acc(1), &space, &invalid, &change()),
+            Err(Denied::Role)
+        );
+        space.policy.flags |= FLAG_CHANNEL;
+        assert!(Policy::from_bytes(&space.policy.to_bytes()).is_none());
     }
 
     #[test]

@@ -49,7 +49,7 @@ pub struct Root {
     onboarding: Option<AnyView>,
     lists: HashMap<Tab, AnyView>,
     conversation: Option<([u8; 16], AnyView)>,
-    theme: ThemeChoice,
+    theme: (ThemeChoice, u8),
     /// The destination showing, and the one before it: the bar's mark slides between them.
     tab: (Tab, Tab),
     tab_moves: usize,
@@ -61,13 +61,19 @@ impl Root {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = model(cx);
         let nav = nav::state(cx);
-        let theme = model.read(cx).settings.theme;
+        let theme = (
+            model.read(cx).settings.theme,
+            model.read(cx).settings.app_tint,
+        );
         design::look::apply(theme, window, cx);
         let toasts = toast::state(cx);
         let layer = overlay::state(window, cx);
         let subscriptions = vec![
             cx.observe_in(&model, window, |this, model, window, cx| {
-                let theme = model.read(cx).settings.theme;
+                let theme = (
+                    model.read(cx).settings.theme,
+                    model.read(cx).settings.app_tint,
+                );
                 if theme != this.theme {
                     this.theme = theme;
                     design::look::apply(theme, window, cx);

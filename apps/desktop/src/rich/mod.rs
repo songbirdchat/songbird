@@ -319,6 +319,7 @@ mod emoji;
 mod emoji_motion;
 mod emoji_prefs;
 mod files;
+pub(crate) use files::save_as;
 mod here;
 mod live;
 mod locate;

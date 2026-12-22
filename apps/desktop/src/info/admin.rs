@@ -126,6 +126,10 @@ impl Render for Permissions {
         };
         let admin = is_admin(info.my_role);
         let p = info.policy;
+        let ordinary = crate::core::model::model(cx)
+            .read(cx)
+            .chat(self.chat)
+            .is_some_and(|c| c.kind == songbird_session::ChatKind::Group);
         let mut body = div().flex().flex_col();
         if !admin {
             body = body.child(div().px_4().pt_4().child(banner(
@@ -153,9 +157,9 @@ impl Render for Permissions {
                 }))
                 .into_any_element(),
             row("perm-send", "Send messages")
-                .subtitle("When off, only admins can send. Members can still read and react.")
+                .subtitle("When off, only admins can post.")
                 .switch(!p.admins_send)
-                .disabled(!admin)
+                .disabled(!admin || !ordinary)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set(|p| p.admins_send = !p.admins_send, cx);
                 }))
@@ -180,19 +184,6 @@ impl Render for Permissions {
                     .disabled(!admin)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set(|p| p.approval = !p.approval, cx);
-                    }))
-                    .into_any_element()],
-                INSET_PLAIN,
-                l,
-            ))
-            .child(section_title("Announcement group", l))
-            .child(group(
-                [row("perm-announce", "Only admins can send")
-                    .subtitle("Turns the group into announcements. Members read and react; admins post.")
-                    .switch(p.admins_send)
-                    .disabled(!admin)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set(|p| p.admins_send = !p.admins_send, cx);
                     }))
                     .into_any_element()],
                 INSET_PLAIN,

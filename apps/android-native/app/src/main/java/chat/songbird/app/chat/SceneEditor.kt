@@ -211,7 +211,7 @@ internal fun SceneEditor(
     onSet: (frame: SceneFrame, forBoth: Boolean) -> Unit,
 ) {
     val t = sb
-    val ink = BubbleInk.of(chat.theme, t)
+    val ink = BubbleInk.of(chat.theme, t, chat.bubble)
     val haptics = LocalHapticFeedback.current
     val home = remember { defaultSceneFrame() }
     var x by remember { mutableFloatStateOf(start.x.toInt().toFloat()) }

@@ -96,6 +96,7 @@ fn apply_poll(p: &mut Poll, op: &PollOp) {
                 question: "q".into(),
                 options: vec!["a".into(), "b".into(), "c".into(), "d".into()],
                 multiple_choice: *multiple,
+                correct_option: None,
             },
         ),
         PollOp::Vote(v, counter, options) => {

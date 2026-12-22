@@ -10,6 +10,7 @@ struct SBTheme: Sendable, Equatable {
     let r: Radii
     let dark: Bool
     let highContrast: Bool
+    var tint = 0
 
     static func make(dark: Bool, highContrast: Bool) -> SBTheme {
         SBTheme(
@@ -26,8 +27,15 @@ struct SBTheme: Sendable, Equatable {
     var card: Color { p.card.color }
     var muted: Color { p.muted.color }
     var mutedFg: Color { p.mutedForeground.color }
-    var primary: Color { p.primary.color }
-    var onPrimary: Color { p.primaryForeground.color }
+    var primary: Color {
+        guard !highContrast, Tokens.tints.indices.contains(tint - 1) else { return p.primary.color }
+        let choice = Tokens.tints[tint - 1]
+        return (dark ? choice.night : choice.day).color
+    }
+    var onPrimary: Color {
+        guard !highContrast, Tokens.tints.indices.contains(tint - 1) else { return p.primaryForeground.color }
+        return dark ? .black : .white
+    }
     var secondary: Color { p.secondary.color }
     var onSecondary: Color { p.secondaryForeground.color }
     var accent: Color { p.accent.color }
@@ -68,8 +76,8 @@ struct SBTheme: Sendable, Equatable {
 
     /// A chat theme's colours in this appearance; 0 is the default (the palette's own).
     func chatTheme(_ index: Int) -> (canvas: Color, bubble: Color, onBubble: Color, soft: Color)? {
-        guard index > 0, index <= Tokens.chatThemes.count else { return nil }
-        let t = Tokens.chatThemes[index - 1]
+        guard index > 0, index < Tokens.chatThemes.count else { return nil }
+        let t = Tokens.chatThemes[index]
         return dark
             ? (t.canvasDark.color, t.bubbleDark.color, t.onBubbleDark.color, t.softDark.color)
             : (t.canvasLight.color, t.bubbleLight.color, t.onBubbleLight.color, t.softLight.color)
@@ -98,9 +106,9 @@ struct ThemeRoot: ViewModifier {
     func body(content: Content) -> some View {
         let dark = scheme == .dark
         let hc = choice == .highContrast || contrast == .increased
-        content
-            .environment(\.sb, .make(dark: dark, highContrast: hc))
-            .tint(SBTheme.make(dark: dark, highContrast: hc).primary)
+        var theme = SBTheme.make(dark: dark, highContrast: hc)
+        theme.tint = Int(AppModel.shared.settings?.appTint ?? 0)
+        return content.environment(\.sb, theme).tint(theme.primary)
     }
 }
 

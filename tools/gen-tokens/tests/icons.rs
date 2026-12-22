@@ -17,13 +17,24 @@ fn same(root: &Path, from: &str, to: &str) {
 }
 
 #[test]
-fn ios_has_the_four_icons_unchanged() {
+fn ios_has_all_icons_unchanged() {
     let root = repo_root();
     for (set, icon) in [
         ("AppIcon", "songbird"),
         ("Night", "night"),
         ("Paper", "paper"),
         ("Lavender", "lavender"),
+        ("Aurora", "aurora"),
+        ("Ember", "ember"),
+        ("Glacier", "glacier"),
+        ("Bloom", "bloom"),
+        ("Lagoon", "lagoon"),
+        ("Iris", "iris"),
+        ("Honey", "honey"),
+        ("Mint", "mint"),
+        ("Sky", "sky"),
+        ("Blush", "blush"),
+        ("Graphite", "graphite"),
     ] {
         same(
             &root,
@@ -34,10 +45,16 @@ fn ios_has_the_four_icons_unchanged() {
 }
 
 #[test]
-fn android_has_the_four_adaptive_icons_unchanged() {
+fn android_has_all_adaptive_icons_unchanged() {
     let root = repo_root();
     let mut files = vec!["values/icon_colors.xml".to_owned()];
-    for icon in ["songbird", "night", "paper", "lavender"] {
+    for icon in [
+        "songbird", "night", "paper", "lavender", "aurora", "ember", "glacier", "bloom", "lagoon",
+        "iris", "honey", "mint", "sky", "blush", "graphite",
+    ] {
+        if !matches!(icon, "songbird" | "night" | "paper" | "lavender") {
+            files.push(format!("drawable/icon_ground_{icon}.xml"));
+        }
         files.push(format!("drawable/icon_feather_{icon}.xml"));
         files.push(format!("mipmap-anydpi-v26/icon_{icon}.xml"));
     }

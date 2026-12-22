@@ -148,6 +148,7 @@ pub struct ChatEntry {
     pub favourite: bool,
     /// The conversation theme (an index into the themes).
     pub theme: u8,
+    pub bubble: u8,
     /// The custom lists it is in.
     pub lists: Vec<String>,
     /// Locked on this device.
@@ -196,6 +197,7 @@ impl From<core::ChatItem> for ChatEntry {
             marked_unread: c.state.marked_unread,
             favourite: c.state.favourite,
             theme: c.state.theme,
+            bubble: c.state.bubble,
             lists: c.state.lists,
             locked: c.locked,
             draft: c.draft,
@@ -316,6 +318,7 @@ pub enum MessageBody {
         options: Vec<PollChoice>,
         mine: Vec<u32>,
         multiple: bool,
+        correct_option: Option<u32>,
         closed: bool,
     },
     /// An event.
@@ -453,6 +456,8 @@ pub struct PollChoice {
     pub text: String,
     /// Votes for it.
     pub votes: u32,
+    /// Up to three voter portraits, by account.
+    pub voters: Vec<Vec<u8>>,
 }
 
 impl MessageBody {
@@ -463,6 +468,7 @@ impl MessageBody {
             options,
             mine,
             multiple,
+            correct_option,
             closed,
         } = poll
         else {
@@ -475,10 +481,12 @@ impl MessageBody {
                 .map(|o| PollChoice {
                     text: o.text,
                     votes: o.votes,
+                    voters: o.voters.iter().map(|a| a.to_vec()).collect(),
                 })
                 .collect(),
             mine,
             multiple,
+            correct_option,
             closed,
         }
     }
@@ -1510,6 +1518,7 @@ pub struct AppSettings {
     pub message_tone: String,
     pub theme: Theme,
     pub app_icon: u8,
+    pub app_tint: u8,
     pub chat_wallpaper: u8,
     pub animations: bool,
     pub default_reactions: Vec<String>,
@@ -1572,6 +1581,7 @@ impl From<core::Settings> for AppSettings {
             message_tone: s.message_tone,
             theme: s.theme.into(),
             app_icon: s.app_icon,
+            app_tint: s.app_tint,
             chat_wallpaper: s.chat_wallpaper,
             animations: s.animations,
             default_reactions: s.default_reactions,
@@ -1651,6 +1661,7 @@ impl TryFrom<AppSettings> for core::Settings {
             message_tone: s.message_tone,
             theme: s.theme.into(),
             app_icon: s.app_icon,
+            app_tint: s.app_tint,
             chat_wallpaper: s.chat_wallpaper,
             animations: s.animations,
             default_reactions: s.default_reactions,
@@ -2462,6 +2473,13 @@ impl SongbirdCore {
             .set_favourite(id16(&chat, "the chat")?, favourite)?)
     }
 
+    /// Sets the outgoing bubble independently of this chat's wallpaper.
+    pub fn set_chat_bubble(&self, chat: Vec<u8>, index: u8) -> Result<(), CoreFailure> {
+        Ok(self
+            .core()?
+            .set_chat_bubble(id16(&chat, "the chat")?, index)?)
+    }
+
     /// Sets a chat's conversation theme.
     pub fn set_chat_theme(&self, chat: Vec<u8>, theme: u8) -> Result<(), CoreFailure> {
         Ok(self
@@ -2909,11 +2927,13 @@ impl SongbirdCore {
         question: String,
         options: Vec<String>,
         multiple: bool,
+        correct_option: Option<u32>,
     ) -> Result<Vec<u8>, CoreFailure> {
         let chat = id16(&chat, "the chat")?;
-        self.on_core(
-            move |core| async move { core.send_poll(chat, question, options, multiple).await },
-        )
+        self.on_core(move |core| async move {
+            core.send_poll(chat, question, options, multiple, correct_option)
+                .await
+        })
         .await
         .map(|id| id.to_vec())
     }
