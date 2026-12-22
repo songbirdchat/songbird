@@ -2826,6 +2826,28 @@ impl<N: Net> Messenger<N> {
         }
     }
 
+    /// Deliver one private story frame to an accepted peer, without a chat entry.
+    ///
+    /// # Errors
+    /// A closed audience, invalid frame, storage or delivery failure.
+    pub async fn send_story(&mut self, to: &[u8; 16], post: schema::Story) -> Result<()> {
+        if !self.store.stories_enabled()?
+            || self.local.account == *to
+            || self.is_group(to)
+            || !self.store.is_accepted(to)?
+            || self.store.is_blocked(to)?
+            || self.store.profile_key(to)?.is_none()
+        {
+            return Err(Error::Malformed);
+        }
+        songbird_content::validate::story(&post).map_err(|_| Error::Malformed)?;
+        let devices = self.devices_of(to, false).await?;
+        if devices.is_empty() {
+            return Err(Error::Malformed);
+        }
+        self.send_silent(to, &devices, Body::Story(post)).await
+    }
+
     async fn send_silent(
         &mut self,
         to: &[u8; 16],
@@ -2854,7 +2876,13 @@ impl<N: Net> Messenger<N> {
         } else {
             None
         };
-        let (padded, _) = songbird_content::seal_with_profile_key(&content, None, pk)
+        // Stories are visible even though they never wake the recipient with a chat alert.
+        let frank = if matches!(content.body, Some(Body::Story(_))) {
+            Some(*random::<32>()?)
+        } else {
+            None
+        };
+        let (padded, commitment) = songbird_content::seal_with_profile_key(&content, frank, pk)
             .map_err(|_| Error::Malformed)?;
         self.ensure_sessions(to, devices).await?;
         let mut recipients = Vec::with_capacity(devices.len());
@@ -2871,6 +2899,7 @@ impl<N: Net> Messenger<N> {
         };
         let hints = SendHints {
             access,
+            commitment,
             silent: true,
             ..SendHints::default()
         };
@@ -4112,6 +4141,24 @@ impl<N: Net> Messenger<N> {
                     }
                     _ => Ok(Received::Nothing),
                 }
+            }
+            Some(Body::Story(s)) if account != self.local.account => {
+                if !stamp.is_some_and(|s| opened.franking_matches(&s.commitment)) {
+                    dropped!("a story without a valid franking stamp");
+                    return Ok(Received::Nothing);
+                }
+                self.store.receive_story(
+                    &account,
+                    &content
+                        .message_id
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| Error::Malformed)?,
+                    content.sent_at_ms,
+                    now_ms(),
+                    s,
+                )?;
+                Ok(Received::Nothing)
             }
             Some(Body::ProfileChanged(c)) if account != self.local.account => {
                 Ok(Received::ProfileChanged {

@@ -562,3 +562,34 @@ fn a_group_receipt_opens_as_one() {
     let (padded, _) = seal(&content, None).unwrap();
     assert_eq!(open(&padded).unwrap().content, content);
 }
+
+#[test]
+fn stories_have_bounded_styles_redacted_debug_and_a_stable_encoding() {
+    use prost::Message as _;
+    let mut post = schema::Story {
+        text: "sky".into(),
+        palette: 11,
+        font: 3,
+        media: None,
+    };
+    assert_eq!(hex::encode(post.encode_to_vec()), "0a03736b79100b1803");
+    assert!(!format!("{post:?}").contains("sky"));
+    let mut content = text_content("unused");
+    content.body = Some(Body::Story(post.clone()));
+    let (sealed, commitment) = seal(&content, Some([17; 32])).unwrap();
+    let opened = open(&sealed).unwrap();
+    assert_eq!(opened.content, content);
+    assert!(opened.franking_matches(&commitment.unwrap()));
+    post.palette = 12;
+    assert!(validate::story(&post).is_err());
+    post.palette = 0;
+    post.font = 4;
+    assert!(validate::story(&post).is_err());
+    post.font = 0;
+    post.text = " ".into();
+    assert!(validate::story(&post).is_err());
+    post.text = "🐦".repeat(256);
+    assert!(validate::story(&post).is_ok());
+    post.text.push('a');
+    assert!(validate::story(&post).is_err());
+}

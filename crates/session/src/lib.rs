@@ -62,6 +62,7 @@ mod sticker_making;
 mod sticker_shelf;
 mod stickers;
 mod storelock;
+pub mod stories;
 mod supervision;
 mod tls;
 mod tokens;

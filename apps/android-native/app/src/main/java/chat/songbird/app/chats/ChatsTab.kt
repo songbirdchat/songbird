@@ -328,6 +328,7 @@ private fun ChatList(filter: ChatFilter, unreadOnly: Boolean, setUnread: (Boolea
     ) {
         LazyColumn(Modifier.fillMaxSize()) {
             item { Spacer(Modifier.height(8.dp)) }
+            if (plain) item(key = "stories") { StoryRail() }
             if (offline) notice { Banner(Tone.Warning, "You're offline. Messages you send will go out when you're back online.", icon = Icon.WifiOff) }
             if (standing != null && standing != AccountStanding.GOOD) notice { StandingBanner(standing) }
             model.syncProblem?.let { problem -> notice { Banner(Tone.Warning, problem, icon = Icon.Alert) } }

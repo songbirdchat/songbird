@@ -108,6 +108,12 @@ struct ChatsTab: View {
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
+                if filter == .all && !unreadOnly {
+                    StoryRail()
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
                 requestsNotice
                 if !pinned.isEmpty {
                     PinnedGrid(chats: pinned)

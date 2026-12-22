@@ -47,6 +47,7 @@ struct ProfilePage: View {
             .padding(.horizontal, 16)
             .padding(.top, 16)
 
+            StoryPreference()
             SectionTitle("Status")
             SBGroup {
                 SBRow("Custom status", icon: .smile, end: .value(statusValue)) { settingStatus = true }
@@ -178,69 +179,55 @@ struct ProfilePage: View {
 }
 
 /// When a status clears.
-enum StatusExpiry: CaseIterable, Hashable {
-    case halfHour, hour, fourHours, today, week, never
+enum StatusExpiry: Int, CaseIterable {
+    case halfHour = 30, hour = 60, eightHours = 480, day = 1440, twoDays = 2880, week = 10080, custom = -1, never = 0
 
     var label: String {
         switch self {
         case .halfHour: "30 minutes"
         case .hour: "1 hour"
-        case .fourHours: "4 hours"
-        case .today: "Today"
-        case .week: "This week"
-        case .never: "Don't clear"
+        case .eightHours: "8 hours"
+        case .day: "1 day"
+        case .twoDays: "2 days"
+        case .week: "1 week"
+        case .custom: "Custom"
+        case .never: "Until cleared"
         }
     }
 
-    /// The moment it clears, from now; nil never. "Today" ends at midnight, "This week" on
-    /// Sunday night.
-    func until(from now: Date = Date()) -> Date? {
-        let cal = Calendar.current
-        let midnight = cal.startOfDay(for: now).addingTimeInterval(86_400)
+    func until(custom: Date, now: Date = Date()) -> Date? {
         switch self {
-        case .halfHour: return now.addingTimeInterval(30 * 60)
-        case .hour: return now.addingTimeInterval(60 * 60)
-        case .fourHours: return now.addingTimeInterval(4 * 60 * 60)
-        case .today: return midnight
-        case .week:
-            // Days to the end of Sunday (weekday 1 is Sunday).
-            let weekday = cal.component(.weekday, from: now)
-            let toSunday = (8 - weekday) % 7
-            return midnight.addingTimeInterval(TimeInterval(toSunday) * 86_400)
+        case .custom: return custom
         case .never: return nil
+        default: return now.addingTimeInterval(TimeInterval(rawValue * 60))
         }
     }
 
     static func label(until: Date?, now: Date = Date()) -> String {
         guard let at = until else { return "Until you clear it" }
-        let cal = Calendar.current
-        let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: at)).day ?? 0
-        let clock = Times.clock(UInt64(at.timeIntervalSince1970 * 1000))
-        switch days {
-        case 0: return "Until \(clock)"
-        case 1 where clock == "00:00": return "Until midnight"
-        case 1: return "Until tomorrow \(clock)"
-        default:
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_GB")
-            f.dateFormat = "EEEE"
-            return "Until \(f.string(from: at.addingTimeInterval(-1))) night"
-        }
+        guard at > now else { return "Choose a future time" }
+        return "Until \(at.formatted(date: .abbreviated, time: .shortened))"
     }
 }
 
-/// "Set a status": a line, an emoji, when it clears.
 struct StatusSheet: View {
     @State private var model = AppModel.shared
     @State private var line = ""
     @State private var emoji = "💬"
-    @State private var expiry: StatusExpiry = .hour
+    @State private var expiry: StatusExpiry = .day
+    @State private var custom = Date().addingTimeInterval(86_400)
+    @State private var audience: Audience = .nobody
+    @State private var saving = false
+    @State private var initialized = false
+    @State private var expanded = true
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sb) private var sb
 
-    private static let emojis = ["💬", "📅", "💼", "🏠", "🚗", "🎧", "🌴", "🤒"]
-    private static let presets: [(String, String)] = [
-        ("📅", "In a meeting"), ("💼", "At work"), ("🚗", "Commuting"), ("🌴", "On holiday"), ("🤒", "Off sick"),
+    private static let presets = [
+        ("🌙", "Away, leave a message"), ("😴", "Sleeping"), ("💼", "At work"),
+        ("✈️", "Traveling"), ("💪", "At the gym"), ("📅", "In a meeting"),
+        ("🎧", "Focusing"), ("🚗", "On the road"), ("💬", "Free to chat"),
+        ("🌴", "On holiday"), ("🤒", "Off sick"), ("🔋", "Low battery")
     ]
 
     private var hasStatus: Bool {
@@ -248,97 +235,112 @@ struct StatusSheet: View {
         return !p.status.isEmpty && (p.statusExpiresMs == 0 || p.statusExpiresMs > Times.nowMs)
     }
 
+    private var words: String { line.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var tooLong: Bool { words.utf8.count > 140 || words.unicodeScalars.count > 60 }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 8) {
-                        Text(emoji)
-                            .font(.system(size: 26))
-                            .frame(width: 48, height: 48)
-                            .background(sb.secondary, in: RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
-                            .accessibilityHidden(true)
+                        Menu {
+                            ForEach(Self.presets, id: \.1) { e, title in
+                                Button("\(e)  \(title)") { emoji = e }
+                            }
+                            Button("No emoji") { emoji = "" }
+                        } label: {
+                            Text(emoji.isEmpty ? "＋" : emoji).font(.system(size: 24))
+                                .frame(width: 48, height: 48).background(sb.secondary, in: Circle())
+                        }.accessibilityLabel("Status emoji \(emoji)")
                         SBField(placeholder: "What's happening?", text: $line, limit: 60)
                     }
-
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 8), spacing: 8) {
-                        ForEach(Self.emojis, id: \.self) { e in
-                            Button { emoji = e } label: {
-                                Text(e)
-                                    .font(.system(size: 24))
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(emoji == e ? sb.accent : sb.muted, in: RoundedRectangle(cornerRadius: sb.r.control, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: sb.r.control, style: .continuous).strokeBorder(emoji == e ? sb.primary : .clear, lineWidth: 2))
+                    if tooLong { Text("Shorten the status to share it in full.").foregroundStyle(.red) }
+                    FlowRow(spacing: 10) {
+                        Menu {
+                            Picker("Clear after", selection: $expiry) {
+                                ForEach(StatusExpiry.allCases, id: \.self) { x in Text(x.label).tag(x) }
                             }
-                            .buttonStyle(PressDim())
-                            .accessibilityLabel("Emoji \(e)")
-                            .accessibilityAddTraits(emoji == e ? .isSelected : [])
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Suggestions").sbFont(.small, .semibold).foregroundStyle(sb.mutedFg)
-                        FlowRow(spacing: 8) {
-                            ForEach(Self.presets, id: \.1) { e, l in
-                                Chip(title: "\(e) \(l)", selected: line == l) { line = l; emoji = e }
+                        } label: { Label(expiry.label, systemImage: "clock") }
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                        Menu {
+                            Picker("Audience", selection: $audience) {
+                                ForEach(Audience.seeing, id: \.self) { a in Text(a.label).tag(a) }
                             }
-                        }
+                        } label: { Label(audience.label, systemImage: "person") }
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
                     }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Clear after").sbFont(.small, .semibold).foregroundStyle(sb.mutedFg)
-                        FlowRow(spacing: 8) {
-                            ForEach(StatusExpiry.allCases, id: \.self) { x in
-                                Chip(title: x.label, selected: expiry == x) { expiry = x }
-                            }
-                        }
-                        Text(StatusExpiry.label(until: expiry.until())).sbFont(.small).foregroundStyle(sb.mutedFg)
+                    if expiry == .custom {
+                        DatePicker("Clear at", selection: $custom, in: Date()..., displayedComponents: [.date, .hourAndMinute])
                     }
-
-                    VStack(spacing: 8) {
-                        Button("Set status", action: set)
-                            .buttonStyle(.sb(.primary, .large))
-                            .disabled(line.trimmingCharacters(in: .whitespaces).isEmpty)
-                        if hasStatus {
-                            Button("Clear status", action: clear).buttonStyle(.sb(.ghost))
-                        }
+                    TimelineView(.periodic(from: .now, by: 30)) { tick in
+                        Text(StatusExpiry.label(until: expiry.until(custom: custom, now: tick.date), now: tick.date))
+                            .sbFont(.small).foregroundStyle(sb.mutedFg)
                     }
-                    .padding(.top, 4)
-
-                    Text("Your status is end\u{2011}to\u{2011}end encrypted, like your profile. Change who sees it in Privacy.")
-                        .sbFont(.small).foregroundStyle(sb.mutedFg)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(16)
+                    DisclosureGroup("Preview", isExpanded: $expanded) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(model.profile.name).sbFont(.body, .semibold)
+                            Text(words.isEmpty ? "Your status" : "\(emoji) \(words)".trimmingCharacters(in: .whitespaces))
+                                .sbFont(.body).padding(12).background(sb.secondary, in: RoundedRectangle(cornerRadius: 16))
+                            Text(audience == .nobody ? "Only you can see this status." : "Visible to your contacts in direct chats.")
+                                .sbFont(.small).foregroundStyle(sb.mutedFg)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                    }.padding(16).background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card))
+                    Text("Suggestions").sbFont(.small, .semibold).foregroundStyle(sb.mutedFg)
+                    VStack(spacing: 0) {
+                        ForEach(Self.presets, id: \.1) { e, title in
+                            Button { line = title; emoji = e } label: {
+                                HStack(spacing: 14) {
+                                    Text(e).font(.title2)
+                                    Text(title).sbFont(.body).foregroundStyle(sb.fg)
+                                    Spacer()
+                                    if emoji == e && words == title { Image(systemName: "checkmark").foregroundStyle(sb.primary) }
+                                }.padding(.horizontal, 16).frame(minHeight: 50).contentShape(Rectangle())
+                            }.buttonStyle(PressDim())
+                            if title != Self.presets.last?.1 { Divider().padding(.leading, 56) }
+                        }
+                    }.background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card))
+                    if hasStatus { Button("Clear status", role: .destructive) { save(clear: true) }.frame(maxWidth: .infinity, minHeight: 44) }
+                }.padding(16).disabled(saving)
             }
             .background(sb.bg.ignoresSafeArea())
-            .navigationTitle("Set a status")
+            .navigationTitle("Status")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save(clear: false) }.disabled(saving || words.isEmpty || tooLong || model.settings == nil)
+                }
+            }
         }
-        .presentationDetents([.large])
+        .interactiveDismissDisabled(saving)
         .onAppear {
+            guard !initialized else { return }
+            initialized = true
+            audience = model.settings?.status == .contacts ? .contacts : .nobody
             if hasStatus {
                 line = model.profile.status
-                emoji = model.profile.statusEmoji.isEmpty ? "💬" : model.profile.statusEmoji
+                emoji = model.profile.statusEmoji
+                expiry = model.profile.statusExpiresMs == 0 ? .never : .custom
+                if expiry == .custom { custom = Times.date(model.profile.statusExpiresMs) }
             }
         }
     }
 
-    private func set() {
-        let (text, e) = (line.trimmingCharacters(in: .whitespaces), emoji)
-        let until = expiry.until().map { UInt64($0.timeIntervalSince1970 * 1000) } ?? 0
-        dismiss()
+    private func save(clear: Bool) {
+        guard !saving else { return }
+        let date = expiry.until(custom: custom)
+        if !clear, let date, date <= Date() { toast("Choose a future time"); return }
+        let until = date.map { UInt64(max(0, $0.timeIntervalSince1970 * 1000)) } ?? 0
+        let (text, glyph, visibility) = (words, emoji, audience)
+        saving = true
         Task {
-            if await model.run({ try await $0.setStatus(text: text, emoji: e, expiresMs: until) }) {
-                toast("Status set. Contacts you allow will see it.")
+            let saved = await model.run { core in
+                if clear { try await core.clearStatus() }
+                else { try await core.setStatus(text: text, emoji: glyph, expiresMs: until, audience: visibility) }
             }
+            saving = false
+            if saved { dismiss() }
         }
-    }
-
-    private func clear() {
-        dismiss()
-        Task { _ = await model.run { try await $0.clearStatus() } }
     }
 }
 

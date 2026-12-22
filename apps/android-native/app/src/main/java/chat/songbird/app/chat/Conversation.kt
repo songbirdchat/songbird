@@ -483,12 +483,29 @@ private fun Header(
     }
 }
 
+@Composable
 private fun subtitle(chatId: ByteArray, chat: ChatEntry?, state: ConversationState): String {
     if (AppModel.isTyping(chatId)) return if (chat?.isGroup == true) AppModel.typingLine(chatId) else "typing…"
     chat ?: return ""
     if (chat.blocked) return "Blocked"
+    val person = if (chat.kind == ChatKind.DIRECT && !chat.locked && !chat.request) AppModel.person(chatId) else null
+    val deadline = person?.statusExpiresMs ?: 0uL
+    var expired by remember(deadline) { mutableStateOf(false) }
+    LaunchedEffect(deadline) {
+        if (deadline != 0uL) {
+            while (true) {
+                val now = Times.nowMs
+                if (deadline <= now) break
+                delay(minOf(deadline - now, 60_000uL).toLong())
+            }
+            expired = true
+        }
+    }
     return when (chat.kind) {
-        ChatKind.DIRECT -> AppModel.contactPresence[Id.of(chatId)]?.let { presenceLine(it) }
+        ChatKind.DIRECT -> person
+            ?.takeIf { it.status.isNotEmpty() && !expired && (deadline == 0uL || deadline > Times.nowMs) }
+            ?.let { (it.statusEmoji + " " + it.status).trim() }
+            ?: AppModel.contactPresence[Id.of(chatId)]?.let { presenceLine(it) }
             ?: if (chat.timerSecs > 0u) "Disappearing messages: ${Times.timer(chat.timerSecs.toULong())}" else "Tap here for contact info"
         ChatKind.CHANNEL -> {
             val n = state.details?.members?.size ?: 0

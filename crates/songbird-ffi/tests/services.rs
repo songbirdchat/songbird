@@ -507,6 +507,114 @@ async fn the_services_work_end_to_end_with_no_ui() {
         Some(id)
     );
 
+    // After both sides have accepted each other, a custom absolute deadline must
+    // survive encryption and profile refresh. Narrowing must not expose the new text.
+    let deadline = 4_102_444_860_000;
+    for (audience, expect_visible) in [(Audience::Contacts, true), (Audience::Nobody, false)] {
+        let previous = ben.core.known(a.id).await.unwrap().version;
+        let words = if expect_visible { "Focus" } else { "Private" };
+        ana.core
+            .set_status(words.into(), "💼".into(), deadline, audience)
+            .await
+            .unwrap();
+        assert_eq!(ana.core.settings().get().status, audience);
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let profile = ben.core.known(a.id).await.unwrap();
+                assert_ne!(
+                    profile.status.as_ref().map(|line| line.text.as_str()),
+                    Some("Private")
+                );
+                if profile.version > previous && profile.status.is_some() == expect_visible {
+                    if let Some(line) = profile.status {
+                        assert_eq!(
+                            (line.text.as_str(), line.emoji.as_str(), line.expires_ms),
+                            ("Focus", "💼", deadline)
+                        );
+                    }
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("status change did not reach contact, expected visible = {expect_visible}")
+        });
+    }
+    ana.core.clear_status().await.unwrap();
+
+    // A private story has no chat row, recipient list, or automatic media download.
+    let before = ben
+        .core
+        .chats()
+        .get()
+        .into_iter()
+        .find(|c| c.id == a.id)
+        .unwrap()
+        .unread;
+    ana.core.set_close_friends(vec![b.id]).await.unwrap();
+    assert_eq!(ana.core.close_friends().await.unwrap(), vec![b.id]);
+    assert!(
+        ana.core
+            .post_story(vec![], "story".into(), 1, 0, String::new(), vec![])
+            .await
+            .is_err()
+    );
+    let media = vec![7u8; 16_384];
+    assert_eq!(
+        ana.core
+            .post_story(
+                vec![b.id],
+                "story".into(),
+                1,
+                0,
+                "image/jpeg".into(),
+                media.clone()
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    let frame = timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(frame) = ben.core.stories().await.unwrap().pop() {
+                break frame;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(frame.author, a.id);
+    assert_eq!(frame.post.text, "story");
+    assert_eq!(
+        ben.core.story_media(frame.author, frame.id).await.unwrap(),
+        media
+    );
+    assert!(cy.core.stories().await.unwrap().is_empty());
+    assert_eq!(
+        ben.core
+            .chats()
+            .get()
+            .into_iter()
+            .find(|c| c.id == a.id)
+            .unwrap()
+            .unread,
+        before
+    );
+    ben.core.set_stories_enabled(false).await.unwrap();
+    assert!(ben.core.stories().await.unwrap().is_empty());
+    assert!(ben.core.story_media(frame.author, frame.id).await.is_err());
+    assert!(
+        ben.core
+            .post_story(vec![a.id], "off".into(), 0, 0, String::new(), vec![])
+            .await
+            .is_err()
+    );
+    ben.core.set_stories_enabled(true).await.unwrap();
+    assert!(ben.core.stories().await.unwrap().is_empty());
+
     // --- Settings: checked, written, and what the profile holds follows the audiences.
     let mut s = ana.core.settings().get();
     s.about = Audience::Nobody;

@@ -50,7 +50,7 @@ pub struct Content {
     pub sent_at_ms: u64,
     #[prost(
         oneof = "content::Body",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
     )]
     pub body: Option<content::Body>,
 }
@@ -79,6 +79,8 @@ pub mod content {
         Attention(crate::presence::Attention),
         #[prost(message, tag = "19")]
         GroupReceipt(super::GroupReceipt),
+        #[prost(message, tag = "20")]
+        Story(super::Story),
     }
 }
 
@@ -1071,6 +1073,7 @@ pub struct CallLinkCard {
 }
 
 redacted_debug!(
+    Story,
     Plaintext,
     Album,
     InlineImage,
@@ -1141,3 +1144,16 @@ redacted_debug!(
     CallSenderKey,
     CallLinkCard,
 );
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct Story {
+    #[prost(string, tag = "1")]
+    pub text: String,
+    #[prost(uint32, tag = "2")]
+    pub palette: u32,
+    #[prost(uint32, tag = "3")]
+    pub font: u32,
+    #[prost(message, optional, tag = "4")]
+    pub media: Option<AttachmentPointer>,
+}

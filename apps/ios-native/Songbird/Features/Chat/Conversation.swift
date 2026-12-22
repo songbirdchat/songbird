@@ -123,6 +123,7 @@ struct ConversationScreen: View {
     @State private var checkingSafety = false
     @State private var pinnedList = false
     @State private var actions = MessageActions()
+    @State private var expiredDeadline: UInt64 = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sb) private var sb
     @Environment(\.scenePhase) private var phase
@@ -302,6 +303,14 @@ struct ConversationScreen: View {
         .task(id: chatId) {
             if chat?.kind == .direct { verified = (try? await model.core?.safetyNumber(account: chatId))?.verified ?? false }
         }
+        .task(id: model.people[chatId]?.statusExpiresMs) {
+            guard let deadline = model.people[chatId]?.statusExpiresMs, deadline > 0 else { return }
+            while !Task.isCancelled {
+                let now = Times.nowMs
+                if now >= deadline { expiredDeadline = deadline; return }
+                try? await Task.sleep(for: .milliseconds(Int(min(deadline - now, 60_000))))
+            }
+        }
         .task(id: state.query) {
             guard state.searching else { return }
             try? await Task.sleep(for: .milliseconds(250))
@@ -375,6 +384,10 @@ struct ConversationScreen: View {
         if chat.blocked { return "Blocked" }
         switch chat.kind {
         case .direct:
+            if !chat.request, !chat.locked, let person = model.person(chatId), !person.status.isEmpty,
+               person.statusExpiresMs == 0 || (person.statusExpiresMs != expiredDeadline && person.statusExpiresMs > Times.nowMs) {
+                return "\(person.statusEmoji) \(person.status)".trimmingCharacters(in: .whitespaces)
+            }
             if let p = model.contactPresence[chatId] { return p.line }
             if chat.timerSecs > 0 { return "Disappearing messages: \(Times.timer(UInt64(chat.timerSecs)))" }
             return "Tap here for contact info"

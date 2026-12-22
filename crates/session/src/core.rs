@@ -151,6 +151,8 @@ pub struct Account {
 /// when the receiver reports `RecvError::Lagged`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreEvent {
+    /// A contact's newly opened profile is now available from `Core::known`.
+    ProfileRefreshed([u8; 16]),
     /// app-core received something (never a call signal: those are the call's state).
     Received(Received),
     /// This device's keys and device list are on the server: others can write to it.

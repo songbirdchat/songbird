@@ -486,8 +486,10 @@ impl Hooks {
             self.net.clone(),
             Arc::clone(&self.views),
         );
+        let events = self.events.clone();
         tokio::spawn(async move {
             profile::refresh(&actor, &net, account).await;
+            let _ = events.send(CoreEvent::ProfileRefreshed(account));
             views.touch();
         });
     }

@@ -1,0 +1,664 @@
+package chat.songbird.app.chats
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import chat.songbird.core.PackKind
+import chat.songbird.core.PackInfo
+import chat.songbird.design.LocalReduceMotion
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import chat.songbird.app.chat.CameraCapture
+import chat.songbird.app.chat.Shot
+import chat.songbird.app.chat.VoiceRecorder
+import chat.songbird.app.chat.cleanVideo
+import chat.songbird.app.chat.cutAac
+import chat.songbird.app.core.*
+import chat.songbird.app.media.MediaCache
+import chat.songbird.core.ChatEntry
+import chat.songbird.core.ChatKind
+import chat.songbird.core.StoryFrame
+import chat.songbird.design.PresenceAvatar
+import chat.songbird.design.toast
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlinx.coroutines.*
+
+private val colors = listOf(0xff5856d6, 0xffaf52de, 0xffff2d55, 0xffff3b30, 0xffff9500, 0xffa2845e,
+    0xff34c759, 0xff30b0c7, 0xff32ade6, 0xff007aff, 0xff8e8e93, 0xff111112).map { Color(it) }
+private val fonts = listOf(FontFamily.SansSerif, FontFamily.Serif, FontFamily.Monospace, FontFamily.Default)
+private val full = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+private fun ChatEntry.allowed() = kind == ChatKind.DIRECT && !locked && !blocked && !request
+
+private var preferenceRevision by mutableIntStateOf(0)
+private val inkColors = listOf(Color.White, Color.Black, Color(0xffffef82), Color(0xffff9fbf), Color(0xff9affcb), Color(0xffacceff))
+private val alignments = listOf(TextAlign.Center, TextAlign.Start, TextAlign.End)
+
+@Composable
+fun StoryPreference() {
+    var enabled by remember { mutableStateOf<Boolean?>(null) }
+    var confirm by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { enabled = runCatching { AppModel.core?.storiesEnabled() }.getOrNull() }
+    fun set(on: Boolean) {
+        scope.launch { if (AppModel.run { it.setStoriesEnabled(on) }) { enabled = on; preferenceRevision++ } }
+    }
+    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Stories on this device", fontWeight = FontWeight.SemiBold)
+            Text("Turning this off clears your feed here.", fontSize = 13.sp)
+        }
+        Switch(enabled == true, { if (it) set(true) else confirm = true }, enabled = enabled != null)
+    }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Clear stories on this device?") },
+        confirmButton = { TextButton({ confirm = false; set(false) }) { Text("Clear and turn off") } },
+        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
+}
+
+@Composable
+internal fun StoryRail() {
+    var enabled by remember { mutableStateOf(false) }
+    var frames by remember { mutableStateOf(listOf<StoryFrame>()) }
+    var studio by remember { mutableStateOf(false) }
+    var watching by remember { mutableStateOf<Id?>(null) }
+    var active by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { active = false }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { active = true }
+    LaunchedEffect(active, preferenceRevision) {
+        while (active) {
+            enabled = runCatching { AppModel.core?.storiesEnabled() }.getOrNull() == true
+            if (!enabled) { frames = emptyList(); watching = null; studio = false; break }
+            frames = runCatching { AppModel.core?.stories() }.getOrNull().orEmpty()
+            delay(10_000)
+        }
+    }
+    if (!enabled) return
+    val groups = frames.groupBy { Id.of(it.author) }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.clickable { studio = true }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(62.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), CircleShape),
+                contentAlignment = Alignment.Center) { Text("+", fontSize = 28.sp) }
+            Text("Add story", fontSize = 12.sp)
+        }
+        AppModel.chats.filter { it.allowed() && Id.of(it.id) in groups }.forEach { chat ->
+            Column(Modifier.width(74.dp).clickable { watching = Id.of(chat.id) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.border(3.dp, Brush.sweepGradient(listOf(colors[1], colors[2], colors[4], colors[1])), CircleShape).padding(4.dp)) {
+                    PresenceAvatar(chat.displayTitle, chat.id, 54.dp, chat.avatarPhoto, false, false)
+                }
+                Text(chat.displayTitle, maxLines = 1, fontSize = 12.sp)
+            }
+        }
+    }
+    if (studio) StoryStudio { studio = false }
+    val chat = AppModel.chats.find { it.allowed() && Id.of(it.id) == watching }
+    if (chat != null) StoryViewer(chat, groups[Id.of(chat.id)].orEmpty()) { watching = null }
+}
+
+@Composable
+private fun StoryMedia(bytes: ByteArray, type: String, modifier: Modifier) {
+    val context = LocalContext.current
+    if (type == "image/jpeg") {
+        val image = remember(bytes) { MediaCache.decode(bytes, 1600)?.asImageBitmap() }
+        if (image != null) Image(image, "Story photo", modifier) else Text("Photo unavailable")
+        return
+    }
+    val video = remember(bytes) { VideoView(context) }
+    var path by remember(bytes) { mutableStateOf<File?>(null) }
+    DisposableEffect(bytes) {
+        onDispose { video.stopPlayback(); path?.delete() }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { video.pause() }
+    LaunchedEffect(bytes) {
+        runCatching {
+            val file = File.createTempFile("story-", if (type == "video/mp4") ".mp4" else ".m4a", context.cacheDir)
+            path = file
+            withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+            video.setMediaController(MediaController(context).apply { setAnchorView(video) })
+            video.setOnErrorListener { _, _, _ -> toast("Clip unavailable"); true }
+            video.setVideoPath(file.absolutePath)
+            video.setOnPreparedListener { it.seekTo(1) }
+        }.onFailure { if (isActive) toast("Clip unavailable") }
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        AndroidView(factory = { video }, modifier = Modifier.fillMaxSize())
+        if (type.startsWith("audio/")) Button({ if (video.isPlaying) video.pause() else video.start() }) { Text("Play / pause audio") }
+    }
+}
+
+@Composable
+private fun StoryViewer(chat: ChatEntry, frames: List<StoryFrame>, close: () -> Unit) {
+    val reduce = LocalReduceMotion.current
+    var index by remember { mutableIntStateOf(0) }
+    val f = frames.getOrNull(index)
+    if (f == null) { LaunchedEffect(Unit) { close() }; return }
+    var paused by remember { mutableStateOf(false) }
+    var progress by remember(Id.of(f.id)) { mutableFloatStateOf(0f) }
+    var media by remember(Id.of(f.id)) { mutableStateOf<ByteArray?>(null) }
+    var failed by remember(Id.of(f.id)) { mutableStateOf(false) }
+    var active by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { active = false }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { active = true }
+    LaunchedEffect(Id.of(f.id)) {
+        if (f.mime.isNotEmpty()) {
+            media = runCatching { AppModel.core?.storyMedia(f.author, f.id) }.getOrNull()
+            failed = media == null
+        }
+    }
+    LaunchedEffect(Id.of(f.id), active, reduce) {
+        while (active) {
+            if (Times.nowMs >= f.expiresMs) { close(); break }
+            delay(100)
+            if (!reduce && !paused && (f.mime.isEmpty() || (f.mime == "image/jpeg" && media != null))) {
+                progress += 0.0125f
+                if (progress >= 1f) { index++; break }
+            }
+        }
+    }
+    Dialog(close, full) {
+        CompositionLocalProvider(LocalContentColor provides Color.White) {
+            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(colors[f.palette.toInt()], Color.Black)))
+                .safeDrawingPadding().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    frames.indices.forEach { i ->
+                        LinearProgressIndicator(progress = { if (i < index) 1f else if (i == index) progress else 0f },
+                            modifier = Modifier.weight(1f), color = Color.White, trackColor = Color.White.copy(alpha = 0.32f))
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(chat.displayTitle, Modifier.weight(1f), maxLines = 1)
+                    if (f.mime.isEmpty() || f.mime == "image/jpeg") TextButton({ paused = !paused }) { Text(if (paused) "Resume" else "Pause", color = Color.White) }
+                    TextButton(close) { Text("Done", color = Color.White) }
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    if (f.mime.isNotEmpty()) {
+                        val data = media
+                        if (failed) Text("Story unavailable") else if (data == null) CircularProgressIndicator()
+                        else key(Id.of(f.id)) { StoryMedia(data, f.mime, Modifier.fillMaxSize()) }
+                    }
+                    Text(f.text, Modifier.align(if (f.mime.isEmpty()) Alignment.Center else Alignment.BottomCenter)
+                        .verticalScroll(rememberScrollState()).padding(14.dp), fontFamily = fonts[f.font.toInt()],
+                        fontSize = if (f.mime.isEmpty() && f.text.length < 90) 34.sp else 21.sp,
+                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ index-- }, enabled = index > 0) { Text("Previous", color = if (index > 0) Color.White else Color.Gray) }
+                    Text("24h · Private", fontSize = 12.sp)
+                    TextButton({ index++ }) { Text(if (index == frames.lastIndex) "Close" else "Next", color = Color.White) }
+                }
+            }
+        }
+    }
+}
+
+private data class Layer(
+    val text: String = "", val sticker: ImageBitmap? = null,
+    val font: Int = 0, val highlight: Boolean = false, val ink: Int = 0, val alignment: Int = 0,
+    val x: Float = 0.5f, val y: Float = 0.5f, val zoom: Float = 1f, val tilt: Float = 0f,
+)
+
+@Composable
+private fun StoryLayer(item: Layer, modifier: Modifier, width: Int, height: Int, edge: Dp, update: (Layer) -> Unit, select: () -> Unit) {
+    val latest by rememberUpdatedState(item)
+    val size = with(LocalDensity.current) { (edge * 0.083f).toSp() }
+    Box(modifier.pointerInput(width, height) {
+        detectTransformGestures { _, pan, zoom, rotation ->
+            val old = latest
+            select()
+            update(old.copy(
+                x = (old.x + pan.x / width.coerceAtLeast(1)).coerceIn(0.06f, 0.94f),
+                y = (old.y + pan.y / height.coerceAtLeast(1)).coerceIn(0.06f, 0.94f),
+                zoom = (old.zoom * zoom).coerceIn(0.4f, 2.8f), tilt = old.tilt + rotation,
+            ))
+        }
+    }.clickable(onClick = select).graphicsLayer {
+        scaleX = item.zoom; scaleY = item.zoom; rotationZ = item.tilt
+    }, contentAlignment = Alignment.Center) {
+        if (item.sticker != null) Image(item.sticker, "Sticker", Modifier.size(edge * 0.33f))
+        else Text(item.text, Modifier.background(if (!item.highlight) Color.Transparent else if (item.ink < 2) Color.White else Color.Black,
+            androidx.compose.foundation.shape.RoundedCornerShape(edge * 0.028f)).padding(edge * 0.018f),
+            color = if (item.highlight && item.ink == 0) Color.Black else inkColors[item.ink], fontWeight = FontWeight.Bold,
+            style = TextStyle(shadow = if (item.highlight) null else Shadow(blurRadius = 6f)),
+            fontFamily = fonts[item.font], fontSize = size, lineHeight = size * 1.16f, textAlign = alignments[item.alignment])
+    }
+}
+
+@Composable
+private fun StoryStudio(close: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var palette by remember { mutableIntStateOf(0) }
+    var text by remember { mutableStateOf("") }
+    var font by remember { mutableIntStateOf(0) }
+    val reduced = LocalReduceMotion.current
+    val gradient by animateColorAsState(colors[palette], tween(if (reduced) 0 else 220), label = "Canvas color")
+    var preview by remember { mutableStateOf<ByteArray?>(null) }
+    var mime by remember { mutableStateOf("") }
+    var bytes by remember { mutableStateOf(ByteArray(0)) }
+    val layers = remember { mutableStateListOf<Layer>() }
+    var selected by remember { mutableIntStateOf(-1) }
+    var editing by remember { mutableIntStateOf(-1) }
+    var draft by remember { mutableStateOf("") }
+    var removed by remember { mutableStateOf<Layer?>(null) }
+    var audience by remember { mutableStateOf(false) }
+    var friends by remember { mutableStateOf(setOf<Id>()) }
+    var chosen by remember { mutableStateOf(setOf<Id>()) }
+    var camera by remember { mutableStateOf(false) }
+    var stickers by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var discard by remember { mutableStateOf(false) }
+    val contacts = AppModel.chats.filter { it.allowed() }
+    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val recorder = remember { VoiceRecorder(context) }
+    val graphic = rememberGraphicsLayer()
+    val still = mime.isEmpty() || mime == "image/jpeg"
+    val canSend = !busy && !recorder.recording && (text.isNotBlank() || bytes.isNotEmpty() || layers.isNotEmpty())
+    fun back() {
+        if (!busy) { if (canSend || recorder.recording) discard = true else close() }
+    }
+    fun media(type: String, data: ByteArray?) {
+        if (data == null || data.isEmpty() || data.size > 16_777_216) { toast("Choose a supported file under 16 MB"); return }
+        if (layers.isNotEmpty() && type != "image/jpeg") { toast("Remove the canvas layers before switching to a clip"); return }
+        bytes = data; mime = type
+    }
+    fun voice() {
+        val (file, _) = recorder.stop(true) ?: return
+        try { media("audio/mp4", runCatching { file.readBytes() }.getOrNull()) } finally { file.delete() }
+    }
+    fun load(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try { block() } catch (_: Exception) { if (isActive) toast("Couldn’t open this file") }
+            finally { busy = false }
+        }
+    }
+    fun video(uri: Uri, temp: File? = null) = load {
+        try {
+            val file = cleanVideo(context, uri)
+            if (file != null && file.durationMs in 1u..60_000u) media("video/mp4", file.bytes)
+            else toast("Choose a video up to 60 seconds")
+        } finally { temp?.delete() }
+    }
+    fun photos(picks: List<Uri>) = load {
+        val jpg = withContext(Dispatchers.IO) {
+            val images = picks.map { uri ->
+                val data = context.contentResolver.openInputStream(uri)?.use { it.readNBytes(32_000_001) }
+                if (data == null || data.size > 32_000_000) return@withContext null
+                MediaCache.decode(data, 1600) ?: return@withContext null
+            }
+            val image = if (images.size == 1) images.first() else collage(images)
+            jpeg(image)
+        }
+        media("image/jpeg", jpg)
+    }
+    val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) {
+        if (it.isNotEmpty()) photos(it)
+    }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            if (context.contentResolver.getType(uri)?.startsWith("video/") == true) video(uri)
+            else photos(listOf(uri))
+        }
+    }
+    val music = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) load {
+            val data = withContext(Dispatchers.IO) { cutAac(context, { it.setDataSource(context, uri, null) }, 0, 60_000) }
+            if (data == null) toast("Choose an AAC or M4A audio clip") else media("audio/mp4", data)
+        }
+    }
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) recorder.start() else toast("Microphone permission is needed for voice stories")
+    }
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) camera = true else toast("Camera permission is needed to take a photo")
+    }
+    LaunchedEffect(Unit) { friends = runCatching { AppModel.core?.closeFriends() }.getOrNull().orEmpty().map(Id::of).toSet() }
+    LaunchedEffect(recorder.recording) { if (recorder.recording) { delay(59_000); voice() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (recorder.recording) voice() }
+    DisposableEffect(Unit) { onDispose { recorder.stop(false, quiet = true) } }
+    suspend fun renderedStill(): ByteArray {
+        if (layers.isEmpty()) return bytes
+        val frame = graphic.toImageBitmap().asAndroidBitmap()
+        return withContext(Dispatchers.Default) { jpeg(frame) }
+    }
+    fun send() {
+        if (!canSend || chosen.isEmpty() || chosen.size > 64 || !contacts.map { Id.of(it.id) }.containsAll(chosen)) {
+            toast("Select 1 to 64 available people"); return
+        }
+        val peers = chosen.map { it.bytes }
+        busy = true
+        scope.launch {
+            try {
+                val render = layers.isNotEmpty()
+                val data = renderedStill()
+                val count = AppModel.core?.postStory(peers, text, palette.toUInt(), font.toUInt(),
+                    if (render) "image/jpeg" else mime, data)?.toInt() ?: 0
+                if (count > 0) { toast("Shared with " + count + " of " + peers.size + " for 24 hours"); close() }
+                else toast("Couldn’t share. Check your connection.")
+            } catch (_: Exception) { if (isActive) toast("Check your selection and try again") }
+            finally { busy = false }
+        }
+    }
+    Dialog(::back, full) {
+        Box(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalContentColor provides Color.White) {
+            Column(Modifier.fillMaxSize().background(Color(0xff111115)).safeDrawingPadding().imePadding().padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (busy) CircularProgressIndicator(Modifier.size(32.dp)) else StoryButton("Close", ::back)
+                    if (still && canSend && (bytes.isNotEmpty() || layers.isNotEmpty())) {
+                        StoryButton("Preview") { load { preview = renderedStill() } }
+                    } else Text("Private story", fontWeight = FontWeight.Bold)
+                    StoryButton("Aa") {
+                        font = (font + 1) % fonts.size
+                        if (selected in layers.indices) layers[selected] = layers[selected].copy(font = font)
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    BoxWithConstraints(Modifier.aspectRatio(9f/16f).drawWithContent {
+                        graphic.record { this@drawWithContent.drawContent() }
+                        drawLayer(graphic)
+                    }.background(Brush.linearGradient(listOf(gradient, Color(0xff141320)))).clipToBounds(),
+                        contentAlignment = Alignment.Center) {
+                        if (bytes.isNotEmpty()) key(bytes) { StoryMedia(bytes, mime, Modifier.fillMaxSize()) }
+                        if (bytes.isEmpty() && layers.isEmpty()) Text(if (recorder.recording) "Recording · " + recorder.elapsedMs/1000 + "s" else text.ifBlank { "Write something…" },
+                            Modifier.padding(maxWidth * 0.04f), fontFamily = fonts[font],
+                            fontSize = with(LocalDensity.current) { (maxWidth * 0.083f).toSp() }, textAlign = TextAlign.Center)
+                        layers.forEachIndexed { i, layer ->
+                            StoryLayer(layer, Modifier.offset(maxWidth * (layer.x - 0.5f), maxHeight * (layer.y - 0.5f)),
+                                constraints.maxWidth, constraints.maxHeight, maxWidth,
+                                { if (i in layers.indices) layers[i] = it }, { selected = i })
+                        }
+                    }
+                }
+                if (recorder.recording) {
+                    Button(::voice) { Text("Stop recording") }
+                } else {
+                    val focus = LocalFocusManager.current
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicTextField(text, { if (it.toByteArray().size <= 1024) text = it },
+                            Modifier.weight(1f).background(Color.White.copy(alpha = 0.12f), CircleShape).padding(14.dp),
+                            textStyle = TextStyle(color = Color.White, fontSize = 17.sp), maxLines = 3,
+                            cursorBrush = SolidColor(Color.White), decorationBox = { input ->
+                                if (text.isEmpty()) Text(if (still) "Add text" else "Caption", color = Color.LightGray)
+                                input()
+                            })
+                        if (still && text.isNotBlank()) StoryButton("Place") {
+                            if (text.length > 160) toast("Use up to 160 characters per layer") else if (layers.size < 12) {
+                                layers.add(Layer(text = text, font = font)); selected = layers.lastIndex; text = ""; focus.clearFocus()
+                            } else toast("Up to 12 layers")
+                        }
+                    }
+                    if (!keyboard) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (selected in layers.indices) { StoryButton("Palette") { selected = -1 } }
+                        if (selected in layers.indices) {
+                            val layer = layers[selected]
+                            if (layer.sticker == null) {
+                                StoryButton("Highlight") { layers[selected] = layer.copy(highlight = !layer.highlight) }
+                                StoryButton("Edit") { draft = layer.text; editing = selected }
+                                StoryButton("Ink") { layers[selected] = layer.copy(ink = (layer.ink + 1) % inkColors.size) }
+                                StoryButton("Align") { layers[selected] = layer.copy(alignment = (layer.alignment + 1) % alignments.size) }
+                            }
+                            StoryButton("Center") { layers[selected] = layer.copy(x = 0.5f, y = 0.5f, tilt = 0f, zoom = 1f) }
+                            if (selected < layers.lastIndex) StoryButton("To front") {
+                                val top = layers.removeAt(selected); layers.add(top); selected = layers.lastIndex
+                            }
+                            if (layers.size < 12) StoryButton("Duplicate") {
+                                layers.add(layer.copy(y = if (layer.y < 0.7f) layer.y + 0.12f else layer.y - 0.12f))
+                                selected = layers.lastIndex
+                            }
+                            StoryButton("Remove layer") { removed = layers.removeAt(selected); selected = layers.lastIndex }
+                        }
+                        if (removed != null && layers.size < 12 && still) StoryButton("Restore layer") {
+                            removed?.let { layers.add(it); selected = layers.lastIndex }; removed = null
+                        }
+                        if (bytes.isNotEmpty()) StoryButton("Clear media") { bytes = ByteArray(0); mime = "" }
+                        colors.forEachIndexed { i, c ->
+                            Box(Modifier.size(42.dp).background(c, CircleShape).border(if (palette == i) 3.dp else 1.dp, Color.White, CircleShape)
+                                .clickable { palette = i }, contentAlignment = Alignment.Center) { if (palette == i) Text("✓") }
+                        }
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (still) StoryButton("Stickers") { stickers = true }
+                        StoryButton("Photo") { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                        StoryButton("Layout") { images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                        StoryButton("Camera") { askCamera.launch(android.Manifest.permission.CAMERA) }
+                        if (layers.isEmpty()) {
+                            StoryButton("Video") { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
+                            StoryButton("Voice") { mic.launch(android.Manifest.permission.RECORD_AUDIO) }
+                            StoryButton("Music") { music.launch("audio/mp4") }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        StoryButton("♡ Close friends") { chosen = friends.intersect(contacts.map { Id.of(it.id) }.toSet()); audience = true }
+                        Button({ audience = true }, enabled = canSend) { Text("Audience →") }
+                    }
+                    }
+                }
+            }
+        }
+    }
+        if (busy) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f))
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } })
+    }
+    preview?.let { jpeg ->
+        Dialog({ preview = null }, full) {
+            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(colors[palette], Color.Black)))
+                .safeDrawingPadding().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                TextButton({ preview = null }, Modifier.align(Alignment.End)) { Text("Done", color = Color.White) }
+                StoryMedia(jpeg, "image/jpeg", Modifier.weight(1f).fillMaxWidth())
+                if (text.isNotBlank()) Text(text, Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+                    fontFamily = fonts[font], fontSize = 21.sp, color = Color.White, textAlign = TextAlign.Center)
+            }
+        }
+    }
+    if (editing in layers.indices) AlertDialog(
+        onDismissRequest = { editing = -1 }, title = { Text("Edit text") },
+        text = { OutlinedTextField(draft, { if (it.length <= 160) draft = it }, maxLines = 6) },
+        confirmButton = { TextButton({
+            layers[editing] = layers[editing].copy(text = draft)
+            editing = -1
+        }, enabled = draft.isNotBlank()) { Text("Done") } },
+        dismissButton = { TextButton({ editing = -1 }) { Text("Cancel") } }
+    )
+    if (camera) CameraCapture({ camera = false }) {
+        camera = false
+        when (it) {
+            is Shot.Photo -> media("image/jpeg", it.jpeg)
+            is Shot.Movie -> video(Uri.fromFile(it.file), it.file)
+        }
+    }
+    if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("Discard this story?") },
+        confirmButton = { TextButton(close) { Text("Discard") } }, dismissButton = { TextButton({ discard = false }) { Text("Keep editing") } })
+    if (stickers) StoryStickers({ stickers = false }) {
+        if (layers.size < 12) { layers.add(Layer(sticker = it)); selected = layers.lastIndex } else toast("Up to 12 layers")
+        stickers = false
+    }
+    if (audience) StoryAudience(contacts, chosen, friends, { chosen = it }, { audience = false }, { next ->
+        scope.launch { if (AppModel.run { it.setCloseFriends(next.map { id -> id.bytes }) }) {
+            friends = next; toast("Close friends updated")
+        } }
+    }, { audience = false; send() }, canSend)
+}
+
+@Composable
+private fun StoryAudience(
+    contacts: List<ChatEntry>, chosen: Set<Id>, friends: Set<Id>, choose: (Set<Id>) -> Unit,
+    close: () -> Unit, save: (Set<Id>) -> Unit, share: () -> Unit, canSend: Boolean,
+) {
+    var query by remember { mutableStateOf("") }
+    var selectedOnly by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf(false) }
+    val allowed = contacts.map { Id.of(it.id) }.toSet()
+    val eligible = chosen.intersect(allowed)
+    val lists = buildList {
+        add("♡ Close friends" to friends.intersect(allowed))
+        add("★ Favourites" to contacts.filter { it.favourite }.map { Id.of(it.id) }.toSet())
+        AppModel.settings?.lists.orEmpty().forEach { name ->
+            add(name to contacts.filter { name in it.lists }.map { Id.of(it.id) }.toSet())
+        }
+    }.filter { it.second.isNotEmpty() }
+    LaunchedEffect(allowed) {
+        if (eligible != chosen) { choose(eligible); review = false }
+    }
+    Dialog({ if (review) review = false else close() }, full) {
+        Surface(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {
+            Column(Modifier.safeDrawingPadding().imePadding().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ if (review) review = false else close() }) { Text("Back") }
+                    Text(if (review) "Share for 24 hours?" else "Audience · " + eligible.size,
+                        Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    if (!review && chosen.isNotEmpty()) TextButton({ choose(emptySet()); selectedOnly = false }) { Text("Clear") }
+                }
+                if (!review) {
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search people") }, singleLine = true)
+                    if (eligible.isNotEmpty() || selectedOnly) Row(Modifier.clickable { selectedOnly = !selectedOnly },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(selectedOnly, null); Text("Selected only")
+                    }
+                }
+                key(review) {
+                    LazyColumn(Modifier.weight(1f)) {
+                        if (contacts.isEmpty()) item { Text("Start a private chat first.") }
+                        if (!review && !selectedOnly && query.isEmpty() && lists.isNotEmpty()) {
+                            item { Text("Add from chat lists", fontWeight = FontWeight.Bold) }
+                            items(lists) { (name, members) ->
+                                val next = eligible + members
+                                val extra = next.size - eligible.size
+                                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(name, Modifier.weight(1f))
+                                    TextButton({ choose(next) }, enabled = extra > 0 && next.size <= 64) {
+                                        Text(if (extra == 0) "Added" else if (next.size > 64) "Over limit" else "Add " + extra)
+                                    }
+                                }
+                            }
+                            item { Text("Direct chats only. People in multiple lists count once. Up to 64 per story.",
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 10.dp)) }
+                        }
+                        items(contacts.filter { ((!review && !selectedOnly) || Id.of(it.id) in eligible) &&
+                            (review || it.displayTitle.contains(query, ignoreCase = true)) }) { c ->
+                            val id = Id.of(c.id)
+                            Row(Modifier.fillMaxWidth().clickable(enabled = !review && (eligible.size < 64 || id in eligible)) {
+                                choose(if (id in eligible) eligible - id else eligible + id)
+                            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PresenceAvatar(c.displayTitle, c.id, 40.dp, c.avatarPhoto, false, false)
+                                Text(c.displayTitle, Modifier.weight(1f).padding(horizontal = 10.dp))
+                                if (!review) Checkbox(id in eligible, null)
+                            }
+                        }
+                        if (!review && (friends.isNotEmpty() || eligible.isNotEmpty())) item {
+                            Text("Close friends saves these names on this device. People aren’t notified. Changing a chat list won’t change your saved names.", style = MaterialTheme.typography.bodySmall)
+                            TextButton({ save(eligible) }) { Text(if (eligible.isEmpty()) "Clear close friends" else "Save as close friends") }
+                        }
+                    }
+                }
+                Button({ if (review) share() else review = true }, Modifier.fillMaxWidth(),
+                    enabled = canSend && eligible.size in 1..64 && eligible == chosen) {
+                    Text((if (review) "Share with " else "Review · ") + eligible.size)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryButton(text: String, action: () -> Unit) {
+    Text(text, Modifier.background(Color.White.copy(alpha = 0.12f), CircleShape).clickable(onClick = action)
+        .padding(12.dp), color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+}
+
+@Composable
+private fun StoryStickers(close: () -> Unit, add: (ImageBitmap) -> Unit) {
+    var packs by remember { mutableStateOf(listOf<PackInfo>()) }
+    LaunchedEffect(Unit) { packs = runCatching { AppModel.core?.packs() }.getOrNull().orEmpty()
+        .filter { it.kind != PackKind.SOUNDS && it.kind != PackKind.SCENE } }
+    Dialog(close) {
+        Surface(shape = MaterialTheme.shapes.extraLarge) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Stickers", style = MaterialTheme.typography.titleLarge)
+                if (packs.isEmpty()) Text("Add a sticker pack to get started.")
+                LazyVerticalGrid(GridCells.Adaptive(68.dp), Modifier.heightIn(max = 400.dp)) {
+                    packs.forEach { pack ->
+                        items(pack.items.size) { i ->
+                            val item = pack.items[i]
+                            val art by produceState<ImageBitmap?>(null, pack.id, item) {
+                                val data = runCatching { AppModel.core?.previewItem(pack.id, item.`object`) }.getOrNull()
+                                if (data != null) value = MediaCache.decode(data, 512)?.asImageBitmap()
+                            }
+                            Box(Modifier.size(68.dp).clickable { art?.let(add) }, contentAlignment = Alignment.Center) {
+                                val image = art
+                                if (image != null) Image(image, item.emoji) else Text(item.emoji)
+                            }
+                        }
+                    }
+                }
+                TextButton(close) { Text("Done") }
+            }
+        }
+    }
+}
+
+private fun jpeg(bitmap: Bitmap): ByteArray = ByteArrayOutputStream().also {
+    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it))
+}.toByteArray()
+
+private fun collage(images: List<Bitmap>): Bitmap {
+    val bitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    images.forEachIndexed { i, b ->
+        val cols = if (images.size == 2 || (images.size == 3 && i == 2)) 1 else 2
+        val x = i % cols * 540
+        val y = i * 2 / images.size * 960
+        val scale = maxOf(1080f / cols / b.width, 960f / b.height)
+        canvas.save()
+        canvas.clipRect(x + 2, y + 2, x + 1080/cols - 2, y + 958)
+        canvas.translate(x + 540f / cols, y + 480f)
+        canvas.scale(scale, scale)
+        canvas.drawBitmap(b, -b.width/2f, -b.height/2f, paint)
+        canvas.restore()
+    }
+    return bitmap
+}

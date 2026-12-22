@@ -48,8 +48,16 @@ message Content {
     ProfileChanged profile_changed = 16; // fetch my profile again (PROTOCOL §10.4)
     Presence presence = 17;    // sealed, never stored (PROTOCOL §10.5)
     Attention attention = 18;  // the attention class, never stored (PROTOCOL §10.5)
+    Story story = 20; // 24 hours from sent_at_ms, direct only
     GroupReceipt group_receipt = 19; // a group's receipts, inside the group
   }
+}
+
+message Story {
+  string text = 1; // up to 1024 UTF-8 bytes
+  uint32 palette = 2; // 0..11
+  uint32 font = 3; // 0..3
+  AttachmentPointer media = 4; // optional, at most 16 MiB
 }
 
 // Presence and last seen, sent sealed to allowed contacts (PROTOCOL §10.5).

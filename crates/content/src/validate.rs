@@ -98,6 +98,7 @@ pub fn content(c: &Content) -> R {
         Some(Body::Data(d)) => data(d),
         Some(Body::Receipt(r)) => receipt(r),
         Some(Body::GroupReceipt(g)) => group_receipt(g),
+        Some(Body::Story(s)) => story(s),
         Some(Body::Typing(t)) => opt_id(&t.group_id, "typing.group_id"),
         Some(Body::Sync(s)) => sync(s),
         Some(Body::RequestResponse(r)) => request_response(r),
@@ -454,6 +455,31 @@ pub fn attachment(a: &AttachmentPointer) -> R {
     len(&a.blurhash, 128, "attachment.blurhash")?;
     check(a.waveform.len() <= 256, "attachment.waveform")?;
     len(&a.caption, 4_096, "attachment.caption")
+}
+
+/// Checks a Story before sending and after opening.
+///
+/// # Errors
+/// Invalid text, style or media.
+pub fn story(s: &crate::schema::Story) -> R {
+    check(s.palette < 12 && s.font < 4, "story.style")?;
+    len(&s.text, 1024, "story.text")?;
+    check(
+        !s.text.trim().is_empty() || s.media.is_some(),
+        "story.empty",
+    )?;
+    if let Some(media) = &s.media {
+        attachment(media)?;
+        check(
+            matches!(
+                media.content_type.as_str(),
+                "image/jpeg" | "video/mp4" | "audio/mp4" | "audio/mpeg" | "audio/ogg"
+            ) && (1..=16_777_216).contains(&media.size)
+                && media.duration_ms <= 60_000,
+            "story.media",
+        )?;
+    }
+    Ok(())
 }
 
 fn contact(c: &ContactCard) -> R {

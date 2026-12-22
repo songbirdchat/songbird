@@ -43,6 +43,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import chat.songbird.core.Audience
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Times
 import chat.songbird.app.core.copyText
@@ -157,6 +163,7 @@ fun ProfilePage() {
 
         SectionTitle("Status")
         SBGroup {
+            item { chat.songbird.app.chats.StoryPreference() }
             item { SBRow("Custom status", icon = Icon.Smile, end = RowEnd.Value(statusValue()), onClick = { settingStatus = true }) }
         }
 
@@ -245,117 +252,151 @@ fun Labelled(title: String, help: String, invalid: Boolean = false, field: @Comp
 }
 
 /** When a status clears. */
-enum class StatusExpiry(val label: String) {
-    HalfHour("30 minutes"), Hour("1 hour"), FourHours("4 hours"), Today("Today"), Week("This week"), Never("Don't clear");
+enum class StatusExpiry(val label: String, private val minutes: Long = 0) {
+    HalfHour("30 minutes", 30), Hour("1 hour", 60), EightHours("8 hours", 480), Day("1 day", 1440),
+    TwoDays("2 days", 2880), Week("1 week", 10080), Custom("Custom"), Never("Until cleared");
 
-    /** The moment it clears (ms), from now; null never. "Today" ends at midnight, "This week" on Sunday night. */
-    fun until(now: Long = System.currentTimeMillis()): Long? {
-        val cal = Calendar.getInstance().apply {
-            timeInMillis = now
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            add(Calendar.DAY_OF_MONTH, 1)
-        }
-        return when (this) {
-            HalfHour -> now + 30 * 60_000L
-            Hour -> now + 60 * 60_000L
-            FourHours -> now + 4 * 60 * 60_000L
-            Today -> cal.timeInMillis
-            Week -> {
-                // Days to the end of Sunday (Calendar's weekday 1 is Sunday).
-                val weekday = Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.DAY_OF_WEEK)
-                cal.add(Calendar.DAY_OF_MONTH, (8 - weekday) % 7)
-                cal.timeInMillis
-            }
-            Never -> null
-        }
+    fun until(custom: Long, now: Long = System.currentTimeMillis()): Long? = when (this) {
+        Custom -> custom
+        Never -> null
+        else -> now + minutes * 60_000
     }
 
     companion object {
         fun label(until: Long?, now: Long = System.currentTimeMillis()): String {
             if (until == null) return "Until you clear it"
-            fun day(ms: Long) = Calendar.getInstance().apply {
-                timeInMillis = ms
-                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-            val days = Math.round((day(until) - day(now)) / 86_400_000.0).toInt()
-            val clock = Times.clock(until.toULong())
-            return when {
-                days == 0 -> "Until $clock"
-                days == 1 && clock == "00:00" -> "Until midnight"
-                days == 1 -> "Until tomorrow $clock"
-                else -> "Until ${SimpleDateFormat("EEEE", Locale.UK).format(Date(until - 1000))} night"
-            }
+            if (until <= now) return "Choose a future time"
+            return "Until " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(Date(until))
         }
     }
 }
 
-private val statusEmojis = listOf("💬", "📅", "💼", "🏠", "🚗", "🎧", "🌴", "🤒")
-private val statusPresets = listOf("📅" to "In a meeting", "💼" to "At work", "🚗" to "Commuting", "🌴" to "On holiday", "🤒" to "Off sick")
+private val statusPresets = listOf(
+    "🌙" to "Away, leave a message", "😴" to "Sleeping", "💼" to "At work",
+    "✈️" to "Traveling", "💪" to "At the gym", "📅" to "In a meeting",
+    "🎧" to "Focusing", "🚗" to "On the road", "💬" to "Free to chat",
+    "🌴" to "On holiday", "🤒" to "Off sick", "🔋" to "Low battery",
+)
 
-/** "Set a status": a line, an emoji, when it clears. */
+private fun chooseStatusTime(context: android.content.Context, initial: Long, picked: (Long) -> Unit) {
+    val date = Calendar.getInstance().apply { timeInMillis = initial }
+    val dialog = DatePickerDialog(context, { _, year, month, day ->
+        TimePickerDialog(context, { _, hour, minute ->
+            val chosen = runCatching {
+                Calendar.getInstance().apply {
+                    clear()
+                    isLenient = false
+                    set(year, month, day, hour, minute)
+                }.timeInMillis
+            }.getOrNull()
+            if (chosen == null || chosen <= System.currentTimeMillis()) toast("Choose a valid future time")
+            else picked(chosen)
+        }, date.get(Calendar.HOUR_OF_DAY), date.get(Calendar.MINUTE), android.text.format.DateFormat.is24HourFormat(context)).show()
+    }, date.get(Calendar.YEAR), date.get(Calendar.MONTH), date.get(Calendar.DAY_OF_MONTH))
+    dialog.datePicker.minDate = System.currentTimeMillis()
+    dialog.show()
+}
+
 @Composable
 fun StatusSheet(onDismiss: () -> Unit) {
     val t = sb
+    val context = LocalContext.current
     val p = AppModel.profile
     val has = p.status.isNotEmpty() && (p.statusExpiresMs == 0uL || p.statusExpiresMs > Times.nowMs)
-    var line by remember { mutableStateOf(if (has) p.status else "") }
-    var emoji by remember { mutableStateOf(if (has && p.statusEmoji.isNotEmpty()) p.statusEmoji else "💬") }
-    var expiry by remember { mutableStateOf(StatusExpiry.Hour) }
-    SBSheet(onDismiss) {
+    var line by rememberSaveable { mutableStateOf(if (has) p.status else "") }
+    var emoji by rememberSaveable { mutableStateOf(if (has) p.statusEmoji else "💬") }
+    var custom by rememberSaveable { mutableStateOf(if (has && p.statusExpiresMs != 0uL) p.statusExpiresMs.toLong() else System.currentTimeMillis() + 86_400_000L) }
+    var expiry by rememberSaveable { mutableStateOf(when {
+        !has -> StatusExpiry.Day
+        p.statusExpiresMs == 0uL -> StatusExpiry.Never
+        else -> StatusExpiry.Custom
+    }) }
+    var audience by rememberSaveable { mutableStateOf(if (AppModel.settings?.status == Audience.CONTACTS) Audience.CONTACTS else Audience.NOBODY) }
+    var menu by remember { mutableStateOf("") }
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    val words = line.trim()
+    val tooLong = words.toByteArray().size > 140 || words.codePointCount(0, words.length) > 60
+    fun save(clear: Boolean) {
+        if (saving) return
+        val until = expiry.until(custom)
+        if (!clear && until != null && until <= System.currentTimeMillis()) { toast("Choose a future time"); return }
+        val glyph = emoji
+        val privacy = audience
+        saving = true
+        AppModel.scope.launch {
+            val ok = AppModel.run {
+                if (clear) it.clearStatus() else it.setStatus(words, glyph, until?.toULong() ?: 0uL, privacy)
+            }
+            saving = false
+            if (ok) onDismiss()
+        }
+    }
+    SBSheet({ if (!saving) onDismiss() }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-            SheetHeader("Set a status", onDismiss = onDismiss)
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            SheetHeader("Status", onDismiss = { if (!saving) onDismiss() })
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(48.dp).clip(t.controlShape).background(t.secondary), contentAlignment = Alignment.Center) {
-                        Text(emoji, fontSize = 26.sp)
+                    Box {
+                        Box(Modifier.size(48.dp).clip(t.controlShape).background(t.secondary)
+                            .clickable(role = Role.Button) { menu = "emoji" }.semantics { contentDescription = "Status emoji " + emoji },
+                            contentAlignment = Alignment.Center) { Text(emoji.ifEmpty { "＋" }, fontSize = 25.sp) }
+                        DropdownMenu(menu == "emoji", { menu = "" }) {
+                            (statusPresets + ("" to "No emoji")).forEach { (glyph, title) ->
+                                DropdownMenuItem(text = { Text("$glyph  $title") }, onClick = { emoji = glyph; menu = "" })
+                            }
+                        }
                     }
                     SBField(line, { line = it }, "What's happening?", Modifier.weight(1f), limit = 60, label = "Status")
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    statusEmojis.forEach { e ->
-                        val on = emoji == e
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .heightIn(min = 44.dp)
-                                .clip(t.controlShape)
-                                .background(if (on) t.accent else t.muted)
-                                .border(2.dp, if (on) t.primary else Color.Transparent, t.controlShape)
-                                .clickable(role = Role.Button) { emoji = e }
-                                .semantics { contentDescription = "Emoji $e"; selected = on },
-                            contentAlignment = Alignment.Center,
-                        ) { Text(e, fontSize = 22.sp) }
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Suggestions", style = sbStyle(SBText.Small, FontWeight.SemiBold), color = t.mutedFg)
-                    Flow {
-                        statusPresets.forEach { (e, l) -> Chip("$e $l", line == l, { line = l; emoji = e }) }
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Clear after", style = sbStyle(SBText.Small, FontWeight.SemiBold), color = t.mutedFg)
-                    Flow {
-                        StatusExpiry.entries.forEach { x -> Chip(x.label, expiry == x, { expiry = x }) }
-                    }
-                    Text(StatusExpiry.label(expiry.until()), style = sbStyle(SBText.Small), color = t.mutedFg)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SBButton("Set status", {
-                        val text = line.trim()
-                        val e = emoji
-                        val until = expiry.until()?.toULong() ?: 0uL
-                        onDismiss()
-                        AppModel.scope.launch {
-                            if (AppModel.run { it.setStatus(text, e, until) }) toast("Status set. Contacts you allow will see it.")
+                if (tooLong) Footnote("Shorten the status to share it in full.")
+                Flow {
+                    Box {
+                        Chip(expiry.label + " ▾", false, { menu = "time" })
+                        DropdownMenu(menu == "time", { menu = "" }) {
+                            StatusExpiry.entries.forEach { x ->
+                                DropdownMenuItem(text = { Text((if (expiry == x) "✓  " else "") + x.label) }, onClick = {
+                                    menu = ""
+                                    if (x == StatusExpiry.Custom) chooseStatusTime(context, custom) { custom = it; expiry = x }
+                                    else expiry = x
+                                })
+                            }
                         }
-                    }, enabled = line.isNotBlank())
-                    if (has) SBButton("Clear status", { onDismiss(); AppModel.launch { it.clearStatus() } }, kind = ButtonKind.Ghost)
+                    }
+                    Box {
+                        Chip(audience.label + " ▾", false, { menu = "who" })
+                        DropdownMenu(menu == "who", { menu = "" }) {
+                            listOf(Audience.CONTACTS, Audience.NOBODY).forEach { x ->
+                                DropdownMenuItem(text = { Text((if (audience == x) "✓  " else "") + x.label) }, onClick = { menu = ""; audience = x })
+                            }
+                        }
+                    }
                 }
-                Text(
-                    "Your status is end‑to‑end encrypted, like your profile. Change who sees it in Privacy.",
-                    style = sbStyle(SBText.Small), color = t.mutedFg,
-                )
+                Text(StatusExpiry.label(expiry.until(custom)), style = sbStyle(SBText.Small), color = t.mutedFg)
+                Column(Modifier.fillMaxWidth().clip(t.cardShape).background(t.card).clickable(role = Role.Button) { expanded = !expanded }.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(if (expanded) "Preview  ▴" else "Preview  ▾", style = sbStyle(SBText.Small, FontWeight.SemiBold), color = t.primary)
+                    if (expanded) {
+                        Text(p.name, style = sbStyle(SBText.Body, FontWeight.SemiBold), color = t.fg)
+                        Text(if (words.isEmpty()) "Your status" else "$emoji $words".trim(), Modifier.clip(t.controlShape).background(t.secondary).padding(12.dp), color = t.fg)
+                        Text(if (audience == Audience.NOBODY) "Only you can see this status." else "Visible to your contacts in direct chats.", style = sbStyle(SBText.Small), color = t.mutedFg)
+                    }
+                }
+                SBButton(if (saving) "Saving…" else "Save status", { save(false) }, enabled = !saving && !tooLong && words.isNotEmpty() && AppModel.settings != null)
+                if (has) SBButton("Clear status", { save(true) }, kind = ButtonKind.Ghost, enabled = !saving)
+                Text("Suggestions", style = sbStyle(SBText.Small, FontWeight.SemiBold), color = t.mutedFg)
+                Column(Modifier.fillMaxWidth().clip(t.cardShape).background(t.card)) {
+                    statusPresets.forEach { (glyph, title) ->
+                        val chosen = words == title && emoji == glyph
+                        Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(role = Role.Button) { line = title; emoji = glyph }
+                            .semantics { selected = chosen }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(glyph, fontSize = 22.sp)
+                            Text(title, Modifier.weight(1f), style = sbStyle(SBText.Body), color = t.fg)
+                            if (chosen) Text("✓", color = t.primary)
+                        }
+                    }
+                }
             }
         }
     }

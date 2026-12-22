@@ -185,7 +185,7 @@ object AppModel {
     var core: SongbirdCore? = null
         private set
     private val readers = mutableListOf<Job>()
-    private val asking = mutableSetOf<Id>()
+    private val asking = mutableMapOf<Id, Any>()
     private val fetchingPhoto = mutableSetOf<Id>()
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -396,6 +396,7 @@ object AppModel {
                 stopTyping(Id.of(event.message.author), chat)
                 LiveLocation.changed()
             }
+            is CoreEvent.ProfileRefreshed -> refreshPerson(event.account)
             is CoreEvent.ChatChanged, CoreEvent.Lagged -> {
                 GroupPhotos.invalidate((event as? CoreEvent.ChatChanged)?.chat)
                 chatDetailsRevision++
@@ -472,16 +473,22 @@ object AppModel {
         val key = Id.of(account)
         people[key]?.let { return it }
         val core = core ?: return null
-        if (account.size != 16 || !asking.add(key)) return null
+        if (account.size != 16 || key in asking) return null
+        val request = Any()
+        asking[key] = request
         scope.launch {
-            runCatching { core.person(account) }.getOrNull()?.let { people[key] = it }
-            asking.remove(key)
+            val contact = runCatching { core.person(account) }.getOrNull()
+            if (asking[key] === request) {
+                asking.remove(key)
+                if (contact != null) people[key] = contact
+            }
         }
         return null
     }
 
     /** Forgets what was looked up, so the next read asks again (after a profile changed). */
     fun refreshPerson(account: ByteArray) {
+        asking.remove(Id.of(account))
         people.remove(Id.of(account))
         person(account)
     }

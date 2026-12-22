@@ -327,7 +327,7 @@ mod lottie;
 mod map;
 mod picker;
 mod request;
-mod sound;
+pub(crate) mod sound;
 mod stickers;
 mod store;
 mod text;

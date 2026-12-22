@@ -26,6 +26,8 @@ use crate::session::{Local, Prekeys, Session, Sessions};
 use crate::{Error, Result};
 
 mod emoji_use;
+mod stories;
+pub use stories::Frame;
 mod stickers;
 
 /// A call link this device made (PROTOCOL §8.4): the link is its root; the admin token lets
@@ -92,7 +94,7 @@ pub struct MapTileRow {
 /// The schema version this code writes. Step 20 brings stickers, emoji and reactions
 /// and repeats steps 16 to 18, so a store from either line of work
 /// ends up whole.
-pub const SCHEMA: i64 = 20;
+pub const SCHEMA: i64 = 21;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -739,6 +741,15 @@ impl Store {
             db(stickers::migrate_20(&tx))?;
             db(tx.commit())?;
         }
+        if v < 21 {
+            let tx = db(self.db.transaction())?;
+            db(tx.execute_batch("CREATE TABLE IF NOT EXISTS stories(author BLOB NOT NULL,id BLOB NOT NULL, expires INTEGER NOT NULL,post BLOB NOT NULL,PRIMARY KEY(author,id));
+                CREATE INDEX IF NOT EXISTS story_expiry ON stories(expires);
+                CREATE TABLE IF NOT EXISTS story_pref(id INTEGER PRIMARY KEY, start INTEGER NOT NULL);
+                CREATE TRIGGER IF NOT EXISTS stories_block AFTER UPDATE OF blocked ON accounts WHEN NEW.blocked=1 BEGIN DELETE FROM stories WHERE author=NEW.account; END;
+                PRAGMA user_version=21;"))?;
+            db(tx.commit())?;
+        }
         Ok(())
     }
 
@@ -962,6 +973,9 @@ impl Store {
     /// Deletes every message whose time is up (with its files, reactions, votes and pins).
     /// Answers them: (chat, author, id).
     pub fn purge_expired(&mut self, now_ms: u64) -> Result<Vec<ChatMessage>> {
+        db(self
+            .db
+            .execute("DELETE FROM stories WHERE expires<=?1", [sql_ms(now_ms)]))?;
         let gone: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = {
             let mut st = db(self.db.prepare(
                 "SELECT chat, author, id FROM messages WHERE expires_ms > 0 AND expires_ms <= ?1",
@@ -1256,6 +1270,9 @@ impl Store {
     /// report proofs, pins, polls and timer, and anything of it still waiting to be sent. The
     /// other people in it are not told; a new message starts it again.
     pub fn delete_chat(&mut self, chat: &[u8; 16]) -> Result<()> {
+        db(self
+            .db
+            .execute("DELETE FROM stories WHERE author=?1", [chat]))?;
         self.empty_chat(chat, false)
     }
 

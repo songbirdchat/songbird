@@ -34,6 +34,23 @@ pub struct StatusLine {
 }
 
 impl StatusLine {
+    fn validate(&self, audience: Audience, now: u64) -> Result<(), CoreError> {
+        if audience == Audience::Everyone {
+            return Err(CoreError::Invalid("choose contacts or nobody"));
+        }
+        if self.text.trim().is_empty() || self.text.chars().count() > MAX_STATUS_CHARS {
+            return Err(CoreError::Invalid("enter a status up to 60 characters"));
+        }
+        if self.text.len() > content::MAX_STATUS || self.emoji.len() > content::MAX_EMOJI {
+            return Err(CoreError::Invalid("shorten the text or emoji"));
+        }
+        if self.expires_ms != 0 && (self.expires_ms <= now || self.expires_ms > 253_402_300_799_999)
+        {
+            return Err(CoreError::Invalid("choose a future date and time"));
+        }
+        Ok(())
+    }
+
     /// Whether it shows at `now_ms`.
     #[must_use]
     pub fn live_at(&self, now_ms: u64) -> bool {
@@ -61,6 +78,9 @@ pub struct MyProfile {
 /// reach them, about and status.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Known {
+    /// The latest authenticated version kept. A slow fetch must not restore a cleared status.
+    #[serde(default)]
+    pub version: u64,
     /// Their profile's name.
     #[serde(default)]
     pub name: String,
@@ -125,7 +145,7 @@ pub(crate) fn plain(me: &MyProfile, settings: &Settings) -> ProfilePlain {
     let status = (settings.status != Audience::Nobody)
         .then_some(me.status.as_ref())
         .flatten()
-        .filter(|s| !s.text.trim().is_empty())
+        .filter(|s| s.live_at(wire::now_ms()))
         .map(|s| content::Status {
             text: clip(s.text.trim(), content::MAX_STATUS),
             emoji: clip(&s.emoji, content::MAX_EMOJI),
@@ -291,7 +311,7 @@ pub(crate) async fn fetch(
     net: &CoreNet,
     account: &[u8; 16],
     key: &[u8; 32],
-) -> Option<ProfilePlain> {
+) -> Option<(u64, ProfilePlain)> {
     let body = serde_json::json!({ "account": wire::hex(account) })
         .to_string()
         .into_bytes();
@@ -313,13 +333,17 @@ pub(crate) async fn fetch(
     if opened.is_none() {
         log::info!("a contact's profile doesn't open with the key they shared");
     }
-    opened
+    opened.map(|p| (version, p))
 }
 
 /// Keeps what `p` says about `account`.
-pub(crate) fn keep(m: &Messenger, account: &[u8; 16], p: &ProfilePlain) {
+pub(crate) fn keep(m: &Messenger, account: &[u8; 16], version: u64, p: &ProfilePlain) {
     let mut names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
     let entry = names.entry(wire::hex(account)).or_default();
+    if version < entry.version {
+        return;
+    }
+    entry.version = version;
     let name = p.name.trim();
     if !name.is_empty() {
         name.clone_into(&mut entry.name);
@@ -373,7 +397,7 @@ impl Core {
         .await
     }
 
-    /// Sets the status line; it clears itself at `expires_ms` (0: never).
+    /// Save a status and its audience together. Zero expiry means until cleared.
     ///
     /// # Errors
     /// [`CoreError::Invalid`] for a status the screens refuse; otherwise the upload's.
@@ -382,22 +406,57 @@ impl Core {
         text: String,
         emoji: String,
         expires_ms: u64,
+        audience: Audience,
     ) -> Result<(), CoreError> {
-        let text = text.trim().to_owned();
-        if text.chars().count() > MAX_STATUS_CHARS {
-            return Err(CoreError::Invalid("a status is at most 60 characters"));
+        let line = StatusLine {
+            text: text.trim().to_owned(),
+            emoji,
+            expires_ms,
+        };
+        line.validate(audience, wire::now_ms())?;
+        let session = self.session()?;
+        let views = &self.shared().views;
+        let mut settings = views.settings.get();
+        let rotate = settings.status != Audience::Nobody && audience == Audience::Nobody;
+        settings.status = audience;
+        let mut profile = views.profile.get();
+        profile.status = Some(line);
+        // Never publish the old private text when changing the audience to contacts.
+        // Sync the two values together, then upload only the resulting profile.
+        let json =
+            serde_json::to_string(&profile).map_err(|_| CoreError::Invalid("invalid profile"))?;
+        let value = if audience == Audience::Nobody {
+            "nobody"
+        } else {
+            "contacts"
+        };
+        session.records.put_many(vec![
+            (RECORD_PROFILE.to_owned(), Some(json)),
+            ("s/status".to_owned(), Some(value.to_owned())),
+        ]);
+        views.settings.update(|s| {
+            let changed = s.status != audience;
+            s.status = audience;
+            changed
+        });
+        views.profile.set(profile.clone());
+        let next = plain(&profile, &settings);
+        let result = session
+            .actor
+            .run(move |m| {
+                Box::pin(async move {
+                    kv::put(&m.store, kv::key::PROFILE, &profile)?;
+                    if rotate {
+                        rotate_key(m)?;
+                    }
+                    publish(m, &next).await
+                })
+            })
+            .await?;
+        if rotate {
+            share_key(&session.actor, &session.records).await;
         }
-        if emoji.len() > content::MAX_EMOJI {
-            return Err(CoreError::Invalid("that emoji is too long"));
-        }
-        self.change_profile(move |p| {
-            p.status = (!text.is_empty()).then_some(StatusLine {
-                text,
-                emoji,
-                expires_ms,
-            });
-        })
-        .await
+        result
     }
 
     /// Clears the status line.
@@ -463,7 +522,9 @@ impl Core {
         Ok(s.actor
             .with(move |m| {
                 let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
-                names.get(&wire::hex(&account)).cloned().unwrap_or_default()
+                let mut known = names.get(&wire::hex(&account)).cloned().unwrap_or_default();
+                known.status = known.status.filter(|line| line.live_at(wire::now_ms()));
+                known
             })
             .await?)
     }
@@ -489,8 +550,19 @@ pub(crate) async fn refresh(actor: &crate::actor::Actor, net: &CoreNet, account:
         .flatten();
     let Some(key) = key else { return };
     let key: [u8; 32] = *key;
-    if let Some(p) = fetch(net, &account, &key).await {
-        let _ = actor.with(move |m| keep(m, &account, &p)).await;
+    if let Some((version, p)) = fetch(net, &account, &key).await {
+        let _ = actor
+            .with(move |m| {
+                if m.store
+                    .profile_key(&account)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|current| *current == key)
+                {
+                    keep(m, &account, version, &p);
+                }
+            })
+            .await;
     }
 }
 
@@ -626,7 +698,7 @@ mod tests {
             status: Some(StatusLine {
                 text: "In a meeting".into(),
                 emoji: "📅".into(),
-                expires_ms: 9,
+                expires_ms: 4_102_444_800_000,
             }),
             username: Some("ana".into()),
             avatar: Some(([1; 32], [2; 32])),
@@ -634,7 +706,10 @@ mod tests {
         let open = plain(&me, &Settings::default());
         assert_eq!(open.name, "Ana");
         assert_eq!(open.about, "Architect");
-        assert_eq!(open.status.as_ref().map(|s| s.expires_ms), Some(9));
+        assert_eq!(
+            open.status.as_ref().map(|s| s.expires_ms),
+            Some(4_102_444_800_000)
+        );
         assert!(open.avatar.is_some());
         let closed = Settings {
             about: Audience::Nobody,
@@ -663,6 +738,30 @@ mod tests {
         assert_eq!(display_name(&names, &a), "ana");
         names.get_mut(&wire::hex(&a)).unwrap().name = "Ana P".into();
         assert_eq!(display_name(&names, &a), "Ana P");
+    }
+
+    #[test]
+    fn custom_status_rejects_stale_dates_and_never_clips_the_preview() {
+        let mut line = StatusLine {
+            text: "Working".into(),
+            emoji: "💼".into(),
+            expires_ms: 100,
+        };
+        assert!(line.validate(Audience::Contacts, 99).is_ok());
+        assert!(line.validate(Audience::Contacts, 100).is_err());
+        assert!(line.validate(Audience::Nobody, 101).is_err());
+        let me = MyProfile {
+            status: Some(line.clone()),
+            ..Default::default()
+        };
+        assert!(plain(&me, &Settings::default()).status.is_none());
+        line.expires_ms = 0;
+        assert!(line.validate(Audience::Nobody, 100).is_ok());
+        assert!(line.validate(Audience::Everyone, 100).is_err());
+        line.text = "😊".repeat(36);
+        assert!(line.validate(Audience::Contacts, 100).is_err());
+        line.text = " ".into();
+        assert!(line.validate(Audience::Contacts, 100).is_err());
     }
 
     #[test]

@@ -723,6 +723,8 @@ pub enum CoreEvent {
     },
     /// A chat changed otherwise (a reaction, an edit, a group's title): read it again.
     ChatChanged { chat: Vec<u8> },
+    /// A fetched profile is ready to read.
+    ProfileRefreshed { account: Vec<u8> },
     /// Something else changed: read the chats again.
     Changed,
     /// This device's keys are on the server: others can write to it.
@@ -822,6 +824,9 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
         let chat = |c: [u8; 16]| Self::ChatChanged { chat: c.to_vec() };
         match e {
             E::Published => Self::Published,
+            E::ProfileRefreshed(account) => Self::ProfileRefreshed {
+                account: account.to_vec(),
+            },
             E::Notice(n) => Self::Notice { notice: n.into() },
             E::Security(a) => Self::Security { alert: a.into() },
             E::SaveToPhotos {

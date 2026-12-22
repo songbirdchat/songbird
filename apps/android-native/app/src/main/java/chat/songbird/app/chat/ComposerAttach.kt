@@ -340,7 +340,7 @@ private suspend fun prepareVisual(c: Context, uri: Uri, hd: Boolean): FileToSend
  * Neither the copy nor anything else is kept. Null when it can't be done: a video is never sent
  * with its metadata.
  */
-private suspend fun cleanVideo(c: Context, uri: Uri): FileToSend? = withContext(Dispatchers.IO) {
+internal suspend fun cleanVideo(c: Context, uri: Uri): FileToSend? = withContext(Dispatchers.IO) {
     if ((sizeOf(c, uri) ?: 0L) > MAX_FILE_BYTES) {
         withContext(Dispatchers.Main) { toast("Videos can be up to 100 MB.") }
         return@withContext null

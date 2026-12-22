@@ -94,7 +94,7 @@ final class AppModel {
 
     @ObservationIgnored private(set) var core: SongbirdCore?
     @ObservationIgnored private var readers: [Task<Void, Never>] = []
-    @ObservationIgnored private var asking: Set<Data> = []
+    @ObservationIgnored private var asking: [Data: UUID] = [:]
     @ObservationIgnored private var fetchingPhoto: Set<Data> = []
     @ObservationIgnored private var path = NWPathMonitor()
     /// The conversation shown before the core started again, kept until it is open again.
@@ -382,6 +382,8 @@ final class AppModel {
             Task { await PhotoLibrary.save(author: author, id: id, idx: idx, video: video) }
         case .nudged(let account):
             nudged(by: account)
+        case .profileRefreshed(let account):
+            refreshPerson(account)
         case .chatChanged(let chat):
             NotificationCenter.default.post(name: Self.chatDetailsChanged, object: chat)
         case .lagged:
@@ -504,17 +506,21 @@ final class AppModel {
     /// What this device knows about an account, looked up once and kept.
     func person(_ account: Data) -> Person? {
         if let p = people[account] { return p }
-        guard !asking.contains(account), let core, account.count == 16 else { return nil }
-        asking.insert(account)
+        guard asking[account] == nil, let core, account.count == 16 else { return nil }
+        let request = UUID()
+        asking[account] = request
         Task {
-            if let p = try? await core.person(account: account) { people[account] = p }
-            asking.remove(account)
+            let contact = try? await core.person(account: account)
+            guard asking[account] == request else { return }
+            asking[account] = nil
+            if let contact { people[account] = contact }
         }
         return nil
     }
 
     /// Forgets what was looked up, so the next read asks again (after a profile changed).
     func refreshPerson(_ account: Data) {
+        asking[account] = nil
         people[account] = nil
         _ = person(account)
     }

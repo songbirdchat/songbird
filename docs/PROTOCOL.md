@@ -1070,6 +1070,21 @@ opens to the content it decrypted, and **drops a franked message whose commitmen
 open**, so every message it shows can be reported (§5.14). Visible messages (`DataMessage`) to
 another account must be franked; receipts, typing and sync messages need not be.
 
+**Private Stories**. Content body tag 20 carries one Story, with up to 1024
+UTF-8 bytes of text, palette 0–11, font 0–3 and an optional encrypted attachment
+(JPEG, MP4 video, MP4/MPEG/Ogg audio, 1 byte to 16 MiB, declared duration at most
+60 seconds). A frame needs visible text or media. Each direct recipient gets a
+separate silent, franked submission. Verify the stamp before storing. Clients keep no
+report transcript for Stories. Delivery and media fetches can expose timing to the service.
+
+Use the authenticated sender and message ID for deduplication. Reject unknown, unaccepted
+or blocked senders, timestamps over a minute in the future, expired posts and frames from
+before re-enabling. The local deadline is the earlier of sent or received time plus 24 hours.
+Store separately from chat history, with 24 frames per sender and 512 overall. Recheck
+visibility before returning downloaded media. Purge on opt-out, block or chat deletion.
+There are no automatic read receipts, transcript sync or history export. Envelope and
+encrypted object retention still follow the ordinary transport rules.
+
 ### 5.4 Chat messages (`DataMessage`)
 
 `group_id` (16 bytes) marks a group or channel message; empty is a 1:1 chat. `expire_timer_s` is

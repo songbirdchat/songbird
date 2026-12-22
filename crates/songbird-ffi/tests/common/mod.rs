@@ -44,14 +44,6 @@ fn valkey(url: &str) -> (String, String) {
 /// The backup vault's bucket on the stack's `RustFS`.
 pub const VAULT_BUCKET: &str = "songbird-vault-test";
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn binary(var: &str, name: &str) -> Option<PathBuf> {
     let path = std::env::var_os(var).map_or_else(
         || {
@@ -270,9 +262,21 @@ pub async fn bound_servers(
     let dir = tempfile::tempdir().unwrap();
     let dir_path = dir.path().to_path_buf();
     let d = dir_path.as_path();
-    let (api_port, delivery_port) = (free_port(), free_port());
-    let (api_admin, delivery_admin) = (free_port(), free_port());
-    let (billing_port, billing_admin) = (free_port(), free_port());
+    // Keep every port reserved until the config files are ready. Dropping
+    // each listener separately lets the OS hand two services the same port.
+    let reservations: [TcpListener; 7] =
+        std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [
+        api_port,
+        delivery_port,
+        api_admin,
+        delivery_admin,
+        billing_port,
+        billing_admin,
+        link_port,
+    ] = reservations
+        .each_ref()
+        .map(|l| l.local_addr().unwrap().port());
     // The token keys, shared by the api (redeems) and billing (issues), as deployed.
     let tokens = secret(d, "tokens");
     let token_secret: [u8; 32] = std::fs::read_to_string(&tokens)
@@ -307,7 +311,6 @@ pub async fn bound_servers(
             .unwrap()
             .public(),
     );
-    let link_port = free_port();
     let key_dir = d.join("mailbox-keys");
     std::fs::DirBuilder::new().create(&key_dir).unwrap();
     std::fs::set_permissions(
@@ -591,6 +594,7 @@ secret = {{ file = "{tokens}" }}
             .launch
             .push((start(bin, config), std::net::SocketAddrV4::new(ip, port)));
     }
+    drop(reservations);
     servers.launch_all().await;
     Some(servers)
 }

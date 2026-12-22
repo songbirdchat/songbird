@@ -211,6 +211,7 @@ pub struct Conversation {
     /// read receipts go, once the person can see them.
     read_pending: bool,
 
+    pub(super) peer_status: Option<songbird_session::StatusLine>,
     pub(super) names: HashMap<[u8; 16], String>,
     /// Where each reaction chip drawn last sits (its lower-left corner), by its element id:
     /// the Reactions popover opens there.
@@ -402,6 +403,7 @@ impl Conversation {
             unread: None,
             unseen: 0,
             read_pending: false,
+            peer_status: None,
             names: HashMap::new(),
             usernames: HashMap::new(),
             group: None,
@@ -445,6 +447,9 @@ impl Conversation {
             _subscriptions: subscriptions,
         };
         this.load_group(cx);
+        if !this.is_group(cx) {
+            this.learn_name(chat, cx);
+        }
         this.load_pinned(cx);
         this.tick_live(cx);
         if locked {
@@ -875,6 +880,9 @@ impl Conversation {
             move |core| async move { core.known(author).await },
             move |this, known: Result<Known, CoreError>, cx| {
                 if let Ok(known) = known {
+                    if author == this.chat {
+                        this.peer_status = known.status;
+                    }
                     let name = if known.name.is_empty() {
                         known.username.clone()
                     } else {
@@ -1012,6 +1020,14 @@ impl Conversation {
 
     /// Something arrived.
     fn heard(&mut self, event: &CoreEvent, cx: &mut Context<Self>) {
+        if let CoreEvent::ProfileRefreshed(account) = event
+            && *account == self.chat
+        {
+            self.peer_status = None;
+            self.names.remove(account);
+            self.learn_name(*account, cx);
+            cx.notify();
+        }
         let CoreEvent::Received(received) = event else {
             return;
         };
@@ -1088,7 +1104,14 @@ impl Conversation {
                             songbird_session::MessageBody::Location { live: Some(_), .. }
                         )
                     });
-                    if live {
+                    let expired = this
+                        .peer_status
+                        .as_ref()
+                        .is_some_and(|s| !s.live_at(crate::design::time::now_ms()));
+                    if expired {
+                        this.peer_status = None;
+                    }
+                    if live || expired {
                         cx.notify();
                     }
                 });

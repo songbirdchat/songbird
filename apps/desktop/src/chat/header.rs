@@ -63,6 +63,19 @@ impl Conversation {
         }
         let model = self.model.read(cx);
         match chat.kind {
+            ChatKind::Direct
+                if !chat.request
+                    && !chat.locked
+                    && self
+                        .peer_status
+                        .as_ref()
+                        .is_some_and(|s| s.live_at(now_ms())) =>
+            {
+                self.peer_status
+                    .as_ref()
+                    .map(|s| format!("{} {}", s.emoji, s.text).trim().to_owned())
+                    .unwrap_or_default()
+            }
             ChatKind::Direct => model
                 .presence
                 .get(&chat.id)

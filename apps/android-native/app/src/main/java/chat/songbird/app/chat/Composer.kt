@@ -890,7 +890,7 @@ private fun MessageEntry.composerText(): String = when (val b = body) {
  * in the app's private cache (swept at start). The waveform is the loudness measured every 80 ms
  * from `maxAmplitude`, as iOS samples its meter.
  */
-private class VoiceRecorder(private val context: android.content.Context) {
+internal class VoiceRecorder(private val context: android.content.Context) {
     var recording by mutableStateOf(false); private set
     var locked by mutableStateOf(false); private set
     /** The finger is still on the microphone. */

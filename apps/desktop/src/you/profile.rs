@@ -4,14 +4,16 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{Datelike as _, Local};
+use chrono::{Local, NaiveDateTime};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, Context, Entity, ExternalPaths, PathPromptOptions,
     Role, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use songbird_design_tokens as dt;
-use songbird_session::{CoreError, MAX_ABOUT_CHARS, MAX_STATUS_CHARS, check_username, valid_link};
+use songbird_session::{
+    Audience, CoreError, MAX_ABOUT_CHARS, MAX_STATUS_CHARS, check_username, valid_link,
+};
 
 use super::list::{status_words, until_label};
 use super::parts::{change_settings, copy, pill, suggestion};
@@ -750,53 +752,52 @@ const EMOJI: [(&str, &str); 8] = [
     ("🤒", "Thermometer face"),
 ];
 
-/// Ready-made statuses.
-const PRESETS: [(&str, &str); 5] = [
-    ("📅", "In a meeting"),
+const PRESETS: [(&str, &str); 12] = [
+    ("🌙", "Away, leave a message"),
+    ("😴", "Sleeping"),
     ("💼", "At work"),
-    ("🚗", "Commuting"),
+    ("✈️", "Traveling"),
+    ("💪", "At the gym"),
+    ("📅", "In a meeting"),
+    ("🎧", "Focusing"),
+    ("🚗", "On the road"),
+    ("💬", "Free to chat"),
     ("🌴", "On holiday"),
     ("🤒", "Off sick"),
+    ("🔋", "Low battery"),
 ];
 
-/// When a status clears itself.
-const EXPIRY: [&str; 6] = [
-    "30 minutes",
-    "1 hour",
-    "4 hours",
-    "Today",
-    "This week",
-    "Don't clear",
+const EXPIRY: [(&str, u64); 6] = [
+    ("30 minutes", 30),
+    ("1 hour", 60),
+    ("8 hours", 480),
+    ("1 day", 1440),
+    ("2 days", 2880),
+    ("1 week", 10080),
 ];
 
-/// The moment choice `index` of [`EXPIRY`] means, from now (0: never).
-fn expiry_ms(index: usize) -> u64 {
-    let now = now_ms();
-    let end_of_day = |days_ahead: u64| {
-        Local::now()
-            .date_naive()
-            .checked_add_days(chrono::Days::new(days_ahead))
-            .and_then(|day| day.and_hms_opt(23, 59, 59))
-            .and_then(|at| at.and_local_timezone(Local).earliest())
-            .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
-            .unwrap_or(now + 24 * 3_600_000)
-    };
-    match index {
-        0 => now + 30 * 60_000,
-        1 => now + 3_600_000,
-        2 => now + 4 * 3_600_000,
-        3 => end_of_day(0),
-        // The week ends on Sunday night.
-        4 => end_of_day(u64::from(7 - Local::now().weekday().number_from_monday())),
-        _ => 0,
-    }
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum End {
+    Minutes(u64),
+    Custom,
+    Never,
+}
+
+fn custom_ms(text: &str, now: u64) -> Option<u64> {
+    let time = NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M").ok()?;
+    // Reject skipped and repeated local times at daylight saving boundaries.
+    let ms = u64::try_from(time.and_local_timezone(Local).single()?.timestamp_millis()).ok()?;
+    (ms > now).then_some(ms)
 }
 
 struct StatusSheet {
     model: Entity<AppModel>,
     words: Entity<InputState>,
-    emoji: &'static str,
-    expiry: usize,
+    emoji: String,
+    expiry: End,
+    custom: Entity<InputState>,
+    original: Option<(String, u64)>,
+    audience: Audience,
     busy: bool,
     problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -818,7 +819,30 @@ pub fn status_sheet(window: &mut Window, cx: &mut App) {
                 .default_value(now.as_ref().map(|s| s.text.clone()).unwrap_or_default())
                 .validate(|s, _| s.chars().count() <= MAX_STATUS_CHARS)
         });
+        let audience = if model.read(cx).settings.status == Audience::Contacts {
+            Audience::Contacts
+        } else {
+            Audience::Nobody
+        };
+        let expiry = match now.as_ref().map(|s| s.expires_ms) {
+            None => End::Minutes(1440),
+            Some(0) => End::Never,
+            Some(_) => End::Custom,
+        };
+        let target = now
+            .as_ref()
+            .map(|s| s.expires_ms)
+            .filter(|ms| *ms != 0)
+            .unwrap_or(now_ms() + 86_400_000);
+        let date = i64::try_from(target)
+            .ok()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default();
+        let original = (expiry == End::Custom).then(|| (date.clone(), target));
+        let custom = cx.new(|cx| InputState::new(window, cx).default_value(date));
         let subscriptions = vec![
+            cx.observe(&custom, |_, _, cx| cx.notify()),
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &words,
@@ -834,20 +858,14 @@ pub fn status_sheet(window: &mut Window, cx: &mut App) {
             ),
         ];
         words.update(cx, |input, cx| input.focus(window, cx));
-        let emoji = now
-            .as_ref()
-            .and_then(|s| EMOJI.iter().find(|(e, _)| *e == s.emoji))
-            .map_or(EMOJI[0].0, |(e, _)| *e);
         StatusSheet {
             model,
             words,
-            emoji,
-            // A status kept from before keeps its end unless another is chosen.
-            expiry: if now.as_ref().is_some_and(|s| s.expires_ms == 0) {
-                5
-            } else {
-                3
-            },
+            emoji: now.map_or_else(|| "💬".into(), |s| s.emoji),
+            expiry,
+            custom,
+            original,
+            audience,
             busy: false,
             problem: None,
             _subscriptions: subscriptions,
@@ -857,18 +875,39 @@ pub fn status_sheet(window: &mut Window, cx: &mut App) {
 }
 
 impl StatusSheet {
+    fn expires(&self, cx: &App) -> Option<u64> {
+        match self.expiry {
+            End::Minutes(m) => Some(now_ms() + m * 60_000),
+            End::Never => Some(0),
+            End::Custom => {
+                let input = self.custom.read(cx).value();
+                if let Some((label, target)) = &self.original
+                    && input.trim() == label
+                {
+                    return (*target > now_ms()).then_some(*target);
+                }
+                custom_ms(&input, now_ms())
+            }
+        }
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let words = self.words.read(cx).value().trim().to_owned();
         if words.is_empty() || self.busy {
             return;
         }
+        let Some(expires) = self.expires(cx) else {
+            self.problem = Some("Enter a valid future date and time.".into());
+            cx.notify();
+            return;
+        };
         self.busy = true;
         cx.notify();
-        let (emoji, expires) = (self.emoji.to_owned(), expiry_ms(self.expiry));
+        let (emoji, audience) = (self.emoji.clone(), self.audience);
         let handle = window.window_handle();
         run(
             cx,
-            move |core| async move { core.set_status(words, emoji, expires).await },
+            move |core| async move { core.set_status(words, emoji, expires, audience).await },
             move |this, set: Result<(), CoreError>, cx| done(this, set, "Status set", handle, cx),
         );
     }
@@ -916,7 +955,8 @@ impl Render for StatusSheet {
             .status
             .clone()
             .is_some_and(|s| s.live_at(now_ms()));
-        let empty = self.words.read(cx).value().trim().is_empty();
+        let text = self.words.read(cx).value();
+        let empty = text.trim().is_empty() || text.trim().len() > 140 || self.expires(cx).is_none();
         let emoji = EMOJI.iter().enumerate().map(|(i, (glyph, spoken))| {
             let glyph = *glyph;
             pill(
@@ -926,7 +966,7 @@ impl Render for StatusSheet {
                 self.emoji == glyph,
                 l,
                 cx.listener(move |this, _, _, cx| {
-                    this.emoji = glyph;
+                    this.emoji = glyph.to_owned();
                     cx.notify();
                 }),
             )
@@ -941,30 +981,57 @@ impl Render for StatusSheet {
                 words,
                 l,
                 cx.listener(move |this, _, window, cx| {
-                    this.emoji = glyph;
+                    this.emoji = glyph.to_owned();
                     this.words
                         .update(cx, |input, cx| input.set_value(words, window, cx));
                     cx.notify();
                 }),
             )
         });
-        let expiry = EXPIRY.iter().enumerate().map(|(i, label)| {
+        let expiry = EXPIRY
+            .into_iter()
+            .map(|(label, m)| (label, End::Minutes(m)))
+            .chain([("Custom", End::Custom), ("Until cleared", End::Never)])
+            .enumerate()
+            .map(|(i, (label, end))| {
+                pill(
+                    ("status-expiry", i),
+                    label,
+                    None,
+                    self.expiry == end,
+                    l,
+                    cx.listener(move |this, _, _, cx| {
+                        this.expiry = end;
+                        this.problem = None;
+                        cx.notify();
+                    }),
+                )
+            });
+        let until = match self.expires(cx) {
+            Some(0) => "Until you clear it".to_owned(),
+            Some(at) => format!("Until {}", until_label(at)),
+            None => "Enter a future local time. Avoid ambiguous daylight saving times.".to_owned(),
+        };
+        let audience = [
+            ("My contacts", Audience::Contacts),
+            ("Nobody", Audience::Nobody),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, a))| {
             pill(
-                ("status-expiry", i),
-                *label,
+                ("status-audience", i),
+                label,
                 None,
-                self.expiry == i,
+                self.audience == a,
                 l,
                 cx.listener(move |this, _, _, cx| {
-                    this.expiry = i;
+                    this.audience = a;
                     cx.notify();
                 }),
             )
         });
-        let until = match expiry_ms(self.expiry) {
-            0 => "Stays until you clear it.".to_owned(),
-            at => format!("Clears itself at {}.", until_label(at)),
-        };
+        let preview = format!("{} {}", self.emoji, self.words.read(cx).value().trim());
         div()
             .p_4()
             .flex()
@@ -993,6 +1060,22 @@ impl Render for StatusSheet {
                 self.problem.clone(),
                 l,
             ))
+            .child(div().flex().flex_wrap().gap(px(6.)).children(audience))
+            .child(
+                div()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(crate::design::c(l.p.secondary))
+                    .child(small(
+                        if self.audience == Audience::Nobody {
+                            "Preview · Only you"
+                        } else {
+                            "Preview · My contacts"
+                        },
+                        l,
+                    ))
+                    .child(small(preview, l)),
+            )
             .child(div().flex().flex_wrap().gap(px(6.)).children(presets))
             .child(
                 div()
@@ -1010,6 +1093,15 @@ impl Render for StatusSheet {
                             .gap(px(6.))
                             .children(expiry),
                     )
+                    .when(self.expiry == End::Custom, |el| {
+                        el.child(labelled_field(
+                            &self.custom,
+                            "Local date and time · YYYY-MM-DD HH:MM",
+                            None,
+                            None,
+                            l,
+                        ))
+                    })
                     .child(caption(until, l)),
             )
             .child(
@@ -1044,4 +1136,20 @@ impl Render for StatusSheet {
 /// Whether a problem no longer fits the field: its words have changed since it was said.
 fn stale(problem: &Option<(String, SharedString)>, now: String) -> bool {
     problem.as_ref().is_some_and(|(about, _)| *about != now)
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::custom_ms;
+
+    #[test]
+    fn local_deadline_is_exact_and_strictly_in_the_future() {
+        let Some(at) = custom_ms("2032-02-29 12:45", 0) else {
+            panic!("valid leap day")
+        };
+        assert_eq!(custom_ms("2032-02-29 12:45", at - 1), Some(at));
+        assert_eq!(custom_ms("2032-02-29 12:45", at), None);
+        assert_eq!(custom_ms("2031-02-29 12:45", 0), None);
+        assert_eq!(custom_ms("2032-02-29 24:10", 0), None);
+    }
 }

@@ -1045,6 +1045,24 @@ impl From<core::MyProfile> for Profile {
     }
 }
 
+/// A live Story. Media is fetched only when explicitly opened.
+#[data]
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoryFrame {
+    pub author: Vec<u8>,
+    pub id: Vec<u8>,
+    pub expires_ms: u64,
+    pub text: String,
+    pub palette: u32,
+    pub font: u32,
+    pub mime: String,
+}
+impl std::fmt::Debug for StoryFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoryFrame(..)")
+    }
+}
+
 /// What this device knows about another account.
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2372,15 +2390,84 @@ impl SongbirdCore {
             .await
     }
 
+    /// Whether Stories are enabled here.
+    pub async fn stories_enabled(&self) -> Result<bool, CoreFailure> {
+        self.on_core(|core| async move { core.stories_enabled().await })
+            .await
+    }
+    /// Turn Stories on or clear and disable them.
+    pub async fn set_stories_enabled(&self, enabled: bool) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.set_stories_enabled(enabled).await })
+            .await
+    }
+    /// Private audience shortcut.
+    pub async fn close_friends(&self) -> Result<Vec<Vec<u8>>, CoreFailure> {
+        self.on_core(|core| async move { core.close_friends().await })
+            .await
+            .map(|v| v.into_iter().map(|p| p.to_vec()).collect())
+    }
+    /// Save a private audience shortcut.
+    pub async fn set_close_friends(&self, peers: Vec<Vec<u8>>) -> Result<(), CoreFailure> {
+        let peers = ids(&peers, "the audience")?;
+        self.on_core(move |core| async move { core.set_close_friends(peers).await })
+            .await
+    }
+    /// Live frames.
+    pub async fn stories(&self) -> Result<Vec<StoryFrame>, CoreFailure> {
+        self.on_core(|core| async move { core.stories().await })
+            .await
+            .map(|v| {
+                v.into_iter()
+                    .map(|f| StoryFrame {
+                        author: f.author.to_vec(),
+                        id: f.id.to_vec(),
+                        expires_ms: f.expires_ms,
+                        text: f.post.text,
+                        palette: f.post.palette,
+                        font: f.post.font,
+                        mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
+                    })
+                    .collect()
+            })
+    }
+    /// Open a story attachment.
+    pub async fn story_media(&self, author: Vec<u8>, id: Vec<u8>) -> Result<Vec<u8>, CoreFailure> {
+        let author = id16(&author, "the author")?;
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.story_media(author, id).await })
+            .await
+    }
+    /// Share a story with selected contacts.
+    pub async fn post_story(
+        &self,
+        peers: Vec<Vec<u8>>,
+        text: String,
+        palette: u32,
+        font: u32,
+        mime: String,
+        bytes: Vec<u8>,
+    ) -> Result<u32, CoreFailure> {
+        let peers = ids(&peers, "the audience")?;
+        self.on_core(move |core| async move {
+            core.post_story(peers, text, palette, font, mime, bytes)
+                .await
+        })
+        .await
+    }
+
     /// Sets the status line (it clears at `expires_ms`; 0 never).
     pub async fn set_status(
         &self,
         text: String,
         emoji: String,
         expires_ms: u64,
+        audience: Audience,
     ) -> Result<(), CoreFailure> {
-        self.on_core(move |core| async move { core.set_status(text, emoji, expires_ms).await })
-            .await
+        self.on_core(move |core| async move {
+            core.set_status(text, emoji, expires_ms, audience.into())
+                .await
+        })
+        .await
     }
 
     /// Clears the status line.

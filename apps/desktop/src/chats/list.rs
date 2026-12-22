@@ -451,6 +451,7 @@ impl List {
         };
         let items = vec![
             item("New group", super::new_group).icon(Icon::Users),
+            item("Stories", crate::you::stories::open).icon(Icon::Layers),
             item("Message and group requests", super::pages::requests).icon(Icon::Inbox),
             item("Chat lists", super::pages::lists).icon(Icon::Layers),
             item("Mark all as read", |_, cx| mark_all_read(cx)).icon(Icon::Check),
