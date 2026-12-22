@@ -13,6 +13,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.draw.drawWithContent
@@ -132,7 +135,11 @@ internal fun StoryRail() {
     }
     if (studio) StoryStudio { studio = false }
     val chat = AppModel.chats.find { it.allowed() && Id.of(it.id) == watching }
-    if (chat != null) StoryViewer(chat, groups[Id.of(chat.id)].orEmpty()) { watching = null }
+    if (chat != null) {
+        // Keep the frame identities stable during refresh. Expiry is enforced by the viewer.
+        val playlist = remember(watching) { groups[Id.of(chat.id)].orEmpty().filter { it.expiresMs > Times.nowMs } }
+        StoryViewer(chat.displayTitle, playlist) { watching = null }
+    } else if (watching != null) LaunchedEffect(watching) { watching = null }
 }
 
 @Composable
@@ -167,12 +174,14 @@ private fun StoryMedia(bytes: ByteArray, type: String, modifier: Modifier) {
 }
 
 @Composable
-private fun StoryViewer(chat: ChatEntry, frames: List<StoryFrame>, close: () -> Unit) {
+private fun StoryViewer(title: String, frames: List<StoryFrame>, close: () -> Unit) {
     val reduce = LocalReduceMotion.current
     var index by remember { mutableIntStateOf(0) }
     val f = frames.getOrNull(index)
     if (f == null) { LaunchedEffect(Unit) { close() }; return }
     var paused by remember { mutableStateOf(false) }
+    var holding by remember { mutableStateOf(false) }
+    val tint by animateColorAsState(colors[f.palette.toInt()], tween(if (reduce) 0 else 160), label = "Story background")
     var progress by remember(Id.of(f.id)) { mutableFloatStateOf(0f) }
     var media by remember(Id.of(f.id)) { mutableStateOf<ByteArray?>(null) }
     var failed by remember(Id.of(f.id)) { mutableStateOf(false) }
@@ -189,7 +198,7 @@ private fun StoryViewer(chat: ChatEntry, frames: List<StoryFrame>, close: () -> 
         while (active) {
             if (Times.nowMs >= f.expiresMs) { close(); break }
             delay(100)
-            if (!reduce && !paused && (f.mime.isEmpty() || (f.mime == "image/jpeg" && media != null))) {
+            if (!holding && !reduce && !paused && (f.mime.isEmpty() || (f.mime == "image/jpeg" && media != null))) {
                 progress += 0.0125f
                 if (progress >= 1f) { index++; break }
             }
@@ -197,7 +206,7 @@ private fun StoryViewer(chat: ChatEntry, frames: List<StoryFrame>, close: () -> 
     }
     Dialog(close, full) {
         CompositionLocalProvider(LocalContentColor provides Color.White) {
-            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(colors[f.palette.toInt()], Color.Black)))
+            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tint, Color.Black)))
                 .safeDrawingPadding().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     frames.indices.forEach { i ->
@@ -206,11 +215,36 @@ private fun StoryViewer(chat: ChatEntry, frames: List<StoryFrame>, close: () -> 
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(chat.displayTitle, Modifier.weight(1f), maxLines = 1)
+                    Text(title, Modifier.weight(1f), maxLines = 1)
                     if (f.mime.isEmpty() || f.mime == "image/jpeg") TextButton({ paused = !paused }) { Text(if (paused) "Resume" else "Pause", color = Color.White) }
                     TextButton(close) { Text("Done", color = Color.White) }
                 }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                val touch = if (f.mime.isEmpty() || f.mime == "image/jpeg") {
+                    Modifier.pointerInput(Id.of(f.id)) {
+                        detectTapGestures(
+                            onPress = {
+                                holding = true
+                                try { tryAwaitRelease() } finally { holding = false }
+                            },
+                            onLongPress = {},
+                            onTap = { point ->
+                                if (point.x < size.width * 0.33f) index = maxOf(0, index - 1) else index++
+                            }
+                        )
+                    }.pointerInput(Id.of(f.id)) {
+                        var drag = Offset.Zero
+                        detectDragGestures(
+                            onDragStart = { drag = Offset.Zero },
+                            onDragEnd = {
+                                val dx = kotlin.math.abs(drag.x)
+                                if (drag.y > 90.dp.toPx() && drag.y > dx) close()
+                                else if (dx > 48.dp.toPx()) index = maxOf(0, index + if (drag.x < 0) 1 else -1)
+                            },
+                            onDrag = { _, amount -> drag += amount }
+                        )
+                    }
+                } else Modifier
+                Box(Modifier.weight(1f).fillMaxWidth().then(touch), contentAlignment = Alignment.Center) {
                     if (f.mime.isNotEmpty()) {
                         val data = media
                         if (failed) Text("Story unavailable") else if (data == null) CircularProgressIndicator()

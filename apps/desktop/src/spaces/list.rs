@@ -44,7 +44,7 @@ pub fn home_key(space: &[u8; 16]) -> String {
     format!("space-{}", nav::hex(space))
 }
 
-/// A space's mark (NSH's community_mark): its colour in a rounded square with its initials,
+/// A space's mark: its colour in a rounded square with its initials,
 /// and the small Spaces badge, ringed in the surface it sits on.
 pub fn space_mark(id: [u8; 16], name: &str, size: f32, l: Look) -> AnyElement {
     let disc = (size * 0.4 / 2.).round().mul_add(2., 0.).max(16.);
@@ -147,7 +147,7 @@ pub struct At {
     pub chosen: bool,
 }
 
-/// One row of the Spaces tab (NSH's list_row): a 40pt lane, a one-line title and a one-line
+/// One row of the Spaces tab: a 40pt lane, a one-line title and a one-line
 /// subtitle, so every row keeps one height; an option of its list box.
 #[allow(clippy::too_many_arguments, reason = "a row's parts, each said once")]
 pub fn list_row(
@@ -377,8 +377,7 @@ impl List {
         };
         mine.sort_by_key(|c| std::cmp::Reverse(c.last_ms));
         let shown: Vec<&ChatItem> = mine.iter().take(BLOCK_GROUPS).collect();
-        let more = mine.len() > shown.len();
-        let count = shown.len() + 2 + usize::from(more);
+        let count = shown.len() + 3;
         let here = open.is_some_and(|k| k.as_ref() == home_key(&id));
         let summary = if mine.is_empty() {
             "No groups yet".to_owned()
@@ -422,9 +421,7 @@ impl List {
                 cx,
             ));
         }
-        if more {
-            rows.push(view_all(id, &title, count, l));
-        }
+        rows.push(view_all(id, &title, count, l));
         div()
             .pt_3()
             .child(list_box(("space-block", key(&id)), title, rows))

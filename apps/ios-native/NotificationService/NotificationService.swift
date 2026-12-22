@@ -216,8 +216,7 @@ final class NotificationService: UNNotificationServiceExtension {
     /// The bundled tone's file for a name (Tones.file in the app; the extension bundles none,
     /// and iOS looks for a named sound in the app's bundle).
     private static func toneFile(_ name: String) -> String? {
-        guard name != "None", !name.isEmpty else { return nil }
-        return name.lowercased().replacingOccurrences(of: " ", with: "_") + ".wav"
+        AppGroup.toneFile(name)
     }
 
     /// What shows when the pass found nothing it may open: the preferences the app mirrors.

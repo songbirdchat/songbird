@@ -765,6 +765,7 @@ svg_fmt	0.4.5	MIT OR Apache-2.0	a5bc114a4b24b9d5
 svgtypes	0.16.2	Apache-2.0 OR MIT	954f335b8baf5e1a,0b3a181cccee1c28
 swash	0.2.11	Apache-2.0 OR MIT	954f335b8baf5e1a,122dadfc2eb4de0f
 symphonia	0.6.1	MPL-2.0	c76f740d1521b9be
+symphonia-bundle-mp3	0.6.1	MPL-2.0	c76f740d1521b9be
 symphonia-codec-aac	0.6.1	MPL-2.0	c76f740d1521b9be
 symphonia-codec-pcm	0.6.1	MPL-2.0	c76f740d1521b9be
 symphonia-common	0.6.1	MPL-2.0	c76f740d1521b9be

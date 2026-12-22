@@ -1,6 +1,13 @@
 package chat.songbird.app.you
 
 import android.Manifest
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import chat.songbird.design.toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -97,19 +104,24 @@ fun NotificationsPage() {
         SBGroup(inset = 16.dp) {
             item { SettingToggle("Show notifications", default = true, get = { it.notifyMessages }) { copy(notifyMessages = it) } }
             item { SettingToggle("Reaction notifications", "Tell me when someone reacts to my messages.", default = true, get = { it.reactionsMessages }) { copy(reactionsMessages = it) } }
-            item { SBRow("Message tone", end = RowEnd.Value(s?.messageTone ?: Tones.messageTones[0]), onClick = { SettingsIndex.push(SettingsPage.MessageTone) }) }
+            item { SBRow("Message tone", end = RowEnd.Value(Tones.title(s?.messageTone ?: Tones.messageTones[0])), onClick = { SettingsIndex.push(SettingsPage.MessageTone) }) }
         }
 
         SectionTitle("Groups")
         SBGroup(inset = 16.dp) {
             item { SettingToggle("Show notifications", default = true, get = { it.notifyGroups }) { copy(notifyGroups = it) } }
+            item {
+                chat.songbird.app.chat.AlertToneRow(s?.groupTone.orEmpty(), s?.messageTone ?: "Chirp") { tone ->
+                    AppModel.change { it.copy(groupTone = tone) }
+                }
+            }
             item { SettingToggle("Reaction notifications", "Tell me when someone reacts to my messages in groups.", default = false, get = { it.reactionsGroups }) { copy(reactionsGroups = it) } }
         }
 
         SectionTitle("Calls")
         SBGroup(inset = 16.dp) {
             item { SettingToggle("Show notifications", default = true, get = { it.notifyCalls }) { copy(notifyCalls = it) } }
-            item { SBRow("Ringtone", end = RowEnd.Value(s?.ringtone ?: Tones.ringtones[0]), onClick = { SettingsIndex.push(SettingsPage.Ringtone) }) }
+            item { SBRow("Ringtone", end = RowEnd.Value(Tones.title(s?.ringtone ?: Tones.ringtones[0])), onClick = { SettingsIndex.push(SettingsPage.Ringtone) }) }
         }
 
         SectionTitle("Sound and privacy")
@@ -203,12 +215,39 @@ fun TonePage(ring: Boolean) {
     val chosen = if (ring) AppModel.settings?.ringtone ?: Tones.ringtones[0] else AppModel.settings?.messageTone ?: Tones.messageTones[0]
     DisposableEffect(Unit) { onDispose { Tones.stop() } }
 
+    var personal by remember(ring) { mutableStateOf(AppModel.core?.personalSounds(ring).orEmpty()) }
+    var removing by remember { mutableStateOf<chat.songbird.core.PersonalSound?>(null) }
+
     fun choose(tone: String) {
         AppModel.change { if (ring) it.copy(ringtone = tone) else it.copy(messageTone = tone) }
         if (tone == "None") Tones.stop() else {
             Tones.play(tone)
-            Announcer.say("Playing $tone")
+            Announcer.say("Playing ${Tones.title(tone)}")
         }
+    }
+
+    val pickSound = rememberSoundImport(ring) { id ->
+        personal = AppModel.core?.personalSounds(ring).orEmpty()
+        choose(id)
+    }
+    removing?.let { sound ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove ${sound.title}?") },
+            text = { Text("Chats using this copy will play ${if (ring) "Songbird" else "Chirp"}. Your original file stays in place.") },
+            confirmButton = { TextButton(onClick = {
+                removing = null
+                Tones.stop()
+                AppModel.now { core ->
+                    core.removeSound(sound.id)
+                    if (!ring) AppModel.app.getSystemService(android.app.NotificationManager::class.java)
+                        ?.deleteNotificationChannel("songbird.messages.${sound.id}")
+                    personal = core.personalSounds(ring)
+                    if (chosen == sound.id) AppModel.change { if (ring) it.copy(ringtone = "Songbird") else it.copy(messageTone = "Chirp") }
+                }
+            }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        )
     }
 
     SettingsScaffold(if (ring) "Ringtone" else "Message tone") {
@@ -216,7 +255,63 @@ fun TonePage(ring: Boolean) {
         SBGroup(inset = 16.dp) {
             tones.forEach { tone -> item { RadioRow(tone, chosen == tone, { choose(tone) }) } }
         }
-        Footnote("Songbird's own sounds. A chat can have its own, set in its info.")
+        SectionTitle("On this device")
+        SBGroup(inset = 16.dp) {
+            personal.forEach { sound ->
+                item { RadioRow(sound.title, chosen == sound.id, { choose(sound.id) }) }
+            }
+            item { SBRow("Import sound…", onClick = pickSound) }
+            if (personal.isNotEmpty()) item {
+                var open by remember { mutableStateOf(false) }
+                androidx.compose.foundation.layout.Box {
+                    SBRow("Remove a sound…", onClick = { open = true })
+                    androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        personal.forEach { sound ->
+                            androidx.compose.material3.DropdownMenuItem(text = { Text(sound.title) },
+                                onClick = { open = false; removing = sound })
+                        }
+                    }
+                }
+            }
+        }
+        Footnote("WAV, MP3 or M4A up to 12 MB. The first ${if (ring) 25 else 5} seconds stay on this device. Other devices use the built-in sound.")
     }
 }
 
+
+@Composable
+fun rememberSoundImport(ring: Boolean, choose: (String) -> Unit): () -> Unit {
+    val resolver = LocalContext.current.contentResolver
+    val scope = rememberCoroutineScope()
+    var working by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            working = true
+            try {
+                val clip = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val column = android.provider.OpenableColumns.DISPLAY_NAME
+                        val title = resolver.query(uri, arrayOf(column), null, null, null)?.use {
+                            if (it.moveToFirst()) it.getString(0)?.substringBeforeLast('.') else null
+                        } ?: "My sound"
+                        val data = java.io.ByteArrayOutputStream()
+                        resolver.openInputStream(uri)!!.use { input ->
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                require(n > 0 && data.size() + n <= 12 * 1024 * 1024)
+                                data.write(buf, 0, n)
+                            }
+                        }
+                        title to data.toByteArray()
+                    }.getOrNull()
+                }
+                if (clip == null) toast("Choose an audio file up to 12 MB.")
+                else AppModel.ask { it.importSound(ring, clip.first, clip.second) }?.let(choose)
+            } finally { working = false }
+        }
+    }
+    return { if (!working) picker.launch(arrayOf("audio/*")) }
+}

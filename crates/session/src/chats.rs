@@ -2,8 +2,8 @@
 //! that follows the user across devices (PROTOCOL §10.2) and what stays on this device.
 //!
 //! - Synced, last writer wins, one record per chat: `c/<account or group, hex>/state` holding
-//!   `a=;p=;m=;u=;f=;t=;b=;l=` (archived, pinned, muted until, marked unread, favourite, theme,
-//!   bubble colour and lists).
+//!   `a=;p=;m=;u=;f=;t=;b=;n=;r=;l=` (archived, pinned, muted until, marked unread, favourite, theme,
+//!   bubble colour, notification tone and lists).
 //! - This device's own: locks (a lock is about who holds the device) and drafts.
 //! - Rebuilt after anything that may change it, coalesced ([`crate::views`]).
 
@@ -19,6 +19,15 @@ use crate::observable::Observable;
 use crate::profile::{self, Names};
 use crate::records::Records;
 use crate::wire;
+
+/// Fail closed for operations that must honour local chat locks.
+pub(crate) fn locked(m: &Messenger) -> Result<Vec<String>, CoreError> {
+    match m.store.secret(kv::key::LOCKED)? {
+        None => Ok(vec![]),
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| CoreError::Invalid("cannot check locked chats")),
+    }
+}
 
 /// The conversation themes, in the picker's order (a chat's `theme` indexes this).
 pub const CHAT_THEMES: [&str; 7] = ["Dusk", "Rose", "Sand", "Moss", "Sea", "Slate", "Night"];
@@ -63,6 +72,10 @@ pub struct ChatState {
     pub theme: u8,
     /// Independent outgoing bubble swatch. Zero inherits the conversation theme.
     pub bubble: u8,
+    /// Message alert override. Empty inherits, "None" silences alerts.
+    pub tone: String,
+    /// Call ringtone override. Empty inherits the device default.
+    pub ringtone: String,
     /// The custom lists it is in.
     pub lists: Vec<String>,
     /// The chat scene: an installed Scene pack drawn behind the messages;
@@ -87,7 +100,7 @@ impl ChatState {
         let mut lists = self.lists.clone();
         lists.sort();
         format!(
-            "a={};p={};m={};u={};f={};t={};b={};l={}",
+            "a={};p={};m={};u={};f={};t={};b={};n={};r={};l={}",
             u8::from(self.archived),
             u8::from(self.pinned),
             self.muted_until,
@@ -95,6 +108,8 @@ impl ChatState {
             u8::from(self.favourite),
             self.theme,
             self.bubble,
+            self.tone,
+            self.ringtone,
             lists
                 .iter()
                 .map(|l| l.replace([';', ','], " "))
@@ -142,6 +157,18 @@ impl ChatState {
                     if let Ok(until) = val.parse::<u64>() {
                         self.muted_until = until;
                     }
+                }
+                "r" if val.is_empty()
+                    || crate::RINGTONES.contains(&val)
+                    || crate::sounds::valid_id(val, true) =>
+                {
+                    val.clone_into(&mut self.ringtone);
+                }
+                "n" if val.is_empty()
+                    || crate::MESSAGE_TONES.contains(&val)
+                    || crate::sounds::valid_id(val, false) =>
+                {
+                    val.clone_into(&mut self.tone);
                 }
                 "b" => {
                     if let Ok(index) = val.parse::<u8>()
@@ -552,6 +579,40 @@ impl Core {
         self.edit_state(chat, |st| {
             st.theme = theme;
             st.bubble = 0;
+            Ok(())
+        })
+    }
+
+    /// Choose a notification tone, or clear the override with an empty string.
+    ///
+    /// # Errors
+    /// Invalid tone or unavailable device storage.
+    pub fn set_chat_tone(&self, chat: [u8; 16], tone: String) -> Result<(), CoreError> {
+        if !tone.is_empty()
+            && !crate::MESSAGE_TONES.contains(&tone.as_str())
+            && !crate::sounds::valid_id(&tone, false)
+        {
+            return Err(CoreError::Invalid("unknown notification tone"));
+        }
+        self.edit_state(chat, |st| {
+            st.tone = tone;
+            Ok(())
+        })
+    }
+
+    /// Choose a call ringtone without changing the message sound.
+    ///
+    /// # Errors
+    /// Invalid tone or missing account.
+    pub fn set_chat_ringtone(&self, chat: [u8; 16], tone: String) -> Result<(), CoreError> {
+        if !tone.is_empty()
+            && !crate::RINGTONES.contains(&tone.as_str())
+            && !crate::sounds::valid_id(&tone, true)
+        {
+            return Err(CoreError::Invalid("unknown ringtone"));
+        }
+        self.edit_state(chat, |st| {
+            st.ringtone = tone;
             Ok(())
         })
     }
@@ -982,6 +1043,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn personal_sounds_are_separate_and_old_chat_records_still_work() {
+        let ring = format!("sbring-{}", "a".repeat(32));
+        let alert = format!("sbmsg-{}", "b".repeat(32));
+        let mut state = ChatState::default();
+        state.apply("n=Chirp");
+        assert_eq!(state.ringtone, "");
+        state.apply(&format!("r={ring};n={alert}"));
+        let mut second = ChatState::default();
+        second.apply(&state.encode());
+        second.apply(&format!("r={alert};n={ring}"));
+        assert_eq!(second.ringtone, ring);
+        assert_eq!(second.tone, alert);
+        second.apply("r=;n=");
+        assert_eq!(second.ringtone, "");
+        assert_eq!(second.tone, "");
+    }
+
+    #[test]
+    fn notification_tone_round_trips_and_can_be_cleared() {
+        let mut state = ChatState::default();
+        state.apply("a=0;m=99");
+        assert_eq!(state.tone, "");
+        state.apply("n=None");
+        state.apply("n=unknown");
+        assert_eq!(state.tone, "None");
+        let mut copy = ChatState::default();
+        copy.apply(&state.encode());
+        assert_eq!(copy, state);
+        copy.apply("n=");
+        assert_eq!(copy.tone, "");
+        assert_eq!(copy.muted_until, 99);
+    }
+
+    #[test]
     fn bubble_selection_survives_sync_and_ignores_out_of_range_swatches() {
         let state = ChatState {
             theme: 6,
@@ -1009,7 +1104,7 @@ mod tests {
             ..ChatState::default()
         };
         let v = s.encode();
-        assert_eq!(v, "a=1;p=0;m=1234;u=1;f=1;t=4;b=0;l=Family,Work");
+        assert_eq!(v, "a=1;p=0;m=1234;u=1;f=1;t=4;b=0;n=;r=;l=Family,Work");
         let with_scene = ChatState {
             scene: Some([0xab; 16]),
             ..s.clone()

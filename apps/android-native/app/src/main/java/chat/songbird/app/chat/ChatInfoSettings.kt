@@ -157,6 +157,17 @@ fun ChatSettingsGroup(chat: ChatEntry) {
                 }
             }
         }
+        item {
+            AlertToneRow(chat.tone, if (chat.kind == ChatKind.DIRECT) AppModel.settings?.messageTone ?: "Chirp"
+                else AppModel.settings?.groupTone?.ifEmpty { AppModel.settings?.messageTone ?: "Chirp" } ?: "Chirp") { tone ->
+                AppModel.now { it.setChatTone(chat.id, tone) }
+            }
+        }
+        item {
+            AlertToneRow(chat.ringtone, AppModel.settings?.ringtone ?: "Songbird", ring = true) { tone ->
+                AppModel.now { it.setChatRingtone(chat.id, tone) }
+            }
+        }
         item { SBRow("Chat theme", icon = Icon.Palette, end = RowEnd.Value(themeName), onClick = { nav?.push(ChatInfoKeys.THEME) }) }
         item { SBRow("Chat scene", icon = Icon.Image, end = RowEnd.Value(sceneName ?: "None"), onClick = { nav?.push(ChatInfoKeys.SCENE) }) }
         item {
@@ -645,5 +656,32 @@ private fun SwatchTile(s: Swatch, chosen: Boolean, modifier: Modifier, onClick: 
             }
         }
         Text(s.name, style = sbStyle(SBText.Small, if (chosen) FontWeight.SemiBold else FontWeight.Normal), color = t.fg)
+    }
+}
+
+@Composable
+fun AlertToneRow(value: String, fallback: String, ring: Boolean = false, change: (String) -> Unit) {
+    val tones = chat.songbird.app.core.Tones
+    val pickSound = chat.songbird.app.you.rememberSoundImport(ring) { id ->
+        change(id)
+        tones.play(id)
+    }
+    var open by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { chat.songbird.app.core.Tones.stop() } }
+    Box {
+        SBRow(if (ring) "Ringtone" else "Notification tone", icon = Icon.Bell, end = RowEnd.Value(tones.title(value).ifEmpty { "Default" }), onClick = { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = sb.raised) {
+            val builtIn = if (ring) tones.ringtones else tones.messageTones
+            val personal = if (open) AppModel.core?.personalSounds(ring).orEmpty() else emptyList()
+            (listOf("") + builtIn + personal.map { it.id }).forEach { tone ->
+                MenuItem((personal.firstOrNull { it.id == tone }?.title ?: tone).ifEmpty { "Default (${tones.title(fallback)})" }, chosen = value == tone) {
+                    open = false
+                    change(tone)
+                    val sample = tone.ifEmpty { fallback }
+                    if (sample == "None") chat.songbird.app.core.Tones.stop() else chat.songbird.app.core.Tones.play(sample)
+                }
+            }
+            MenuItem("Import sound…", chosen = false) { open = false; pickSound() }
+        }
     }
 }

@@ -58,8 +58,29 @@ object Tones {
         }
     }
 
-    fun uri(c: Context, name: String): Uri? = res(name)?.let {
-        Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${c.packageName}/$it")
+    private val personal = Regex("(sbmsg|sbring)-[0-9a-f]{32}")
+
+    fun local(c: Context, name: String): java.io.File? =
+        if (personal.matches(name)) java.io.File(c.noBackupFilesDir, "songbird/sounds/$name.wav").takeIf { it.isFile } else null
+
+    fun title(name: String): String {
+        if (!personal.matches(name)) return name
+        val ring = name.startsWith("sbring-")
+        return AppModel.core?.personalSounds(ring)?.firstOrNull { it.id == name }?.title
+            ?: if (ring) "Unavailable · Songbird" else "Unavailable · Chirp"
+    }
+
+    fun uri(c: Context, name: String): Uri? {
+        if (name.startsWith("sbmsg-") && local(c, name) != null) {
+            val uri = Uri.parse("content://chat.songbird.app.sounds/$name")
+            // Regrant after a reboot, even when the channel already exists.
+            c.grantUriPermission("android", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            c.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            return uri
+        }
+        return res(name)?.let {
+            Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${c.packageName}/$it")
+        }
     }
 
     private var player: MediaPlayer? = null
@@ -67,8 +88,10 @@ object Tones {
     /** Plays a tone once (the picker's preview); a new one stops the last. */
     fun play(name: String) {
         stop()
-        val res = res(name) ?: return
-        player = MediaPlayer.create(AppModel.app, res)?.apply {
+        val app = AppModel.app
+        val local = local(app, name)
+        player = (if (local != null) MediaPlayer.create(app, Uri.fromFile(local))
+            else MediaPlayer.create(app, res(name) ?: return))?.apply {
             setOnCompletionListener { it.release(); if (player === it) player = null }
             start()
         }
@@ -112,17 +135,19 @@ object Notices {
         return manager()?.areNotificationsEnabled() ?: false
     }
 
-    private fun channel(kind: NoticeKind, tone: String, silent: Boolean): String {
+    private fun channel(kind: NoticeKind, requested: String, silent: Boolean): String {
+        val custom = if (!silent && requested.startsWith("sbmsg-")) runCatching { Tones.uri(AppModel.app, requested) }.getOrNull() else null
+        val tone = if (requested.startsWith("sbmsg-") && custom == null) "Chirp" else requested
         val nm = manager() ?: return "songbird.messages"
         val (id, name, importance) = when {
             silent -> Triple("songbird.silent", "Quiet notifications", NotificationManager.IMPORTANCE_LOW)
             kind == NoticeKind.CALL -> Triple("songbird.calls.missed", "Missed calls", NotificationManager.IMPORTANCE_HIGH)
-            else -> Triple("songbird.messages.${tone.lowercase().replace(' ', '_')}", "Messages ($tone)", NotificationManager.IMPORTANCE_HIGH)
+            else -> Triple("songbird.messages.${tone.lowercase().replace(' ', '_')}", if (custom != null) "Messages (personal sound)" else "Messages ($tone)", NotificationManager.IMPORTANCE_HIGH)
         }
         if (nm.getNotificationChannel(id) == null) {
             val ch = NotificationChannel(id, name, importance)
             if (!silent) {
-                val uri = Tones.uri(AppModel.app, tone)
+                val uri = custom ?: Tones.uri(AppModel.app, tone)
                 // Android 13 folded the "communication" notification usages into USAGE_NOTIFICATION.
                 val usage = if (Build.VERSION.SDK_INT >= 33) {
                     AudioAttributes.USAGE_NOTIFICATION

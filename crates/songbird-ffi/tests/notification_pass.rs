@@ -127,6 +127,19 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         .unwrap();
     ana.receives(b.id).await;
 
+    assert!(ben.core.set_chat_tone(a.id, "unknown".into()).is_err());
+    let imported = ben
+        .core
+        .import_sound(
+            false,
+            "Local".into(),
+            include_bytes!("../../../design/sounds/chirp.wav").to_vec(),
+        )
+        .await
+        .unwrap();
+    assert!(ben.core.set_chat_ringtone(a.id, imported.clone()).is_err());
+    ben.core.set_chat_ringtone(a.id, "Robin".into()).unwrap();
+    ben.core.set_chat_tone(a.id, imported.clone()).unwrap();
     // While Ben's app has the store, a pass yields to it and takes nothing.
     let busy = pass(&ben_dir, ep, ben_key).await;
     assert_eq!(busy.outcome, PassOutcome::Busy);
@@ -157,6 +170,7 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         panic!("one notice: {:?}", result.notices);
     };
     assert_eq!(shown.notice.body, "are you there");
+    assert_eq!(shown.notice.tone, imported);
     assert_ne!(shown.notice.title, songbird_session::PRIVATE_TITLE);
     assert_eq!(shown.notice.from.as_deref(), Some(a.id.as_slice()));
     assert!(!shown.notice.group);
@@ -207,6 +221,7 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         panic!("one notice: {:?}", result.notices);
     };
     assert_eq!(shown.notice.title, songbird_session::PRIVATE_TITLE);
+    assert_eq!(shown.notice.tone, "Chirp");
     assert!(!shown.notice.body.contains("secret"));
     assert_eq!(shown.notice.from, None, "a hidden notice names no one");
     assert_eq!(shown.notice.from_name, "");

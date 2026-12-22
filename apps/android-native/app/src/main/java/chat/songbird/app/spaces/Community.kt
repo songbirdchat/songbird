@@ -45,7 +45,6 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
 import chat.songbird.app.core.Route
-import chat.songbird.app.core.Sheet
 import chat.songbird.app.core.avatarPhoto
 import chat.songbird.app.core.displayTitle
 import chat.songbird.app.groups.GroupLinkPage
@@ -120,20 +119,28 @@ private fun CommunityRoot(communityId: ByteArray, groups: List<ByteArray>, detai
     var creatingGroup by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
 
+    val visible = groups.mapNotNull { AppModel.chat(it) }
+        .filter { !it.locked && !it.request && !it.blocked }
+        .sortedByDescending { it.lastMs }
+    var submitting by remember { mutableStateOf(false) }
+    var confirmed by remember { mutableStateOf(emptyList<ByteArray>()) }
     val summary = run {
-        val g = if (groups.size == 1) "1 group" else "${groups.size} groups"
+        val g = if (visible.size == 1) "1 group" else "${visible.size} groups"
         val n = details?.members?.size ?: return@run "Space · $g"
         "Space · ${if (n == 1) "1 member" else "$n members"} · $g"
     }
 
-    /** Leaves each of the space's groups the user is in, then the space. */
     fun leave() {
-        val mine = groups.filter { AppModel.chat(it) != null }
+        if (submitting) return
+        submitting = true
         AppModel.scope.launch {
-            for (g in mine) if (!AppModel.run { it.leaveGroup(g) }) return@launch
-            if (!AppModel.run { it.leaveGroup(communityId) }) return@launch
-            toast("You left the space")
-            Nav.pop()
+            try {
+                if (!AppModel.run { it.requestSpaceExit(communityId, confirmed) }) return@launch
+                toast("Removal requested")
+                Nav.pop()
+            } finally {
+                submitting = false
+            }
         }
     }
 
@@ -168,20 +175,11 @@ private fun CommunityRoot(communityId: ByteArray, groups: List<ByteArray>, detai
             Footnote("Everyone in the space gets announcements. Only admins post.")
 
             SectionTitle("Groups in this space")
-            if (groups.isEmpty() && !admin) {
+            if (visible.isEmpty() && !admin) {
                 Footnote("No other groups yet.")
             } else {
                 SBGroup(inset = 68.dp) {
-                    groups.filter { id -> AppModel.chat(id)?.let { !it.locked && !it.blocked && !it.request } == true }.forEach { g ->
-                        item {
-                            val chat = AppModel.chat(g)
-                            if (chat != null) {
-                                SpaceGroupRow(chat)
-                            } else {
-                                SBRow("A group you're not in", subtitle = "Ask one of its admins to add you", leading = { Avatar("", g, 40.dp, group = true) })
-                            }
-                        }
-                    }
+                    visible.forEach { chat -> item { SpaceGroupRow(chat) } }
                     if (admin) {
                         item { SBRow("Add group", icon = Icon.Plus, subtitle = "Create a new group or add one you admin", onClick = { adding = true }) }
                     }
@@ -190,18 +188,26 @@ private fun CommunityRoot(communityId: ByteArray, groups: List<ByteArray>, detai
 
             if (details != null) {
                 SBGroup(modifier = Modifier.padding(top = 20.dp)) {
-                    val link = details.link
                     if (details.mayManageLinks) {
                         item { SBRow("Invite members", icon = Icon.Link, subtitle = "Share a link to the space", end = RowEnd.Chevron, onClick = { nav?.push(LINK) }) }
-                    } else if (link != null) {
-                        item { SBRow("Invite members", icon = Icon.Link, subtitle = "Share a link to the space", end = RowEnd.Chevron, onClick = { Nav.sheet = Sheet.Share(link) }) }
                     }
                     item { SBRow("Members", icon = Icon.Users, end = RowEnd.Value("${details.members.size}"), onClick = { Nav.push(Route.SpaceMembers(Id.of(communityId))) }) }
                 }
             }
 
-            SBGroup(modifier = Modifier.padding(top = 20.dp)) {
-                item { SBRow("Leave space", icon = Icon.LogOut, danger = true, onClick = { leaving = true }) }
+            if (details?.myRole == GroupRole.OWNER) {
+                Footnote("You own this space. Owners can’t request to leave.")
+            } else if (details != null && !details.removalPending) {
+                SBGroup(modifier = Modifier.padding(top = 20.dp)) {
+                    item {
+                        SBRow(if (submitting) "Sending requests…" else "Request to leave", icon = Icon.LogOut, danger = true, onClick = {
+                            if (!submitting) {
+                                confirmed = visible.map { it.id }
+                                leaving = true
+                            }
+                        })
+                    }
+                }
             }
             Footnote("The space's name and its list of groups are end-to-end encrypted. Members of one group can't see the messages of another.")
         }
@@ -224,8 +230,8 @@ private fun CommunityRoot(communityId: ByteArray, groups: List<ByteArray>, detai
     if (leaving) {
         InfoConfirm(
             "Leave “$title”?",
-            "You'll leave the space and every group in it you're in. Members will see that you left.",
-            "Leave space",
+            "Request removal from Announcements and all listed groups (${confirmed.size}). Each admin processes requests separately. You may still receive messages until then.",
+            "Send requests",
             onConfirm = ::leave,
             onDismiss = { leaving = false },
         )

@@ -257,6 +257,14 @@ struct CommunityScreen: View {
     @State private var adding = false
     @State private var creatingGroup = false
     @State private var leaving = false
+    @State private var submitting = false
+    @State private var confirmed: [Data] = []
+
+    private var visibleGroups: [ChatEntry] {
+        groups.compactMap { AppModel.shared.chat($0) }
+            .filter { !$0.locked && !$0.request && !$0.blocked }
+            .sorted { $0.lastMs > $1.lastMs }
+    }
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -293,18 +301,12 @@ struct CommunityScreen: View {
             Footnote("Everyone in the space gets announcements. Only admins post.")
 
             SectionTitle("Groups in this space")
-            if groups.isEmpty && !admin {
+            if visibleGroups.isEmpty && !admin {
                 Footnote("No other groups yet.")
             } else {
                 SBGroup(inset: 76) {
-                    ForEach(groups, id: \.self) { g in
-                        if let chat = model.chat(g), !chat.locked && !chat.request && !chat.blocked {
-                            SpaceGroupRow(chat: chat)
-                        } else {
-                            SBRow(title: "A group you're not in", subtitle: "Ask one of its admins to add you") {
-                                Avatar(name: "", id: g, size: 44, group: true)
-                            } trailing: { EmptyView() }
-                        }
+                    ForEach(visibleGroups, id: \.id) { chat in
+                        SpaceGroupRow(chat: chat)
                     }
                     if admin {
                         SBRow("Add group", icon: .plus, subtitle: "Create a new group or add one you admin") { adding = true }
@@ -321,18 +323,25 @@ struct CommunityScreen: View {
                             SBRow("Invite members", icon: .link, subtitle: "Share a link to the space", end: .chevron)
                         }
                         .buttonStyle(.plain)
-                    } else if let link = d.link {
-                        SBRow("Invite members", icon: .link, subtitle: "Share a link to the space", end: .chevron) { Nav.shared.sheet = .share(link) }
                     }
                     SBRow("Members", icon: .users, end: .value("\(d.members.count)")) { Nav.shared.push(.spaceMembers(communityId)) }
                 }
             }
             .padding(.top, 20)
 
-            SBGroup(inset: 76) {
-                SBRow("Leave space", icon: .logOut, danger: true) { leaving = true }
+            if let d = details {
+                if d.myRole == .owner {
+                    Footnote("You own this space. Owners can’t request to leave.")
+                } else {
+                    SBGroup(inset: 76) {
+                        SBRow(submitting ? "Sending requests…" : "Request to leave", icon: .logOut, danger: true) {
+                            confirmed = visibleGroups.map(\.id)
+                            leaving = true
+                        }.disabled(submitting || d.removalPending)
+                    }
+                    .padding(.top, 20)
+                }
             }
-            .padding(.top, 20)
             Footnote("The space's name and its list of groups are end-to-end encrypted. Members of one group can't see the messages of another.")
         }
         .navigationTitle(title.isEmpty ? "Space" : title)
@@ -362,14 +371,14 @@ struct CommunityScreen: View {
             }
         }
         .confirmationDialog("Leave “\(title)”?", isPresented: $leaving, titleVisibility: .visible) {
-            Button("Leave space", role: .destructive) { leave() }
+            Button("Send requests", role: .destructive) { leave() }
         } message: {
-            Text("You'll leave the space and every group in it you're in. Members will see that you left.")
+            Text("Request removal from Announcements and all listed groups (\(confirmed.count)). Each admin processes requests separately. You may still receive messages until then.")
         }
     }
 
     private var summary: String {
-        let g = groups.count == 1 ? "1 group" : "\(groups.count) groups"
+        let g = visibleGroups.count == 1 ? "1 group" : "\(visibleGroups.count) groups"
         guard let n = details?.members.count else { return "Space · \(g)" }
         return "Space · \(n == 1 ? "1 member" : "\(n) members") · \(g)"
     }
@@ -380,16 +389,13 @@ struct CommunityScreen: View {
         details = try? await core.groupInfo(group: communityId)
     }
 
-    /// Leaves each of the space's groups the user is in, then the space.
     private func leave() {
-        let model = AppModel.shared
-        let mine = groups.filter { model.chat($0) != nil }
+        guard !submitting else { return }
+        submitting = true
         Task {
-            for g in mine {
-                guard await model.run({ try await $0.leaveGroup(group: g) }) else { return }
-            }
-            guard await model.run({ try await $0.leaveGroup(group: communityId) }) else { return }
-            toast("You left the space")
+            defer { submitting = false }
+            guard await AppModel.shared.run({ try await $0.requestSpaceExit(community: communityId, groups: confirmed) }) else { return }
+            toast("Removal requested")
             Nav.shared.pop()
         }
     }

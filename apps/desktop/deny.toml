@@ -64,6 +64,7 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "hpke-rs-rust-crypto" },
     # The desktop app plays voice messages with Symphonia (pure Rust; AAC in .m4a from phones,
     # WAV from desktops): MPL-2.0, file-level copyleft, used unmodified.
+    { allow = ["MPL-2.0"], crate = "symphonia-bundle-mp3" },
     { allow = ["MPL-2.0"], crate = "symphonia" },
     { allow = ["MPL-2.0"], crate = "symphonia-codec-aac" },
     { allow = ["MPL-2.0"], crate = "symphonia-codec-pcm" },

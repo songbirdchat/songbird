@@ -59,6 +59,7 @@ mod chats;
 mod contacts;
 mod lists;
 mod notifications;
+pub(crate) use notifications::{open_chat_sound, tone_title};
 mod pages;
 mod parts;
 mod privacy;

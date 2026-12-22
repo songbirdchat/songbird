@@ -284,8 +284,8 @@ pub fn toggle_lock(chat: [u8; 16], locked: bool, window: &mut Window, cx: &mut A
     );
 }
 
-/// A chat's own settings rows: mute, theme, scene, disappearing messages, lock (to
-///). `scene` is the chosen scene's name.
+/// A chat's own settings rows: mute, theme, scene, disappearing messages, lock (to).
+/// `scene` is the chosen scene's name.
 pub fn settings_rows(chat: &ChatItem, scene: Option<SharedString>) -> Vec<AnyElement> {
     let id = chat.id;
     let locked = chat.locked;
@@ -295,6 +295,16 @@ pub fn settings_rows(chat: &ChatItem, scene: Option<SharedString>) -> Vec<AnyEle
             .tile(Icon::BellOff)
             .value(mute_label(chat))
             .on_click(move |event, window, cx| mute_menu(&for_menu, event, window, cx))
+            .into_any_element(),
+        row("info-tone", "Notification tone")
+            .tile(Icon::Bell)
+            .value(crate::prefs::tone_title(&chat.state.tone))
+            .on_click(move |_, _, cx| crate::prefs::open_chat_sound(id, false, cx))
+            .into_any_element(),
+        row("info-ring", "Ringtone")
+            .tile(Icon::Bell)
+            .value(crate::prefs::tone_title(&chat.state.ringtone))
+            .on_click(move |_, _, cx| crate::prefs::open_chat_sound(id, true, cx))
             .into_any_element(),
         row("info-theme", "Theme")
             .tile(Icon::Palette)

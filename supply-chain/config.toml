@@ -508,6 +508,11 @@ criteria = "safe-to-deploy"
 version = "0.5.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.extended]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
 [[exemptions.fastbloom]]
 version = "0.17.0"
 criteria = "safe-to-deploy"
@@ -1040,6 +1045,11 @@ notes = "the image crate (PNG, JPEG, WebP and GIF codecs only, default features 
 version = "0.10.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.num-complex]]
+version = "0.4.6"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
 [[exemptions.oid-registry]]
 version = "0.8.1"
 criteria = "safe-to-deploy"
@@ -1384,6 +1394,11 @@ version = "1.13.2"
 criteria = "safe-to-deploy"
 notes = "workspace dependency refresh, reviewed pending audit of this version"
 
+[[exemptions.regex-lite]]
+version = "0.1.9"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
 [[exemptions.reqwest]]
 version = "0.13.5"
 criteria = "safe-to-deploy"
@@ -1617,6 +1632,51 @@ criteria = "safe-to-deploy"
 [[exemptions.symlink]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.symphonia]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
+[[exemptions.symphonia-bundle-mp3]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
+[[exemptions.symphonia-codec-aac]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
+[[exemptions.symphonia-codec-pcm]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
+[[exemptions.symphonia-common]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
+[[exemptions.symphonia-core]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
+[[exemptions.symphonia-format-isomp4]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
+[[exemptions.symphonia-format-riff]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
+
+[[exemptions.symphonia-metadata]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "local audio import, reviewed exact version pending audit"
 
 [[exemptions.sync_wrapper]]
 version = "1.0.3"

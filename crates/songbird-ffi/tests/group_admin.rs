@@ -304,6 +304,34 @@ async fn groups_contacts_and_the_rest_work_with_no_ui() {
     .await;
     let groups = ana.core.community_groups(cid).await.unwrap().unwrap();
     assert!(groups.contains(&gid));
+    assert!(
+        ana.core
+            .request_space_exit(cid, groups.clone())
+            .await
+            .is_err()
+    );
+    assert!(cy.core.request_space_exit(cid, Vec::new()).await.is_err());
+    cy.core.set_locked(gid, true).await.unwrap();
+    assert!(
+        cy.core
+            .request_space_exit(cid, groups.clone())
+            .await
+            .is_err()
+    );
+    cy.core.set_locked(gid, false).await.unwrap();
+    cy.core.set_chat_tone(cid, "Tweet".into()).unwrap();
+    ana.core
+        .send_text(cid, "Space update".into(), None)
+        .await
+        .unwrap();
+    let tone = cy
+        .event(30, |e| match e {
+            CoreEvent::Notice(n) if n.chat == cid && n.group => Some(n.tone.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(tone, "Tweet");
+    cy.core.request_space_exit(cid, groups).await.unwrap();
 
     for p in [ana, ben, cy] {
         let Phone { core, .. } = p;

@@ -116,6 +116,14 @@ impl Voice {
 /// ("Dawn chorus" is `dawn_chorus.wav`): the system plays it as a notification's sound.
 #[must_use]
 pub fn file(name: &str) -> Option<String> {
+    let name = if songbird_session::sounds::valid_id(name, false)
+        && !songbird_session::sounds::path(&crate::core::config::data_dir(), name)
+            .is_some_and(|p| p.is_file())
+    {
+        "Chirp"
+    } else {
+        name
+    };
     has(name).then(|| format!("{}.wav", name.to_lowercase().replace(' ', "_")))
 }
 
@@ -123,6 +131,8 @@ pub fn file(name: &str) -> Option<String> {
 #[must_use]
 pub fn has(name: &str) -> bool {
     TONES.iter().any(|(n, _)| *n == name)
+        || songbird_session::sounds::valid_id(name, false)
+        || songbird_session::sounds::valid_id(name, true)
 }
 
 /// Plays the tone `name` once, in place of the one playing. Answers whether it started: no
@@ -134,11 +144,20 @@ pub fn has(name: &str) -> bool {
 )]
 pub fn play(name: &str) -> bool {
     stop();
-    let Some(pcm) = TONES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .and_then(|(_, wav)| decode(wav))
-    else {
+    let local = songbird_session::sounds::read(&crate::core::config::data_dir(), name);
+    let fallback = if songbird_session::sounds::valid_id(name, false) {
+        "Chirp"
+    } else if songbird_session::sounds::valid_id(name, true) {
+        "Songbird"
+    } else {
+        name
+    };
+    let Some(pcm) = local.as_deref().and_then(decode).or_else(|| {
+        TONES
+            .iter()
+            .find(|(n, _)| *n == fallback)
+            .and_then(|(_, wav)| decode(wav))
+    }) else {
         return false;
     };
     let Some(device) = cpal::default_host().default_output_device() else {

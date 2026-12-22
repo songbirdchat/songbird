@@ -52,6 +52,7 @@ struct StoryRail: View {
     @State private var creating = false
     @State private var refreshID = UUID()
     @State private var watching: ChatEntry?
+    @State private var playlist: [StoryFrame] = []
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -69,7 +70,10 @@ struct StoryRail: View {
                         ForEach(model.chats.filter { c in
                             !c.locked && !c.blocked && !c.request && frames.contains { $0.author == c.id }
                         }, id: \.id) { c in
-                            Button { watching = c } label: {
+                            Button {
+                                playlist = frames.filter { $0.author == c.id && $0.expiresMs > Times.nowMs }
+                                watching = c
+                            } label: {
                                 VStack {
                                     PresenceAvatar(name: c.displayTitle, id: c.id, size: 56, photo: c.avatarPhoto, online: false, group: false)
                                         .padding(4).overlay(Circle().stroke(AngularGradient(colors: [.purple,.pink,.orange,.purple], center: .center),lineWidth: 3))
@@ -82,7 +86,7 @@ struct StoryRail: View {
             } else { Color.clear.frame(height: 0) }
         }
         .onReceive(NotificationCenter.default.publisher(for: preferenceChanged)) { _ in
-            enabled = false; watching = nil; creating = false; frames = []; refreshID = UUID()
+            enabled = false; watching = nil; playlist = []; creating = false; frames = []; refreshID = UUID()
         }
         .onChange(of: phase) { _,_ in refreshID = UUID() }
         .task(id: refreshID) {
@@ -95,8 +99,8 @@ struct StoryRail: View {
             }
         }
         .fullScreenCover(isPresented: $creating) { StoryStudio() }
-        .fullScreenCover(isPresented: Binding(get: { watching != nil }, set: { if !$0 { watching = nil } })) {
-            if let c = watching { StoryViewer(chat: c, frames: frames.filter { $0.author == c.id }) }
+        .fullScreenCover(isPresented: Binding(get: { watching != nil }, set: { if !$0 { watching = nil; playlist = [] } })) {
+            if let c = watching { StoryViewer(title: c.displayTitle, frames: playlist) }
         }
     }
 }
@@ -104,13 +108,14 @@ struct StoryRail: View {
 private struct StoryDisplay: View {
     let mime: String
     let bytes: Data
+    @State private var still: UIImage?
     @State private var player: AVPlayer?
     @State private var path: URL?
     @State private var failed = false
     @Environment(\.scenePhase) private var phase
     var body: some View {
         Group {
-            if mime == "image/jpeg", let image = storyImage(bytes) {
+            if let image = still {
                 Image(uiImage: image).resizable().scaledToFit()
             } else if let player {
                 VStack {
@@ -121,7 +126,11 @@ private struct StoryDisplay: View {
         }
         .task(id: bytes) {
             clear()
-            if !bytes.isEmpty && mime != "image/jpeg" {
+            failed = false
+            if mime == "image/jpeg" {
+                still = storyImage(bytes)
+                failed = still == nil
+            } else if !bytes.isEmpty {
                 let ext = mime == "video/mp4" ? "mp4" : mime == "audio/mpeg" ? "mp3" : "m4a"
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent("story-\(UUID().uuidString).\(ext)")
                 do {
@@ -138,6 +147,7 @@ private struct StoryDisplay: View {
     private func clear() {
         player?.pause()
         player = nil
+        still = nil
         if let path { try? FileManager.default.removeItem(at: path) }
         path = nil
     }
@@ -154,8 +164,10 @@ private func storyImage(_ bytes: Data) -> UIImage? {
 }
 
 private struct StoryViewer: View {
-    let chat: ChatEntry
+    let title: String
     let frames: [StoryFrame]
+    @GestureState private var holding = false
+    @State private var pressStart: Date?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -175,22 +187,43 @@ private struct StoryViewer: View {
                     }
                 }
                 HStack {
-                    Text(chat.displayTitle).bold().lineLimit(1)
+                    Text(title).bold().lineLimit(1)
                     Spacer()
                     if frame.mime.isEmpty || frame.mime == "image/jpeg" {
                         Button(paused ? "Resume" : "Pause") { paused.toggle() }
                     }
                     Button("Done") { dismiss() }
                 }.frame(minHeight: 44)
-                Spacer()
-                if failed { Text("Story unavailable") }
-                else if !frame.mime.isEmpty {
-                    if media.isEmpty { ProgressView() }
-                    else { StoryDisplay(mime: frame.mime, bytes: media).id(frame.id) }
+                GeometryReader { area in
+                    let still = frame.mime.isEmpty || frame.mime == "image/jpeg"
+                    VStack {
+                        if failed { Text("Story unavailable") }
+                        else if !frame.mime.isEmpty {
+                            if media.isEmpty { ProgressView() }
+                            else { StoryDisplay(mime: frame.mime, bytes: media).id(frame.id) }
+                        }
+                        if !frame.text.isEmpty {
+                            Text(frame.text).font(.system(size: frame.mime.isEmpty ? 36 : 22, weight: .bold, design: styles[Int(frame.font)]))
+                                .minimumScaleFactor(0.32).multilineTextAlignment(.center).shadow(radius: 3)
+                        }
+                    }
+                    .frame(width: area.size.width, height: area.size.height)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(DragGesture(minimumDistance: 0)
+                        .updating($holding) { _, state, _ in state = true }
+                        .onEnded { v in
+                            let delta = v.translation
+                            if delta.height > 90 && delta.height > abs(delta.width) { dismiss() }
+                            else if abs(delta.width) > 48 { move(delta.width < 0 ? 1 : -1) }
+                            else if still && abs(delta.width) < 12 && abs(delta.height) < 12 &&
+                                        v.time.timeIntervalSince(pressStart ?? .distantPast) < 0.3 {
+                                move(v.startLocation.x < area.size.width * 0.33 ? -1 : 1)
+                            }
+                            pressStart = nil
+                        }
+                        .onChanged { v in if pressStart == nil { pressStart = v.time } })
+                    .onChange(of: holding) { _, down in if !down { pressStart = nil } }
                 }
-                Text(frame.text).font(.system(size: frame.mime.isEmpty ? 36 : 22, weight: .bold, design: styles[Int(frame.font)]))
-                    .minimumScaleFactor(0.32).multilineTextAlignment(.center).shadow(radius: 3)
-                Spacer()
                 HStack {
                     Button("Previous") { move(-1) }.disabled(index == 0)
                     Spacer()
@@ -201,10 +234,7 @@ private struct StoryViewer: View {
             }.padding().foregroundStyle(.white)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(canvas(Int(frame.palette)).ignoresSafeArea())
-            .gesture(DragGesture(minimumDistance: 36).onEnded {
-                if $0.translation.height > 100 { dismiss() }
-                else if abs($0.translation.width) > 50 { move($0.translation.width < 0 ? 1 : -1) }
-            })
+            .animation(reduce ? nil : .easeOut(duration: 0.16), value: frame.palette)
             .task(id: index) {
                 if !frame.mime.isEmpty {
                     let result = try? await AppModel.shared.core?.storyMedia(author: frame.author, id: frame.id)
@@ -216,10 +246,10 @@ private struct StoryViewer: View {
             .task(id: frame.id) {
                 while !Task.isCancelled {
                     guard frame.expiresMs > Times.nowMs, AppModel.shared.chats.contains(where: {
-                        $0.id == chat.id && !$0.locked && !$0.blocked && !$0.request
+                        $0.id == frame.author && !$0.locked && !$0.blocked && !$0.request
                     }) else { dismiss(); return }
                     do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                    if !paused && !reduce && !UIAccessibility.isVoiceOverRunning && phase == .active &&
+                    if !holding && !paused && !reduce && !UIAccessibility.isVoiceOverRunning && phase == .active &&
                         (frame.mime.isEmpty || (frame.mime == "image/jpeg" && !media.isEmpty)) {
                         elapsed += 1
                         if elapsed >= 80 { move(1); return }

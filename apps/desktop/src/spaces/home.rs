@@ -98,37 +98,35 @@ impl Home {
             .is_some_and(|i| is_admin(i.my_role))
     }
 
-    /// Leaves each of the space's groups the person is in, then the space.
-    fn leave(&mut self, cx: &mut Context<Self>) {
+    fn listed_groups(&self, cx: &App) -> Vec<[u8; 16]> {
+        let app = self.model.read(cx);
+        self.known
+            .groups
+            .iter()
+            .copied()
+            .filter(|g| {
+                app.chat(*g)
+                    .is_some_and(|c| !c.locked && !c.blocked && !c.request)
+            })
+            .collect()
+    }
+
+    fn leave(&mut self, confirmed: Vec<[u8; 16]>, cx: &mut Context<Self>) {
         if self.leaving {
             return;
         }
         self.leaving = true;
         cx.notify();
         let space = self.space;
-        let mine: Vec<[u8; 16]> = {
-            let app = self.model.read(cx);
-            self.known
-                .groups
-                .iter()
-                .copied()
-                .filter(|g| app.chat(*g).is_some())
-                .collect()
-        };
         run(
             cx,
-            move |core| async move {
-                for g in mine {
-                    core.leave_group(g).await?;
-                }
-                core.leave_group(space).await
-            },
+            move |core| async move { core.request_space_exit(space, confirmed).await },
             |this: &mut Home, left: Result<(), CoreError>, cx| {
                 this.leaving = false;
                 cx.notify();
                 match left {
                     Ok(()) => {
-                        toast::show("You left the space", cx);
+                        toast::show("Removal requested", cx);
                         super::list::changed(cx);
                         nav::pop_to_root(cx);
                     }
@@ -140,14 +138,18 @@ impl Home {
 
     fn confirm_leave(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity().downgrade();
+        let confirmed = self.listed_groups(cx);
         overlay::confirm(
             &format!("Leave \u{201C}{title}\u{201D}?"),
-            "You'll leave the space and every group in it you're in. Members will see that you left.",
-            "Leave space",
+            &format!(
+                "Request removal from Announcements and all listed groups ({}). Each admin processes requests separately. You may still receive messages until then.",
+                confirmed.len()
+            ),
+            "Send requests",
             window,
             cx,
             move |_, cx| {
-                let _gone = me.update(cx, |this, cx| this.leave(cx));
+                let _gone = me.update(cx, |this, cx| this.leave(confirmed.clone(), cx));
             },
         );
     }
@@ -258,7 +260,7 @@ impl Render for Home {
             .or_else(|| chat.as_ref().map(shown_title))
             .unwrap_or_else(|| "Space".into());
         let reduced = !self.model.read(cx).settings.animations;
-        let groups = counted(self.known.groups.len(), "group", "groups");
+        let groups = counted(self.listed_groups(cx).len(), "group", "groups");
         let summary = match &self.known.info {
             Some(info) => format!(
                 "Space · {} · {groups}",
@@ -341,7 +343,7 @@ impl Render for Home {
         // Invite members and Members.
         let mut links: Vec<AnyElement> = Vec::new();
         if let Some(info) = &self.known.info {
-            if info.may_manage_links || info.link.is_some() {
+            if info.may_manage_links {
                 let made = info.link.clone();
                 let may = info.may_manage_links;
                 let approval = info.policy.approval;
@@ -372,15 +374,21 @@ impl Render for Home {
         if !links.is_empty() {
             body = body.child(div().pt_5().child(group(links, INSET_TILE, l)));
         }
+        let owner = self
+            .known
+            .info
+            .as_ref()
+            .is_some_and(|i| i.my_role == GroupRole::Owner);
+        let pending = self.known.info.as_ref().is_none_or(|i| i.removal_pending);
         let leave_title = title.clone();
         body = body
             .child(
                 div().pt_5().child(group(
                     vec![
-                        row("space-leave", if self.leaving { "Leaving…" } else { "Leave space" })
+                        row("space-leave", if owner { "You own this space" } else if self.leaving { "Sending requests…" } else { "Request to leave" })
                             .tile(Icon::LogOut)
                             .danger()
-                            .disabled(self.leaving)
+                            .disabled(self.leaving || owner || pending)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.confirm_leave(&leave_title, window, cx);
                             }))

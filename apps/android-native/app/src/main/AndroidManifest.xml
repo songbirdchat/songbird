@@ -313,6 +313,11 @@
 
         <!-- Files opened in, or shared with, other apps (written to the cache, swept at start). -->
         <provider
+            android:name=".core.SoundProvider"
+            android:authorities="chat.songbird.app.sounds"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="chat.songbird.app.files"
             android:exported="false"

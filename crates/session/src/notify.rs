@@ -78,6 +78,8 @@ pub(crate) struct ChatFacts {
     pub(crate) id: [u8; 16],
     pub(crate) group: bool,
     pub(crate) title: String,
+    pub(crate) tone: String,
+    pub(crate) ringtone: String,
     pub(crate) muted: bool,
     pub(crate) locked: bool,
     /// Archived, and kept archived when a message comes (`keep_archived`): such a chat is
@@ -142,10 +144,24 @@ pub(crate) fn decide(
     } else {
         (chat.title.clone(), body)
     };
-    let tone = if kind == NoticeKind::Call {
-        s.ringtone.clone()
+    let custom = if !chat.tone.is_empty() {
+        &chat.tone
+    } else if chat.group && !s.group_tone.is_empty() {
+        &s.group_tone
     } else {
+        &s.message_tone
+    };
+    let tone = if kind == NoticeKind::Call {
+        if chat.ringtone.is_empty() || hides_content(s, chat) {
+            s.ringtone.clone()
+        } else {
+            chat.ringtone.clone()
+        }
+    } else if hides_content(s, chat) && custom != "None" {
+        // Hide identifying tones together with names. Silence always wins.
         s.message_tone.clone()
+    } else {
+        custom.clone()
     };
     Some(Notice {
         chat: chat.id,
@@ -191,7 +207,7 @@ fn facts(
     sender: &[u8; 16],
 ) -> Option<(ChatFacts, String)> {
     let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
-    let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
+    let locked = chats::locked(m).ok()?;
     let row = m.store.chats().ok()?.into_iter().find(|c| c.id == *chat)?;
     let title = if row.group {
         let t = m.group_title(chat).unwrap_or_default();
@@ -208,6 +224,8 @@ fn facts(
             id: *chat,
             group: row.group,
             title,
+            tone: String::new(),
+            ringtone: String::new(),
             muted: records_muted,
             locked: locked.contains(&wire::hex(chat)),
             archived,
@@ -319,11 +337,13 @@ async fn notice(
     let state = chats::states(records).remove(&chat).unwrap_or_default();
     let muted = state.muted_at(chats::now_ms());
     let archived = state.archived && views.settings.get().keep_archived;
-    let (facts, name) = actor
+    let (mut facts, name) = actor
         .with(move |m| facts(m, muted, archived, &chat, &sender))
         .await
         .ok()
         .flatten()?;
+    facts.tone = state.tone;
+    facts.ringtone = state.ringtone;
     let from_name = name.clone();
     let event = match event {
         Event::Message { preview, .. } => Event::Message {
@@ -417,6 +437,8 @@ mod tests {
             id: [7; 16],
             group,
             title: "Ana".into(),
+            tone: String::new(),
+            ringtone: String::new(),
             muted,
             locked: false,
             archived: false,
@@ -439,6 +461,58 @@ mod tests {
         assert_eq!(n.tone, s.message_tone);
         let g = decide(&msg("hi"), &chat(true, false), &s, false).unwrap();
         assert_eq!(g.body, "Ana: hi", "groups name the sender");
+    }
+
+    #[test]
+    fn tones_respect_conversation_type_privacy_and_silence() {
+        let mut s = Settings {
+            group_tone: "Pip".into(),
+            ..Settings::default()
+        };
+        let mut c = chat(true, false);
+        assert_eq!(decide(&msg("hi"), &c, &s, false).unwrap().tone, "Pip");
+        c.locked = true;
+        s.group_tone = "None".into();
+        assert!(decide(&msg("hi"), &c, &s, false).unwrap().silent);
+        c.locked = false;
+        for group in [true, false] {
+            c.group = group;
+            c.tone = "Flutter".into();
+            assert_eq!(decide(&msg("hi"), &c, &s, false).unwrap().tone, "Flutter");
+            assert_eq!(
+                decide(&Event::Call { video: false }, &c, &s, false)
+                    .unwrap()
+                    .tone,
+                s.ringtone
+            );
+            c.ringtone = "Robin".into();
+            assert_eq!(
+                decide(&Event::Call { video: true }, &c, &s, false)
+                    .unwrap()
+                    .tone,
+                "Robin"
+            );
+            c.locked = true;
+            assert_eq!(
+                decide(&Event::Call { video: true }, &c, &s, false)
+                    .unwrap()
+                    .tone,
+                s.ringtone
+            );
+            c.ringtone.clear();
+            c.locked = false;
+            s.notify_sound = false;
+            assert!(decide(&msg("hi"), &c, &s, false).unwrap().silent);
+            s.notify_sound = true;
+            c.locked = true;
+            assert_eq!(
+                decide(&msg("hi"), &c, &s, false).unwrap().tone,
+                s.message_tone
+            );
+            c.tone = "None".into();
+            assert!(decide(&msg("hi"), &c, &s, false).unwrap().silent);
+            c.locked = false;
+        }
     }
 
     #[test]

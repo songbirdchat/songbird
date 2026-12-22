@@ -428,6 +428,61 @@ impl Core {
             .await??)
     }
 
+    /// Request removal from the exact set shown at confirmation, with announcements last.
+    /// Preflight the entire selection before queueing anything. Separate private logs
+    /// cannot commit atomically, and each admin still has to process the departure.
+    ///
+    /// # Errors
+    /// Refuses a stale selection, a locked or owned group, or an unfinished removal.
+    pub async fn request_space_exit(
+        &self,
+        space: [u8; 16],
+        mut confirmed: Vec<[u8; 16]>,
+    ) -> Result<(), CoreError> {
+        let s = self.session()?;
+        s.actor
+            .run(move |m| {
+                Box::pin(async move {
+                    let Some(mut groups) = m.community_groups(&space)? else {
+                        return Err(CoreError::Invalid("open the space again"));
+                    };
+                    groups.sort_unstable();
+                    confirmed.sort_unstable();
+                    if groups != confirmed {
+                        return Err(CoreError::Invalid(
+                            "review all linked groups before leaving",
+                        ));
+                    }
+                    groups.push(space);
+                    let me = AccountId::from_bytes(m.local().account);
+                    let locked = crate::chats::locked(m)?;
+                    for g in &groups {
+                        if locked.contains(&wire::hex(g)) || m.private_removal_pending(*g)? {
+                            return Err(CoreError::Invalid(
+                                "unlock all linked chats and finish pending removals first",
+                            ));
+                        }
+                        if m.group_roles(g)?.role(&me) == Role::Owner {
+                            return Err(CoreError::Invalid(
+                                "you cannot leave while you own the space or a linked group",
+                            ));
+                        }
+                    }
+                    for g in &groups {
+                        if m.leave_group(g).await.is_err() {
+                            return Err(CoreError::Invalid(
+                                "check membership before retrying. Some requests may have been sent",
+                            ));
+                        }
+                    }
+                    Ok::<_, CoreError>(())
+                })
+            })
+            .await??;
+        self.shared().views.touch();
+        Ok(())
+    }
+
     /// A group's info, members and policy.
     ///
     /// # Errors
@@ -494,7 +549,11 @@ impl Core {
                             approval,
                             max_uses: if max == u32::MAX { 0 } else { max },
                         }),
-                    link: m.group_link(&gid)?,
+                    link: if p.is_space() && !roles.may_manage_links(&my) {
+                        None
+                    } else {
+                        m.group_link(&gid)?
+                    },
                     may_edit: roles.may_edit_info(&my),
                     may_manage_links: roles.may_manage_links(&my),
                     may_moderate: roles.may_delete_others(&my),

@@ -340,9 +340,14 @@ internal object Ringer {
 
     /** The chosen ringtone, looping, at `volume` of the ring's loudness. */
     private fun tone(c: Context, volume: Float): MediaPlayer? {
-        val tone = AppModel.settings?.ringtone ?: "Songbird"
+        val settings = AppModel.settings
+        val call = AppModel.call
+        val chat = (call?.group ?: call?.peer)?.let { AppModel.chat(it) }
+        val override = chat?.takeIf { volume == 1f && !it.locked && settings != null &&
+            !settings.appLock && !settings.hideNotificationContent }?.ringtone?.takeIf { it.isNotEmpty() }
+        val tone = override ?: settings?.ringtone ?: "Songbird"
+        val local = if (tone.startsWith("sbring-")) Tones.local(c, tone) else null
         val res = Tones.res(tone) ?: Tones.res("Songbird") ?: return null
-        val afd = c.resources.openRawResourceFd(res) ?: return null
         return runCatching {
             MediaPlayer().apply {
                 setAudioAttributes(
@@ -351,8 +356,10 @@ internal object Ringer {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build(),
                 )
-                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                afd.close()
+                if (local != null) setDataSource(local.absolutePath)
+                else c.resources.openRawResourceFd(res).use { afd ->
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                }
                 isLooping = true
                 setVolume(volume, volume)
                 prepare()

@@ -1,6 +1,7 @@
 import SongbirdCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 
 /// Notifications: what notifies for messages, groups and calls, the tones, sounds,
@@ -31,19 +32,22 @@ struct NotificationsPage: View {
             SBGroup(inset: 16) {
                 ToggleRow("Show notifications", isOn: model.setting(\.notifyMessages, true))
                 ToggleRow("Reaction notifications", subtitle: "Tell me when someone reacts to my messages.", isOn: model.setting(\.reactionsMessages, true))
-                SBRow("Message tone", end: .value(s?.messageTone ?? Tones.messageTones[0])) { SettingsIndex.push(.messageTone) }
+                SBRow("Message tone", end: .value(Tones.title(s?.messageTone ?? Tones.messageTones[0]))) { SettingsIndex.push(.messageTone) }
             }
 
             SectionTitle("Groups")
             SBGroup(inset: 16) {
                 ToggleRow("Show notifications", isOn: model.setting(\.notifyGroups, true))
+                AlertToneRow(value: s?.groupTone ?? "", fallback: s?.messageTone ?? "Chirp") { tone in
+                    model.change { $0.groupTone = tone }
+                }
                 ToggleRow("Reaction notifications", subtitle: "Tell me when someone reacts to my messages in groups.", isOn: model.setting(\.reactionsGroups, false))
             }
 
             SectionTitle("Calls")
             SBGroup(inset: 16) {
                 ToggleRow("Show notifications", isOn: model.setting(\.notifyCalls, true))
-                SBRow("Ringtone", end: .value(s?.ringtone ?? Tones.ringtones[0])) { SettingsIndex.push(.ringtone) }
+                SBRow("Ringtone", end: .value(Tones.title(s?.ringtone ?? Tones.ringtones[0]))) { SettingsIndex.push(.ringtone) }
             }
 
             SectionTitle("Sound and privacy")
@@ -106,7 +110,11 @@ struct TonePage: View {
                     RadioRow(title: t, selected: chosen == t) { choose(t) }
                 }
             }
-            Footnote("Songbird's own sounds. A chat can have its own, set in its info.")
+            if ring {
+                Footnote("iPhone calls use built-in ringtones. A chat’s ringtone plays when the caller is known before ringing and notification details are visible.")
+            } else {
+                PersonalAlerts(chosen: chosen, choose: choose)
+            }
         }
         .navigationTitle(ring ? "Ringtone" : "Message tone")
         .navigationBarTitleDisplayMode(.inline)
@@ -121,7 +129,116 @@ struct TonePage: View {
             Tones.stop()
         } else {
             Tones.play(t)
-            UIAccessibility.post(notification: .announcement, argument: "Playing \(t)")
+            UIAccessibility.post(notification: .announcement, argument: "Playing \(Tones.title(t))")
         }
+    }
+}
+
+/// Chooses a sound for the enclosing chat or the Groups section.
+struct AlertToneRow: View {
+    let value: String
+    let fallback: String
+    var ring = false
+    @State private var importing = false
+    @State private var items: [PersonalSound] = []
+    let change: (String) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach([""] + (ring ? Tones.ringtones : Tones.messageTones + items.map(\.id)), id: \.self) { tone in
+                let label = tone.isEmpty ? "Default (\(Tones.title(fallback)))" : Tones.title(tone)
+                Button {
+                    change(tone)
+                    let sample = tone.isEmpty ? fallback : tone
+                    if sample == "None" { Tones.stop() } else { Tones.play(sample) }
+                } label: {
+                    if tone == value { Label(label, systemImage: "checkmark") }
+                    else { Text(label) }
+                }
+            }
+            if !ring { Button("Import sound…") { importing = true } }
+        } label: {
+            SBRow(ring ? "Ringtone" : "Notification tone", icon: .bell, end: .value(value.isEmpty ? "Default" : Tones.title(value)))
+        }.buttonStyle(.plain)
+        .modifier(AlertImporter(picking: $importing, items: $items) { id in
+            change(id)
+            Tones.play(id)
+        })
+        .onDisappear { Tones.stop() }
+    }
+}
+
+private struct PersonalAlerts: View {
+    let chosen: String
+    let choose: (String) -> Void
+    @State private var items: [PersonalSound] = []
+    @State private var picking = false
+    @State private var removing: PersonalSound?
+
+    var body: some View {
+        SectionTitle("On this iPhone")
+        SBGroup(inset: 16) {
+            ForEach(items, id: \.id) { item in
+                RadioRow(title: item.title, selected: chosen == item.id) { choose(item.id) }
+            }
+            SBRow("Import sound…") { picking = true }
+            if !items.isEmpty {
+                Menu {
+                    ForEach(items, id: \.id) { item in
+                        Button(item.title, role: .destructive) { removing = item }
+                    }
+                } label: { SBRow("Remove a sound…") }.buttonStyle(.plain)
+            }
+        }
+        .modifier(AlertImporter(picking: $picking, items: $items, choose: choose))
+        .confirmationDialog("Remove this copy? Chats using it will play Chirp.", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { item in
+            Button("Remove \(item.title)", role: .destructive) {
+                Tones.stop()
+                AppModel.shared.now { core in
+                    try core.removeSound(id: item.id)
+                    items.removeAll { $0.id == item.id }
+                    if chosen == item.id { AppModel.shared.change { $0.messageTone = "Chirp" } }
+                }
+            }
+        }
+        Footnote("WAV, MP3 or M4A up to 12 MB. The first 5 seconds stay on this iPhone. Other devices play Chirp.")
+    }
+}
+
+private struct AlertImporter: ViewModifier {
+    @Binding var picking: Bool
+    @Binding var items: [PersonalSound]
+    let choose: (String) -> Void
+    @State private var working = false
+
+    func body(content: Content) -> some View {
+        content.disabled(working)
+            .overlay { if working { ProgressView() } }
+            .onAppear { items = (try? AppModel.shared.core?.personalSounds(ring: false)) ?? [] }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.wav, .mp3, .mpeg4Audio]) { result in
+                guard case .success(let url) = result else { return }
+                working = true
+                Task { @MainActor in
+                    defer { working = false }
+                    let data = await Task.detached(priority: .userInitiated) { () -> Data? in
+                        let access = url.startAccessingSecurityScopedResource()
+                        defer { if access { url.stopAccessingSecurityScopedResource() } }
+                        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+                        defer { try? file.close() }
+                        return try? file.read(upToCount: 12 * 1024 * 1024 + 1)
+                    }.value
+                    guard let data else { toast("Couldn’t open this sound."); return }
+                    let title = url.deletingPathExtension().lastPathComponent
+                    guard let id = await AppModel.shared.ask({ try await $0.importSound(ring: false, title: title, bytes: data) }) else { return }
+                    if var dir = AppGroup.sounds {
+                        var values = URLResourceValues()
+                        values.isExcludedFromBackup = true
+                        try? dir.setResourceValues(values)
+                    }
+                    items = (try? AppModel.shared.core?.personalSounds(ring: false)) ?? []
+                    choose(id)
+                }
+            }
     }
 }

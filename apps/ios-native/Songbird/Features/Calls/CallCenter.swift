@@ -74,10 +74,15 @@ final class CallCenter: NSObject {
     }
 
     /// The person chose another ringtone: CallKit plays it from the next call.
-    func ringtoneChanged() {
+    func ringtoneChanged(for id: Data? = nil) {
         guard let provider else { return }
         let config = provider.configuration
         config.ringtoneSound = Tones.ringtoneFile()
+        let model = AppModel.shared
+        if let id, let settings = model.settings, !settings.appLock, !settings.hideNotificationContent,
+           let chat = model.chat(id), !chat.locked, !chat.ringtone.isEmpty {
+            config.ringtoneSound = Tones.file(chat.ringtone)
+        }
         provider.configuration = config
     }
 
@@ -326,6 +331,7 @@ final class CallCenter: NSObject {
         }
         let uuid = Self.uuid(call.id)
         bound = (uuid, call.id, true)
+        ringtoneChanged(for: call.group ?? call.peer)
         provider?.reportNewIncomingCall(with: uuid, update: update) { error in
             guard error != nil else { return }
             // Do Not Disturb or a blocked caller at the system's level: the core's call is
@@ -566,6 +572,7 @@ extension CallCenter: PKPushRegistryDelegate {
         let busy = bound != nil || pending != nil
         if !busy {
             Self.manualAudio(true)
+            ringtoneChanged()
             pending = (uuid, false)
         }
         provider?.reportNewIncomingCall(with: uuid, update: u) { _ in }

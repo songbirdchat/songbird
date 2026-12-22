@@ -13,8 +13,14 @@ enum Tones {
 
     /// The bundled file for a tone's name ("Dawn chorus" → dawn_chorus.wav); nil for "None".
     static func file(_ name: String) -> String? {
-        guard name != "None", !name.isEmpty else { return nil }
-        return name.lowercased().replacingOccurrences(of: " ", with: "_") + ".wav"
+        AppGroup.toneFile(name)
+    }
+
+    @MainActor static func title(_ name: String) -> String {
+        if name.hasPrefix("sbring-") { return "Songbird (iPhone)" }
+        guard name.hasPrefix("sbmsg-") else { return name }
+        let items = try? AppModel.shared.core?.personalSounds(ring: false)
+        return items?.first(where: { $0.id == name })?.title ?? "Unavailable · Chirp"
     }
 
     @MainActor private static var player: AVAudioPlayer?
@@ -22,7 +28,7 @@ enum Tones {
     /// Plays a tone once (the picker's preview); a new one stops the last.
     @MainActor static func play(_ name: String) {
         player?.stop()
-        guard let file = file(name), let url = Bundle.main.url(forResource: file, withExtension: nil) else { return }
+        guard let file = file(name), let url = AppGroup.alertURL(name) ?? Bundle.main.url(forResource: file, withExtension: nil) else { return }
         try? AVAudioSession.sharedInstance().setCategory(.ambient)
         player = try? AVAudioPlayer(contentsOf: url)
         player?.play()

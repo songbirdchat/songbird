@@ -58,6 +58,8 @@ mod scenes;
 mod security;
 mod services;
 mod settings;
+/// Personal sounds on this installation.
+pub mod sounds;
 mod sticker_making;
 mod sticker_shelf;
 mod stickers;

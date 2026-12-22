@@ -110,6 +110,14 @@ impl From<core::ChatKind> for ChatKind {
     }
 }
 
+/// A device-local sound. Only its random identifier can enter encrypted settings.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalSound {
+    pub id: String,
+    pub title: String,
+}
+
 /// A chat in the list.
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +157,8 @@ pub struct ChatEntry {
     /// The conversation theme (an index into the themes).
     pub theme: u8,
     pub bubble: u8,
+    pub tone: String,
+    pub ringtone: String,
     /// The custom lists it is in.
     pub lists: Vec<String>,
     /// Locked on this device.
@@ -198,6 +208,8 @@ impl From<core::ChatItem> for ChatEntry {
             favourite: c.state.favourite,
             theme: c.state.theme,
             bubble: c.state.bubble,
+            tone: c.state.tone,
+            ringtone: c.state.ringtone,
             lists: c.state.lists,
             locked: c.locked,
             draft: c.draft,
@@ -1534,6 +1546,7 @@ pub struct AppSettings {
     pub hide_notification_content: bool,
     pub ringtone: String,
     pub message_tone: String,
+    pub group_tone: String,
     pub theme: Theme,
     pub app_icon: u8,
     pub app_tint: u8,
@@ -1597,6 +1610,7 @@ impl From<core::Settings> for AppSettings {
             hide_notification_content: s.hide_notification_content,
             ringtone: s.ringtone,
             message_tone: s.message_tone,
+            group_tone: s.group_tone,
             theme: s.theme.into(),
             app_icon: s.app_icon,
             app_tint: s.app_tint,
@@ -1677,6 +1691,7 @@ impl TryFrom<AppSettings> for core::Settings {
             hide_notification_content: s.hide_notification_content,
             ringtone: s.ringtone,
             message_tone: s.message_tone,
+            group_tone: s.group_tone,
             theme: s.theme.into(),
             app_icon: s.app_icon,
             app_tint: s.app_tint,
@@ -2560,6 +2575,44 @@ impl SongbirdCore {
             .set_favourite(id16(&chat, "the chat")?, favourite)?)
     }
 
+    /// Empty restores the default tone, "None" delivers without sound.
+    pub fn set_chat_tone(&self, chat: Vec<u8>, tone: String) -> Result<(), CoreFailure> {
+        Ok(self.core()?.set_chat_tone(id16(&chat, "the chat")?, tone)?)
+    }
+
+    /// Empty restores the default ringtone.
+    pub fn set_chat_ringtone(&self, chat: Vec<u8>, tone: String) -> Result<(), CoreFailure> {
+        Ok(self
+            .core()?
+            .set_chat_ringtone(id16(&chat, "the chat")?, tone)?)
+    }
+
+    /// Personal sounds on this device.
+    pub fn personal_sounds(&self, ring: bool) -> Result<Vec<PersonalSound>, CoreFailure> {
+        Ok(self
+            .core()?
+            .personal_sounds(ring)
+            .into_iter()
+            .map(|(id, title)| PersonalSound { id, title })
+            .collect())
+    }
+
+    /// Parse and trim an audio file without uploading it.
+    pub async fn import_sound(
+        &self,
+        ring: bool,
+        title: String,
+        bytes: Vec<u8>,
+    ) -> Result<String, CoreFailure> {
+        self.on_core(move |core| async move { core.import_sound(ring, title, bytes).await })
+            .await
+    }
+
+    /// Remove an imported file from this device only.
+    pub fn remove_sound(&self, id: String) -> Result<(), CoreFailure> {
+        Ok(self.core()?.remove_sound(&id)?)
+    }
+
     /// Sets the outgoing bubble independently of this chat's wallpaper.
     pub fn set_chat_bubble(&self, chat: Vec<u8>, index: u8) -> Result<(), CoreFailure> {
         Ok(self
@@ -3392,6 +3445,21 @@ impl SongbirdCore {
         self.on_core(move |core| async move { core.community_groups(c).await })
             .await
             .map(|v| v.map(|g| g.into_iter().map(|x| x.to_vec()).collect()))
+    }
+
+    /// Queue removal requests only for a Space and the reviewed linked groups.
+    pub async fn request_space_exit(
+        &self,
+        community: Vec<u8>,
+        groups: Vec<Vec<u8>>,
+    ) -> Result<(), CoreFailure> {
+        let c = id16(&community, "the community")?;
+        let ids = groups
+            .into_iter()
+            .map(|g| id16(&g, "the group"))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.on_core(move |core| async move { core.request_space_exit(c, ids).await })
+            .await
     }
 
     /// A group's info, members and rules.

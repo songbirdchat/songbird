@@ -1,9 +1,8 @@
-//! Every setting (PROTOCOL §10), carried over from the NSH app's `records.rs`.
+//! Every setting (PROTOCOL §10).
 //!
 //! - **Synced** settings are records `s/<name>` in the account's record store
 //!   ([`crate::records`]), last writer wins on a hybrid logical clock, so they follow the user to
-//!   every device. Their names and encodings are the NSH app's, byte for byte, so a native phone
-//!   and an NSH desktop on one account read each other's settings.
+//!   every device. All clients use the same record names and encodings.
 //! - **Device-only** settings (app lock, screenshots, Enter sends, the proxy, crash reports…)
 //!   stay on this device, as WhatsApp and Signal keep them.
 //! - The server-enforced ones (discoverable, groups, requests, inactivity) are the server's; a
@@ -163,10 +162,12 @@ pub struct Settings {
     pub notify_sound: bool,
     /// Notifications say "New message" only.
     pub hide_notification_content: bool,
-    /// The ringtone, one of [`RINGTONES`].
+    /// Bundled ringtone or local call sound handle.
     pub ringtone: String,
-    /// The message tone, one of [`MESSAGE_TONES`].
+    /// Bundled message tone or local alert handle.
     pub message_tone: String,
+    /// Group and announcement default. Empty inherits the message tone.
+    pub group_tone: String,
     // Chats and appearance
     /// The theme.
     pub theme: ThemeChoice,
@@ -257,6 +258,7 @@ impl Default for Settings {
             hide_notification_content: false,
             ringtone: RINGTONES[0].to_owned(),
             message_tone: MESSAGE_TONES[0].to_owned(),
+            group_tone: String::new(),
             theme: ThemeChoice::System,
             app_icon: 0,
             app_tint: 0,
@@ -389,7 +391,7 @@ fn p_list(v: &str) -> Option<Vec<String>> {
 }
 
 fn p_sound(all: &[&str], v: &str) -> Option<String> {
-    all.iter().find(|s| **s == v).map(|s| (*s).to_owned())
+    (all.contains(&v) || crate::sounds::valid_id(v, all == RINGTONES)).then(|| v.to_owned())
 }
 
 fn lock(l: LockAfter) -> String {
@@ -498,6 +500,16 @@ pub(crate) const SYNCED: &[(&str, Get, Set)] = &[
         &MESSAGE_TONES,
         v
     )),
+    field!(
+        "s/group_tone",
+        group_tone,
+        |v: String| v,
+        |v: &str| if v.is_empty() {
+            Some(String::new())
+        } else {
+            p_sound(&MESSAGE_TONES, v)
+        }
+    ),
     field!("s/theme", theme, theme, p_theme),
     field!("s/app_tint", app_tint, |v: u8| v.to_string(), |v: &str| v
         .parse::<u8>()
@@ -589,15 +601,18 @@ impl Settings {
         }
     }
 
-    /// Checks what the person set, as the NSH app's screens did.
+    /// Checks what the person set.
     ///
     /// # Errors
     /// What isn't allowed, in words.
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !RINGTONES.contains(&self.ringtone.as_str()) {
+        if p_sound(&RINGTONES, &self.ringtone).is_none() {
             return Err("that ringtone isn't one of Songbird's");
         }
-        if !MESSAGE_TONES.contains(&self.message_tone.as_str()) {
+        if !self.group_tone.is_empty() && p_sound(&MESSAGE_TONES, &self.group_tone).is_none() {
+            return Err("unknown group tone");
+        }
+        if p_sound(&MESSAGE_TONES, &self.message_tone).is_none() {
             return Err("that message tone isn't one of Songbird's");
         }
         if self.default_reactions.len() != 6
@@ -664,6 +679,7 @@ mod tests {
             proxy: Some("songbird://proxy#p.example".into()),
             app_lock: true,
             ringtone: RINGTONES[2].into(),
+            group_tone: "Pip".into(),
             lists: vec!["Close friends".into()],
             app_lock_after: LockAfter::Hour,
             app_icon: 14,

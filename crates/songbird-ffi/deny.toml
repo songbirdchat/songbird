@@ -48,6 +48,16 @@ exceptions = [
     # HPKE for OpenMLS's RustCrypto provider, in the test harness (tests/groups) only;
     # no service links them (crates/groups manifest guard).
     { allow = ["MPL-2.0"], crate = "hpke-rs" },
+    # Unmodified audio decoders for user-selected sounds.
+    { allow = ["MPL-2.0"], crate = "symphonia-bundle-mp3" },
+    { allow = ["MPL-2.0"], crate = "symphonia" },
+    { allow = ["MPL-2.0"], crate = "symphonia-codec-aac" },
+    { allow = ["MPL-2.0"], crate = "symphonia-codec-pcm" },
+    { allow = ["MPL-2.0"], crate = "symphonia-common" },
+    { allow = ["MPL-2.0"], crate = "symphonia-core" },
+    { allow = ["MPL-2.0"], crate = "symphonia-format-isomp4" },
+    { allow = ["MPL-2.0"], crate = "symphonia-format-riff" },
+    { allow = ["MPL-2.0"], crate = "symphonia-metadata" },
     { allow = ["MPL-2.0"], crate = "hpke-rs-crypto" },
     { allow = ["MPL-2.0"], crate = "hpke-rs-rust-crypto" },
     # flate2's pure-Rust zlib backend, which LiveKit's SDK selects (call media,

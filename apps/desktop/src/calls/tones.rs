@@ -80,8 +80,15 @@ pub fn soft(tone: &str) -> Option<Ring> {
 }
 
 fn play(tone: &str, gain: f32) -> Option<Ring> {
-    let wav = TONES.iter().find(|(name, _)| *name == tone)?.1;
-    let (rate, mut samples) = decode(wav)?;
+    let custom = songbird_session::sounds::valid_id(tone, true);
+    let imported = custom
+        .then(|| songbird_session::sounds::read(&crate::core::config::data_dir(), tone))
+        .flatten();
+    let fallback = if custom { "Songbird" } else { tone };
+    let (rate, mut samples) = imported
+        .as_deref()
+        .and_then(decode)
+        .or_else(|| decode(TONES.iter().find(|(name, _)| *name == fallback)?.1))?;
     // A rest of 1.2 s before the tone starts over.
     let rest = usize::try_from(rate).ok()? * 6 / 5;
     samples.extend(std::iter::repeat_n(0, rest));

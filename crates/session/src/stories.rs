@@ -1,5 +1,5 @@
 //! Private, opt-out Stories. The selected audience stays on this device.
-use crate::{Core, CoreError, actor::Core as Messenger, kv, wire};
+use crate::{Core, CoreError, actor::Core as Messenger, chats::locked, kv, wire};
 use songbird_app_core::{
     attachments::{self, FileMeta},
     store::Frame,
@@ -8,14 +8,6 @@ use songbird_content::{schema::Story, validate};
 use std::collections::HashSet;
 
 const FRIENDS: &str = "app.story_friends";
-
-fn locked(m: &Messenger) -> Result<Vec<String>, CoreError> {
-    match m.store.secret(kv::key::LOCKED)? {
-        None => Ok(vec![]),
-        Some(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|_| CoreError::Invalid("cannot check locked chats")),
-    }
-}
 
 fn available(m: &Messenger, person: &[u8; 16], hidden: &[String]) -> Result<bool, CoreError> {
     Ok(*person != m.local().account

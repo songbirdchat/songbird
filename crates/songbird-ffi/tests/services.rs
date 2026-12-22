@@ -363,6 +363,30 @@ async fn the_services_work_end_to_end_with_no_ui() {
     })
     .await;
     let info = ana.core.group_info(gid).await.unwrap();
+    let mut defaults = ben.core.settings().get();
+    defaults.group_tone = "Pip".into();
+    ben.core.set_settings(defaults).await.unwrap();
+    for (choice, expected) in [
+        ("", "Pip"),
+        ("Flutter", "Flutter"),
+        ("None", "None"),
+        ("", "Pip"),
+    ] {
+        ben.core.set_chat_tone(gid, choice.into()).unwrap();
+        ana.core
+            .send_text(gid, "Group sound".into(), None)
+            .await
+            .unwrap();
+        let notice = ben
+            .event(30, |e| match e {
+                CoreEvent::Notice(n) if n.chat == gid => Some(n.clone()),
+                _ => None,
+            })
+            .await;
+        assert!(notice.group);
+        assert_eq!(notice.tone, expected);
+        assert_eq!(notice.silent, expected == "None");
+    }
     assert_eq!(info.title, "Weekend");
     assert_eq!(info.members.len(), 3);
     ana.core

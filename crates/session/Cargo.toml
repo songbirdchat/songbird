@@ -1,6 +1,6 @@
 [package]
 name = "songbird-session"
-description = "The client core every app runs on: its runtime, the store and the vault, HTTP, delivery, the one Messenger as an actor, the call controller, and what it asks of the platform"
+description = "Shared client runtime for account state, delivery, calls, and storage"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,8 @@ testflight-kt = ["songbird-app-core/testflight-kt"]
 dev-tls = []
 
 [dependencies]
+# Decode user-selected files off the UI thread. Only bounded mono PCM leaves the importer.
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "isomp4", "wav", "pcm", "mp3"] }
 # What carries over unchanged: the store, the Messenger, MLS, the ratchets and the
 # calls key schedule; the delivery client; the registration wire format and its proof of work.
 songbird-app-core.workspace = true

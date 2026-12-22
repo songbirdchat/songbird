@@ -14,7 +14,7 @@ struct ChatInfoScreen: View {
     }
 }
 
-/// A person (..66): their name, username and about, quick actions, what the chat
+/// A person: their name, username and about, quick actions, what the chat
 /// shared, its settings, safety, groups in common, and the danger zone.
 struct PersonScreen: View {
     let account: Data
@@ -331,6 +331,13 @@ struct ChatSettingsGroup: View {
                 SBRow("Mute notifications", icon: .bellOff, end: .value(chat.muted ? (chat.mutedUntil == UInt64.max ? "Always" : "Until \(Times.sentAt(chat.mutedUntil))") : "Off"))
             }
             .buttonStyle(.plain)
+            AlertToneRow(value: chat.tone, fallback: chat.isGroup && model.settings?.groupTone.isEmpty == false
+                ? model.settings?.groupTone ?? "Chirp" : model.settings?.messageTone ?? "Chirp") { tone in
+                model.now { try $0.setChatTone(chat: chat.id, tone: tone) }
+            }
+            AlertToneRow(value: chat.ringtone, fallback: model.settings?.ringtone ?? "Songbird", ring: true) { tone in
+                model.now { try $0.setChatRingtone(chat: chat.id, tone: tone) }
+            }
             Menu {
                 ForEach(DisappearingTimer.choices, id: \.self) { secs in
                     Button(Times.timer(UInt64(secs))) {
